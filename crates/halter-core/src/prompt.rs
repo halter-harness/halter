@@ -104,8 +104,8 @@ mod tests {
     use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::job_texts::{
-        ENDED_LINE, ENDED_OUTPUT_TEXT, NO_LIMIT_LINE, OUTPUT_FROM_BEFORE_LINE,
-        SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
+        ENDED_LINE, ENDED_OUTPUT_TEXT, NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE,
+        PAUSED_LINE, SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
         STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
     };
     use crate::model::{
@@ -268,6 +268,8 @@ mod tests {
                 SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
             ),
             ("Line after a time limit about the job tool", NO_LIMIT_LINE),
+            ("Line after a command that paused jobs", PAUSED_LINE),
+            ("Result when a job could not be paused", NOT_PAUSED_TEXT),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()));
         [("Tool specs with the job tool", specs)]

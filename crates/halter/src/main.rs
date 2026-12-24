@@ -75,6 +75,7 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
@@ -278,6 +279,8 @@ struct SeatbeltEntryArgs {
     /// The file number of the pipe that takes how bash ended.
     #[arg(long, value_name = "FD")]
     status_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -316,6 +319,8 @@ struct SandboxEntryArgs {
     /// The file number of the pipe Halter closes to ask for a stop.
     #[arg(long, value_name = "FD")]
     stop_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
@@ -535,6 +540,7 @@ fn main() -> ExitCode {
         let pipes = sandbox_entry::PipeNumbers {
             status: args.status_fd,
             stop: args.stop_fd,
+            pause: args.pause,
         };
         return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
@@ -562,7 +568,12 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace, args.status_fd);
+        return seatbelt_entry::seatbelt_entry(
+            &args.bash_arguments,
+            grace,
+            args.status_fd,
+            args.pause,
+        );
     }
     let ready =
         inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());

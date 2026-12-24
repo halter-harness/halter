@@ -1902,7 +1902,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
-    /// the hooks once more after a yes, and the snapshot. Goes on with the snapshot before it, or
+    /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
+    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before it, or
     /// none when none was taken. Breaks with how the prompt goes on when the command must not run,
     /// once its call has its result.
     async fn pass_gate(
@@ -1990,6 +1991,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .await?;
             return Ok(ControlFlow::Break(None));
         }
+        // From here until the command has ended, no job may change a file that somebody looked at
+        // or that a command with a credential reads. Under `allow` nobody looked.
+        let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
+        if (was_judged || !grants.is_empty()) && !self.pause_jobs_for(call_id).await? {
+            return Ok(ControlFlow::Break(None));
+        }
         // An answer covers the script files as the question showed them, so each is
         // read again just before the call starts.
         if let Some(shown) = shown
@@ -1997,6 +2004,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
+            self.let_jobs_go_on();
             self.write(finished(
                 call_id.to_owned(),
                 ToolStatus::RefusedByBoundary,
@@ -2519,6 +2527,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             TimeLimit::Command(limit)
         };
         let mut run = self.run_command(command, limit).await?;
+        let paused = self.let_jobs_go_on();
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
@@ -2534,6 +2543,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Ending::Abandoned(_)
             | Ending::ClosedFileOpened(_) => None,
         };
+        if let Some(paused) = paused {
+            on_a_new_line(&mut run.output);
+            run.output.push_str(&paused);
+        }
         let has_run = !matches!(run.ending, Ending::CouldNotStart(_));
         if ends.is_none() && has_run {
             ends = self

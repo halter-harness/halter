@@ -18,8 +18,8 @@ use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
-    JobState, OUTPUT_FROM_BEFORE_LINE, Returned, named, on_a_new_line, output_text, state_text,
-    still_running,
+    JobState, OUTPUT_FROM_BEFORE_LINE, Returned, named, not_paused_text, on_a_new_line,
+    output_text, paused_line, state_text, still_running,
 };
 use crate::jobs::job_output_file;
 use crate::model::ModelClient;
@@ -271,7 +271,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
-    /// job stands and what it printed since the last result. The person is asked about the hosts
+    /// job stands and what it printed since the last result. Jobs that were paused for the call go
+    /// on. The person is asked about the hosts
     /// that it was refused since then.
     async fn finish_job_call(
         &mut self,
@@ -280,6 +281,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         began: Timestamp,
     ) -> Result<Option<EndReason>, SessionError> {
         let lasted = self.since(began);
+        let paused = self.let_jobs_go_on();
         let JobCall {
             call_id,
             input,
@@ -325,6 +327,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             text.push('\n');
             text.push_str(&OUTPUT_FROM_BEFORE_LINE.replace("{files}", &files));
+        }
+        if let Some(paused) = paused {
+            on_a_new_line(&mut text);
+            text.push_str(&paused);
         }
         let (hosts, cancelled) = self
             .tell_of_refused_hosts(&call_id, &input, job, ends.is_none())
@@ -383,6 +389,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             text.push_str(&allowed_hosts_line(&allowed));
         }
         Ok((Some(text), cancelled))
+    }
+
+    /// Stops everything in the running jobs, so that none of them changes a file under the command of
+    /// `call_id`. [`Session::let_jobs_go_on`] ends that. Returns false when a job was in the way:
+    /// then the call has its result, and its command must not run.
+    pub(super) async fn pause_jobs_for(&mut self, call_id: &str) -> Result<bool, SessionError> {
+        let Err(job) = self.inbox.jobs.pause().await else {
+            return Ok(true);
+        };
+        let text = not_paused_text(&self.state_of(job).0);
+        self.write(finished(call_id.to_owned(), ToolStatus::Failed, text))
+            .await?;
+        Ok(false)
+    }
+
+    /// Lets the jobs go on that were paused for a command, and returns the line about them for its
+    /// result, or none when none was.
+    pub(super) fn let_jobs_go_on(&mut self) -> Option<String> {
+        let paused = self.inbox.jobs.go_on();
+        let names: Vec<String> = paused.iter().map(|job| self.state_of(*job).0).collect();
+        (!names.is_empty()).then(|| paused_line(&names))
     }
 
     /// Whether a prompt whose last reply would end it as completed goes on because of a job. It does

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
 use std::io::{self, PipeWriter, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
@@ -40,6 +40,7 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
@@ -500,7 +501,7 @@ impl Shell {
             }
         };
         // On the heap, so the future that holds it stays small.
-        let launched = Box::pin(self.launch(command, clock, stop, &mut output));
+        let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
         let (ending, duration) = launched.await;
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
@@ -529,12 +530,14 @@ impl Shell {
     }
 
     /// Runs `command` as [`Shell::run`] says, until it ends or `stop` gives a reason to stop it, and
-    /// passes its output on to `output`. Returns how it ended and how long it ran.
+    /// passes its output on to `output`. In a sandbox, everything it started is paused when that is
+    /// asked for over `pause`. Returns how it ended and how long it ran.
     async fn launch(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
+        pause: Option<PausePipes>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
@@ -554,7 +557,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted) {
+                match self.start(command, &granted, pause) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -587,7 +590,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new().and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -627,19 +630,32 @@ impl Shell {
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
     ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
+    ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = ()>,
+        pause: io::Result<PausePipes>,
         output: &mut impl OutputSink,
     ) -> JobRun {
+        let pause = match pause {
+            Ok(pause) => pause,
+            Err(error) => {
+                return JobRun {
+                    ending: Ending::CouldNotStart(error.to_string()),
+                    ran: Duration::ZERO,
+                    network: None,
+                };
+            }
+        };
         let stop = async {
             stop.await;
             Ending::Cancelled
         };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, output)).await;
+        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
         JobRun {
             ending,
             ran,
@@ -853,8 +869,8 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on.
-    fn bash(&self) -> Result<(Command, Option<Receiver>), Ending> {
+    /// writes how bash ended on. That mode gets `pause` too.
+    fn bash(&self, pause: Option<PausePipes>) -> Result<(Command, Option<Receiver>), Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -864,13 +880,17 @@ impl Shell {
                 let (reader, writer) = io::pipe().map_err(could_not_start)?;
                 let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
                 let mut bash = Command::new(SANDBOX_EXEC);
-                // Passed at the number it has here, which the arguments name, so nothing is
-                // moved onto a number in the new process that the standard library may be
-                // using there.
-                bash.args(seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd()))
+                // Each is passed at the number it has here, which the arguments name, so nothing is
+                // moved onto a number in the new process that the standard library may be using
+                // there.
+                let numbers = pause.as_ref().map(PausePipes::numbers);
+                let arguments = seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd(), numbers);
+                let mut passed: Vec<OwnedFd> = vec![writer.into()];
+                passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
+                bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
-                    .preserved_fds(vec![writer.into()]);
+                    .preserved_fds(passed);
                 Ok((bash, Some(reader)))
             }
             Launch::Plain | Launch::Bubblewrap { .. } => {
@@ -884,7 +904,12 @@ impl Shell {
     }
 
     /// Starts bash and its watchdog, or says how the command ended without running.
-    fn start(&self, command: &str, granted: &[(OsString, OsString)]) -> Result<Running, Ending> {
+    fn start(
+        &self,
+        command: &str,
+        granted: &[(OsString, OsString)],
+        pause: Option<PausePipes>,
+    ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
@@ -892,7 +917,7 @@ impl Shell {
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let (mut bash, status) = self.bash()?;
+        let (mut bash, status) = self.bash(pause)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")

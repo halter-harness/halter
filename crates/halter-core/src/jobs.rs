@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::panic::resume_unwind;
+use std::pin::pin;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -11,10 +13,14 @@ use tokio::task::{JoinError, JoinSet};
 use crate::clock::Clock;
 use crate::job_ending::JobEnding;
 use crate::network_use::NetworkUse;
+use crate::sandbox::pause_pipes::{PAUSE_LIMIT, PauseAnswer, PauseLine, pause_pipes};
 use crate::tool::job_file::job_file;
 use crate::tool::job_output::{JobOutput, JobPrinter};
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder};
-use crate::tool::shell::{Ending, JobRun, NetworkSoFar, Shell};
+use crate::tool::shell::{Ending, JobRun, NetworkSoFar, STARTING, Shell};
+
+/// How long the answer about a pause may take on top of the pause itself.
+const ANSWER_TIME: Duration = Duration::from_secs(1);
 
 /// How many jobs run at once.
 pub const MOST_AT_ONCE: usize = 5;
@@ -48,6 +54,9 @@ struct RunningJob {
     command: String,
     output: JobOutput,
     network: Option<NetworkSoFar>,
+    /// Over which it is paused, or none when that did not work before.
+    pause: Option<PauseLine>,
+    is_paused: bool,
     /// Sends how the job is to count as ended. None once it was asked to stop.
     stop: Option<oneshot::Sender<JobEnding>>,
 }
@@ -93,6 +102,17 @@ impl fmt::Display for TooManyJobs {
 }
 
 impl std::error::Error for TooManyJobs {}
+
+impl RunningJob {
+    /// Lets it go on if it is paused.
+    fn go_on(&mut self) {
+        if self.is_paused {
+            self.is_paused = false;
+            // It fails only when the job is ending, and then nothing is left to go on.
+            let _ = self.pause.as_mut().map(PauseLine::go_on);
+        }
+    }
+}
 
 impl<C: Clock + Clone + 'static> Jobs<C> {
     /// No jobs yet. They will save what they print in `outputs`.
@@ -142,10 +162,20 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             JobPrinter::new(job, self.outputs.clone(), shell.fresh_mask(), clock.clone());
         let output = printer.output();
         let (stop, stopped) = oneshot::channel();
+        let (pause, pause_inside) = {
+            // The lock guards no data, so one a panicking thread left poisoned is still sound.
+            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+            match pause_pipes() {
+                Ok((line, inside)) => (Some(line), Ok(inside)),
+                Err(error) => (None, Err(error)),
+            }
+        };
         let running = RunningJob {
             command: command.clone(),
             output: output.clone(),
             network: shell.network_so_far(),
+            pause,
+            is_paused: false,
             stop: Some(stop),
         };
         self.running.insert(job, running);
@@ -159,7 +189,9 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                     Err(_) => std::future::pending().await,
                 }
             };
-            let run = shell.run_job(&command, &clock, stop, &mut printer).await;
+            let run = shell
+                .run_job(&command, &clock, stop, pause_inside, &mut printer)
+                .await;
             printer.finish().await;
             let JobRun {
                 ending,
@@ -201,6 +233,85 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         Some(self.running.get(&job)?.network.as_ref()?.now())
     }
 
+    /// Stops all processes of every running job until [`Jobs::go_on`], and returns the jobs' numbers.
+    /// A process that had stopped itself stays stopped after that. A job whose processes can't be
+    /// stopped within about [`PAUSE_LIMIT`] fails it.
+    ///
+    /// Dropping the future can leave some jobs paused, so call [`Jobs::go_on`] after that too.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the number of the job in the way, and then every job goes on.
+    pub async fn pause(&mut self) -> Result<Vec<u32>, u32> {
+        let jobs: Vec<u32> = self.running().collect();
+        for running in self.running.values_mut() {
+            running.is_paused = true;
+            // Nobody reads it in a job that is ending, which shows when its answer is waited for.
+            let _ = running.pause.as_mut().map(PauseLine::pause);
+        }
+        let clock = self.clock.clone();
+        let mut time = pin!(clock.sleep(PAUSE_LIMIT + ANSWER_TIME));
+        for job in &jobs {
+            if !self.is_paused_in(*job, &mut time).await {
+                self.go_on();
+                return Err(*job);
+            }
+        }
+        // One that ended meanwhile is no longer there to pause.
+        Ok(self.paused().collect())
+    }
+
+    /// Waits until the job with the number `job`, which was asked to pause, has done so or has
+    /// ended. Returns false when it does neither before `time` is up.
+    async fn is_paused_in(
+        &mut self,
+        job: u32,
+        time: &mut (impl Future<Output = ()> + Unpin),
+    ) -> bool {
+        while let Some(running) = self.running.get_mut(&job) {
+            let Some(line) = &mut running.pause else {
+                return false;
+            };
+            let answer = tokio::select! {
+                biased;
+                answer = line.answer() => answer,
+                () = &mut *time => {
+                    // Its answer may still come. Closing the line lets everything in it go on.
+                    running.pause = None;
+                    return false;
+                }
+            };
+            match answer {
+                Some(PauseAnswer::Paused) => return true,
+                Some(PauseAnswer::NotPaused) => return false,
+                // The program inside has ended, and the job ends with it.
+                None => {
+                    let joined = tokio::select! {
+                        biased;
+                        joined = self.tasks.join_next() => joined,
+                        () = &mut *time => return false,
+                    };
+                    if let Some(joined) = joined {
+                        let ended = self.ended(joined);
+                        self.untold.push_back(ended);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Lets every paused job go on.
+    pub fn go_on(&mut self) {
+        self.running.values_mut().for_each(RunningJob::go_on);
+    }
+
+    /// The numbers of the jobs that are paused, in order.
+    pub fn paused(&self) -> impl Iterator<Item = u32> {
+        let paused = self.running.iter().filter(|(_, running)| running.is_paused);
+        paused.map(|(job, _)| *job)
+    }
+
     /// Asks the job with the number `job` to stop, to count as ended as `ending`. Its processes get
     /// SIGTERM and SIGCONT, and SIGKILL 2 seconds later. [`Jobs::next_ended`] tells when none is
     /// left.
@@ -211,6 +322,8 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         let Some(running) = self.running.get_mut(&job) else {
             return false;
         };
+        // A paused process can't act on the signal.
+        running.go_on();
         if let Some(stop) = running.stop.take() {
             // It fails when the job has just ended by itself.
             let _ = stop.send(ending);

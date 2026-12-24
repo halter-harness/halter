@@ -22,6 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
+use crate::sandbox_pause::{PauseNumbers, PausePipes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -39,14 +40,16 @@ const STARTING_PAUSE: Duration = Duration::from_millis(50);
 /// process already. A SIGTERM sent to this process asks for a stop: every process in the
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
 /// before Halter's own kill at `grace`. The status pipe is the one Halter passed at file number
-/// `status_fd`.
+/// `status_fd`. Over the pipes of `pause` it is asked to stop everything for a while.
 pub(crate) fn seatbelt_entry(
     bash_arguments: &[OsString],
     grace: Duration,
     status_fd: i32,
+    pause: PauseNumbers,
 ) -> ExitCode {
-    let mut status = match take_status_pipe(status_fd) {
-        Ok(status) => status,
+    let pipes = take_status_pipe(status_fd).and_then(|status| Ok((status, pause.take()?)));
+    let (mut status, pause) = match pipes {
+        Ok(pipes) => pipes,
         Err(problem) => return could_not_run(&problem),
     };
     // Nothing has started yet, so nothing is left to end. A signal to every process would
@@ -59,7 +62,7 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
-    let ended = run(bash_arguments, grace, stop, &mut status);
+    let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(problem),
@@ -123,6 +126,7 @@ fn run(
     grace: Duration,
     stop: StopSignal,
     status: &mut File,
+    pause: Option<PausePipes>,
 ) -> Result<EntryStatus, String> {
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
@@ -134,6 +138,9 @@ fn run(
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
     thread::spawn(move || stop_when_asked(stop, grace));
+    if let Some(pause) = pause {
+        thread::spawn(move || pause.serve());
+    }
     let ended = bash
         .wait()
         .map_err(|error| format!("waiting for bash failed: {error}"))?;

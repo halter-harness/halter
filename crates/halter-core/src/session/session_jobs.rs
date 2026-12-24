@@ -110,6 +110,19 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.jobs.running()
     }
 
+    /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
+    /// way, and then every job goes on.
+    pub(super) async fn pause(&mut self) -> Result<(), u32> {
+        self.jobs.pause().await.map(|_| ())
+    }
+
+    /// Lets the paused jobs go on, and returns their numbers.
+    pub(super) fn go_on(&mut self) -> Vec<u32> {
+        let paused = self.jobs.paused().collect();
+        self.jobs.go_on();
+        paused
+    }
+
     /// Asks the job with the number `job` to stop. Its line comes once none of its processes is left.
     pub(super) fn stop(&mut self, job: u32, ending: JobEnding) {
         self.jobs.stop(job, ending);

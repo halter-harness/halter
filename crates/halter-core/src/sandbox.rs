@@ -13,6 +13,7 @@ pub(crate) mod first_process;
 pub mod hidden_paths;
 mod home_folder;
 pub(crate) mod kept_output;
+pub mod pause_pipes;
 mod process_filter;
 mod program_run;
 pub(crate) mod reader_sandbox;

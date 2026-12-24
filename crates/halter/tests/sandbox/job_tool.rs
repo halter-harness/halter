@@ -25,6 +25,8 @@ use tokio::sync::Semaphore;
 use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, send};
 use crate::support::within_3_seconds;
 
+mod pause;
+
 /// How long a start waits for a job that runs on.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 

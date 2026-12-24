@@ -1,7 +1,7 @@
 //! The hidden mode bubblewrap starts inside a Linux sandbox: it runs one command with bash,
 //! stops everything in the sandbox when asked, and reports how bash ended.
 //!
-//! Halter gives it two pipes besides the command's output. The stop pipe: Halter closes its
+//! Halter gives it pipes besides the command's output. The stop pipe: Halter closes its
 //! end to ask for a stop, and the kernel closes it when Halter dies. The status pipe: this mode
 //! writes a line before bash starts and one more when bash has ended. bubblewrap's
 //! own first process inside closes both, and this process cannot be looked into, so no
@@ -13,19 +13,20 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use crate::inherited_files::close_inherited;
+use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
 use crate::proxy_bridge::start_bridge;
+use crate::sandbox_pause::{PauseNumbers, PausePipes};
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
+use rustix::process::WaitOptions;
 
 /// The process id of bubblewrap's first process inside a sandbox, which starts this mode.
 const FIRST_IN_SANDBOX: i32 = 1;
@@ -37,6 +38,15 @@ pub(crate) struct PipeNumbers {
     pub(crate) status: i32,
     /// What Halter closes to ask for a stop.
     pub(crate) stop: i32,
+    /// Over which Halter has everything paused.
+    pub(crate) pause: PauseNumbers,
+}
+
+/// The same pipes, open in this process alone.
+struct OpenPipes {
+    status: File,
+    stop: File,
+    pause: Option<PausePipes>,
 }
 
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
@@ -49,7 +59,11 @@ pub(crate) fn sandbox_entry(
     bridge_port: Option<u16>,
     pipes: PipeNumbers,
 ) -> ExitCode {
-    let (mut status, stop) = match prepare(pipes) {
+    let OpenPipes {
+        mut status,
+        stop,
+        pause,
+    } = match prepare(pipes) {
         Ok(pipes) => pipes,
         Err(problem) => {
             // Nothing is left to tell if Halter has gone.
@@ -57,7 +71,7 @@ pub(crate) fn sandbox_entry(
             return ExitCode::FAILURE;
         }
     };
-    let line = match run(command, grace, bridge_port, &mut status, stop) {
+    let line = match run(command, grace, bridge_port, &mut status, stop, pause) {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(&problem),
     };
@@ -66,8 +80,8 @@ pub(crate) fn sandbox_entry(
     ExitCode::SUCCESS
 }
 
-/// Makes this process safe to run commands under, and takes the status and stop pipes.
-fn prepare(pipes: PipeNumbers) -> Result<(File, File), String> {
+/// Makes this process safe to run commands under, and takes the pipes.
+fn prepare(pipes: PipeNumbers) -> Result<OpenPipes, String> {
     // A signal to every process is only safe inside a sandbox's own list of processes. Run by
     // hand outside one, this mode would stop all of the user's processes.
     if getppid() != Pid::from_raw(FIRST_IN_SANDBOX) {
@@ -77,21 +91,18 @@ fn prepare(pipes: PipeNumbers) -> Result<(File, File), String> {
     // through /proc.
     nix::sys::prctl::set_dumpable(false)
         .map_err(|error| format!("cannot hide the pipes: {error}"))?;
-    let status = open_pipe(pipes.status, OpenOptions::new().write(true))?;
-    let stop = open_pipe(pipes.stop, OpenOptions::new().read(true))?;
+    let status = take_status_pipe(pipes.status)?;
+    let stop = take_pipe(pipes.stop, OpenOptions::new().read(true))?;
+    let pause = pipes.pause.take()?;
     // bubblewrap passes on every file it was given open, and bash must get none of them.
-    close_inherited(&[status.as_raw_fd(), stop.as_raw_fd()])?;
-    Ok((status, stop))
-}
-
-/// Opens the pipe at file number `number` again, as a file that bash does not inherit, and
-/// closes the inherited one, which bash would.
-fn open_pipe(number: i32, options: &OpenOptions) -> Result<File, String> {
-    let file = options
-        .open(format!("/proc/self/fd/{number}"))
-        .map_err(|error| format!("cannot open pipe {number}: {error}"))?;
-    nix::unistd::close(number).map_err(|error| format!("cannot close pipe {number}: {error}"))?;
-    Ok(file)
+    let mut kept = vec![status.as_raw_fd(), stop.as_raw_fd()];
+    kept.extend(pause.iter().flat_map(PausePipes::numbers));
+    close_inherited(&kept)?;
+    Ok(OpenPipes {
+        status,
+        stop,
+        pause,
+    })
 }
 
 fn run(
@@ -100,6 +111,7 @@ fn run(
     bridge_port: Option<u16>,
     status: &mut File,
     stop: File,
+    pause: Option<PausePipes>,
 ) -> Result<EntryStatus, String> {
     if let Some(port) = bridge_port {
         start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
@@ -110,15 +122,37 @@ fn run(
     status
         .write_all(STARTED_LINE.as_bytes())
         .map_err(|error| format!("cannot write the status: {error}"))?;
-    let mut bash = start_bash(command)?;
+    if pause.is_some() {
+        // Many systems let a process hold only its own descendants. So one whose parent has ended
+        // becomes a child of this process, and not of bubblewrap's first.
+        nix::sys::prctl::set_child_subreaper(true)
+            .map_err(|error| format!("cannot adopt the processes left behind: {error}"))?;
+    }
+    let bash = start_bash(command)?;
     thread::spawn(move || stop_when_asked(stop, grace));
-    let ended = bash
-        .wait()
-        .map_err(|error| format!("waiting for bash failed: {error}"))?;
-    match (ended.code(), ended.signal()) {
-        (Some(code), _) => Ok(EntryStatus::Exited(code)),
-        (None, Some(signal)) => Ok(EntryStatus::Signalled(signal)),
-        (None, None) => Err("bash ended with neither an exit code nor a signal".to_owned()),
+    if let Some(pause) = pause {
+        thread::spawn(move || pause.serve());
+    }
+    wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"))
+}
+
+/// Waits until `bash` has ended, and until then for every other child that ends, since a process
+/// that nobody waits for stays in the list of processes.
+fn wait_for(bash: &Child) -> io::Result<EntryStatus> {
+    loop {
+        let Some((pid, ended)) = rustix::process::wait(WaitOptions::empty())? else {
+            continue;
+        };
+        if pid.as_raw_nonzero().get().unsigned_abs() != bash.id() {
+            continue;
+        }
+        // A pause shows here too, as a status that is neither.
+        if let Some(code) = ended.exit_status() {
+            return Ok(EntryStatus::Exited(code));
+        }
+        if let Some(signal) = ended.terminating_signal() {
+            return Ok(EntryStatus::Signalled(signal));
+        }
     }
 }
 

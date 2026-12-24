@@ -1275,8 +1275,10 @@ dependencies = [
  "ignore",
  "jiff 1.1.1",
  "nix",
+ "proc_pidinfo",
  "ratatui",
  "ratatui-textarea",
+ "rustix",
  "serde",
  "serde_json",
  "similar",
@@ -2495,6 +2497,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "proc_pidinfo"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29492a7b48a00ab80202528e235d2f80a04ccff3747540b4ec6881f2f2bc42d1"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

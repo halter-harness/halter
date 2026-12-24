@@ -40,6 +40,17 @@ pub(crate) const SEVERAL_STILL_RUNNING_AT_THE_END_TEXT: &str = "Halter: {jobs} a
 pub(crate) const NO_LIMIT_LINE: &str = "A background job has no time limit. Start one with the \
     job tool for a command that needs longer.";
 
+/// The line under the result of a call during which jobs were paused. `{jobs}` is filled in with
+/// them.
+pub(crate) const PAUSED_LINE: &str = "Halter paused {jobs} until this command had ended. If it \
+    hung, it may have waited for a lock that a paused job holds.";
+
+/// The result of a call whose command did not run because a job could not be paused. `{job}` is
+/// filled in with that job.
+pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs while this command \
+    runs, and {job} did not stop within 2 seconds. So the command did not run, and every job runs \
+    on. Stop that job first, or try again.";
+
 /// How much of a command names a job.
 const NAME_CHARS: usize = 80;
 
@@ -82,6 +93,16 @@ pub(crate) fn still_running(jobs: &[String], stays_open: bool) -> String {
         (false, _) => SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
     };
     text.replace("{jobs}", &jobs.join(" and "))
+}
+
+/// [`PAUSED_LINE`] for the jobs with these names.
+pub(crate) fn paused_line(jobs: &[String]) -> String {
+    PAUSED_LINE.replace("{jobs}", &jobs.join(" and "))
+}
+
+/// [`NOT_PAUSED_TEXT`] for the job with this name.
+pub(crate) fn not_paused_text(job: &str) -> String {
+    NOT_PAUSED_TEXT.replace("{job}", job)
 }
 
 /// Where a job stands when a call about it returns.

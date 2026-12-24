@@ -13,6 +13,7 @@ use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
+use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::stand_in::{
     HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, open_parent_to_owner,
     remove_stand_in,
@@ -35,6 +36,8 @@ pub struct PassedPipes {
     /// sandbox. Halter waits for that process to end, since everything else inside ends before
     /// it does.
     pub info: RawFd,
+    /// Over which Halter has everything inside paused, for a sandbox that may be.
+    pub pause: Option<PauseNumbers>,
 }
 
 /// The halter binary's hidden mode that starts an extension's program inside a sandbox.
@@ -279,6 +282,9 @@ impl Bubblewrap {
         start
             .arguments
             .push(format!("{STOP_FD_FLAG}={}", pipes.stop).into());
+        if let Some(pause) = pipes.pause {
+            start.arguments.extend(pause.arguments());
+        }
         self.push_bridge(&mut start);
         start.arguments.push("--".into());
         Ok(start)
@@ -805,6 +811,7 @@ mod tests {
         status: 17,
         stop: 18,
         info: 19,
+        pause: None,
     };
 
     #[test]

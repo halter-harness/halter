@@ -1,0 +1,134 @@
+//! Programs that get in the way of a pause on Linux, by plan or not.
+
+use std::time::Duration;
+
+use super::Running;
+use crate::support::within_3_seconds;
+
+/// The numbers of the kernel's calls that the programs here make.
+struct Calls {
+    clone: u32,
+    prctl: u32,
+    ptrace: u32,
+    timer_create: u32,
+    timer_settime: u32,
+    wait4: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
+const CALLS: Calls = Calls {
+    clone: 56,
+    prctl: 157,
+    ptrace: 101,
+    timer_create: 222,
+    timer_settime: 223,
+    wait4: 61,
+};
+#[cfg(target_arch = "aarch64")]
+const CALLS: Calls = Calls {
+    clone: 220,
+    prctl: 167,
+    ptrace: 117,
+    timer_create: 107,
+    timer_settime: 110,
+    wait4: 260,
+};
+
+/// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
+/// letter to the file it names.
+fn perl(program: &str) -> String {
+    format!(
+        "exec perl -MPOSIX -e '\
+         sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, \"x\"); close(F) }} {program}'"
+    )
+}
+
+/// Pauses the one job a few times, and checks that `file` gets longer only between the pauses.
+async fn stands_still_in_each_pause(running: &mut Running, file: &str) {
+    for _ in 0..3 {
+        assert_eq!(within_3_seconds(running.jobs.pause()).await, Ok(vec![1]));
+        running.none_grows(&[file]).await;
+        running.jobs.go_on();
+        running.all_grow(&[file]).await;
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_process_that_has_the_kernel_wake_it_stands_still_during_a_pause() {
+    let Calls {
+        timer_create,
+        timer_settime,
+        ..
+    } = CALLS;
+    // Every 10 milliseconds it is sent SIGCONT, which no other process can stop.
+    let program = perl(&format!(
+        "$SIG{{CONT}} = sub {{}}; \
+         my $event = pack(\"x8 l l x48\", SIGCONT, 0); my $timer = pack(\"q\", 0); \
+         syscall({timer_create}, 1, $event, $timer) == 0 or die; \
+         my $times = pack(\"q4\", 0, 10000000, 0, 10000000); \
+         syscall({timer_settime}, unpack(\"q\", $timer), 0, $times, 0) == 0 or die; \
+         note(\"woken\") while 1"
+    ));
+    let mut running = Running::new(&[&program], &["woken"]).await;
+    stands_still_in_each_pause(&mut running, "woken").await;
+}
+
+#[tokio::test]
+async fn a_process_under_a_debugger_stands_still_during_a_pause_and_goes_on_after_it() {
+    let Calls { ptrace, wait4, .. } = CALLS;
+    // The first process runs the second one as a debugger does, and passes on every signal.
+    let program = perl(&format!(
+        "my $traced = fork; \
+         if (!$traced) {{ \
+             syscall({ptrace}, 0, 0, 0, 0) == 0 or die; kill(\"STOP\", $$); note(\"traced\") while 1 \
+         }} \
+         my ($status, $first) = (pack(\"i\", 0), 1); \
+         while (syscall({wait4}, $traced, $status, 0, 0) == $traced) {{ \
+             my $stopped = unpack(\"i\", $status); WIFSTOPPED($stopped) or last; \
+             syscall({ptrace}, 7, $traced, 0, $first ? 0 : WSTOPSIG($stopped)); $first = 0 \
+         }}"
+    ));
+    let mut running = Running::new(&[&program], &["traced"]).await;
+    stands_still_in_each_pause(&mut running, "traced").await;
+}
+
+#[tokio::test]
+async fn a_process_that_waits_for_a_stopped_one_to_start_is_let_go_on_and_paused_again() {
+    let clone = CALLS.clone;
+    // As after `vfork`, the first process can't stop until the second one runs its program. That
+    // one does so once it was stopped and went on.
+    let program = perl(&format!(
+        "if (syscall({clone}, 0x4000 | SIGCHLD, 0, 0, 0, 0) == 0) {{ \
+             my $went_on = 0; $SIG{{CONT}} = sub {{ $went_on = 1 }}; note(\"starts\"); \
+             select(undef, undef, undef, 0.001) until $went_on; exec(\"true\") \
+         }} \
+         note(\"other\") while 1"
+    ));
+    let mut running = Running::new(&[&program], &["starts"]).await;
+    stands_still_in_each_pause(&mut running, "other").await;
+}
+
+#[tokio::test]
+async fn a_pause_fails_for_a_process_that_hides_from_debuggers() {
+    let prctl = CALLS.prctl;
+    let program = perl(&format!(
+        "syscall({prctl}, 4, 0, 0, 0, 0) == 0 or die; \
+         $SIG{{CONT}} = sub {{ note(\"went_on\") }}; note(\"other\") while 1"
+    ));
+    let mut running = Running::new(&[&program], &["other"]).await;
+    let (time, size) = (running.clock.clone(), running.size("went_on"));
+    let file = running.file("went_on");
+
+    let paused = tokio::join!(running.jobs.pause(), async {
+        // It was stopped and let go on, so the first try is over.
+        while std::fs::metadata(&file).map_or(0, |file| file.len()) == size {
+            tokio::task::yield_now().await;
+        }
+        time.advance_through_sleep(Duration::from_secs(3)).await;
+    });
+
+    assert_eq!(paused.0, Err(1));
+    running.all_grow(&["other"]).await;
+    within_3_seconds(running.jobs.close()).await;
+}

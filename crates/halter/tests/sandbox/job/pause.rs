@@ -1,0 +1,144 @@
+//! Whether everything in a job's sandbox stops when Halter pauses the job, and goes on after it.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use halter_core::clock::ManualClock;
+use halter_core::job_ending::JobEnding;
+use halter_core::jobs::Jobs;
+
+use super::numbered_job_shell;
+use crate::server::Place;
+use crate::support::{clock, within_3_seconds};
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+/// A bash function that writes to the file named after its first argument without end, each time
+/// from a new process.
+const WRITES: &str = "writes() { while :; do bash -c \"echo x >> $1\"; done; };";
+
+/// How long a paused job gets to show that something in it still runs. No event says that nothing
+/// will happen.
+const LOOK_ON: Duration = Duration::from_millis(40);
+
+/// Two jobs or fewer, and the files they write to.
+struct Running {
+    place: Place,
+    jobs: Jobs<ManualClock>,
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "only tests for Linux turn it")
+    )]
+    clock: ManualClock,
+}
+
+impl Running {
+    /// Starts these commands as jobs, and waits until each of `files` is written to.
+    async fn new(commands: &[&str], files: &[&str]) -> Running {
+        let place = Place::new();
+        let clock = clock();
+        let mut jobs = Jobs::new(place.scratch.outputs(), clock.clone());
+        for (job, command) in (1..).zip(commands) {
+            let shell = numbered_job_shell(&place, job);
+            jobs.start(job, format!("{WRITES} {command}"), shell)
+                .expect("there is room");
+        }
+        let running = Running { place, jobs, clock };
+        running.all_grow(files).await;
+        running
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.place.path("work").join(name)
+    }
+
+    /// How much is in the file `name`.
+    fn size(&self, name: &str) -> u64 {
+        fs::metadata(self.file(name)).map_or(0, |file| file.len())
+    }
+
+    /// Waits until each of `files` has got longer.
+    async fn all_grow(&self, files: &[&str]) {
+        let before: Vec<u64> = files.iter().map(|name| self.size(name)).collect();
+        within_3_seconds(async {
+            for (name, before) in files.iter().zip(before) {
+                while self.size(name) <= before {
+                    tokio::task::yield_now().await;
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Checks that nothing is written to `files` for a while.
+    async fn none_grows(&self, files: &[&str]) {
+        let sizes = || -> Vec<u64> { files.iter().map(|name| self.size(name)).collect() };
+        let before = sizes();
+        within_3_seconds(tokio::time::sleep(LOOK_ON)).await;
+        assert_eq!(sizes(), before);
+    }
+}
+
+#[tokio::test]
+async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_it() {
+    let files = ["first", "second", "third", "other"];
+    // One of them leaves the session that the job's first process is in.
+    let many = "writes first & writes second & \
+        perl -MPOSIX -e 'fork and exit; setsid(); exec @ARGV' \
+            bash -c 'while :; do bash -c \"echo x >> third\"; done'; wait";
+    let mut running = Running::new(&[many, "writes other"], &files).await;
+
+    for _ in 0..3 {
+        assert_eq!(within_3_seconds(running.jobs.pause()).await, Ok(vec![1, 2]));
+        assert_eq!(running.jobs.paused().collect::<Vec<_>>(), [1, 2]);
+        running.none_grows(&files).await;
+        running.jobs.go_on();
+        assert_eq!(running.jobs.paused().count(), 0);
+        running.all_grow(&files).await;
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
+    let command = "bash -c 'echo x >> stopped; kill -STOP $$; echo x >> stopped' & \
+        while [ \"$(ps -o stat= -p $!)\" != T ] && ! grep -q '^State:.T' /proc/$!/status; \
+            do :; done 2>/dev/null; writes other";
+    let mut running = Running::new(&[command], &["stopped", "other"]).await;
+
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    running.jobs.go_on();
+    running.all_grow(&["other"]).await;
+    running.none_grows(&["stopped"]).await;
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_paused_job_can_be_stopped() {
+    let mut running = Running::new(&["writes other"], &["other"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+
+    running.jobs.stop(1, JobEnding::StoppedByUser);
+    let ended = within_3_seconds(running.jobs.next_ended()).await.unwrap();
+
+    assert_eq!(ended.ending, JobEnding::StoppedByUser);
+    assert_eq!(running.jobs.pause().await, Ok(Vec::new()));
+}
+
+#[tokio::test]
+async fn a_job_that_ends_as_it_is_paused_is_not_in_the_way_and_its_end_is_told() {
+    let mut running = Running::new(&["echo x > other"], &["other"]).await;
+
+    let paused = within_3_seconds(running.jobs.pause()).await;
+
+    // It may have been stopped just before its last process ended.
+    if paused == Ok(vec![1]) {
+        running.jobs.go_on();
+    } else {
+        assert_eq!(paused, Ok(Vec::new()));
+    }
+    let ended = within_3_seconds(running.jobs.next_ended()).await.unwrap();
+    assert_eq!(ended.job, 1);
+}
