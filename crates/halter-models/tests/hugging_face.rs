@@ -205,6 +205,7 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
             listed("example-8b-imatrix.gguf", 800, 'd'),
             listed("eagle3-example-8b-Q8_0.gguf", 700, 'd'),
             listed("mmproj/example-8b-F16.gguf", 600, 'd'),
+            listed("Example-8B-ud-q4_k_m.gguf", 5_000, 'e'),
             listed("example-8b-imatrix_IQ2_M.gguf", 4_000, 'f'),
             listed("example-Q4 checked.GGUF", 6_000, 'e'),
             // A name of its own, since a part's number has five digits.

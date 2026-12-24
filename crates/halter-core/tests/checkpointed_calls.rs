@@ -6,6 +6,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "checkpointed_calls/compacting.rs"]
+mod compacting;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
@@ -189,6 +192,7 @@ impl Scratch {
             added_tools: Vec::new(),
             hooks: Vec::new(),
             person: PersonAt::Terminal,
+            job_tool: false,
         }
     }
 }

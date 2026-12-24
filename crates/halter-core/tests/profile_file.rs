@@ -4,7 +4,7 @@ use std::path::Path;
 
 use halter_core::guards::Guards;
 use halter_core::model::{Effort, Provider};
-use halter_core::profile::{ContextSettings, Prices, Profile, ProfileError};
+use halter_core::profile::{CompactionSettings, ContextSettings, Prices, Profile, ProfileError};
 
 /// The example profile from the docs, with made-up names.
 const EXAMPLE: &str = r#"
@@ -452,6 +452,35 @@ fn the_context_table_is_part_of_the_hash_only_when_given() {
     assert!(serde_json::to_string(&with).unwrap().ends_with(
         r#""context":{"clear_at_tokens":160000,"keep_results":10,"clear_at_least_tokens":20000}}"#
     ));
+}
+
+#[test]
+fn a_compaction_table_is_on_unless_it_says_otherwise_and_takes_a_limit_from_40_000() {
+    let with = |lines: &str| read(&format!("{EXAMPLE}\n[compaction]\n{lines}\n"));
+    let settings = |lines: &str| with(lines).unwrap().compaction;
+    let expected = |on, limit_tokens| Some(CompactionSettings { on, limit_tokens });
+    assert_eq!(read(EXAMPLE).unwrap().compaction, None);
+    assert_eq!(settings(""), expected(true, None));
+    assert_eq!(settings("on = false"), expected(false, None));
+    assert_eq!(
+        settings("limit_tokens = 40000"),
+        expected(true, Some(40_000))
+    );
+    let error = with("limit_tokens = 39999").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "limit_tokens in [compaction] must be 40000 or more"
+    );
+    let error = with("limit = 50000").unwrap_err();
+    assert!(matches!(error, ProfileError::UnknownKey(_)), "got {error}");
+}
+
+#[test]
+fn the_compaction_table_is_part_of_the_hash_only_when_given() {
+    let json = |text: &str| serde_json::to_string(&read(text).unwrap()).unwrap();
+    assert!(!json(EXAMPLE).contains("compaction"));
+    let with = json(&format!("{EXAMPLE}\n[compaction]\n"));
+    assert!(with.ends_with(r#""compaction":{"on":true}}"#), "{with}");
 }
 
 #[test]
