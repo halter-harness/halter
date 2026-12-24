@@ -18,7 +18,8 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
 use super::{
-    CommandOutput, DRAIN, Ending, GRACE, Reading, drain, first_opened, read_into, stopped_by,
+    DRAIN, Ending, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
+    take_last,
 };
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
@@ -182,7 +183,7 @@ impl Running {
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
         closed: Option<&BubblewrapStart>,
-        output: &mut CommandOutput,
+        output: &mut impl OutputSink,
     ) -> Ending {
         let mut reading = Reading::Open;
         let ending = {
@@ -224,6 +225,9 @@ impl Running {
         };
         if let Reading::Ended(Err(error)) = &reading {
             output.note_read_error(error);
+        }
+        if reading.is_open() {
+            take_last(&self.output, output);
         }
         ending
     }

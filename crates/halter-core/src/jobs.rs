@@ -1,0 +1,273 @@
+//! The background jobs of a session: starts them, stops them, and tells how each one ended.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::panic::resume_unwind;
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+
+use crate::clock::Clock;
+use crate::job_ending::JobEnding;
+use crate::network_use::NetworkUse;
+use crate::tool::job_file::job_file;
+use crate::tool::job_output::{JobOutput, JobPrinter};
+use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder};
+use crate::tool::shell::{Ending, JobRun, Shell};
+
+/// How many jobs run at once.
+pub const MOST_AT_ONCE: usize = 5;
+
+/// The jobs of one session that are running or whose end nobody has heard of yet.
+///
+/// A caller can rely on this:
+///
+/// - A job runs on beside everything else the session does, in the async runtime that called
+///   [`Jobs::start`].
+/// - A job that ended has no process left, except where its shell has no sandbox: there a process
+///   that the command left behind runs on.
+/// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
+///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
+///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's
+///   own death stops the jobs too, as [`Shell::run`] says as well.
+#[derive(Debug)]
+pub struct Jobs<C> {
+    outputs: OutputFolder,
+    clock: C,
+    running: BTreeMap<u32, RunningJob>,
+    // One task for each job. It returns once the job has ended.
+    tasks: JoinSet<EndedJob>,
+    /// The jobs that a dropped [`Jobs::close`] saw the end of.
+    untold: VecDeque<EndedJob>,
+}
+
+/// A job that is running.
+#[derive(Debug)]
+struct RunningJob {
+    command: String,
+    output: JobOutput,
+    /// Sends how the job is to count as ended. None once it was asked to stop.
+    stop: Option<oneshot::Sender<JobEnding>>,
+}
+
+/// How a job ended, for its line in the record.
+#[derive(Debug)]
+pub struct EndedJob {
+    /// The job's number.
+    pub job: u32,
+    /// The command.
+    pub command: String,
+    /// How it ended.
+    pub ending: JobEnding,
+    /// How long it ran, or none when it never started.
+    pub ran: Option<Duration>,
+    /// What it printed. All of it has arrived.
+    pub output: JobOutput,
+    /// The hosts it reached and was refused, with granted credentials masked, or none when it
+    /// asked for no host.
+    pub network: Option<NetworkUse>,
+}
+
+/// Why no job was started: as many run as may.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooManyJobs {
+    /// The number and the command of each job that runs.
+    pub running: Vec<(u32, String)>,
+}
+
+impl fmt::Display for TooManyJobs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let running: Vec<String> = self
+            .running
+            .iter()
+            .map(|(job, command)| format!("job {job} ({command})"))
+            .collect();
+        write!(
+            f,
+            "{MOST_AT_ONCE} jobs are running, and no more can run at once: {}",
+            running.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for TooManyJobs {}
+
+impl<C: Clock + Clone + 'static> Jobs<C> {
+    /// No jobs yet. They will save what they print in `outputs`.
+    pub fn new(outputs: OutputFolder, clock: C) -> Jobs<C> {
+        Jobs {
+            outputs,
+            clock,
+            running: BTreeMap::new(),
+            tasks: JoinSet::new(),
+            untold: VecDeque::new(),
+        }
+    }
+
+    /// Whether one more job can start now.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the running jobs when there are [`MOST_AT_ONCE`].
+    pub fn check_room(&self) -> Result<(), TooManyJobs> {
+        if self.running.len() < MOST_AT_ONCE {
+            return Ok(());
+        }
+        let running = self.running.iter();
+        Err(TooManyJobs {
+            running: running
+                .map(|(job, running)| (*job, running.command.clone()))
+                .collect(),
+        })
+    }
+
+    /// Starts `command` in `shell` as the job with the number `job`, which no other job of the
+    /// session has had, and returns what it prints. It returns at once: a command that cannot start
+    /// is told of as an ended job.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Jobs::check_room`] does, and then nothing was started.
+    pub fn start(
+        &mut self,
+        job: u32,
+        command: String,
+        mut shell: Shell,
+    ) -> Result<JobOutput, TooManyJobs> {
+        self.check_room()?;
+        let clock = self.clock.clone();
+        let mut printer =
+            JobPrinter::new(job, self.outputs.clone(), shell.fresh_mask(), clock.clone());
+        let output = printer.output();
+        let (stop, stopped) = oneshot::channel();
+        let running = RunningJob {
+            command: command.clone(),
+            output: output.clone(),
+            stop: Some(stop),
+        };
+        self.running.insert(job, running);
+        let all_of_it = output.clone();
+        self.tasks.spawn(async move {
+            let mut asked = None;
+            let stop = async {
+                match stopped.await {
+                    Ok(ending) => asked = Some(ending),
+                    // The task is dropped with `Jobs`, so there is nothing to wait for.
+                    Err(_) => std::future::pending().await,
+                }
+            };
+            let run = shell.run_job(&command, &clock, stop, &mut printer).await;
+            printer.finish().await;
+            let JobRun {
+                ending,
+                ran,
+                network,
+            } = run;
+            let started = !matches!(ending, Ending::CouldNotStart(_));
+            EndedJob {
+                job,
+                command,
+                ending: job_ending(ending, asked),
+                ran: started.then_some(ran),
+                output: all_of_it,
+                network,
+            }
+        });
+        Ok(output)
+    }
+
+    /// The numbers of the jobs that run, in order. One that has ended counts until
+    /// [`Jobs::next_ended`] has told of it.
+    pub fn running(&self) -> impl Iterator<Item = u32> {
+        self.running.keys().copied()
+    }
+
+    /// What the job with the number `job` prints, or none when it doesn't run.
+    pub fn output(&self, job: u32) -> Option<&JobOutput> {
+        self.running.get(&job).map(|running| &running.output)
+    }
+
+    /// Asks the job with the number `job` to stop, to count as ended as `ending`. Its processes get
+    /// SIGTERM and SIGCONT, and SIGKILL 2 seconds later. [`Jobs::next_ended`] tells when none is
+    /// left.
+    ///
+    /// Returns false when no such job runs. A job that ends by itself at the same moment counts as
+    /// that, and one that was asked to stop before keeps the first `ending`.
+    pub fn stop(&mut self, job: u32, ending: JobEnding) -> bool {
+        let Some(running) = self.running.get_mut(&job) else {
+            return false;
+        };
+        if let Some(stop) = running.stop.take() {
+            // It fails when the job has just ended by itself.
+            let _ = stop.send(ending);
+        }
+        true
+    }
+
+    /// Waits for the next job to end and tells how it did, or returns none when no job runs.
+    ///
+    /// Each job is told of once. Dropping the future loses none.
+    pub async fn next_ended(&mut self) -> Option<EndedJob> {
+        if let Some(ended) = self.untold.pop_front() {
+            return Some(ended);
+        }
+        self.join_next().await
+    }
+
+    async fn join_next(&mut self) -> Option<EndedJob> {
+        let ended = match self.tasks.join_next().await? {
+            Ok(ended) => ended,
+            // Nothing cancels a task while this value is there, so it panicked.
+            Err(error) => resume_unwind(error.into_panic()),
+        };
+        self.running.remove(&ended.job);
+        Some(ended)
+    }
+
+    /// Stops every job because the session closes, and returns how each one ended, once none of
+    /// their processes is left.
+    ///
+    /// Dropping the future loses no job: they still stop, and [`Jobs::next_ended`] tells of each.
+    pub async fn close(&mut self) -> Vec<EndedJob> {
+        let running: Vec<u32> = self.running().collect();
+        for job in running {
+            self.stop(job, JobEnding::SessionClosed);
+        }
+        while let Some(ended) = self.join_next().await {
+            self.untold.push_back(ended);
+        }
+        std::mem::take(&mut self.untold).into()
+    }
+}
+
+/// Where the output of the job with the number `job` is saved, as a path inside the session folder.
+pub fn job_output_file(job: u32) -> String {
+    format!("{OUTPUTS_FOLDER}/{}", job_file(job))
+}
+
+/// How a job ended, from how its command did and, when it was stopped, what it was `asked` to count
+/// as.
+fn job_ending(ending: Ending, asked: Option<JobEnding>) -> JobEnding {
+    let nobody_knows = JobEnding::Exited {
+        exit_code: None,
+        signal: None,
+    };
+    match ending {
+        Ending::Exited(code) => JobEnding::Exited {
+            exit_code: Some(code),
+            signal: None,
+        },
+        Ending::Signalled(number) => JobEnding::Exited {
+            exit_code: None,
+            signal: Some(number),
+        },
+        Ending::Cancelled => asked.unwrap_or(nobody_knows),
+        // A job has no time limit.
+        Ending::TimedOut(_) | Ending::Abandoned(_) => nobody_knows,
+        Ending::CouldNotStart(reason) => JobEnding::FailedToStart { reason },
+        Ending::ClosedFileOpened(path) => JobEnding::ClosedFileOpened {
+            path: path.display().to_string(),
+        },
+    }
+}
