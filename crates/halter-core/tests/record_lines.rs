@@ -485,6 +485,7 @@ fn the_job_record_holds_every_way_a_job_can_end() {
             (7, JobEnding::ClosedFileOpened { path }),
             (8, JobEnding::Rewound),
             (9, JobEnding::SessionClosed),
+            (11, JobEnding::PausedJobMoved { paused_job: 10 }),
             (10, JobEnding::CutOff),
         ]
     );

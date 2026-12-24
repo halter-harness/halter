@@ -72,8 +72,7 @@ pub(crate) fn seatbelt_entry(
     let _ = status.write_all(line.as_bytes());
     drop(status);
     if line_to_halter.is_some_and(|line| line.close_since_bash_ended()) {
-        // Those that are left are all stopped, and would run again before the end.
-        kill_everything();
+        kill_the_paused();
     } else {
         end_everything();
     }
@@ -146,7 +145,8 @@ fn run(
     let line = pause.as_ref().map(PausePipes::line);
     thread::spawn(move || stop_when_asked(stop, grace, line.as_deref()));
     if let Some(pause) = pause {
-        thread::spawn(move || pause.serve());
+        let bash = bash.id();
+        thread::spawn(move || pause.serve(bash));
     }
     let ended = bash
         .wait()
@@ -182,8 +182,7 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
         return;
     }
     if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
-        // Each has stopped, so none is in the middle of starting a program.
-        kill_everything();
+        kill_the_paused();
         return;
     }
     signal_everything(Signal::SIGTERM);
@@ -206,6 +205,17 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
 pub(crate) fn end_everything() {
     signal_everything(Signal::SIGTERM);
     signal_everything(Signal::SIGCONT);
+    // This runs in its own process, outside the clock Halter passes around.
+    thread::sleep(STARTING_PAUSE);
+    kill_everything();
+}
+
+/// Kills every process of a paused sandbox without having it run again. This may not return, as with
+/// [`end_everything`].
+///
+/// One that moved in the pause can be in the middle of starting a program, so it is given the same
+/// time to finish.
+fn kill_the_paused() {
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
     kill_everything();

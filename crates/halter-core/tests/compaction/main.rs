@@ -4,5 +4,6 @@ mod digest;
 mod made_up_record;
 mod requests;
 mod saved_results;
+mod shortening;
 mod user_words;
 mod when;

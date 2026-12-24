@@ -825,6 +825,10 @@ mod tests {
         assert_eq!(reach.actions, [running]);
         assert!(reach.network_known);
         assert_eq!(reach.folders.last().unwrap(), "/var/cache");
+
+        let lines = record(vec![resumed(Some(&other)), starts(1, "c1", "npm run dev")]);
+        let unwatched = outside_reach(&lines, 1, Path::new("/work/project"));
+        assert!(!unwatched.network_known);
     }
 
     #[test]

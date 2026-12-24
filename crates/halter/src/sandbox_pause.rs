@@ -14,7 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use halter_core::sandbox::pause_pipes::{GO_ON, MOVED, PAUSE, PAUSE_LIMIT, PauseAnswer};
+use halter_core::sandbox::pause_pipes::{
+    GO_ON, LOOK, LOOKED, MOVED, PAUSE, PAUSE_LIMIT, PauseAnswer,
+};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
@@ -72,7 +74,10 @@ enum Phase {
     /// A pause begins or ends.
     Changing,
     /// Everything else in the sandbox is stopped.
-    On,
+    On {
+        /// Whether bash was among it, and had not ended before.
+        bash_was_held: bool,
+    },
 }
 
 impl Line {
@@ -120,28 +125,42 @@ impl Line {
         (&self.answers).write_all(&[answer.byte()]).is_ok()
     }
 
-    /// Tells Halter that something moved in a pause that it has not asked to end.
-    fn tell_of_a_move(&self) {
+    /// Tells Halter that something moved in a pause, unless it has asked for something else
+    /// meanwhile. Returns whether it did.
+    fn tell_of_a_move(&self) -> bool {
         let phase = self.phase();
-        self.tell_of_a_move_in(*phase);
+        self.tell_of_a_move_in(*phase)
     }
 
-    fn tell_of_a_move_in(&self, phase: Phase) {
-        if phase == Phase::On && !self.has_request() {
+    /// Tells Halter that the look it asked for is over. Returns false when Halter reads no more.
+    fn tell_of_a_look(&self) -> bool {
+        let _phase = self.phase();
+        (&self.answers).write_all(&[LOOKED]).is_ok()
+    }
+
+    fn tell_of_a_move_in(&self, phase: Phase) -> bool {
+        let is_told = matches!(phase, Phase::On { .. }) && !self.has_request();
+        if is_told {
             // Nobody is left to tell when Halter has gone.
             let _ = (&self.answers).write_all(&[MOVED]);
         }
+        is_told
     }
 
     /// Ends all talk over the pipes, since this process ends because bash did. Halter hears of it
-    /// when that was in a pause. Returns whether it was.
+    /// when that was in a pause, unless bash had ended before it. Returns whether there is a pause.
     pub(crate) fn close_since_bash_ended(&self) -> bool {
         let phase = self.phase();
-        let was_paused = *phase == Phase::On;
-        self.tell_of_a_move_in(*phase);
+        let bash_was_held = match *phase {
+            Phase::Off | Phase::Changing => None,
+            Phase::On { bash_was_held } => Some(bash_was_held),
+        };
+        if bash_was_held == Some(true) {
+            self.tell_of_a_move_in(*phase);
+        }
         // Kept, so that no pause counts as begun while this process ends.
         mem::forget(phase);
-        was_paused
+        bash_was_held.is_some()
     }
 
     /// Whether everything is paused and Halter has not asked for the end of that. Then all talk over
@@ -155,11 +174,11 @@ impl Line {
             let phase = self.phase();
             match *phase {
                 Phase::Off => return false,
-                Phase::On if !self.has_request() => {
+                Phase::On { .. } if !self.has_request() => {
                     mem::forget(phase);
                     return true;
                 }
-                Phase::On | Phase::Changing => {}
+                Phase::On { .. } | Phase::Changing => {}
             }
             drop(phase);
             if Instant::now() >= end {
@@ -199,15 +218,17 @@ impl PausePipes {
     }
 
     /// Does what Halter asks for over the pipes until it closes them. Then everything goes on. Halter
-    /// hears of it when something moves in a pause.
-    pub(crate) fn serve(self) {
+    /// hears of it when something moves in a pause. The process with the number `bash` runs the command.
+    pub(crate) fn serve(self, bash: u32) {
+        let bash = Pid::from_raw(bash.cast_signed());
         let line = &self.0;
         let mut pause: Option<Pause> = None;
         loop {
             if let Some(pause) = &mut pause
                 && pause.moves_before_a_request(line)
+                && line.tell_of_a_move()
             {
-                line.tell_of_a_move();
+                pause.watch = None;
             }
             let Some(request) = line.next() else {
                 break;
@@ -217,12 +238,24 @@ impl PausePipes {
                     pause.take().into_iter().for_each(Pause::end);
                     let is_heard = match Pause::begin(line) {
                         Ok(begun) => {
+                            let bash_was_held = begun.stopped.iter().any(|other| other.pid == bash);
                             pause = Some(begun);
-                            line.answer(PauseAnswer::Paused, Phase::On)
+                            line.answer(PauseAnswer::Paused, Phase::On { bash_was_held })
                         }
                         Err(why_not) => line.answer(why_not, Phase::Off),
                     };
                     if !is_heard {
+                        break;
+                    }
+                }
+                LOOK => {
+                    if let Some(pause) = &mut pause
+                        && pause.has_moved()
+                        && line.tell_of_a_move()
+                    {
+                        pause.watch = None;
+                    }
+                    if !line.tell_of_a_look() {
                         break;
                     }
                 }
@@ -242,8 +275,10 @@ impl PausePipes {
 struct Pause {
     /// The processes that had stopped before it.
     stopped_before: Vec<Pid>,
+    /// All that are stopped now that it has begun.
+    stopped: Vec<Other>,
     holds: Holds,
-    /// Tells when one of them moves, until it did.
+    /// Tells when one of them moves, until Halter was told of that.
     watch: Option<Watch>,
 }
 
@@ -262,6 +297,7 @@ impl Pause {
         while Instant::now() < end && !line.has_request() {
             let mut pause = Pause {
                 stopped_before: stopped_before.clone(),
+                stopped: Vec::new(),
                 holds: Holds::default(),
                 watch: None,
             };
@@ -303,6 +339,7 @@ impl Pause {
                 // look has to see the same ones.
                 Ok((Kept::All, now)) => {
                     if seen_still.as_ref() == Some(&now) {
+                        self.stopped = now;
                         return PauseAnswer::Paused;
                     }
                     // From here on none can end unseen.
@@ -323,13 +360,14 @@ impl Pause {
     }
 
     /// Waits until Halter asks for something over `line`, and returns true when one of the stopped
-    /// processes moved before that. It tells of that once.
-    fn moves_before_a_request(&mut self, line: &Line) -> bool {
-        let moved = self.watch.as_ref().is_some_and(|watch| watch.waits(line));
-        if moved {
-            self.watch = None;
-        }
-        moved
+    /// processes moved before that.
+    fn moves_before_a_request(&self, line: &Line) -> bool {
+        self.watch.as_ref().is_some_and(|watch| watch.waits(line))
+    }
+
+    /// Whether one of the stopped processes has moved and Halter was not told.
+    fn has_moved(&self) -> bool {
+        self.watch.as_ref().is_some_and(Watch::has_moved)
     }
 
     /// Lets every other process go on but those that had stopped before.
@@ -397,6 +435,11 @@ mod tests {
     /// Long enough that a test which waits for all of it is seen to hang.
     const LONG: Duration = Duration::from_secs(1000);
 
+    /// A pause in which bash is stopped with the rest.
+    const HELD: Phase = Phase::On {
+        bash_was_held: true,
+    };
+
     /// A line in this phase, and Halter's ends of its pipes.
     fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
         let (requests, halter) = io::pipe().unwrap();
@@ -419,14 +462,14 @@ mod tests {
 
     #[test]
     fn a_pause_that_halter_did_not_end_is_kept() {
-        let (line, _halter, _answers) = line(Phase::On);
+        let (line, _halter, _answers) = line(HELD);
 
         assert!(line.close_if_paused(LONG));
     }
 
     #[test]
     fn a_pause_that_halter_asked_to_end_is_not_kept_though_nobody_has_read_that_yet() {
-        let (line, mut halter, _answers) = line(Phase::On);
+        let (line, mut halter, _answers) = line(HELD);
         halter.write_all(&[GO_ON]).unwrap();
 
         assert!(!line.close_if_paused(Duration::ZERO));
@@ -442,17 +485,20 @@ mod tests {
     fn a_pause_that_begins_or_ends_is_waited_for_up_to_the_limit() {
         let (line, _halter, _answers) = line(Phase::Changing);
 
-        assert!(!line.close_if_paused(Duration::ZERO));
+        let short = Duration::from_millis(5);
+        let began = Instant::now();
+        assert!(!line.close_if_paused(short));
+        assert!(began.elapsed() >= short);
         thread::scope(|threads| {
             let kept = threads.spawn(|| line.close_if_paused(LONG));
-            *line.phase() = Phase::On;
+            *line.phase() = HELD;
             assert!(kept.join().unwrap());
         });
     }
 
     #[test]
     fn a_request_changes_the_phase_as_it_is_read() {
-        let (line, mut halter, _answers) = line(Phase::On);
+        let (line, mut halter, _answers) = line(HELD);
         halter.write_all(&[GO_ON]).unwrap();
         assert!(line.has_request());
 
@@ -468,8 +514,8 @@ mod tests {
     #[test]
     fn halter_hears_of_a_move_only_in_a_pause_that_it_has_not_asked_to_end() {
         for (phase, asked, told_of) in [
-            (Phase::On, false, true),
-            (Phase::On, true, false),
+            (HELD, false, true),
+            (HELD, true, false),
             (Phase::Changing, false, false),
             (Phase::Off, false, false),
         ] {
@@ -477,22 +523,29 @@ mod tests {
             if asked {
                 halter.write_all(&[GO_ON]).unwrap();
             }
-            line.tell_of_a_move();
+            assert_eq!(line.tell_of_a_move(), told_of);
             assert_eq!(told(line, answers) == [MOVED], told_of);
         }
     }
 
     #[test]
     fn no_pause_counts_as_begun_once_bash_has_ended() {
-        for (phase, was_paused) in [
-            (Phase::On, true),
-            (Phase::Changing, false),
-            (Phase::Off, false),
+        for (phase, was_paused, moved) in [
+            (HELD, true, true),
+            (
+                Phase::On {
+                    bash_was_held: false,
+                },
+                true,
+                false,
+            ),
+            (Phase::Changing, false, false),
+            (Phase::Off, false, false),
         ] {
             let (line, _halter, answers) = line(phase);
             assert_eq!(line.close_since_bash_ended(), was_paused);
             assert!(line.phase.try_lock().is_err());
-            assert_eq!(told(line, answers) == [MOVED], was_paused);
+            assert_eq!(told(line, answers) == [MOVED], moved);
         }
     }
 }
