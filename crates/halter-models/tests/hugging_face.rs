@@ -208,6 +208,8 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
             listed("Example-8B-ud-q4_k_m.gguf", 5_000, 'e'),
             listed("example-8b-imatrix_IQ2_M.gguf", 4_000, 'f'),
             listed("example-Q4 checked.GGUF", 6_000, 'e'),
+            // A name of its own, since a part's number has five digits.
+            listed("example-8b-Q3-2-of-3.gguf", 3_000, 'f'),
         ],
     );
     let page = read(answer).await.unwrap();
@@ -228,6 +230,7 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
         (None, 6_000),
         (Some("Q4_K_M"), 5_000),
         (Some("IQ2_M"), 4_000),
+        (Some("Q3"), 3_000),
     ];
     assert_eq!(versions, expected);
     let parts = [
@@ -270,6 +273,8 @@ async fn a_file_that_could_not_be_checked_or_kept_in_its_folder_is_left_out() {
 #[tokio::test]
 async fn a_page_says_which_terms_and_which_licence_go_with_the_model() {
     let mut answer = page_answer("example-lab/example-8b-GGUF", &[]);
+    // Such as a long chat template.
+    answer["gguf"] = json!({"chat_template": "x".repeat(2 * 1024 * 1024)});
     answer["gated"] = json!("manual");
     answer["cardData"] = json!({
         "license": "other",

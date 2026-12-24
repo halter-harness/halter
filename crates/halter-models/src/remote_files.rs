@@ -85,8 +85,9 @@ impl RemoteFiles {
 
     /// Opens the file at `url`, which has `bytes` bytes in all, from the byte `from` on.
     ///
-    /// An answer that doesn't say that the whole file has that size is refused. A server that can't
-    /// begin part way gives the whole file, and `FileBytes` says so.
+    /// An answer that doesn't say that the whole file has that size is refused, and so is a part
+    /// that isn't all of the rest. A server that can't begin part way gives the whole file, and
+    /// `FileBytes` says so.
     /// Dropping the future gives the request up.
     pub(crate) async fn open(
         &self,
@@ -164,13 +165,15 @@ fn size_in(response: &Response) -> Option<u64> {
 }
 
 /// Where in the file the part that `response` holds begins, and how large the whole file is, by
-/// its `Content-Range`.
+/// its `Content-Range`. A part that doesn't go on to the end of the file has no size.
 fn part_in(response: &Response) -> (u64, Option<u64>) {
     let read = || {
         let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
         let (range, size) = range.strip_prefix("bytes ")?.split_once('/')?;
         let (first, _) = range.split_once('-')?;
-        Some((first.parse().ok()?, size.parse().ok()?))
+        let (first, size) = (first.parse::<u64>().ok()?, size.parse::<u64>().ok()?);
+        let goes_to_the_end = first.checked_add(size_in(response)?)? == size;
+        goes_to_the_end.then_some((first, size))
     };
     read().map_or((0, None), |(first, size)| (first, Some(size)))
 }
