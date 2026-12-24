@@ -7381,6 +7381,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         typed(&mut state, "go");
         assert_eq!(state.take_key(enter()), None, "it would go to the old one");
@@ -7444,6 +7445,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         assert_eq!(state.due(), None, "the prompt keeps its model");
         state.show_models(made_up_choices(), None);

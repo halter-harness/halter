@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 use halter_core::clock::ManualClock;
 use halter_core::model::{Effort, Provider};
 use halter_core::model_list::{
-    AddedServer, LocalFile, LocalModel, ModelList, ModelListError, UnfinishedFile, UnfinishedModel,
-    UsedModel,
+    AddedServer, LocalFile, LocalModel, ModelList, ModelListError, ModelSpeed, ModelTest,
+    ToolCalls, UnfinishedFile, UnfinishedModel, UsedModel,
 };
 use halter_core::server_url::{ServerUrl, ServerUrlError};
 use jiff::Timestamp;
@@ -179,7 +179,6 @@ fn local(home: &Home, id: &str, digits: &[&str]) -> LocalModel {
         files: digits.iter().map(file).collect(),
         window_tokens: 65_536,
         template: None,
-        test: None,
         test: None,
     }
 }
@@ -551,4 +550,36 @@ async fn a_model_that_shares_only_its_first_file_with_another_is_not_added() {
         "first",
     );
     assert_eq!(read().unfinished[0], first);
+}
+
+#[tokio::test]
+async fn what_a_test_told_is_noted_at_its_model_alone() {
+    let home = Home::new();
+    let models = [
+        local(&home, "first", &["a"]),
+        local(&home, "second", &["b"]),
+    ];
+    for model in models.clone() {
+        ModelList::add_local_model(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    let test = ModelTest {
+        tool_calls: ToolCalls::Work,
+        speed: Some(ModelSpeed {
+            prompt_processing: 290,
+            generation: 38,
+        }),
+    };
+    for digit in ["b", "c"] {
+        ModelList::note_test(home.path(), &digit.repeat(64), test, &clock())
+            .await
+            .unwrap();
+    }
+    let tested = LocalModel {
+        test: Some(test),
+        ..models[1].clone()
+    };
+    let list = ModelList::read(home.path()).unwrap();
+    assert_eq!(list.local, [models[0].clone(), tested]);
 }

@@ -914,6 +914,7 @@ pub(crate) mod tests {
             }],
             window_tokens: 65_536,
             template: None,
+            test: None,
         }
     }
 
