@@ -404,7 +404,7 @@ fn approval_requested(question: &Question) -> String {
 }
 
 /// A finding in a few words, such as `infrastructure_teardown (terraform destroy)`.
-pub(crate) fn finding_words(finding: &Finding) -> String {
+fn finding_words(finding: &Finding) -> String {
     match finding {
         Finding::Grant { name } => format!("asks for {}", shown(name)),
         Finding::AskRule { words, .. } => format!("ask rule ({})", shown(&words.join(" "))),

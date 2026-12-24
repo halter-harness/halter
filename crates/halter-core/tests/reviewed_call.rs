@@ -176,7 +176,6 @@ fn limits() -> Limits {
         max_turns: 20,
         max_seconds: 600,
         max_cost_usd: None,
-        wait_for_model_minutes: 0,
     }
 }
 
