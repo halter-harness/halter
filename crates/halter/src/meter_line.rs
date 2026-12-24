@@ -14,6 +14,7 @@ pub(crate) fn meter_line(row: &MeterRow) -> String {
         CallOutcome::Stopped => parts.push("stopped".to_owned()),
         CallOutcome::Review => parts.push("review".to_owned()),
         CallOutcome::Notes => parts.push("notes".to_owned()),
+        CallOutcome::Helper => parts.push("helper".to_owned()),
     }
     match (row.usage, row.request_tokens) {
         (Some(usage), Some(request)) => {
@@ -198,6 +199,13 @@ mod tests {
             "turn 12  notes  request 48,210  cache 97%  output 1,204  $0.0019  session $0.0231  \
              window 5%\n"
         );
+    }
+
+    #[test]
+    fn a_helper_has_a_line_of_its_own() {
+        let mut helper = row();
+        helper.outcome = CallOutcome::Helper;
+        assert!(meter_line(&helper).starts_with("turn 12  helper  request 48,210"));
     }
 
     #[test]

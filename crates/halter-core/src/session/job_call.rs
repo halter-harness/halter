@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 use std::pin::pin;
 use std::time::Duration;
 
-use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::hooks_before::HookVerdict;
@@ -163,7 +162,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ControlFlow::Break(ends) => return Ok(ends),
         };
         self.write(job_call_started(&call_id, &input)).await?;
-        let began = self.clock.now();
+        let began = self.clock.awake();
         let job = next_job_number(&self.log.lines);
         let before = self.checkpoints.newest_before(before);
         self.write(Entry::JobStarted {
@@ -213,7 +212,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         self.write(job_call_started(&call.call_id, &call.input))
             .await?;
-        let began = self.clock.now();
+        let began = self.clock.awake();
         let waits_for = call
             .until
             .as_deref()
@@ -233,7 +232,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         self.write(job_call_started(&call.call_id, &call.input))
             .await?;
-        let began = self.clock.now();
+        let began = self.clock.awake();
         self.inbox.jobs.stop(call.job, JobEnding::StoppedByModel);
         let followed = self.follow(call.job, WaitsFor::Nothing, None).await?;
         self.finish_job_call(call, followed, began).await
@@ -331,16 +330,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
     }
 
-    /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
+    /// Writes the result of `call`, whose wait `began` when the machine had been awake for so long and `followed` its job so far: where the
     /// job stands and what it printed since the last result. Jobs that were paused for the call go
     /// on. The person is asked about the hosts that it was refused since then.
     async fn finish_job_call(
         &mut self,
         call: JobCall,
         followed: Followed,
-        began: Timestamp,
+        began: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
-        let lasted = self.since(began);
+        let lasted = self.clock.awake().saturating_sub(began);
         let paused = self.end_pause().await;
         let JobCall {
             call_id,
@@ -555,9 +554,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             return (named(job, ""), JobState::Ended(nobody_knows, None));
         };
+        let ran = self.inbox.jobs.ran(job);
         let state = match recorded.ended {
             Some((ending, ran_ms)) => JobState::Ended(ending.clone(), ran_ms),
-            None => JobState::Running(self.since(recorded.started.ts)),
+            None => JobState::Running(ran.unwrap_or_else(|| self.since(recorded.started.ts))),
         };
         (named(job, recorded.command), state)
     }

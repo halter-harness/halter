@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tokio::sync::watch;
 
@@ -189,6 +190,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// Whether the job with the number `job` runs.
     pub(super) fn runs(&self, job: u32) -> bool {
         self.jobs.is_running(job)
+    }
+
+    /// How long the job with the number `job` has run, as [`Jobs::ran`] says.
+    pub(super) fn ran(&self, job: u32) -> Option<Duration> {
+        self.jobs.ran(job)
     }
 
     /// The numbers of the jobs that run, in order.
