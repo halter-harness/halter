@@ -13,7 +13,7 @@ use tokio::runtime::Handle;
 use super::{from_disk, rules_here};
 use crate::exit::Outcome;
 use crate::halter_home::halter_home;
-use crate::hub_work::{Came, Download, hub_key, models_of};
+use crate::hub_work::{Came, Download, models_of, own_hub_key};
 use crate::models_here::MACHINE;
 use crate::open_models::{DownloadsHere, Offer, OpenModels, Wanted};
 use crate::page_command::{Ending, can_ask, unless_stopped, width};
@@ -46,7 +46,7 @@ async fn get_it(name: &str, yes: bool) -> Result<Ending, Outcome> {
     let Some(link) = link else {
         return from_disk::add(Path::new(name), &home, &here, yes).await;
     };
-    let models = models_of(hub_key(setting).as_ref()).map_err(Outcome::CannotRun)?;
+    let models = models_of(own_hub_key(setting).as_ref()).map_err(Outcome::CannotRun)?;
     let offer = models.look(&link, Wanted::LargestThatFits, &here.machine);
     let offer = offer
         .await
