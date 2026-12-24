@@ -630,4 +630,37 @@ mod tests {
         assert!(screen.contains("Choose a model"), "{screen}");
         assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
     }
+
+    #[test]
+    fn a_question_stays_until_the_page_no_longer_waits_and_a_download_is_new_once() {
+        let runtime = runtime();
+        let with_downloads = || ModelChoices {
+            downloads: Some(made_up_downloads()),
+            ..found()
+        };
+        let machine = Machine {
+            find: || (with_downloads(), None),
+            store: None,
+            setting: SandboxSetting::Os,
+            has_cost_cap: false,
+            runtime: runtime.handle(),
+        };
+        let mut start = started(with_downloads());
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
+        press(&mut start, &machine, &[KeyCode::Enter]);
+        assert!(start.page.waits_for_the_hub());
+        let answered = || {
+            let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
+            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(())))
+        };
+        start.hub = answered();
+        press(&mut start, &machine, &[KeyCode::Down]);
+        assert!(start.hub.answer(runtime.handle()).is_some());
+        start.hub = answered();
+        assert!(start.set_loading(at(5)));
+        assert!(!start.set_loading(at(5)));
+        press(&mut start, &machine, &[KeyCode::Esc]);
+        assert!(start.hub.answer(runtime.handle()).is_none());
+    }
 }

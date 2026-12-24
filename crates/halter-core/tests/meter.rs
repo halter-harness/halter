@@ -489,6 +489,7 @@ impl Record {
             usage,
             cost_usd,
             failure: None,
+            asked_to_keep: None,
         });
     }
 
