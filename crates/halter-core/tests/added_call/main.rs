@@ -427,7 +427,7 @@ fn within_3_seconds<T>(work: impl Future<Output = T>) -> impl Future<Output = T>
     async move {
         tokio::time::timeout(Duration::from_secs(3), work)
             .await
-            .unwrap_or_else(|_| panic!("{waited_at}: the session got there within 3 seconds"))
+            .unwrap_or_else(|_| panic!("the session did not get past {waited_at} within 3 seconds"))
     }
 }
 
