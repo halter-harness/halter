@@ -303,16 +303,18 @@ async fn a_command_and_an_edit_go_through_their_hooks_too() {
     let scratch = Scratch::new();
     let issues = StandIn::answering([]);
     let edit = json!({"path": "state.txt", "old_text": "start", "new_text": "end"});
-    for (name, input) in [("shell", json!({"command": "npm publish"})), ("edit", edit)] {
+    let command = json!({"command": "npm publish"});
+    // The hook reads the edit under one set of names, whichever the model used.
+    let other_names = json!({"file_path": "state.txt", "old_str": "start", "new_str": "end"});
+    for (name, asked, input) in [
+        ("shell", command.clone(), command),
+        ("edit", edit.clone(), edit.clone()),
+        ("edit", other_names, edit),
+    ] {
         let guard = refusing();
         let hooks = vec![hook("/opt/guard.sh", &[name], &guard)];
 
-        let lines = run_one_call(
-            &scratch,
-            hooks,
-            &issues,
-            call("call_1", name, input.clone()),
-        );
+        let lines = run_one_call(&scratch, hooks, &issues, call("call_1", name, asked));
         let lines = lines.await;
 
         assert_eq!(

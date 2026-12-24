@@ -247,6 +247,22 @@ fn saved(workspace: &Path, seq: u64) -> PathBuf {
     session_folder(workspace).join(format!("outputs/{seq}.txt"))
 }
 
+#[tokio::test]
+async fn an_error_in_the_part_left_out_is_shown() {
+    let scratch = Scratch::new();
+    let command = "echo 'error: at the start'; seq 1 9000; echo 'error[E0308]: mismatched types'; \
+                   seq 1 9000; echo 'error: at the end'";
+
+    let run = run_to_end(command, scratch.path()).await;
+
+    let (_, after) = run.output.split_once("$HALTER_OUTPUTS/7.txt]\n").unwrap();
+    let shown = "[Lines in that part that name an error:]\nerror[E0308]: mismatched types\n\
+                 [The end of the output:]\n";
+    let end = after.strip_prefix(shown).unwrap();
+    assert_eq!(end.len(), 8192);
+    assert!(end.ends_with("9000\nerror: at the end\n"));
+}
+
 async fn run_in(shell: &mut Shell, command: &str, seq: u64) -> ShellRun {
     within_3_seconds(shell.run(command, seq, LIMIT, &clock(), pending(), unwatched())).await
 }

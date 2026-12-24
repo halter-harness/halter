@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::job_input::{JOB, JobInput};
 use crate::model::Block;
@@ -41,7 +42,7 @@ pub(crate) enum Checked {
     },
     /// An edit.
     Edit {
-        /// The input as the model wrote it, for the intent line.
+        /// The input for the intent line and the hooks, under the edit tool's own field names.
         input: serde_json::Value,
         /// The edit asked for.
         edit: EditInput,
@@ -150,7 +151,7 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
         "edit" => match EditInput::deserialize(input) {
             Err(error) => unfit(error),
             Ok(edit) => Checked::Edit {
-                input: input.clone(),
+                input: under_own_names(input, &edit),
                 edit,
             },
         },
@@ -164,11 +165,80 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
     }
 }
 
+/// The input of `edit` under the edit tool's own field names. A hook that guards a file looks for
+/// `path`, and must find it whatever name the model gave the field. An input that is not an object
+/// stays as it is, for [`Checked::has_no_names`] to refuse.
+fn under_own_names(input: &serde_json::Value, edit: &EditInput) -> serde_json::Value {
+    let own = json!({"path": edit.path, "old_text": edit.old_text, "new_text": edit.new_text});
+    // An equal one is kept as it is, with its fields in the order the model wrote them.
+    if input.is_object() && *input != own {
+        own
+    } else {
+        input.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_edit_is_read_under_the_names_other_harnesses_use() {
+        let own = json!({"path": "a.py", "old_text": "1", "new_text": "2"});
+        for names in [
+            ["path", "old_text", "new_text"],
+            ["file_path", "old_string", "new_string"],
+            ["filePath", "oldString", "newString"],
+            ["path", "old_str", "new_str"],
+            ["path", "old_text", "content"],
+            ["path", "old_text", "file_text"],
+        ] {
+            let checked = check(
+                "edit",
+                &json!({names[0]: "a.py", names[1]: "1", names[2]: "2"}),
+            );
+            let Checked::Edit { input, edit } = checked else {
+                panic!("{names:?}: {checked:?}");
+            };
+            assert_eq!(input, own, "{names:?}");
+            assert_eq!(serde_json::to_value(&edit).unwrap(), own, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_without_field_names_stays_one_that_must_not_run() {
+        let checked = check("edit", &json!(["a.py", "1", "2"]));
+        assert!(
+            matches!(checked, Checked::Edit { .. }),
+            "an old record may hold one"
+        );
+        assert!(checked.has_no_names("edit").is_some());
+    }
+
+    #[test]
+    fn an_edit_that_could_mean_two_things_is_refused() {
+        for (input, why) in [
+            (
+                json!({"path": "a", "file_path": "b", "new_text": "2"}),
+                "duplicate field `path`",
+            ),
+            (
+                json!({"path": "a", "old_text": "1", "new_text": "2", "replace_all": true}),
+                "unknown field `replace_all`",
+            ),
+            (
+                json!({"path": "a", "old_text": "1"}),
+                "missing field `new_text`",
+            ),
+        ] {
+            let Checked::Rejected(told) = check("edit", &input) else {
+                panic!("{input} is refused");
+            };
+            assert!(told.contains(why), "{told}");
+        }
+    }
 
     #[test]
     fn a_call_in_an_old_record_is_read_though_its_input_is_a_list() {

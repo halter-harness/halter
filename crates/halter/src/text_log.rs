@@ -14,6 +14,7 @@ use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
+use halter_core::tool::edit::named_file;
 use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
 use serde_json::Value;
@@ -366,7 +367,7 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
 
 /// A call as the model wrote it. A person can decide on it by this line, so it hides nothing.
 fn tool_call(name: &str, input: &Value) -> String {
-    let call = match (name, input["command"].as_str(), input["path"].as_str()) {
+    let call = match (name, input["command"].as_str(), named_file(input)) {
         ("shell", Some(command), _) => format!("$ {command}\n"),
         ("edit", _, Some(path)) => format!("edit {path}\n"),
         _ => format!("{name} {input}\n"),
@@ -1307,6 +1308,16 @@ mod tests {
             tool_call("web_search", &input),
             "web_search {\"query\":\"413\\u{9b}2J\"}\n"
         );
+    }
+
+    #[test]
+    fn an_edit_is_shown_by_its_file_under_any_common_field_name() {
+        for input in [
+            serde_json::json!({"path": "a.py", "unknown": true}),
+            serde_json::json!({"file_path": "a.py", "new_string": "x"}),
+        ] {
+            assert_eq!(tool_call("edit", &input), "edit a.py\n");
+        }
     }
 
     #[test]

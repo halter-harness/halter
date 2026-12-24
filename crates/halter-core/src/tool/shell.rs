@@ -47,6 +47,7 @@ use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
+use crate::tool::error_lines::shown_between;
 use crate::tool::file_read::{FileRequest, read_file};
 use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
@@ -494,8 +495,8 @@ impl Shell {
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
     ///   stopped from inside.
-    /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
-    ///   bytes that are not UTF-8 as U+FFFD.
+    /// - The output keeps its first and last `KEPT_BYTES`, and the first lines in between that name
+    ///   an error. It never splits a character, and shows bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
     ///   up to the limits, and the line in its middle names the file through `HALTER_OUTPUTS`.
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
@@ -1622,10 +1623,12 @@ impl OutputCap {
         let Shown {
             mut text,
             left_out: bytes_left_out,
+            error_lines,
             end,
         } = self.ends.shown();
         if bytes_left_out > 0 {
-            text = format!("{text}\n{}\n{end}", left_out_line(bytes_left_out, &saved));
+            let line = left_out_line(bytes_left_out, &saved);
+            text = format!("{text}\n{line}\n{}{end}", shown_between(&error_lines));
         }
         if let Some(note) = self.read_error {
             text.push_str(&note);
