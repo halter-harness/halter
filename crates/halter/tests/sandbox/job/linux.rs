@@ -28,7 +28,8 @@ const LIMITS: SnapshotLimits = SnapshotLimits::DEFAULT;
 /// A home folder with hidden files in it, one below a folder that is not hidden, and links to them.
 fn home_with_keys(place: &Place) {
     for folder in [".cargo/registry", ".config/gh", ".config/editor"] {
-        fs::create_dir_all(place.path("home").join(folder)).unwrap();
+        fs::create_dir_all(place.path("home").join(folder))
+            .expect("the scratch folder is writable");
     }
     for file in [
         ".netrc",
@@ -36,17 +37,17 @@ fn home_with_keys(place: &Place) {
         ".config/gh/hosts.yml",
         ".zsh_history",
     ] {
-        fs::write(place.path("home").join(file), SECRET).unwrap();
+        fs::write(place.path("home").join(file), SECRET).expect("the scratch folder is writable");
     }
     for file in [".cargo/config.toml", ".config/editor/theme"] {
-        fs::write(place.path("home").join(file), "open").unwrap();
+        fs::write(place.path("home").join(file), "open").expect("the scratch folder is writable");
     }
     for (link, target) in [
         ("notes.txt", ".netrc"),
         ("keys", ".ssh"),
         ("cargo", ".cargo"),
     ] {
-        symlink(target, place.path("home").join(link)).unwrap();
+        symlink(target, place.path("home").join(link)).expect("the scratch folder is writable");
     }
 }
 
@@ -178,25 +179,26 @@ const SWAP: &str = "mv sub was; mkdir sub; rm -rf sub/config sub/.env; \
 impl Swap {
     fn new() -> Swap {
         let mut place = Place::new();
-        fs::create_dir_all(place.path("work/sub/config")).unwrap();
+        fs::create_dir_all(place.path("work/sub/config")).expect("the scratch folder is writable");
         for (file, text) in [
             ("sub/config/theme", "dark"),
             ("sub/.env", "a hidden value"),
             ("sub/run.sh", "echo hi"),
         ] {
-            fs::write(place.path("work").join(file), text).unwrap();
+            fs::write(place.path("work").join(file), text).expect("the scratch folder is writable");
         }
-        fs::write(place.path("home/.ssh/id_other"), SECRET).unwrap();
+        fs::write(place.path("home/.ssh/id_other"), SECRET)
+            .expect("the scratch folder is writable");
         place.policy.rules = frozen(&place, "sub/config");
         place.policy.hidden = vec![place.path("work/sub/.env")];
         let [go, swapped] = ["go", "swapped"].map(|name| place.path("work").join(name));
         let made = Command::new("mkfifo").args([&go, &swapped]).status();
-        assert!(made.unwrap().success());
+        assert!(made.expect("mkfifo is installed").success());
         Swap { place, go, swapped }
     }
 
     /// What the job runs: it says it is up, waits for the moment, tries the swap and says so.
-    fn job(&self) -> String {
+    fn job() -> String {
         format!(
             "echo ready; read -r _ < go; {{ {SWAP}; }} 2>&1; echo tried; echo > swapped; sleep 60"
         )
@@ -224,7 +226,8 @@ impl Swap {
 
     fn rules(&self) -> FileRules {
         let policy = PolicyPaths::from_policy(&self.place.policy);
-        FileRules::for_session(&self.place.paths, &policy, WorkspaceAccess::Writable).unwrap()
+        FileRules::for_session(&self.place.paths, &policy, WorkspaceAccess::Writable)
+            .expect("the folders are the session's own")
     }
 
     fn shell(&self, bubblewrap: Bubblewrap) -> Shell {
@@ -234,7 +237,7 @@ impl Swap {
     /// Does `work` while the job runs, and checks that the job tried the swap and got nowhere.
     async fn beside_the_job<T>(&self, work: impl AsyncFnOnce() -> T) -> T {
         let mut job = job_shell(&self.place);
-        let (run, done) = beside(&mut job, &self.job(), async |_| work().await).await;
+        let (run, done) = beside(&mut job, &Swap::job(), async |_| work().await).await;
         assert!(run.output.contains("tried"), "{}", run.output);
         assert!(run.output.contains("cannot move 'sub'"), "{}", run.output);
         done

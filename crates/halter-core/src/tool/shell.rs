@@ -461,23 +461,72 @@ impl Shell {
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
-        mut live: LiveOutput,
+        live: LiveOutput,
     ) -> ShellRun {
+        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
+        let mut output = CommandOutput {
+            cap: OutputCap::new(saver, self.mask.fresh()),
+            live,
+        };
+        let stop = async {
+            tokio::select! {
+                biased;
+                () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
+                () = cancel => Ending::Cancelled,
+            }
+        };
+        // On the heap, so the future that holds it stays small.
+        let launched = Box::pin(self.launch(command, clock, stop, &mut output));
+        let (ending, duration) = launched.await;
+        let CommandOutput { mut cap, mut live } = output;
+        cap.end(&mut live);
+        let capped = cap.finish();
+        live.finish();
+        self.outputs.count(&capped.saved);
+        let output_file = path_in_session(&capped.saved);
+        let network = self.take_network_use();
+        let mut output = model_text(&ending, &capped.text);
+        if let Some(network) = &network
+            && !network.refused.is_empty()
+        {
+            // The model's text always starts with how the command ended, so it is never empty.
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&refused_hosts_line(&network.refused));
+        }
+        ShellRun {
+            output,
+            bytes_left_out: capped.bytes_left_out,
+            ending,
+            duration,
+            output_file,
+            network,
+        }
+    }
+
+    /// Runs `command` as [`Shell::run`] says, until it ends or `stop` gives a reason to stop it, and
+    /// passes its output on to `output`. Returns how it ended and how long it ran.
+    async fn launch(
+        &mut self,
+        command: &str,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        output: &mut CommandOutput,
+    ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
         if let Some(proxy) = &self.proxy {
             proxy.start_command();
         }
-        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
-        let mask = self.mask.fresh();
         let granted = std::mem::take(&mut self.granted_next);
-        let (ending, capped) = match &self.launch {
+        let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
                 if let Err(problem) = refuse_bare_repository(&self.workspace) =>
             {
-                (Ending::CouldNotStart(problem), Capped::default())
+                Ending::CouldNotStart(problem)
             }
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
@@ -490,16 +539,14 @@ impl Shell {
                                 None => pending().await,
                             }
                         };
-                        let stop = stopped_by(cancel, opened);
-                        let (ending, capped, still_open) = running
-                            .finish(limit, clock, stop, saver, mask, &mut live)
-                            .await;
-                        if let Some(output) = still_open {
-                            self.leftover_output.spawn(discard(output));
+                        let stop = stopped_by(stop, opened);
+                        let (ending, still_open) = running.finish(clock, stop, output).await;
+                        if let Some(pipe) = still_open {
+                            self.leftover_output.spawn(discard(pipe));
                         }
-                        (ending, capped)
+                        ending
                     }
-                    Err(ending) => (ending, Capped::default()),
+                    Err(ending) => ending,
                 }
             }
             Launch::Bubblewrap {
@@ -532,45 +579,22 @@ impl Shell {
                 match started {
                     Ok((Ok(running), start)) => {
                         let closed = self.watched.as_ref().map(|_| &start);
-                        let run = running
-                            .finish(limit, clock, cancel, closed, saver, mask, &mut live)
-                            .await;
+                        let ending = running.finish(clock, stop, closed, output).await;
                         start.restore_protected();
-                        run
+                        ending
                     }
                     Ok((Err(ending), start)) => {
                         start.restore_protected();
-                        (ending, Capped::default())
+                        ending
                     }
-                    Err(ending) => (ending, Capped::default()),
+                    Err(ending) => ending,
                 }
             }
         };
-        live.finish();
         // The clock can be stepped back while a command runs. A time that went backwards
         // counts as no time.
         let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
-        self.outputs.count(&capped.saved);
-        let output_file = path_in_session(&capped.saved);
-        let network = self.take_network_use();
-        let mut output = model_text(&ending, &capped.text);
-        if let Some(network) = &network
-            && !network.refused.is_empty()
-        {
-            // The model's text always starts with how the command ended, so it is never empty.
-            if !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&refused_hosts_line(&network.refused));
-        }
-        ShellRun {
-            output,
-            bytes_left_out: capped.bytes_left_out,
-            ending,
-            duration,
-            output_file,
-            network,
-        }
+        (ending, duration)
     }
 
     /// Shortens the answer of a tool beyond the shell and the edit tool as a command's output is
@@ -894,22 +918,17 @@ struct Running {
 }
 
 impl Running {
-    /// Waits for the command to end, or stops it when the limit runs out or `stop` gives another
-    /// reason. Returns how it ended, its output, and the pipe if a job still holds it open.
+    /// Waits for the command to end, or stops it when `stop` gives a reason. Returns how it ended,
+    /// and the pipe if a process that it left still holds it open.
     async fn finish(
         mut self,
-        limit: TimeLimit,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        saver: OutputSaver,
-        mask: Mask,
-        live: &mut LiveOutput,
-    ) -> (Ending, Capped, Option<Receiver>) {
-        let mut cap = OutputCap::new(saver, mask);
+        output: &mut CommandOutput,
+    ) -> (Ending, Option<Receiver>) {
         let mut reading = Reading::Open;
         let ending = {
-            let mut read = pin!(read_into(&mut self.output, &mut cap, live));
-            let mut time_up = pin!(clock.sleep(limit.duration()));
+            let mut read = pin!(read_into(&mut self.output, output));
             let mut stop = pin!(stop);
             let stop = loop {
                 // Biased, so an exit that came at the same moment as the limit counts as an
@@ -917,7 +936,6 @@ impl Running {
                 tokio::select! {
                     biased;
                     status = self.bash.wait() => break Stop::Exited(status),
-                    () = &mut time_up => break Stop::Stopped(Ending::TimedOut(limit)),
                     ending = &mut stop => break Stop::Stopped(ending),
                     result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
                 }
@@ -949,11 +967,9 @@ impl Running {
             }
         };
         if let Reading::Ended(Err(error)) = &reading {
-            cap.note_read_error(error);
+            output.note_read_error(error);
         }
-        cap.end(live);
-        let still_open = reading.is_open().then_some(self.output);
-        (ending, cap.finish(), still_open)
+        (ending, reading.is_open().then_some(self.output))
     }
 }
 
@@ -968,14 +984,14 @@ async fn first_opened<'a>(look: impl Fn() -> Option<&'a Path>, clock: &impl Cloc
     }
 }
 
-/// Why the command is to stop, once the prompt is cancelled or a closed path may be open.
+/// Why the command is to stop, once `stop` says so or a closed path may be open.
 async fn stopped_by(
-    cancel: impl Future<Output = ()>,
+    stop: impl Future<Output = Ending>,
     opened: impl Future<Output = PathBuf>,
 ) -> Ending {
     tokio::select! {
         biased;
-        () = cancel => Ending::Cancelled,
+        ending = stop => ending,
         path = opened => Ending::ClosedFileOpened(path),
     }
 }
@@ -1043,22 +1059,33 @@ where
     }
 }
 
-/// Reads the pipe into the cap and the live output until every process holding its other end
-/// has closed it.
-async fn read_into(
-    pipe: &mut Receiver,
-    cap: &mut OutputCap,
-    live: &mut LiveOutput,
-) -> io::Result<()> {
+/// The output of a command that a tool call waits for.
+struct CommandOutput {
+    cap: OutputCap,
+    live: LiveOutput,
+}
+
+impl CommandOutput {
+    /// Takes the next bytes of the output.
+    fn push(&mut self, bytes: &[u8]) {
+        let shown = self.cap.push(bytes);
+        self.live.push(&shown);
+    }
+
+    /// Hears that the rest of the output is lost.
+    fn note_read_error(&mut self, error: &io::Error) {
+        self.cap.note_read_error(error);
+    }
+}
+
+/// Reads the pipe into `output` until every process holding its other end has closed it.
+async fn read_into(pipe: &mut Receiver, output: &mut CommandOutput) -> io::Result<()> {
     // On the heap, so the future that holds it stays small.
     let mut buffer = vec![0; 8 * 1024];
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) => return Ok(()),
-            Ok(count) => {
-                let shown = cap.push(&buffer[..count]);
-                live.push(&shown);
-            }
+            Ok(count) => output.push(&buffer[..count]),
             Err(error) => return Err(error),
         }
     }
@@ -1616,6 +1643,13 @@ mod tests {
         )
     }
 
+    fn unwatched() -> CommandOutput {
+        CommandOutput {
+            cap: cap_with_no_room(),
+            live: LiveOutput::channel(1).0,
+        }
+    }
+
     /// The line for `left_out` bytes cut from an output that `cap_with_no_room` could not save.
     fn not_saved_line(left_out: usize) -> String {
         format!(
@@ -1839,13 +1873,7 @@ mod tests {
         // closes the output within the bound.
         watchdog.kill_again();
         let stopped = tokio::time::timeout(Duration::from_secs(1), async {
-            read_into(
-                &mut output,
-                &mut cap_with_no_room(),
-                &mut LiveOutput::channel(1).0,
-            )
-            .await
-            .unwrap();
+            read_into(&mut output, &mut unwatched()).await.unwrap();
             (
                 bash.wait().await.unwrap(),
                 watchdog.process.wait().await.unwrap(),
@@ -1883,11 +1911,9 @@ mod tests {
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
         let mut output = Receiver::from_owned_fd(output.into()).unwrap();
-        let mut cap = cap_with_no_room();
+        let mut unwatched = unwatched();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
-            read_into(&mut output, &mut cap, &mut LiveOutput::channel(1).0)
-                .await
-                .unwrap();
+            read_into(&mut output, &mut unwatched).await.unwrap();
             bash.wait().await.unwrap()
         })
         .await;

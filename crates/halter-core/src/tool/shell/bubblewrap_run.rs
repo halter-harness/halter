@@ -18,16 +18,13 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
 use super::{
-    Capped, DRAIN, Ending, GRACE, OutputCap, Reading, TimeLimit, drain, first_opened, read_into,
-    stopped_by,
+    CommandOutput, DRAIN, Ending, GRACE, Reading, drain, first_opened, read_into, stopped_by,
 };
 use crate::clock::Clock;
-use crate::grant::Mask;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::first_process::wait_until_gone;
-use crate::tool::live_output::LiveOutput;
-use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputSaver};
+use crate::tool::output_file::OUTPUTS_VARIABLE;
 
 /// What a sandboxed command needs besides the command itself.
 pub(super) struct Sandboxed<'a> {
@@ -175,34 +172,27 @@ pub(super) fn start(
 }
 
 impl Running {
-    /// Waits for the sandbox to end, or stops it when the limit runs out, the prompt is cancelled
-    /// or a path that `closed` had closed may be open. Returns how the command ended and its
-    /// output.
+    /// Waits for the sandbox to end, or stops it when `stop` gives a reason or a path that `closed`
+    /// had closed may be open. Returns how the command ended.
     pub(super) async fn finish(
         mut self,
-        limit: TimeLimit,
         clock: &impl Clock,
-        cancel: impl Future<Output = ()>,
+        stop: impl Future<Output = Ending>,
         closed: Option<&BubblewrapStart>,
-        saver: OutputSaver,
-        mask: Mask,
-        live: &mut LiveOutput,
-    ) -> (Ending, Capped) {
-        let mut cap = OutputCap::new(saver, mask);
+        output: &mut CommandOutput,
+    ) -> Ending {
         let mut reading = Reading::Open;
         let ending = {
-            let mut read = pin!(read_into(&mut self.output, &mut cap, live));
-            let mut time_up = pin!(clock.sleep(limit.duration()));
+            let mut read = pin!(read_into(&mut self.output, output));
             let stopped = {
                 let status = &self.sandbox.status;
-                let mut stop = pin!(stopped_by(cancel, opened(closed, status, clock)));
+                let mut stop = pin!(stopped_by(stop, opened(closed, status, clock)));
                 loop {
                     // Biased for the same reasons as a plain command: an end that came with the
                     // limit counts as an end, and a busy output cannot hide the limit.
                     tokio::select! {
                         biased;
                         status = self.sandbox.bubblewrap.wait() => break Err(status),
-                        () = &mut time_up => break Ok(Ending::TimedOut(limit)),
                         ending = &mut stop => break Ok(ending),
                         result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
                     }
@@ -220,10 +210,9 @@ impl Running {
             ending
         };
         if let Reading::Ended(Err(error)) = &reading {
-            cap.note_read_error(error);
+            output.note_read_error(error);
         }
-        cap.end(live);
-        (ending, cap.finish())
+        ending
     }
 }
 
