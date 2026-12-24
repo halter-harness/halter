@@ -2,6 +2,7 @@
 //! text only: control characters are escaped and tabs are spaces, so nothing a model or a
 //! command printed can move the cursor or redraw the screen.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 pub(crate) use halter_core::duration_words::duration;
@@ -489,8 +490,8 @@ fn percent_read(read: u64, tokens: u64) -> u64 {
 }
 
 /// Why a prompt ended, in a sentence.
-fn why_it_ended(end: &EndReason) -> &'static str {
-    match end {
+fn why_it_ended(end: &EndReason) -> Cow<'static, str> {
+    let words = match end {
         EndReason::Completed => "Done.",
         EndReason::TurnCap => "Halter stopped at the turn limit.",
         EndReason::TimeCap => "Halter stopped at the time limit.",
@@ -499,11 +500,21 @@ fn why_it_ended(end: &EndReason) -> &'static str {
         EndReason::Cancelled => "Stopped.",
         EndReason::Refused => "The model declined.",
         EndReason::OutputLimit => "The reply was cut off at the output token limit.",
-        EndReason::ContextFull => "The context window is full.",
+        EndReason::ContextFull { largest: None } => "The context window is full.",
+        EndReason::ContextFull {
+            largest: Some(largest),
+        } => {
+            return format!(
+                "The next request is over the context limit even with the older turns compacted. \
+                 Its largest part is {largest}. Rewind to before it, or start a new session."
+            )
+            .into();
+        }
         EndReason::CheckFailed => "The check still fails.",
         EndReason::CheckNotRun => "The check did not run to its end.",
         EndReason::ModelError { .. } => "The model call failed.",
-    }
+    };
+    words.into()
 }
 
 /// A count of tokens as the screen writes it, such as `850`, `42.1K` or `1.2M`.
@@ -645,7 +656,7 @@ mod tests {
     use crate::ui::theme::DARK;
 
     #[test]
-    fn a_prompt_that_the_check_ended_says_what_became_of_it() {
+    fn a_prompt_that_the_check_or_its_size_ended_says_what_became_of_it() {
         let totals = Totals {
             turns: 3,
             usage: halter_core::model::Usage::default(),
@@ -658,6 +669,20 @@ mod tests {
         assert_eq!(
             end_words(&EndReason::CheckNotRun, &totals, 102),
             "The check did not run to its end. It took 1m 42s."
+        );
+        let largest = halter_core::event::LargestPart {
+            part: halter_core::event::RequestPart::Digests,
+            seq: None,
+            tokens: 90_000,
+        };
+        let too_large = EndReason::ContextFull {
+            largest: Some(largest),
+        };
+        assert_eq!(
+            end_words(&too_large, &totals, 102),
+            "The next request is over the context limit even with the older turns compacted. Its \
+             largest part is the digests of the older turns, about 90K tokens. Rewind to before \
+             it, or start a new session. It took 1m 42s."
         );
     }
 

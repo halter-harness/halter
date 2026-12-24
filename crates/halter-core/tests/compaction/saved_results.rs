@@ -170,6 +170,25 @@ fn the_full_output_of_a_long_command_stays_and_a_file_with_less_says_so() {
 }
 
 #[test]
+fn a_long_output_of_a_background_job_is_in_the_jobs_own_file() {
+    let folder = SessionFolder::new("job");
+    folder.put("job-1.txt", "all that job 1 printed");
+    let mut record = Record::new();
+    let of_job = long_command(&mut record, "the start", Some("outputs/job-1.txt"));
+    let gone = long_command(&mut record, "the start", Some("outputs/job-2.txt"));
+    let saved = save(&record, &folder.outputs(ROOM), 0);
+    let has_shown = true;
+    assert_eq!(
+        saved.results,
+        BTreeMap::from([
+            (of_job, SavedResult::OfJob { job: 1, has_shown }),
+            (gone, SavedResult::Shown),
+        ])
+    );
+    assert_eq!(folder.files()["job-1.txt"], "all that job 1 printed");
+}
+
+#[test]
 fn a_long_output_whose_shown_part_has_no_room_says_so() {
     let folder = SessionFolder::new("no-room");
     let mut record = Record::new();

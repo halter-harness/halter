@@ -50,8 +50,21 @@ pub(crate) fn listed_skills(
     let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
     let found = find_skills(workspace, home.as_deref());
     let mut listed = in_folders(found, policy, workspace, &pins);
+    add_those_gone(&mut listed, policy, workspace, home.as_deref(), in_session);
+    listed
+}
+
+/// Adds to the skills `listed` those of `in_session` that are gone from their folders in
+/// `workspace` and in `home`.
+fn add_those_gone(
+    listed: &mut Vec<ListedSkill>,
+    policy: &Policy,
+    workspace: &Path,
+    home: Option<&Path>,
+    in_session: &[SessionSkill],
+) {
     let places = in_session.iter().filter_map(|here| {
-        let place = place_of(&here.skill, workspace, home.as_deref())?;
+        let place = place_of(&here.skill, workspace, home)?;
         Some((place, &here.skill.description))
     });
     let gone: Vec<_> = places
@@ -65,7 +78,6 @@ pub(crate) fn listed_skills(
         })
         .collect();
     listed.extend(gone);
-    listed
 }
 
 fn in_folders(
@@ -259,13 +271,10 @@ mod tests {
         };
 
         let in_session = [here("before"), here("ready")];
-        let listed = listed_skills(&with_off(&["before"]), &project.0, &in_session);
+        let policy = with_off(&["before"]);
+        let mut own = in_folders(project.found(), &policy, &project.0, &Ok(Pins::default()));
+        add_those_gone(&mut own, &policy, &project.0, None, &in_session);
 
-        // The user's own skills are listed too, where the machine that runs the test has some.
-        let own = listed
-            .iter()
-            .filter(|skill| skill.found.from == SkillPlace::Workspace);
-        let own: Vec<_> = own.collect();
         assert_eq!(own.len(), 4);
         assert_eq!(own[3].found.name, "before");
         assert!(!own[3].is_on);
