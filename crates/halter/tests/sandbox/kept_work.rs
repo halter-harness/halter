@@ -232,9 +232,11 @@ async fn a_stopped_inspection_puts_its_files_back_too() {
     let work = make_work(&scratch);
     let expected = files_in(&work);
     let setup = outside(with_store(&scratch).await);
-    // The command tells that it runs by a file outside the workspace.
+    // The command tells that it runs by a file outside the workspace. It starts nothing after that,
+    // since a process that is just being made can miss the signal to stop, and the test's clock
+    // never comes to the moment when Halter kills it.
     let runs = scratch.0.join("runs");
-    let command = format!("{CHANGES_FILES}; touch {}; sleep 60", runs.display());
+    let command = format!("{CHANGES_FILES}; sleep 60 & : > {}; wait", runs.display());
 
     let handle = start(setup, &[&command]);
     within_3_seconds(async {
