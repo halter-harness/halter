@@ -258,7 +258,7 @@ struct Newest {
     number: u32,
     /// A moment at which it was there.
     then: Instant,
-    /// Whether a newer one can be anywhere, so that all numbers are asked for each time.
+    /// Whether another one can be anywhere, so that all numbers are asked for.
     is_a_guess: bool,
 }
 
@@ -305,11 +305,7 @@ impl Newest {
             if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
                 signal(other.pid, Signal::SIGKILL);
                 killed.push(other.pid);
-                *self = Newest {
-                    number,
-                    then: Instant::now(),
-                    ..first
-                };
+                *self = Newest::known((number, Instant::now()));
                 before_this = count;
             }
         }
