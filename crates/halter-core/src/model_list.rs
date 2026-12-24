@@ -90,6 +90,42 @@ pub struct LocalModel {
     /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// What its test told, or none before its first run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<ModelTest>,
+}
+
+/// What the short test of a model on this machine told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTest {
+    /// How its call to a made-up tool went.
+    pub tool_calls: ToolCalls,
+    /// How fast it is, where it answered at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<ModelSpeed>,
+}
+
+/// Whether a model can call a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCalls {
+    /// It made the call it was asked for.
+    Work,
+    /// It answered without the call or with a wrong one, twice.
+    Fail,
+    /// It was still writing when its time or its room was up.
+    Unclear,
+}
+
+/// How fast a model is on this machine, in tokens per second and never 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpeed {
+    /// How fast it reads what is in no cache.
+    pub prompt_processing: u64,
+    /// How fast it writes.
+    pub generation: u64,
 }
 
 /// A file of a model, as it was when Halter last read all of it.
@@ -350,6 +386,47 @@ impl ModelList {
             {
                 Some(old) => *old = model,
                 None => list.unfinished.push(model),
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes the model whose first file has the checksum `file_sha256` off the list in `home`, with its
+    /// uses and its download. Leaves the list as it is when it has none.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn forget_model(
+        home: &Path,
+        file_sha256: &str,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let file = Some(file_sha256);
+            list.local.retain(|it| it.file_sha256() != file);
+            list.unfinished.retain(|it| it.file_sha256() != file);
+            list.used.retain(|it| it.file_sha256.as_deref() != file);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Notes what the test of the model with the first file `file_sha256` told, when the list in
+    /// `home` has it. The rest of the list stays as it is now.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn note_test(
+        home: &Path,
+        file_sha256: &str,
+        test: ModelTest,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let mut local = list.local.iter_mut();
+            if let Some(model) = local.find(|it| it.file_sha256() == Some(file_sha256)) {
+                model.test = Some(test);
             }
             Ok(())
         })

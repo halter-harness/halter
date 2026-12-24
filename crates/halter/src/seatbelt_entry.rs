@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,9 +23,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{
-    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_every_other,
-};
+use crate::sandbox_pause::{Line, ListNumbers, PauseNumbers, PausePipes, Processes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -67,7 +66,7 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
-    let line_to_halter = pause.as_ref().map(|(pause, _)| pause.line());
+    let job = pause.as_ref().map(Job::of);
     let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {
         Ok(ended) => ended.line(),
@@ -76,12 +75,12 @@ pub(crate) fn seatbelt_entry(
     // Halter falls back on this process's exit if the status never arrives.
     let _ = status.write_all(line.as_bytes());
     drop(status);
-    match line_to_halter {
-        Some(line) => {
-            if !line.close_since_bash_ended() {
+    match job {
+        Some(job) => {
+            if !job.line.close_since_bash_ended() {
                 ask_everything_to_end();
             }
-            kill_a_job(grace);
+            job.kill(grace);
         }
         None => end_everything(),
     }
@@ -151,8 +150,8 @@ fn run(
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
-    let line = pause.as_ref().map(|(pause, _)| pause.line());
-    thread::spawn(move || stop_when_asked(stop, grace, line.as_deref()));
+    let job = pause.as_ref().map(Job::of);
+    thread::spawn(move || stop_when_asked(stop, grace, job));
     if let Some((pause, processes)) = pause {
         let bash = bash.id();
         thread::spawn(move || pause.serve(bash, processes));
@@ -183,27 +182,30 @@ fn check_signals_stay_inside() -> Result<(), String> {
 }
 
 /// Waits for SIGTERM, then stops every process in the sandbox. Those that are paused end without
-/// running again, unless Halter had asked over `line` for the end of the pause.
+/// running again, unless Halter had asked for the end of the pause.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
-fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
+fn stop_when_asked(stop: StopSignal, grace: Duration, job: Option<Job>) {
     if !stop.wait() {
         return;
     }
     // This runs in its own process, outside the clock Halter passes around. Halter kills this
     // process's group after the whole grace, so the kill here comes first.
     let time_to_kill = Instant::now() + grace / 2;
-    if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
-        kill_a_job(grace);
-        return;
-    }
-    ask_everything_to_end();
-    thread::sleep(time_to_kill.saturating_duration_since(Instant::now()));
-    if line.is_some() {
+    let is_paused = |job: &Job| job.line.close_if_paused(grace / 4);
+    let was_paused = job.as_ref().is_some_and(is_paused);
+    if !was_paused {
         ask_everything_to_end();
-        kill_a_job(grace);
-    } else {
-        end_everything();
+        thread::sleep(time_to_kill.saturating_duration_since(Instant::now()));
+    }
+    match job {
+        Some(job) => {
+            if !was_paused {
+                ask_everything_to_end();
+            }
+            job.kill(grace);
+        }
+        None => end_everything(),
     }
 }
 
@@ -222,18 +224,35 @@ pub(crate) fn end_everything() {
     kill_everything();
 }
 
-/// Kills every process of a job, one that is just being made too. A paused one does not run again.
-/// This may not return, as with [`end_everything`].
-///
-/// A process can be in the middle of starting a program, in a pause too when it moved there, so it is
-/// given the same time to finish. The search for those just being made takes tens of milliseconds,
-/// which a job can spend and each short command should not.
-fn kill_a_job(grace: Duration) {
-    // This runs in its own process, outside the clock Halter passes around.
-    thread::sleep(STARTING_PAUSE);
-    // It begins when half of the grace is over at most, and ends before Halter's own kill.
-    kill_every_other(Instant::now() + grace * 3 / 8);
-    kill_everything();
+/// What it takes to end a job.
+struct Job {
+    line: Arc<Line>,
+    processes: Processes,
+}
+
+impl Job {
+    /// The job that is paused over these pipes, for one more part of this process.
+    fn of((pause, processes): &(PausePipes, Processes)) -> Job {
+        Job {
+            line: pause.line(),
+            processes: processes.for_another_part(),
+        }
+    }
+
+    /// Kills every process of the job, one that is just being made too. A paused one does not run
+    /// again. This may not return, as with [`end_everything`].
+    ///
+    /// A process can be in the middle of starting a program, in a pause too when it moved there, so it
+    /// is given the same time to finish. The search for those just being made takes tens of
+    /// milliseconds, which a job can spend and each short command should not.
+    fn kill(self, grace: Duration) {
+        // This runs in its own process, outside the clock Halter passes around.
+        thread::sleep(STARTING_PAUSE);
+        // It begins when half of the grace is over at most, and ends before Halter's own kill.
+        let end = Instant::now() + grace * 3 / 8;
+        self.processes.kill_all(&self.line, end);
+        kill_everything();
+    }
 }
 
 /// Sends every process in the sandbox SIGTERM.

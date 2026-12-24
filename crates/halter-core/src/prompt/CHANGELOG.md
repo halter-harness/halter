@@ -12,6 +12,120 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
+## 2026-12-24, jobs that were cut off, system prompt version 1
+
+When Halter is killed, its background jobs are killed with it. A session that is opened again now
+tells the model which ones were cut off. The command may have been halfway, or not begun, so the line
+says so, and it says that nothing starts the job again.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
+| Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
+| Line for a cleared picture | 82 | not measured yet | 1944795cee0858158c72e034ed8afee8d076a5f79a053729460b2160a578e469 |
+| Line for a missing picture | 114 | not measured yet | 42acdea18e08d83a6cb78f2cfa25a4cabba3d3b6b55ef47db008dc3b945a8cd6 |
+| Line for a picture the model can't read | 89 | not measured yet | ff4eb17d4972e55cc417a1e39b9c91b4e7257b991883209480c0624695281582 |
+| Line before pictures in a user message | 99 | not measured yet | 4f5d525b7cee480aae09930354de6d9c8d9f02a605f8fe24e888f3d08de8defd |
+| Line for a model that reads no pictures | 31 | not measured yet | efd80fd89cb122c2b563afb01d1d637a3dd6d7e3a3992d9b122bbfc257a945b6 |
+| Line for a model that may read no pictures | 153 | not measured yet | 3ed839090c35f6e938f6e5e72d23e99c6e2602ca20363ae4b30136649dfefef7 |
+| Line for a region of a file that changed | 90 | not measured yet | a9646a7f59836414928271c821fbf9aa0aa23826647b4a16226adbbde8e05c01 |
+| Line under a picture that came with a message | 57 | not measured yet | f5487a35b02aa62892d5b9406697059ea9176606999db44d6e7fcaec0ebbaeb3 |
+| Line above a PDF that came with a message | 49 | not measured yet | 6ee0da711c1903900ad8eb2e48bae9be9a2215e918251ca356e394c92184d294 |
+| Line for one picture too many in a step | 109 | not measured yet | 2369441a54b905308d919de362d7618978e51f43e08aef0ac35a1d66161bf730 |
+| Line for one picture too many in a message | 79 | not measured yet | da214c0e1ce20b0c1c808ee2d49a3f9592bb232c1b318eed32b4390f22ba56e1 |
+| Line for the file of that picture | 27 | not measured yet | 864e33c1478dc865d2c5878ec75b37827d5b186babdc4754730ac6da4db870b2 |
+| Specs of the web tools | 644 | not measured yet | a75ce7a890bb642eecf3d0b566db65b218ee86464dcb0673a427b40e3fcea3cf |
+| Spec of the tool that proposes a note | 595 | not measured yet | 0a20c695c7b93625335aa2225a6da4ba95b723f5833ac19e4fe86bd7ece4e36b |
+| Spec of the tool that shows a file | 559 | not measured yet | 8f9941f31d3a3c8f33b0a65f8ed66c4075d233cdbc020ef1e7dc500b79b3c135 |
+| Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
+| Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |
+| Refusal by the user | 143 | not measured yet | 0ee90da26ee832596cfb674bd90344a27bfbdce74d227fb2a25984440d4bdec9 |
+| Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
+| Refusal of a credential not granted | 186 | not measured yet | 11ef394e0f37572a4f94f07b68601ae2ecb6b8ffa84314edd9a7a831d8579676 |
+| Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
+| Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
+| Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
+| Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
+| Refusal of a loss the question did not show | 315 | not measured yet | 3b6bae70bb566b98c477ac46e3be2d6d20ca1be0ad37a94ab9e54792da554ca4 |
+| Gate finding phrases, one per line | 1676 | not measured yet | 082a08d516b1a286f90ed9568b5783c99780370121a41da2994a3370d59cae4f |
+| Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
+| Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
+| Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
+| Message after a rewind of files and conversation | 1214 | not measured yet | 479e08ae22bf86f9ad8bc9d5f94ef521fcbd5d4309b42d891ec375382f34da04 |
+| Message after a rewind of the conversation | 1177 | not measured yet | d16bf17fd72c75bcb4e28a23711ac62fb45f5929740a687bf21599e8374cd463 |
+| Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
+| Message after a rewind that could not be finished | 789 | not measured yet | dce00399f038bce912797de95d75712493db435c403ed822a7f64fee02fad560 |
+| Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
+| Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
+| Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |
+| Line for a cleared answer that was not saved | 42 | not measured yet | b6af66da3e0bbd4abf28422b55a2ffc2e821ccd3f28dd142802dfb7ff4bb4560 |
+| Refusal of a tool call with nobody to ask | 165 | not measured yet | 6a1bc3b2446dc9754e64dc2c28c512f2be0cb362116e524a4f93e2ef4468164b |
+| Refusal of a tool call by the user | 141 | not measured yet | c058b38c7b8fa43f9e39d04ff706850aec8d4baf7ba6142d38f2a9155d3c3d6b |
+| Refusal of a tool call after a stop | 92 | not measured yet | c277b58c61ca0384a16aa1d601570d0a54c16d964da86df9d1c46a346165bc37 |
+| Refusal of a tool that is no longer set up | 151 | not measured yet | 4386642907c17a283c734dc5e0d1910735cc83f64706fa7f46508bd341276f13 |
+| Refusal of a tool call that holds a credential | 163 | not measured yet | c9b331ceccbefb2becd12a4ea13ce9f00ac1b027a11306ce2d86e5e6c9188672 |
+| Refusal of an address that nobody gave | 240 | not measured yet | 5c4dac2b777b21adb45b88f286a312b502e42d992b4371c23ec2c1b3f29c1c7e |
+| Refusal once the user keeps the web search off | 167 | not measured yet | 77c48cc49345e50338a5d569b138bd15bc32a95c100a56c648d465ca91a56c0b |
+| Refusal of a web call past the prompt's limit | 152 | not measured yet | d44c3c015bbde165cf7845a0597ce302ea6d24e60609686ae394a44a73282722 |
+| Refusal of a web call past the session's limit | 153 | not measured yet | 9e0b0f1d03e9a2b157e1993cd56aa92bcfc3a93638d8bbfaf6e788c1c39d35eb |
+| Refusal of a note past the session's limit | 139 | not measured yet | ea89af51474329fa664000afb5de7598c198592fd5e9753b5ccab9aa207ee71a |
+| Refusal of a note after text from outside | 204 | not measured yet | de9efc7f187e31633da45b30a23be2777eb1ea62a8f9c822c145ec3710fc82d2 |
+| Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
+| Line for a call that is safe to repeat | 45 | not measured yet | b7318caf73e45d998cc33dff8b49c65ace84068b7b40f27bc8247d65ab06bae8 |
+| Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
+| Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
+| Paragraph about added tools | 99 | not measured yet | 94d3530a4eb68a90b4d6f20b3bb55c122a8bb97d5d0ef161f156269da0f86405 |
+| Opening lines of the skills | 204 | not measured yet | 13888ce820553ee0eca1efb51d85e3387ef53c08b9a782e6355eafff8e1b42b0 |
+| Closing line of the skills | 11 | not measured yet | 292f4563689daa633f232b5efb9966d68307b592607e08e9846411ba3ebf46d5 |
+| Opening lines of a change of skills | 38 | not measured yet | 242fd124c9e7e78bef6a31403440d5952a1d1d49a6406131040318277756973b |
+| Line before the skills that are off now | 56 | not measured yet | ac40c24ab6e50508b82b0a50d809951d5a427ec9d88824cad1c362e7e4aa587d |
+| Line before the skills that are on now | 133 | not measured yet | 2731636afd997ea1ae8b6fd690af20594caa213011c48b7ea5d761da2232b794 |
+| Closing line of a change of skills | 19 | not measured yet | 718fdcced472c96751c8e4cfdb16502e03af930273dc4bf98b69de345b38da98 |
+| Opening lines of the notes | 166 | not measured yet | a729858fbbfaf8d0f1aa4aec9bbd5118449f2d3076595977dc167177d9c8f6ce |
+| Closing line of the notes | 18 | not measured yet | e700334b76bba9100e2851e9c5469493d93cd981ce181eb4324b43c2cdc69a1c |
+| What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
+| A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
+| Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+| Request for notes before a compaction | 809 | not measured yet | ffdae0c55794e7d397a91982d8fecc52d497f7337a8d7bccb0f0c49983ba4323 |
+| What the user asks to keep in those notes | 51 | not measured yet | f066e1557516a510b84d7629e6cf8afda57045525f1ad25a47ee8d497b5d1d85 |
+| A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
+| The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
+| Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
+| Paragraph about the job tool | 142 | not measured yet | 163528b281b8b441ebc15742dc67917526dbe028b926d60e638a19665f14b811 |
+| Line for a job that ended | 22 | not measured yet | 3064375256ead2cb4f759b1a0c77fa11b40f51b1217793f6fe07f1918ddda782 |
+| What follows when it ended by itself | 31 | not measured yet | 519df21f13ee690d872c7bd845af7aa7e8ede62f6c3169a329208bb5e59bb70f |
+| What follows when it was cut off | 91 | not measured yet | 5295cda56d5962cd1a42b64f612d835f0ae73ce2b6d201f7ad5238770d81b75e |
+| Line for the output of a job from before | 82 | not measured yet | 86a7ab52a3c7036e075d50bce732a0db051a2d9232e873553ac95e59acb393d4 |
+| Message when a job still runs | 94 | not measured yet | ee1125fbb790b2e395ec7dabfd6cc3ad05d718864c00a7331c59ae265e4ff62b |
+| Message when several jobs still run | 101 | not measured yet | b26617ea370e2e869da2ad67bf071165519abcf1c26536cd965b22677ca1fb38 |
+| That message when the session ends with the prompt | 87 | not measured yet | 64f33a3a0f6f51b63bde1c00e366966502f2e5fb236c5b655e605dfca876b51c |
+| That message for several jobs | 95 | not measured yet | bde5b423db6e0cf6f41aabc580d0556b0c38e677f974f06ca016fa1f81ae247d |
+| Line after a time limit about the job tool | 96 | not measured yet | 721c273272cc41ac9f077f7d602d97ad6b8bcc34edcd127a4579daa10c067ffb |
+| Line after a command that paused jobs | 117 | not measured yet | 3846fbcfa768bf6662a00c69a0f5d0e1cfeedfb487ef5e67c0e84df4b5096863 |
+| Result when a job could not be paused | 185 | not measured yet | 8e6b3c5ae63db7480afcbad441efe07eb9b0010c524a658ed46101c8a78b22a0 |
+| Result when nobody can hold a job still | 261 | not measured yet | f5a8e07e1b7f635f270eae580ae51f5564a29d095e173b55f07ff525538f1712 |
+| Reason when a paused job moved | 87 | not measured yet | 6c7235e126d47591d4d8b139b7b91c802e6c74b67f8a4dbcaec6c22cf8822813 |
+| Line when a paused job moved too late | 89 | not measured yet | 0829bd80bc37b9a1ca5e685f0b949bed7bd23174f925c5cff5bfa14227000a7f |
+| Message about the user's check | 163 | not measured yet | eeff8b110ddecb3f20a4c50d5578683740462e7b44b7da24b43751cc44717024 |
+| What it says when the first run failed | 58 | not measured yet | 53ba91cd1c28e2aba9fd4922eff084448c91cbd9aa7a8e439b0425ebd4c5f5dc |
+| What it says when the first run passed | 98 | not measured yet | da668e6f265575e0a2531442760229a3ea4d947d14f6db44ca723bca8f9801ce |
+| Message when the check failed | 135 | not measured yet | b465a94ef36b7b69e8bb7053cb0dc86d059a0f7289d678362ed4f0e261af1a7e |
+
 ## 2026-12-24, background jobs and a rewind, system prompt version 1
 
 A rewind stops every background job. When the conversation goes back to a point where a job was
