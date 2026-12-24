@@ -266,7 +266,10 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     /// all the same.
     ///
     /// It doesn't reach a process on macOS that outlived its job or its command, which [`Jobs`]
-    /// says how to do.
+    /// says how to do. There a system call that waits when its process is stopped also goes on to
+    /// its end. One that starts a program lets that run, and [`Jobs::moved`] tells of it. Nothing
+    /// tells of one that ends with a write to a file, so a program made for that can still change
+    /// one in a pause.
     ///
     /// Dropping the future can leave some jobs paused, so call [`Jobs::go_on`] after that too.
     ///
