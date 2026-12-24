@@ -48,6 +48,8 @@ const NO_MEMORY_WORDS: &str = "memory allocation of ";
 #[derive(Debug, Clone)]
 pub struct FileReader {
     launcher: Launcher,
+    /// The most bytes of memory a reader may use where Halter watches it.
+    most_memory: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +123,7 @@ impl FileReader {
         }
         FileReader {
             launcher: Launcher::Sandboxed(program),
+            most_memory: MOST_MEMORY,
         }
     }
 
@@ -130,6 +133,7 @@ impl FileReader {
     pub fn outside(entry: PathBuf) -> FileReader {
         FileReader {
             launcher: Launcher::Outside(entry),
+            most_memory: MOST_MEMORY,
         }
     }
 
@@ -153,7 +157,7 @@ impl FileReader {
             biased;
             answered = answer(&mut reader, request, file) => answered,
             () = clock.sleep(TIME_LIMIT) => Err(NoAnswer::Because(ReadFailure::TimedOut)),
-            failure = memory_trouble(process, clock) => Err(NoAnswer::Because(failure)),
+            failure = memory_trouble(process, self.most_memory, clock) => Err(NoAnswer::Because(failure)),
         };
         match answered {
             Ok(answer) => {
@@ -319,12 +323,70 @@ fn split_answer(written: &[u8]) -> Option<Answer> {
 
 /// Waits until the reader uses more memory than it may, or Halter cannot see how much it uses.
 #[cfg(target_os = "macos")]
-async fn memory_trouble(process: Option<u32>, clock: &impl Clock) -> ReadFailure {
-    memory_use::trouble(process, MOST_MEMORY, clock).await
+async fn memory_trouble(process: Option<u32>, most: u64, clock: &impl Clock) -> ReadFailure {
+    memory_use::trouble(process, most, clock).await
 }
 
 /// The kernel holds the reader to its memory here, so there is nothing to look at.
 #[cfg(not(target_os = "macos"))]
-async fn memory_trouble(_process: Option<u32>, _clock: &impl Clock) -> ReadFailure {
+async fn memory_trouble(_process: Option<u32>, _most: u64, _clock: &impl Clock) -> ReadFailure {
     std::future::pending().await
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    #[test]
+    fn every_reader_may_use_1_gib() {
+        let entry = PathBuf::from("/usr/bin/halter");
+        let program = SandboxProgram::Seatbelt {
+            entry: entry.clone(),
+        };
+        for reader in [FileReader::outside(entry), FileReader::sandboxed(program)] {
+            assert_eq!(reader.most_memory, 1 << 30);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_uses_more_memory_than_it_may_is_stopped() {
+        let folder = std::env::temp_dir().join(format!("halter-memory-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("reader");
+        // Another process writes it, so that none started meanwhile holds it open for writing.
+        let made = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\nwhile :; do :; done\n' > "$0"; chmod 700 "$0""#,
+            ])
+            .arg(&program)
+            .status();
+        assert!(made.unwrap().success());
+        // More than the shell's memory in KiB and less than that in bytes, so the unit counts.
+        let reader = FileReader {
+            most_memory: 100_000,
+            ..FileReader::outside(program)
+        };
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+        // A look that shows nothing is followed by another.
+        let looks = async {
+            loop {
+                clock
+                    .advance_through_sleep(Duration::from_millis(100))
+                    .await;
+            }
+        };
+
+        let read = reader.read(&ReaderRequest::Identify, b"", &clock);
+        let read = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                read = read => read,
+                () = looks => unreachable!("the looks go on for as long as the reader runs"),
+            }
+        });
+
+        assert_eq!(read.await, Ok(Err(ReadFailure::OutOfMemory)));
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
