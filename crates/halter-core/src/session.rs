@@ -973,6 +973,13 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    // A helper that only reads could change files through a server that a job runs.
+    let sandbox_of_helpers = parts.sandbox.clone();
+    let sandbox = if parts.offers_jobs {
+        parts.sandbox.map(SessionSandbox::with_jobs)
+    } else {
+        parts.sandbox
+    };
     let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
@@ -985,13 +992,12 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             hook_changes: None,
         },
         id: parts.id,
-        grants: parts
-            .sandbox
+        grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &parts.sandbox {
+        shell: match &sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
             None => Shell::new(
                 parts.workspace.clone(),
@@ -1000,7 +1006,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             ),
         },
         hidden_env: parts.hidden_env,
-        sandbox: parts.sandbox.clone(),
+        sandbox: sandbox_of_helpers,
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
@@ -1010,7 +1016,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                parts.sandbox.filter(|_| parts.offers_jobs),
+                sandbox.filter(|_| parts.offers_jobs),
                 snapshots,
                 parts.workspace.clone(),
                 outputs,
@@ -1180,8 +1186,8 @@ pub(crate) struct Session<C, M> {
     log: Log,
     id: String,
     shell: Shell,
-    /// The sandbox the shell was made from, which a helper's is made from too, or none in the
-    /// `outside` setting.
+    /// The sandbox that a helper's is made from, or none in the `outside` setting. The shell's reaches
+    /// the ports of background jobs besides, in a session that has them.
     sandbox: Option<SessionSandbox>,
     /// Variables taken out of every command's environment.
     hidden_env: Vec<String>,

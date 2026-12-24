@@ -218,7 +218,7 @@ impl MadeSocket {
 /// must fit in about 100 bytes, and Halter's home may lie deeper than that; the path through
 /// this process's open file for the folder is short wherever the folder is.
 #[cfg(target_os = "linux")]
-fn short_path(socket: &Path, folder: &fs::File) -> PathBuf {
+pub(crate) fn short_path(socket: &Path, folder: &fs::File) -> PathBuf {
     use std::os::fd::AsRawFd;
     // A path with no file name gives the folder's own path, which then fails to bind.
     let name = socket.file_name().unwrap_or_default();
@@ -227,7 +227,7 @@ fn short_path(socket: &Path, folder: &fs::File) -> PathBuf {
 
 /// `socket` itself: only Linux gives an open folder a path of its own.
 #[cfg(not(target_os = "linux"))]
-fn short_path(socket: &Path, _folder: &fs::File) -> PathBuf {
+pub(crate) fn short_path(socket: &Path, _folder: &fs::File) -> PathBuf {
     socket.to_owned()
 }
 
