@@ -2,6 +2,7 @@
 //! holds, and every command, resumed ones too, runs inside it.
 
 use std::fs;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 use halter_core::boundary::Boundary;
@@ -15,6 +16,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{KEY, Scratch, last_error_line, output};
+use crate::stored_keys::store_a_key_for;
 
 const TASK: &str = "Look around.";
 
@@ -1005,5 +1007,39 @@ fn after_a_change_of_model_a_command_sees_the_key_of_neither_model() {
         );
         let requests = server.finish();
         assert_eq!(requests[1].body["model"], json!("example-model-2"));
+    }
+}
+
+#[test]
+fn a_command_reaches_neither_the_stored_keys_nor_a_model_that_halter_runs() {
+    for (setting, reaches) in [("outside", true), ("os", false)] {
+        let probe = "cat \"$HOME/.halter/keys\"* | grep -c not-real; \
+                     cd \"$HOME/.halter/llama.cpp/run\" && python3 -c 'import socket; \
+                     socket.socket(socket.AF_UNIX).connect(\"model.sock\"); print(\"connected\")'; \
+                     echo probe-ended";
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &json!({"command": probe})),
+            text("Done."),
+        ]);
+        // On the disk, since on Linux a command sees nothing of `/dev/shm` whatever is hidden.
+        let scratch = Scratch::on_disk(&server.base_url);
+        store_a_key_for("http://127.0.0.1:9/v1", &scratch);
+        let home = scratch.path().join("home/.halter");
+        fs::write(home.join("policy.toml"), "[checkpoints]\nenabled = false\n").unwrap();
+        let runs = home.join("llama.cpp/run");
+        fs::create_dir_all(&runs).unwrap();
+        // Bound under a shorter path first, as macOS takes at most 103 bytes in its address.
+        let short = scratch.path().join("s");
+        let _model = UnixListener::bind(&short).unwrap();
+        fs::rename(&short, runs.join("model.sock")).unwrap();
+        let run = output(scratch.run(TASK, &["--sandbox", setting]));
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+
+        let said = &outputs(&scratch)[0];
+        assert!(said.contains("probe-ended"), "{said}");
+        // A whole line, since a newer Python repeats the failing program in its error.
+        let printed = |answer: &str| said.lines().any(|line| line == answer);
+        assert_eq!(printed("connected"), reaches, "{said}");
+        assert_eq!(printed("1"), reaches, "{said}");
     }
 }
