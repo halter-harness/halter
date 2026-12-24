@@ -208,7 +208,7 @@ fn all_with(word: &str) -> Vec<Pid> {
         .map(|line| line.parse().expect("each line is a number"))
         .collect();
     all.sort_unstable();
-    assert!(!all.is_empty());
+    assert_ne!(all, [0; 0]);
     all.into_iter().map(Pid::from_raw).collect()
 }
 
