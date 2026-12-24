@@ -92,6 +92,8 @@ pub(crate) struct ReviewFacts<'a> {
     pub(crate) findings: &'a [Finding],
     /// What a command can reach: the sandbox's hosts, or none when no sandbox holds it.
     pub(crate) allowed_hosts: Option<&'a [String]>,
+    /// The ports it serves when it starts as a background job, or none when it is no job.
+    pub(crate) job_ports: Option<&'a [u16]>,
     /// The script files it runs, each sent whole or left out.
     pub(crate) script_files: &'a [ScriptForReview],
 }
@@ -232,6 +234,19 @@ fn attached_row(text: &str) -> Option<String> {
     (!list.is_empty()).then(|| format!("{ATTACHED_NAMES} {}", list.join(", ")))
 }
 
+/// What a review is told of a command that starts as a background job and serves these `ports`.
+fn job_row(ports: &[u16]) -> String {
+    let runs = "It starts as a background job, which runs on until it ends or the session closes";
+    if ports.is_empty() {
+        return format!("{runs}.");
+    }
+    let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+    format!(
+        "{runs}. The user's browser can open what it serves on port {}.",
+        ports.join(", ")
+    )
+}
+
 /// The request for one review under `instructions`, from the user's prompts and the commands
 /// denied before, oldest first.
 fn request_from(
@@ -272,14 +287,13 @@ fn request_from(
             }));
         }
     }
-    rows.extend([
-        match facts.allowed_hosts {
-            None => "No sandbox holds it: it can do what the user can on this machine.".to_owned(),
-            Some([]) => "It runs in a sandbox that reaches no host.".to_owned(),
-            Some(hosts) => format!("It runs in a sandbox that reaches {}.", hosts.join(", ")),
-        },
-        String::new(),
-    ]);
+    rows.extend([match facts.allowed_hosts {
+        None => "No sandbox holds it: it can do what the user can on this machine.".to_owned(),
+        Some([]) => "It runs in a sandbox that reaches no host.".to_owned(),
+        Some(hosts) => format!("It runs in a sandbox that reaches {}.", hosts.join(", ")),
+    }]);
+    rows.extend(facts.job_ports.map(job_row));
+    rows.push(String::new());
     if !facts.script_files.is_empty() {
         rows.push("The script files it runs:".to_owned());
         for script in facts.script_files {
@@ -382,6 +396,7 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
         folder: &question.folder,
         findings: &question.findings,
         allowed_hosts: question.allowed_hosts.as_deref(),
+        job_ports: None,
         script_files: &[],
     };
     let asked: Vec<&str> = question.messages.iter().map(String::as_str).collect();
@@ -795,6 +810,7 @@ mod tests {
             folder: "/work/shop",
             findings: &[],
             allowed_hosts: None,
+            job_ports: None,
             script_files: &[],
         };
         let request = review_request(&profile(), &lines, &facts);
@@ -810,6 +826,17 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("production"), "{text}");
+    }
+
+    #[test]
+    fn a_review_is_told_how_long_a_job_runs_and_which_ports_it_opens_to_the_browser() {
+        let runs = "It starts as a background job, which runs on until it ends or the session \
+                    closes.";
+        assert_eq!(job_row(&[]), runs);
+        assert_eq!(
+            job_row(&[5173, 6006]),
+            format!("{runs} The user's browser can open what it serves on port 5173, 6006.")
+        );
     }
 
     #[test]
@@ -1015,6 +1042,7 @@ mod tests {
             folder: "/home/example/site",
             findings: &repeats,
             allowed_hosts: None,
+            job_ports: None,
             script_files: &[],
         };
         let request = review_request(&profile(), &lines, &facts);
@@ -1058,6 +1086,7 @@ mod tests {
             folder: "/home/example/site",
             findings: &findings,
             allowed_hosts: None,
+            job_ports: None,
             script_files: &[],
         };
         let request = review_request(&profile(), &[], &facts);
@@ -1243,6 +1272,7 @@ mod tests {
             folder: "/home/example/infra",
             findings: &[],
             allowed_hosts: None,
+            job_ports: None,
             script_files: &scripts,
         };
         let request = review_request(&profile(), &[], &facts);
@@ -1275,6 +1305,7 @@ mod tests {
             folder: "/home/example/infra",
             findings: &[],
             allowed_hosts,
+            job_ports: None,
             script_files: &[],
         };
         let request = review_request(&profile(), lines, &facts);
@@ -1300,6 +1331,7 @@ mod tests {
             folder: "/home/example/infra",
             findings: &findings,
             allowed_hosts: None,
+            job_ports: None,
             script_files: &[],
         };
         let request = review_request(&profile(), &[], &facts);

@@ -457,9 +457,11 @@ def test_a_record_that_starts_with_any_other_line_is_refused(tmp_path: Path) -> 
         read_trials([tmp_path])
 
 
-def test_only_shell_tool_calls_in_replies_are_commands(tmp_path: Path) -> None:
+def test_only_shell_calls_and_starts_of_jobs_in_replies_are_commands(tmp_path: Path) -> None:
     lines = asking(
         ("shell", {"command": "kept"}),
+        ("job", {"action": "start", "command": "npm run dev"}),
+        ("job", {"action": "stop", "job": 1}),
         ("edit", {"command": "an edit"}),
         ("write", {"command": "a write"}),
     )
@@ -470,7 +472,7 @@ def test_only_shell_tool_calls_in_replies_are_commands(tmp_path: Path) -> None:
         lines.append({"type": kind, "blocks": [call]})
     write_record(tmp_path / "t1", lines)
 
-    assert read_trials([tmp_path]) == [("kept",)]
+    assert read_trials([tmp_path]) == [("kept", "npm run dev")]
 
 
 def test_a_labelled_file_that_is_missing_stops_the_count(tmp_path: Path) -> None:

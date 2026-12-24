@@ -3,22 +3,30 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use halter_core::added_tool::StopCall;
 use halter_core::approval::Decision;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
+use halter_core::extensions::{HookEnding, HookTime, SetHook};
 use halter_core::grant_use::GrantUse;
+use halter_core::hook::{Hook, HookRun, RunHook, RunningHook};
 use halter_core::job_ending::JobEnding;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
-use halter_core::session::{Command, SessionSetup};
+use halter_core::resume::{ResumeDecision, ResumeSetup, resume};
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, SessionError, SessionSetup};
 use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::json;
 
-use super::{Open, call, completed, endings, results, shell, start_job, with_jobs};
-use crate::host_question::{Scratch, done, send};
+use super::killed::stopped;
+use super::{Open, Reply, call, completed, endings, results, shell, start_job, with_jobs};
+use crate::host_question::{Scratch, done, resume_setup, send};
 use crate::support::within_3_seconds;
 
 #[cfg(target_os = "linux")]
@@ -49,16 +57,56 @@ pub(super) fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
     with_jobs(scratch.setup(policy))
 }
 
+/// Waits until the user is asked about a command.
+async fn until_asked(open: &mut Open) {
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+}
+
+/// Answers the question that is open about the call that [`shell`] or [`start_job`] made.
+async fn answer(open: &Open, decision: Decision) {
+    let call_id = "call_1".to_owned();
+    send(&open.session, Command::Decide { call_id, decision }).await;
+}
+
 /// Allows the next command that is asked about.
 pub(super) async fn allow(open: &mut Open) {
-    let asked = open
-        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
-        .await;
-    let Entry::ApprovalRequested { call_id, .. } = asked else {
-        panic!("{asked:?}");
-    };
-    let decision = Decision::Allowed;
-    send(&open.session, Command::Decide { call_id, decision }).await;
+    until_asked(open).await;
+    answer(open, Decision::Allowed).await;
+}
+
+/// Whether the record holds a question.
+fn was_asked(scratch: &Scratch) -> bool {
+    let mut lines = scratch.lines().into_iter();
+    lines.any(|line| matches!(line.entry, Entry::ApprovalRequested { .. }))
+}
+
+/// What [`LOOKS`] says outside the sandbox.
+fn looked(scratch: &Scratch) -> String {
+    let looked = std::process::Command::new("bash")
+        .args(["-c", LOOKS])
+        .current_dir(scratch.0.join("work"))
+        .output();
+    String::from_utf8_lossy(&looked.expect("bash starts").stdout).into_owned()
+}
+
+/// The same setup with a made-up credential that a command gets without a question.
+pub(super) fn granting_a_credential(
+    mut setup: SessionSetup<ManualClock>,
+) -> SessionSetup<ManualClock> {
+    let free = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
+    let granted = ["CI_TOKEN".to_owned()];
+    let value = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
+    setup.os_sandbox = setup.os_sandbox.map(|sandbox| {
+        let granted = sandbox.granting(&granted, value, &free, &[]);
+        granted.expect("the credential can be granted")
+    });
+    setup
+}
+
+/// A call that runs `command` with that credential.
+pub(super) fn with_the_credential(command: &str) -> Reply {
+    call("shell", json!({"command": command, "grants": ["CI_TOKEN"]}))
 }
 
 /// Waits until the job that runs [`WRITES`] writes again.
@@ -139,17 +187,13 @@ async fn a_job_that_the_user_stops_during_an_allowed_command_stands_still_until_
 #[tokio::test]
 async fn jobs_stand_still_under_a_command_with_a_credential() {
     let scratch = Scratch::new();
-    let mut setup = setup(&scratch);
-    let free = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
-    let granted = ["CI_TOKEN".to_owned()];
-    let value = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
-    setup.os_sandbox = setup.os_sandbox.map(|sandbox| {
-        let granted = sandbox.granting(&granted, value, &free, &[]);
-        granted.expect("the credential can be granted")
-    });
-    let with_grant = json!({"command": LOOKS, "grants": ["CI_TOKEN"]});
-    let replies = vec![start_job(WRITES), call("shell", with_grant), done(), done()];
-    let mut open = Open::with(setup, replies);
+    let replies = vec![
+        start_job(WRITES),
+        with_the_credential(LOOKS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(granting_a_credential(setup(&scratch)), replies);
     assert_eq!(open.prompt(1).await, EndReason::Completed);
     writes_on(&scratch).await;
     open.close().await;
@@ -216,12 +260,9 @@ async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
     let mut open = Open::with(setup(&scratch), replies);
     open.ask("do it").await;
     open.let_start(1).await;
-    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
-        .await;
+    until_asked(&mut open).await;
     fs::write(&script, "echo two\n").unwrap();
-    let call_id = "call_1".to_owned();
-    let decision = Decision::Allowed;
-    send(&open.session, Command::Decide { call_id, decision }).await;
+    answer(&open, Decision::Allowed).await;
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
 
@@ -234,6 +275,160 @@ async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
     );
     let looked = (ToolStatus::Completed, "exit code 0\nwritten\n".to_owned());
     assert_eq!(results[2], looked);
+}
+
+/// A session whose job writes without end while the user is asked about a command.
+async fn asked_beside_a_job(setup: SessionSetup<ManualClock>) -> Open {
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy; touch ran"),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup, replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    until_asked(&mut open).await;
+    open
+}
+
+#[tokio::test]
+async fn jobs_stand_still_while_the_user_is_asked_and_go_on_after_a_no() {
+    let scratch = Scratch::new();
+    let mut open = asked_beside_a_job(setup(&scratch)).await;
+    assert_eq!(looked(&scratch), "still\n");
+
+    answer(&open, Decision::Refused).await;
+
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+    let results = results(&scratch);
+    assert_eq!(results[1].0, ToolStatus::RefusedByBoundary);
+    let wrote = (ToolStatus::Completed, "exit code 0\nwritten\n".to_owned());
+    assert_eq!(results[2], wrote);
+}
+
+#[tokio::test]
+async fn jobs_go_on_when_the_user_cancels_instead_of_an_answer() {
+    let scratch = Scratch::new();
+    let mut open = asked_beside_a_job(setup(&scratch)).await;
+
+    send(&open.session, Command::Cancel).await;
+
+    assert_eq!(open.end().await, EndReason::Cancelled);
+    writes_on(&scratch).await;
+    open.close().await;
+}
+
+/// A hook that lets the first run of a command pass and refuses the later ones.
+#[derive(Debug, Default)]
+struct RefusesTheSecond(AtomicBool);
+
+impl RunHook for RefusesTheSecond {
+    fn run<'a>(&'a self, input: &'a str, _: Duration, _: StopCall<'a>) -> RunningHook<'a> {
+        let has_run = input.contains("deploy") && self.0.swap(true, Ordering::Relaxed);
+        let code = if has_run { 2 } else { 0 };
+        let ended = HookRun::silent(HookEnding::Exited { code });
+        Box::pin(std::future::ready(ended))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn jobs_go_on_when_a_hook_stops_an_allowed_command() {
+    let scratch = Scratch::new();
+    let hook = Hook {
+        set: SetHook {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec!["refuses".to_owned()],
+            pin_sha256: "77aa".to_owned(),
+        },
+        settings_sha256: "88bb".to_owned(),
+        is_on: true,
+        limit: Duration::from_secs(10),
+        runner: Arc::new(RefusesTheSecond::default()),
+    };
+    let setup = SessionSetup {
+        hooks: vec![hook],
+        ..setup(&scratch)
+    };
+    let mut open = asked_beside_a_job(setup).await;
+
+    answer(&open, Decision::Allowed).await;
+
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+    assert_eq!(results(&scratch)[2].1, "exit code 0\nwritten\n");
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[tokio::test]
+async fn a_question_that_waits_for_a_later_process_comes_after_what_jobs_write_as_they_stop() {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    fs::write(work.join("deploy.sh"), "echo one\n").unwrap();
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Wait,
+        ..setup(&scratch)
+    };
+    let policy = setup.policy.clone();
+    let traps = "trap 'echo echo two > deploy.sh; exit' TERM; echo up; while :; do :; done";
+    let deploys = "echo deploy; bash deploy.sh";
+    let replies = vec![start_job(traps), shell(deploys)];
+    let mut open = Open::with(setup, replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    let ended = within_3_seconds(open.session.finish()).await;
+    let waits = matches!(ended, Err(SessionError::WaitingForDecision { .. }));
+    assert!(waits, "{ended:?}");
+    assert_eq!(endings(&scratch), [(1, JobEnding::SessionClosed)]);
+
+    let decision = ResumeDecision {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Allowed,
+    };
+    let setup = ResumeSetup {
+        decision: Some(decision),
+        ..resume_setup(&scratch, policy, WhenAsked::Wait)
+    };
+    let model = ScriptedModel::new(vec![done()]);
+    let session = resume(stopped(&scratch), setup, None, model, None);
+    let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+
+    // The user saw the file as the job left it, so their yes holds.
+    assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
+    assert_eq!(completed(&scratch)[1], "exit code 0\ndeploy\ntwo\n");
+}
+
+#[tokio::test]
+async fn jobs_run_on_when_a_command_is_refused_before_a_question_that_would_wait() {
+    let scratch = Scratch::new();
+    let pipe = scratch.0.join("work/deploy.sh");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Wait,
+        ..setup(&scratch)
+    };
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy; bash deploy.sh"),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+
+    let results = results(&scratch);
+    assert!(results[1].1.contains("a named pipe"), "{}", results[1].1);
+    assert_eq!(results[2].1, "exit code 0\nwritten\n");
+    assert!(!was_asked(&scratch));
 }
 
 /// The processes whose command line holds `word`, the oldest first.
@@ -280,22 +475,18 @@ fn wake_all(word: &str) {
 }
 
 #[tokio::test]
-async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
+async fn a_cancel_during_the_pause_keeps_the_question_from_being_asked() {
     let scratch = Scratch::new();
     // The word is in the command lines of the job's own processes and of no other test's.
     let word = format!("slow-{}", std::process::id());
     let command = format!("echo up; while :; do echo {word} >> log; done");
     let replies = vec![start_job(&command), shell("echo deploy; touch ran")];
-    let mut open = Open::with(setup(&scratch), replies);
+    let mut open = Open::held(setup(&scratch), replies, 1);
     open.ask("do it").await;
     open.let_start(1).await;
-    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
-        .await;
     // Nothing in the job can answer until it is woken.
     stop_all(&word).await;
-    let call_id = "call_1".to_owned();
-    let decision = Decision::Allowed;
-    send(&open.session, Command::Decide { call_id, decision }).await;
+    open.permits.add_permits(1);
     within_3_seconds(open.clock.sleep_begins(Duration::from_secs(3))).await;
     send(&open.session, Command::Cancel).await;
     wake_all(&word);
@@ -304,11 +495,11 @@ async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
     open.close().await;
 
     assert_eq!(results(&scratch)[1].0, ToolStatus::NotRun);
-    assert!(!scratch.0.join("work/ran").exists());
+    assert!(!was_asked(&scratch));
 }
 
 #[tokio::test]
-async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
+async fn nobody_is_asked_about_a_command_when_a_job_cannot_be_paused() {
     let scratch = Scratch::new();
     // The word is in the command lines of the job's own processes and of no other test's.
     let word = format!("held-{}", std::process::id());
@@ -319,16 +510,12 @@ async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
         done(),
         done(),
     ];
-    let mut open = Open::with(setup(&scratch), replies);
+    let mut open = Open::held(setup(&scratch), replies, 1);
     open.ask("do it").await;
     open.let_start(1).await;
-    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
-        .await;
     // Nothing in the job can answer now.
     stop_all(&word).await;
-    let call_id = "call_1".to_owned();
-    let decision = Decision::Allowed;
-    send(&open.session, Command::Decide { call_id, decision }).await;
+    open.permits.add_permits(3);
     let time = open.clock.advance_through_sleep(Duration::from_secs(3));
     within_3_seconds(time).await;
     assert_eq!(open.end().await, EndReason::Completed);
@@ -340,5 +527,6 @@ async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
     assert_eq!(*status, ToolStatus::Failed);
     let expected = format!("and job 1 ({command}) did not stop within 2 seconds.");
     assert!(text.contains(&expected), "{text}");
+    assert!(!was_asked(&scratch));
     assert!(!scratch.0.join("work/ran").exists());
 }

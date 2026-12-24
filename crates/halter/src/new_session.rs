@@ -184,7 +184,7 @@ fn ready_as(
         added_tools: added.tools,
         hooks: added.hooks,
         person,
-        job_tool: false,
+        job_tool: true,
         check: None,
     };
     Ok(ReadyToStart {
