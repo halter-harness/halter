@@ -10,7 +10,7 @@ use super::*;
 /// A server that sends back all it got, with `page ` before it. It takes its address and its port,
 /// and how many clients it serves before it ends, if not all.
 const SERVER: &str = "\
-import socket, sys, threading
+import os, socket, sys, threading
 address, port = sys.argv[1], int(sys.argv[2])
 kind = socket.AF_INET6 if ':' in address else socket.AF_INET
 server = socket.socket(kind)
@@ -24,7 +24,7 @@ def answer(client):
 if len(sys.argv) > 3:
     for _ in range(int(sys.argv[3])):
         answer(server.accept()[0])
-    sys.exit()
+    os._exit(0)
 while True:
     threading.Thread(target=answer, args=server.accept()[:1]).start()
 ";
