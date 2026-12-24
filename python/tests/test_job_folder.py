@@ -57,12 +57,13 @@ class MadeUpTrial:
     digest: str = DIGEST
     model_provider: str | None = None
     grades_again: Path | None = None
+    task_folder: str | None = None
 
 
 def write_trial(job: Path, trial: MadeUpTrial) -> None:
     """Write a trial folder as Harbor would, with its result and lock files."""
     config = TrialConfig(
-        task=TaskConfig(path=Path("tasks") / trial.task),
+        task=TaskConfig(path=Path("tasks") / (trial.task_folder or trial.task)),
         agent=AgentConfig(name=trial.agent),
         trial_name=trial.name,
         source_trial=None
@@ -187,6 +188,18 @@ def test_a_solved_trial_is_read_with_every_field(tmp_path: Path):
     assert trial.finished_at == START + timedelta(minutes=12.5)
     assert trial.result_sha256 == hashlib.sha256((folder / "result.json").read_bytes()).hexdigest()
     assert trial.agent_dir == folder / "agent"
+
+
+def test_a_trial_that_graded_a_copy_names_its_try_and_the_copy(tmp_path: Path):
+    image = "0123456789abcdef" * 4
+    trial = read_one(tmp_path, MadeUpTrial(task_folder=f"fix__aaaaaaa@{image}"))
+    assert (trial.graded_again, trial.graded_image) == ("fix__aaaaaaa", f"sha256:{image}")
+
+
+@pytest.mark.parametrize("folder", ["fix-the-parser", "fix@2", f"@{'a' * 64}"])
+def test_a_trial_of_a_task_of_its_own_graded_no_copy(tmp_path: Path, folder: str):
+    trial = read_one(tmp_path, MadeUpTrial(task_folder=folder))
+    assert (trial.graded_again, trial.graded_image) == (None, None)
 
 
 def test_the_job_carries_its_lock_hash_and_harbor_version(tmp_path: Path):

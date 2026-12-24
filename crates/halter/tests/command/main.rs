@@ -17,6 +17,7 @@ mod crash;
 mod credential_question;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod dialog;
+mod explorer;
 mod gate_verdicts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod given_more;

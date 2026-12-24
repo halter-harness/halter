@@ -138,6 +138,10 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Explorers
+
+With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in the terminal UI can ask an explorer about the code, such as "where is the retry limit read?". An explorer is a second conversation with the same model. It searches and reads in the sandbox, where it can't change the workspace, and only its answer reaches your session, with files and line numbers. Up to four run at the same time, each for at most 30 model calls and 10 minutes. What they spend counts toward the session's cost and its cap. They are off unless you turn them on, and `halter run`, editors and `--sandbox outside` have none.
+
 ## Notes
 
 A note is one line about a project, such as "Tests need `docker compose up db` first, or they hang." Each new session in that project's folder gets your kept notes with its first message, after its `AGENTS.md`: the newest first, at most 40 of them and 8 KiB. A session that is already open, or that you resume, keeps the notes it began with.
@@ -311,7 +315,7 @@ A session with `--sandbox outside` gets the tool only when your policy file says
 
 ## The boundary
 
-Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. On Linux it can't reach the sockets that Colima, Rancher Desktop and the SSH agents of 1Password and Bitwarden keep in your home folder either. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
+Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. On Linux it can't reach the sockets that Colima, Rancher Desktop and the SSH agents of 1Password and Bitwarden keep in your home folder either. `.git/hooks`, `.git/config`, `.git/config.worktree` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
 
 Before line 0 of the record is written, Halter checks the sandbox by running commands that must fail: a write outside the workspace, a read of a hidden path, a connection around the proxy. If the sandbox can't start or a check succeeds, the session doesn't start, and the message names the fix. On Linux, install the `bubblewrap` package (0.8 or later). On Ubuntu 24.04 and later, AppArmor stops bubblewrap until `kernel.apparmor_restrict_unprivileged_userns=0` is set or a profile allows it.
 
@@ -386,7 +390,7 @@ When the proxy refused a host while a command ran, the terminal UI asks whether 
 
 A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. Such a call still stops once the session has read text from the web tools or a server, since that text may hold instructions that aren't yours. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 
-A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
+A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks`, `.git/config` and `.git/config.worktree`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
 
 ```sh
 git config --global safe.bareRepository explicit

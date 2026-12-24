@@ -14,6 +14,7 @@ mod job_call;
 mod masked_line;
 mod rewinding;
 mod session_jobs;
+mod side_by_side;
 mod viewed_call;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -30,7 +31,7 @@ use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 pub use self::inspecting::inspect;
-use self::session_jobs::{SessionJobs, jobs_without_an_end};
+use self::session_jobs::{OthersPorts, SessionJobs, Starts, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
@@ -55,6 +56,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
+use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -62,7 +64,7 @@ use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
-use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
+use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -1000,7 +1002,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             lines: parts.lines,
             events,
             unsent: VecDeque::new(),
-            hook_changes: None,
+            hook_changes: Vec::new(),
         },
         id: parts.id,
         grants: sandbox
@@ -1241,8 +1243,8 @@ struct Log {
     /// Events not yet passed to the client, oldest first. A step that runs while the client
     /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
     unsent: VecDeque<Event>,
-    /// Where to tell of each hook the user switches while a helper runs, which has them too.
-    hook_changes: Option<UnboundedSender<Vec<SwitchedHook>>>,
+    /// Where to tell each helper that runs of the hooks the user switches, since it has them too.
+    hook_changes: Vec<UnboundedSender<Vec<SwitchedHook>>>,
 }
 
 impl Log {
@@ -1256,11 +1258,12 @@ impl Log {
     /// Writes a line to the record and queues its event, without waiting for the client.
     fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
         let line = self.record.append(clock.now(), entry)?;
-        if let (Some(helper), Entry::SessionChanged(change)) = (&self.hook_changes, &line.entry)
+        if let Entry::SessionChanged(change) = &line.entry
             && !change.hooks.is_empty()
         {
             // It fails only once the helper has ended.
-            let _ = helper.send(change.hooks.clone());
+            self.hook_changes
+                .retain(|helper| helper.send(change.hooks.clone()).is_ok());
         }
         self.lines.push(line.clone());
         self.unsent.push_back(Event::Recorded(line));
@@ -1773,11 +1776,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 closed_late(finished(call_id, status, output), after)
             }
             Checked::Other { .. } => {
+                let only_read = name == EXPLORE && in_doubt.cannot_write_workspace;
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 let mut text = format!(
                     "{CUT_OFF_BY_A_STOP} {}",
-                    if name == VIEW {
+                    if name == VIEW || only_read {
                         SAFE_TO_REPEAT
                     } else {
                         MAY_HAVE_BEEN_DONE
@@ -1980,14 +1984,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Some((profile.context?, profile.model.window_tokens?))
     }
 
-    /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
-    /// closed as not run, so every call has a result.
+    /// Runs a reply's calls one at a time, in order, but for explorers that are asked one after the
+    /// other, which run side by side. Once one ends the prompt, the rest are closed as not run, so
+    /// every call has a result.
     async fn run_calls(
         &mut self,
         calls: Vec<StartingCall>,
     ) -> Result<Option<EndReason>, SessionError> {
         let mut ends = None;
-        for StartingCall { call, asked } in calls {
+        let mut calls = VecDeque::from(calls);
+        while let Some(StartingCall { call, asked }) = calls.pop_front() {
             self.write_arrived().await?;
             let asked = self.answered_early(&call.id, asked);
             // A decision the resume carries is written before anything else, so a prompt that
@@ -2009,7 +2015,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 self.write(not_run(call.id)).await?;
                 continue;
             }
-            ends = self.run_call(call, asked).await?;
+            let starting = StartingCall { call, asked };
+            let side_by_side = self.side_by_side(&starting, &mut calls);
+            ends = if side_by_side.is_empty() {
+                self.run_call(starting.call, starting.asked).await?
+            } else {
+                self.run_side_by_side(side_by_side).await?
+            };
         }
         Ok(ends)
     }
@@ -2089,16 +2101,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     for_hooks: &input,
                     command: &command,
                     grants: &grants,
+                    starts: Starts::Command,
                 };
-                let before = match self.pass_gate(&call.id, gated, allowed).await? {
-                    ControlFlow::Continue(before) => before,
+                let passed = self.pass_gate(&call.id, gated, allowed).await?;
+                let MayStart { before, reaches } = match passed {
+                    ControlFlow::Continue(may_start) => may_start,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
                 let before = self.checkpoints.newest_before(before);
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
-                self.run_shell(call.id, &call.name, &input, &command, limit)
+                self.run_shell(call.id, &call.name, &input, (&command, limit), reaches)
                     .await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
@@ -2114,20 +2128,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
     /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
-    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before
-    /// it, or none when none was taken. Breaks with how the prompt goes on when the command must
+    /// or a credential goes with it, and the look at the ports of jobs. The caller ends that pause.
+    /// Breaks with how the prompt goes on when the command must
     /// not run, once its call has its result.
     async fn pass_gate(
         &mut self,
         call_id: &str,
         gated: GatedCommand<'_>,
         allowed: Option<Shown>,
-    ) -> Result<ControlFlow<Option<EndReason>, Option<String>>, SessionError> {
+    ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
         let GatedCommand {
             input,
             for_hooks,
             command,
             grants,
+            starts,
         } = gated;
         let earlier = Earlier::of(&self.log.lines);
         let mut findings = match self.gate.check(command, grants, &earlier) {
@@ -2207,6 +2222,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(ControlFlow::Break(over));
             }
         }
+        let reaches = match self.look_at_ports(call_id, starts).await? {
+            ControlFlow::Continue(reaches) => reaches,
+            ControlFlow::Break(over) => return Ok(ControlFlow::Break(over)),
+        };
         // An answer covers the script files as the question showed them, so each is
         // read again just before the call starts.
         if let Some(shown) = shown
@@ -2218,7 +2237,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
-        Ok(ControlFlow::Continue(before))
+        Ok(ControlFlow::Continue(MayStart { before, reaches }))
     }
 
     /// Ends a call that the boundary refuses with `text` as its result.
@@ -2727,10 +2746,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         call_id: String,
         name: &str,
         input: &serde_json::Value,
-        command: &str,
-        limit: Duration,
+        (command, limit): (&str, Duration),
+        reaches: OthersPorts,
     ) -> Result<Option<EndReason>, SessionError> {
-        let mut run = self.run_command(command, self.limit_within(limit)).await?;
+        let limit = self.limit_within(limit);
+        let mut run = self.run_command(command, limit, reaches).await?;
         let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
@@ -2871,13 +2891,30 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
+    /// Waits for `work` as [`unless_cancelled`] does.
+    async fn unless_stopped<T>(
+        &mut self,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, SessionError> {
+        let Session {
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        unless_cancelled(work, inbox, log, &*clock, *prompt).await
+    }
+
+    /// Runs a command that `reaches` ports of jobs until it ends. A cancel stops it, and a message that comes meanwhile is
     /// written at once. A cancel the command ended too soon to see is left for the next step.
     async fn run_command(
         &mut self,
         command: &str,
         limit: TimeLimit,
+        reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
+        self.shell.open_job_ports_next(reaches.answering);
         let (stop, stopped) = oneshot::channel::<()>();
         let moved = self.paused_job_moves();
         let stop_for = async {
@@ -2893,7 +2930,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .shell
             .run_until(command, seq, limit, &self.clock, stop_for, live);
         let watched = Watched { seq, pieces };
-        let (run, asked_to_stop) = until_done(
+        let (mut run, asked_to_stop) = until_done(
             running,
             stop,
             watched,
@@ -2905,6 +2942,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         if asked_to_stop && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
+        }
+        if !reaches.unknown.is_empty() {
+            on_a_new_line(&mut run.output);
+            run.output.push_str(&unknown_ports_line(&reaches.unknown));
         }
         Ok(run)
     }
@@ -3778,6 +3819,15 @@ struct GatedCommand<'a> {
     command: &'a str,
     /// The granted credentials that the call lists.
     grants: &'a [String],
+    starts: Starts<'a>,
+}
+
+/// What is known when a command may start.
+struct MayStart {
+    /// The snapshot before it, or none when none was taken.
+    before: Option<String>,
+    /// The ports of jobs that it reaches.
+    reaches: OthersPorts,
 }
 
 /// A call about to run, and what the record shows it was asked before.

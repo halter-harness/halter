@@ -1,0 +1,95 @@
+schema_version = 2
+kind = "measurement"
+title = "Hours in one session on a Mac: six libraries ported from Python to Rust, with a kill on the way"
+hypothesis = """
+The first long session was over after 9 minutes of work and 2 compactions, so it could not say how
+Halter does over many of them. This one has more than ten times the work: tinycss2 1.4.0, sqlparse
+0.5.3, jsbeautifier 1.15.4, PyYAML 6.0.2, markdown-it-py 3.0.0 and html5lib 1.1, ported to Rust with
+no crates. The files that the modes of original.py reach have some 37,000 lines, comments and tables
+included. The check builds the six programs, runs their tests and compares their outputs with the
+originals' on 9,178 texts from the libraries' own tests. The profile, its compaction limit of
+100,000 tokens and the kill with signal 9 are those of the first session, whose start.sh, watch.sh
+and counts.py this one uses.
+
+Expected:
+
+- The session works for an hour or more, not counting the time in which it waits for a person.
+- It compacts 10 times or more, and each compaction has its notes.
+- It ends as completed with the check passed. This is the least certain: the originals' tests hold
+  rare cases, and a port that misses a few of them after three failed checks ends as check_failed.
+  Then the texts that are the same, by library, say how far it came.
+- The report names the same compactions, runs of the check and prompts as the record.
+- caffeinate runs in each minute in which a prompt runs, in none in which none does, and is gone 5
+  seconds after the kill.
+- The bell rings when a prompt of more than a minute ends. A short second prompt shows it, while the
+  owner listens.
+
+One session proves nothing about how often this works, and no better score or lower cost is claimed.
+"""
+stop_rule = """
+The session has cost the cap, a prompt has run for 12 hours since Halter was opened last, or the
+prompt has ended. A prompt that ended with the check failed or at the cap is not sent again. The
+second prompt, "Run sleep 75 with your shell tool, then say hi.", comes after that, with the check
+taken away and only if the cap is not reached.
+"""
+cost_cap_usd = 5.0
+
+[[counts]]
+count = "Compactions, calls for notes that brought none, and the tokens in view before and after each compaction"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether a session goes on over many compactions, and whether what stays in view grows with them"
+
+[[counts]]
+count = "Tool calls that open a file saved from an older turn, after a compaction"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether the model goes back to what left its view"
+
+[[counts]]
+count = "Files under python/ read again after a compaction, and rules of the prompt broken at the end"
+over = ["project", "prompt", "build", "profile"]
+answers = "What work is done twice, and whether the prompt's rules last"
+
+[[counts]]
+count = "Runs of the check with their exit codes, texts that are the same by library, and how the prompt ended"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether the check drives the work to its end, and how far the work came"
+
+[[counts]]
+count = "Facts of the report that differ from the record or from the project's files"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether a person can rely on the report"
+
+[[counts]]
+count = "Minutes in which caffeinate ran, by whether a prompt ran, and whether it was gone 5 seconds after the kill"
+over = ["build", "machine"]
+answers = "Whether the Mac is kept awake for the work and for nothing else"
+
+[[counts]]
+count = "Whether the bell rang when the second prompt ended"
+over = ["build", "machine"]
+answers = "Whether a person who looks away hears that Halter waits"
+
+[[inputs]]
+name = "project"
+source = "The six libraries and what they need from PyPI, with original.py and check.py of this folder, put together by prepare.sh"
+pin = "prepare.sh holds the sha256 of each archive and checks it"
+
+[[inputs]]
+name = "prompt"
+source = "prompt.txt in this folder, sent once, after: /check python3 check.py"
+pin = "the record holds it"
+
+[[inputs]]
+name = "build"
+source = "halter-harness/halter at the commit on main that brings this plan, or a later one named in notes.md, built with: cargo build --release --locked -p halter-harness"
+pin = "the record holds the commit"
+
+[[inputs]]
+name = "profile"
+source = "deepseek-flash.toml of experiments/2026-12-24-one-long-session: DeepSeek's deepseek-flash at the effort Halter sends by default"
+pin = "notes.md records the model id DeepSeek reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac, on its charger, with start.sh in one terminal tab. Nobody types into the project's folder while it runs"
+pin = "notes.md records versions.txt, which prepare.sh writes"
