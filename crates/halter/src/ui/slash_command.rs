@@ -27,6 +27,9 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Compacts the older turns before the next turn, and has the model keep what this names in its
+    /// notes.
+    Compact(Option<String>),
     /// Shows every file Halter changed in the session.
     Diff,
     /// Shows the models the session can change to, or takes the one that this names.
@@ -74,8 +77,11 @@ const REMEMBER: &str = "/remember";
 /// The command that can take a model's name after it.
 const MODEL: &str = "/model";
 
+/// The command that can take what the model has to keep in its notes after it.
+const COMPACT: &str = "/compact";
+
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 11] = [
+static COMMANDS: [Choice; 12] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -90,6 +96,11 @@ static COMMANDS: [Choice; 11] = [
         label: Cow::Borrowed("/rewind"),
         about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
         then: Then::Run(SlashCommand::Rewind),
+    },
+    Choice {
+        label: Cow::Borrowed(COMPACT),
+        about: Cow::Borrowed("free up context: older turns become a digest"),
+        then: Then::Run(SlashCommand::Compact(None)),
     },
     Choice {
         label: Cow::Borrowed("/diff"),
@@ -342,6 +353,9 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
     if command.label == MODEL && !rest.is_empty() {
         return Ok(SlashCommand::Model(Some(rest.join(" "))));
     }
+    if command.label == COMPACT && !rest.is_empty() {
+        return Ok(SlashCommand::Compact(Some(rest.join(" "))));
+    }
     match (&command.then, rest) {
         (Then::Run(run), []) => Ok(run.clone()),
         (Then::Run(_), _) => Err(format!("{name} takes nothing after it.")),
@@ -389,6 +403,7 @@ mod tests {
                 "/new",
                 "/resume",
                 "/rewind",
+                "/compact",
                 "/diff",
                 "/status",
                 "/model",
@@ -418,7 +433,8 @@ mod tests {
             parse("/exit now", &[]),
             Err("/exit takes nothing after it.".to_owned())
         );
-        assert_eq!(labels("/c"), Vec::<String>::new());
+        assert_eq!(labels("/c"), ["/compact"]);
+        assert_eq!(labels("/cl"), Vec::<String>::new());
         assert_eq!(labels("/u"), Vec::<String>::new());
         assert_eq!(labels("/e"), Vec::<String>::new());
         assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
@@ -472,6 +488,16 @@ mod tests {
         assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
         assert_eq!(parse("/status", &[]), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit", &[]), Ok(SlashCommand::Quit));
+    }
+
+    #[test]
+    fn what_a_compaction_has_to_keep_comes_after_its_name() {
+        let compact = |keep: Option<&str>| Ok(SlashCommand::Compact(keep.map(str::to_owned)));
+        assert_eq!(parse("/compact", &[]), compact(None));
+        assert_eq!(
+            parse("/compact keep  the parser decisions ", &[]),
+            compact(Some("keep the parser decisions"))
+        );
     }
 
     #[test]
@@ -531,8 +557,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[10..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[11].about, "skill: Fills in forms.");
+        assert_eq!(last[11..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[12].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

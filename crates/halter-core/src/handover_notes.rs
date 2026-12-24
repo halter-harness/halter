@@ -11,6 +11,9 @@ use crate::tool_findings::has_outside_text;
 /// What the model is asked, with `{words}` for how many words it may write.
 pub(crate) const NOTES_REQUEST: &str = include_str!("prompt/handover_notes.md");
 
+/// What comes below it when the user said what to keep, with `{words}` for what they wrote.
+pub(crate) const KEEP_REQUEST: &str = "\nThe user asks you to keep this above all:\n{words}\n";
+
 /// The notes take one part in this many of the session's limit.
 const NOTES_PART: u64 = 50;
 
@@ -22,13 +25,17 @@ fn most_tokens(limit: u64) -> u64 {
     (limit / NOTES_PART).min(MOST_NOTES_TOKENS)
 }
 
-/// The message that asks for the notes. It goes at the end of the conversation as it stands, so that
-/// the provider has nearly all of the request in its cache.
-pub(crate) fn notes_request(limit: u64) -> Message {
+/// The message that asks for the notes, with what the user asks to `keep` in them. It goes at the end
+/// of the conversation as it stands, so that the provider has nearly all of the request in its cache.
+pub(crate) fn notes_request(limit: u64, keep: Option<&str>) -> Message {
     // Three words of English take about four tokens.
     let words = most_tokens(limit) * 3 / 4;
+    let mut text = NOTES_REQUEST.replace("{words}", &words.to_string());
+    if let Some(keep) = keep {
+        text.push_str(&KEEP_REQUEST.replace("{words}", keep));
+    }
     Message::User {
-        text: NOTES_REQUEST.replace("{words}", &words.to_string()),
+        text,
         pictures: Vec::new(),
     }
 }
@@ -53,6 +60,23 @@ pub(crate) fn notes_in(reply: &ModelReply, limit: u64) -> Result<String, NotesFa
     }
     let most = usize::try_from(most_tokens(limit) * BYTES_PER_TOKEN).unwrap_or(usize::MAX);
     Ok(both_ends(&text, most, ""))
+}
+
+/// Whether the session of `lines` has notes that the next compaction can use. When the user said what
+/// to `keep`, only notes that were written with those words do.
+pub(crate) fn has_waiting_notes(lines: &[Line], keep: Option<&str>) -> bool {
+    let asked = active_path(lines)
+        .iter()
+        .rev()
+        .find_map(|line| match &line.entry {
+            Entry::NotesWritten {
+                text,
+                asked_to_keep,
+                ..
+            } if !text.is_empty() => Some(asked_to_keep.as_deref()),
+            _ => None,
+        });
+    waiting_notes(lines).is_some() && (keep.is_none() || asked == Some(keep))
 }
 
 /// The notes that no compaction of the session of `lines` holds yet, or none. Notes that the model
@@ -133,6 +157,24 @@ mod tests {
         let fields = json!({"model": "example-model-1", "text": text, "usage": null,
             "cost_usd": null, "failure": null});
         ("notes_written", fields)
+    }
+
+    #[test]
+    fn waiting_notes_serve_only_the_words_that_they_were_written_with() {
+        let mut asked = notes("Next: docs.");
+        asked.1["asked_to_keep"] = json!("the parser");
+        let has = |last: &[(&'static str, Value)], keep: Option<&str>| {
+            let lines = [&[reply(), result(false)], last].concat();
+            has_waiting_notes(&record(&lines), keep)
+        };
+        for keep in [None, Some("the parser"), Some("the lexer")] {
+            assert!(!has(&[], keep));
+            assert_eq!(has(&[notes("Next: docs.")], keep), keep.is_none());
+            let fits = keep != Some("the lexer");
+            assert_eq!(has(&[asked.clone()], keep), fits);
+            assert_eq!(has(&[asked.clone(), notes("")], keep), fits);
+            assert!(!has(&[asked.clone(), reply()], keep));
+        }
     }
 
     #[test]
