@@ -37,13 +37,12 @@ from halter_harness.judge_verdicts import (
     read_verdicts,
     verdict_problems,
 )
-from halter_harness.merged_plan import MAIN_BRANCH, merged_copy
+from halter_harness.merged_plan import merged_file, merged_split
 from halter_harness.paired_tasks import Arm
 from halter_harness.planned_tasks import planned_tasks
 from halter_harness.result_numbers import result_numbers
 from halter_harness.result_settings import BOOTSTRAP_DRAWS, bootstrap_seed, result_settings
-from halter_harness.split_rules import split_file_problems
-from halter_harness.try_rows import HARBOR_SOURCE_MARKS, PRICE_KEYS, try_row
+from halter_harness.try_rows import HARBOR_SOURCE_MARKS, price_table, try_row
 
 RESULT_NAME = "result.json"
 PLAN_NAME = "plan.toml"
@@ -92,7 +91,7 @@ def count_experiment(
     read = _read_plan(experiment, validators)
     if isinstance(read, list):
         return read
-    jobs = _read_jobs(job_folders)
+    jobs = read_jobs(job_folders)
     if isinstance(jobs, list):
         return jobs
     unknown = sorted(set(hub_urls) - {job.name for job in jobs})
@@ -144,7 +143,7 @@ def _read_plan(experiment: Path, validators: Validators) -> _Plan | list[str]:
     """
     repo_root = experiment.parent.parent
     plan_path = f"{experiment.parent.name}/{experiment.name}/{PLAN_NAME}"
-    plan_bytes = _merged_file(repo_root, plan_path)
+    plan_bytes = merged_file(repo_root, plan_path)
     if isinstance(plan_bytes, str):
         return [plan_bytes]
     try:
@@ -157,7 +156,7 @@ def _read_plan(experiment: Path, validators: Validators) -> _Plan | list[str]:
     if plan["schema_version"] != 2 or plan["kind"] != "comparison":
         return [f"{plan_path} is not a version 2 comparison, and only those have a result"]
     split_path = f"{experiment.parent.name}/{plan['tasks']['split_file']}"
-    split = _read_split(repo_root, split_path, validators)
+    split = merged_split(repo_root, split_path, validators.split)
     profiles = _read_profiles(repo_root, plan)
     if isinstance(split, list) or isinstance(profiles, list):
         return (split if isinstance(split, list) else []) + (
@@ -176,36 +175,6 @@ def _read_plan(experiment: Path, validators: Validators) -> _Plan | list[str]:
     )
 
 
-def _merged_file(repo_root: Path, path_in_repo: str) -> bytes | str:
-    """Return a file's bytes when the working copy is the main branch's, or why it is not."""
-    try:
-        working = (repo_root / path_in_repo).read_bytes()
-    except OSError as error:
-        return f"{path_in_repo} can't be read: {error}"
-    merged = merged_copy(repo_root, path_in_repo)
-    if isinstance(merged, str):
-        return merged
-    if merged != working:
-        return f"{path_in_repo} differs from the copy on {MAIN_BRANCH}, so it is not the merged one"
-    return working
-
-
-def _read_split(
-    repo_root: Path, path_in_repo: str, validators: Validators
-) -> tuple[dict[str, Any], str] | list[str]:
-    """Read a merged split file that fits its schema and rules, with the hash of its bytes."""
-    split_bytes = _merged_file(repo_root, path_in_repo)
-    if isinstance(split_bytes, str):
-        return [split_bytes]
-    try:
-        split = json.loads(split_bytes)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        return [f"{path_in_repo} can't be read: {error}"]
-    problems = schema_errors(validators.split, split, path_in_repo)
-    problems = problems or split_file_problems(split, path_in_repo)
-    return problems or (split, hashlib.sha256(split_bytes).hexdigest())
-
-
 def _read_profiles(
     repo_root: Path, plan: Mapping[str, Any]
 ) -> dict[Arm, dict[str, Any]] | list[str]:
@@ -215,7 +184,7 @@ def _read_profiles(
     for arm in Arm:
         if plan[arm]["kind"] != "halter":
             continue
-        profile_bytes = _merged_file(repo_root, plan[arm]["profile"])
+        profile_bytes = merged_file(repo_root, plan[arm]["profile"])
         if isinstance(profile_bytes, str):
             problems.append(f"the {arm}'s profile: {profile_bytes}")
             continue
@@ -238,13 +207,9 @@ def _prices(
     arm = Arm.BASELINE if Arm.BASELINE in profiles else Arm.CANDIDATE
     if arm not in profiles:
         return "neither arm is a Halter build, so no profile gives the prices"
-    table = profiles[arm].get("price_usd_per_million_tokens")
-    if not isinstance(table, dict) or not all(
-        isinstance(table.get(key), int | float) and not isinstance(table.get(key), bool)
-        for key in PRICE_KEYS
-    ):
+    prices = price_table(profiles[arm])
+    if prices is None:
         return f"the {arm}'s profile {plan[arm]['profile']} has no full price table"
-    prices = {key: float(table[key]) for key in PRICE_KEYS}
     if len(profiles) < len(Arm):
         prices["cache_write"] = prices["input"]
     return prices
@@ -259,7 +224,7 @@ def _agent_arms(plan: Mapping[str, Any]) -> dict[str, Arm]:
     return names
 
 
-def _read_jobs(job_folders: Sequence[Path]) -> tuple[Job, ...] | list[str]:
+def read_jobs(job_folders: Sequence[Path]) -> tuple[Job, ...] | list[str]:
     """Read every job folder, or list every reason any of them can't be counted."""
     jobs: list[Job] = []
     problems: list[str] = []
@@ -330,7 +295,7 @@ def _task_rows(
     judge's verdict on each passing try that has one."""
     rows = []
     for (task, arm), found in trials.by_task_and_arm.items():
-        marks = (*HARBOR_SOURCE_MARKS, *_dataset_names(read.split_file, task.benchmark))
+        marks = (*HARBOR_SOURCE_MARKS, *dataset_names(read.split_file, task.benchmark))
         records = readings[arm].records
         tries = [
             judged_row(
@@ -351,7 +316,7 @@ def _task_rows(
     return sorted(rows, key=lambda row: (row["benchmark"], row["task"], row["arm"]))
 
 
-def _dataset_names(split_file: Mapping[str, Any], benchmark: str) -> list[str]:
+def dataset_names(split_file: Mapping[str, Any], benchmark: str) -> list[str]:
     """Return the Harbor Hub names of a benchmark's datasets in the split file."""
     return [
         dataset["name"] for dataset in split_file["datasets"] if dataset["benchmark"] == benchmark
