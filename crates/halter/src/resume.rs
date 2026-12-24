@@ -286,13 +286,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         decision,
         check: None,
         skills: skills.usable,
-        added_tools: servers
-            .tools
-            .into_iter()
-            .chain(web.tools)
-            .chain(own)
-            .chain(added.tools)
-            .collect(),
+        added_tools: [servers.tools, web.tools, own, added.tools].concat(),
         hooks,
     };
     Ok(ReadyToResume {
