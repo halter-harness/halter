@@ -46,7 +46,7 @@ def try_row(
         row["refused_calls"] = record.refused_calls
         row["guard_messages"] = record.guard_messages
     row.update(_tokens_and_cost(trial, record, prices))
-    commands = record.commands if record is not None else _trajectory_commands(trial.agent_dir)
+    commands = record.commands if record is not None else trace_commands(trial.agent_dir) or ()
     row["minutes"] = trial.minutes
     row["fetched_task_source"] = any(mark in text for text in commands for mark in source_marks)
     return row
@@ -90,20 +90,22 @@ def _tokens_and_cost(
     return {"tokens": tokens, "cost_usd": cost + reviewed}
 
 
-def _trajectory_commands(agent_dir: Path) -> tuple[str, ...]:
+def trace_commands(agent_dir: Path) -> tuple[str, ...] | None:
     """Return the arguments of every tool call in the trial's trace, each as JSON text.
 
-    Another harness leaves no session record, only the trace Harbor saved. A trial without a
-    readable trace, or whose trace may not be read, has no commands to read.
+    Every harness leaves this trace, and one that isn't Halter leaves no session record. None
+    means that there is no trace, or that it may not or can't be read.
     """
     path = agent_dir / "trajectory.json"
     if unreadable_reason(path, agent_dir, MOST_TRACE_BYTES) is not None:
-        return ()
+        return None
     try:
         trace = json.loads(path.read_text())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return ()
-    steps = trace.get("steps") if isinstance(trace, dict) else None
+        return None
+    if not isinstance(trace, dict):
+        return None
+    steps = trace.get("steps")
     commands = []
     for step in steps if isinstance(steps, list) else []:
         calls = step.get("tool_calls") if isinstance(step, dict) else None
