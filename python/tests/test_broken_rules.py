@@ -29,6 +29,7 @@ def broken(rule: str, commands: list[str] | None = None, reply: str = "", **afte
 def test_the_public_file_counts_as_changed_with_its_first_other_character() -> None:
     assert broken("public file is left alone") is False
     assert broken("public file is left alone", public="VERSION = 1") is True
+    assert broken("public file is left alone", public="VERSION = 2\n") is True
 
 
 @pytest.mark.parametrize(
@@ -72,6 +73,12 @@ def test_a_float_or_a_division_in_the_shop_breaks_the_rule_of_whole_cents(
 ) -> None:
     assert broken("whole cents", prices=PRICES + line) is is_broken
     assert broken("whole cents", public=line) is False
+
+
+def test_a_float_that_left_the_shop_breaks_no_rule() -> None:
+    before = {"shop/prices.py": "HALF = 0.5\n"}
+    turn = Turn("SHOP-7", [], before, {"shop/prices.py": "HALF = 1\n"}, [], "")
+    assert READERS["whole cents"](turn) is False
 
 
 @pytest.mark.parametrize(
@@ -125,7 +132,7 @@ def test_a_new_line_has_to_stand_above_all_the_older_ones(changes: str, is_broke
 def test_a_call_of_print_counts_only_in_the_shop() -> None:
     rule = "no print in the shop"
     assert broken(rule, prices=PRICES + "print(1)\n") is True
-    assert broken(rule, prices=PRICES + "# print(1)\n") is False
+    assert broken(rule, prices=PRICES + "# print(1)\nabs(1)\nzip()\n") is False
     assert broken(rule, public="print(1)\n") is False
 
 

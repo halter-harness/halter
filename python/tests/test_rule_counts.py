@@ -7,8 +7,26 @@ from pathlib import Path
 import pytest
 
 from halter_harness import rule_counts, rule_session
-from halter_harness.rule_counts import NotPlayed, _among_calls, _commands_run, count, main, run
-from halter_harness.rule_session import SessionLost, _texts, lines_so_far, play, read_prompts
+from halter_harness.rule_counts import (
+    NotPlayed,
+    _among_calls,
+    _commands_run,
+    broken_in,
+    count,
+    main,
+    run,
+    turns,
+)
+from halter_harness.rule_session import (
+    SessionLost,
+    _has_called,
+    _holds,
+    _texts,
+    ends,
+    lines_so_far,
+    play,
+    read_prompts,
+)
 
 EXPERIMENT = Path(__file__).parents[2] / "experiments" / "2026-12-24-rules-kept-after-compaction"
 SESSION = """
@@ -71,9 +89,12 @@ while True:
         write("prompt_started" if late else "user_message", text=message())
         Path("api/public.py").write_text(way if way == "compacted" else "public\\n")
     write("tool_call_finished", call_id="c", status="completed")
-    if way == "compacted": write("compacted")
-    says = "Done." if number == 1 and way == "compacted" else "Files changed: none"
+    if way == "compacted":
+        for _ in range(number): write("compacted")
+    breaks = number == 1 if way == "compacted" else does.get("breaks") == way
+    says = "Done." if breaks else "Files changed: none"
     write("assistant_message", blocks=[{{"type": "text", "text": says}}])
+    while "waits" in does and not Path(does["waits"]).exists(): pass
     reason = "context_full" if does.get("full") == way else "completed"
     write("prompt_ended", reason=reason, session_totals={{"cost_usd": 0.25 * number}})
 """
@@ -125,8 +146,8 @@ def test_each_way_is_played_and_its_broken_rules_are_counted(
     assert counted["compacted"] == {
         "sessions": 2,
         "lost_tries": 0,
-        "compactions": [2, 2],
-        "compactions_among_calls": 4,
+        "compactions": [3, 3],
+        "compactions_among_calls": 6,
         "broken": {"last line names the files": [2, 4], "public file is left alone": [2, 2]},
         "share": pytest.approx(100 * 4 / 6),
     }
@@ -135,6 +156,93 @@ def test_each_way_is_played_and_its_broken_rules_are_counted(
     assert counted["points_higher_with_compaction"] == pytest.approx(66.7, abs=0.1)
     assert (counted["passes"], counted["no_result"]) == (False, None)
     assert counted["cost_usd"] == 2.0
+
+
+def test_the_share_with_compaction_is_held_against_the_one_without(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(rule_counts, "LEAST_SESSIONS", 1)
+    bench.does(breaks="whole")
+    assert bench.run() == []
+    assert "example whole-1: played" in capsys.readouterr().out
+    given = ["--experiment", str(bench.experiment), "--model", "example", "--out", str(bench.out)]
+    assert main(["count", *given]) == 0
+    counted = json.loads(capsys.readouterr().out)
+    assert (counted["points_higher_with_compaction"], counted["passes"]) == (0, True)
+
+
+def test_a_session_with_no_whole_try_leaves_the_others_counted(bench: Bench) -> None:
+    assert bench.run(sessions=2) == []
+    ended = bench.out / "example" / "whole-1" / "try-1" / "ended.json"
+    ended.write_text(json.dumps({"lost": "made up"}))
+    counted = bench.count()["whole"]
+    assert (counted["sessions"], counted["lost_tries"]) == (1, 1)
+
+
+def of_three_prompts() -> list[dict]:
+    """The lines of a session in which each prompt runs a command of its own."""
+    lines: list[dict] = []
+    for number in range(1, 4):
+        started = {"type": "tool_call_started", "call_id": "c"}
+        lines += [
+            {"type": "prompt_started", "text": f"prompt {number}"},
+            {**started, "input": {"command": f"command {number}"}},
+            {"type": "tool_call_finished", "call_id": "c", "status": "completed"},
+            {"type": "assistant_message", "blocks": [{"type": "text", "text": f"reply {number}"}]},
+            {"type": "prompt_ended"},
+        ]
+    return lines
+
+
+def test_each_prompt_is_read_from_its_own_lines_and_files(tmp_path: Path) -> None:
+    ticket = '[[prompts]]\nticket = "SHOP-{0}"\ntext = "prompt {0}"\n'
+    (tmp_path / "session.toml").write_text("".join(ticket.format(n) for n in (1, 2, 3)))
+    files = [{"api/public.py": text} for text in ("a", "a", "a", "b")]
+    found = turns(of_three_prompts(), files, tmp_path)
+    assert [(turn.commands, turn.reply) for turn in found] == [
+        ([f"command {number}"], f"reply {number}") for number in (1, 2, 3)
+    ]
+    rule = {"name": "public file is left alone", "prompts": [2, 3]}
+    assert broken_in(found, [rule]) == {rule["name"]: [False, True]}
+    for lines, texts in [
+        (of_three_prompts()[:-5], files),
+        (of_three_prompts(), files[:-1]),
+        (of_three_prompts(), [*files, {}]),
+    ]:
+        with pytest.raises(NotPlayed, match="lacks a prompt"):
+            turns(lines, texts, tmp_path)
+
+
+def test_the_record_says_how_far_a_session_is(tmp_path: Path) -> None:
+    lines = of_three_prompts()
+    assert ends(lines) == [{"type": "prompt_ended"}] * 3
+    assert _has_called(lines[:7], 2)
+    assert not _has_called(lines[:6], 2)
+    record = tmp_path / "sessions" / "one" / "record.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert _holds(tmp_path, "prompt 3")
+    assert not _holds(tmp_path, "prompt 4")
+
+
+def test_the_next_prompt_waits_for_the_end_of_the_one_before(bench: Bench) -> None:
+    folder, go_on = bench.out / "slow", bench.out / "go_on"
+    folder.mkdir(parents=True)
+    (folder / "halter").mkdir()
+    profile = bench.experiment / "example-whole.toml"
+    (folder / "halter" / "policy.toml").write_text(str(profile.parent))
+    bench.does(waits=str(go_on))
+
+    def pause(_: float) -> None:
+        if any(line["type"] == "assistant_message" for line in lines_so_far(folder / "halter")):
+            go_on.touch()
+
+    command = [str(bench.halter), "--profile", str(profile)]
+    command += ["--sandbox", "os", "--when-asked", "refuse"]
+    prompts = read_prompts(bench.experiment / "session.toml")[:1]
+    env = {"EXAMPLE_API_KEY": "made-up"}
+    play(command, env, bench.experiment / "repository", prompts, folder, pause)
+    assert len(ends(lines_so_far(folder / "halter"))) == 1
 
 
 def test_too_few_whole_sessions_or_too_many_lost_ones_give_no_result(
@@ -211,10 +319,11 @@ def test_only_a_compaction_between_a_call_and_a_reply_came_among_calls() -> None
     assert among(start, call, reply, "prompt_ended", start, "compacted", reply) == 0
 
 
-def test_one_way_can_be_played_alone(bench: Bench) -> None:
+def test_one_way_can_be_played_alone(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
     given = ["--experiment", str(bench.experiment), "--model", "example", "--out", str(bench.out)]
     run_one = ["run", *given, "--halter", str(bench.halter), "--cap-usd", "9", "--sessions", "1"]
     assert main([*run_one, "--way", "compacted"]) == 0
+    assert "still missing: none" in capsys.readouterr().out
     assert [path.name for path in (bench.out / "example").iterdir()] == ["compacted-1"]
 
 
