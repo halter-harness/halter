@@ -12,7 +12,7 @@ use crate::event::{Entry, Guard, Line};
 use crate::grant::Mask;
 use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
-use crate::jobs::{EndedJob, Jobs, TooManyJobs};
+use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
@@ -28,6 +28,8 @@ pub(super) struct SessionJobs<C> {
     /// Hides the credentials the session was granted.
     mask: Mask,
     told: BTreeMap<u32, Told>,
+    /// The paused job that moved too late to stop the command for it.
+    moved_too_late: Option<u32>,
 }
 
 /// What a job of this process has printed, and what the model has seen of the job.
@@ -69,6 +71,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             workspace,
             outputs,
             told: BTreeMap::new(),
+            moved_too_late: None,
         }
     }
 
@@ -110,6 +113,39 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// The numbers of the jobs that run, in order.
     pub(super) fn running(&self) -> impl Iterator<Item = u32> {
         self.jobs.running()
+    }
+
+    /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
+    /// way, and then every job goes on.
+    pub(super) async fn pause(&mut self) -> Result<(), NotPaused> {
+        self.jobs.pause().await.map(|_| ())
+    }
+
+    /// Waits until something in a paused job moves all the same, and gives the job's number.
+    pub(super) fn moved(&self) -> impl Future<Output = u32> + Send + use<C> {
+        self.jobs.moved()
+    }
+
+    /// The first paused job in which something moved that no command was stopped for.
+    pub(super) async fn has_moved(&mut self) -> Option<u32> {
+        match self.moved_too_late {
+            Some(job) => Some(job),
+            None => self.jobs.has_moved().await,
+        }
+    }
+
+    /// Notes that the job with the number `job` moved in its pause, which [`SessionJobs::moved`]
+    /// told of when the command had just ended.
+    pub(super) fn note_moved_too_late(&mut self, job: u32) {
+        self.moved_too_late = Some(job);
+    }
+
+    /// Lets the paused jobs go on, and returns their numbers.
+    pub(super) fn go_on(&mut self) -> Vec<u32> {
+        self.moved_too_late = None;
+        let paused = self.jobs.paused().collect();
+        self.jobs.go_on();
+        paused
     }
 
     /// Asks the job with the number `job` to stop. Its line comes once none of its processes is left.
@@ -302,9 +338,13 @@ pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use jiff::Timestamp;
 
     use super::*;
+    use crate::clock::ManualClock;
+    use crate::tool::output_file::OutputLimits;
 
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
         let numbered = (0..).zip(entries);
@@ -338,6 +378,20 @@ mod tests {
             network: None,
             workspace_after: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_move_that_came_too_late_is_told_of_until_the_pause_is_over() {
+        let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let mut jobs = SessionJobs::new(None, PathBuf::from("/work"), outputs, clock);
+        assert_eq!(jobs.has_moved().await, None);
+
+        jobs.note_moved_too_late(1);
+
+        assert_eq!(jobs.has_moved().await, Some(1));
+        jobs.go_on();
+        assert_eq!(jobs.has_moved().await, None);
     }
 
     const EXITED: JobEnding = JobEnding::Exited {

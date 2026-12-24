@@ -18,6 +18,7 @@ mod background;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub(crate) mod pause;
 
 /// How long Halter waits between two looks at what a job's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);

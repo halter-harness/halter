@@ -77,6 +77,12 @@ impl ManualClock {
     /// code starts it. A wait of another length is left alone, so a test of the wrong length
     /// never ends.
     pub async fn advance_through_sleep(&self, duration: Duration) {
+        self.sleep_begins(duration).await;
+        self.advance(duration);
+    }
+
+    /// Waits until a sleep that ends `duration` from now is waiting on this clock.
+    pub async fn sleep_begins(&self, duration: Duration) {
         let mut state = self.state.subscribe();
         // `self` holds the sender, so the wait cannot fail.
         let _ = state
@@ -85,7 +91,6 @@ impl ManualClock {
                 state.sleeps.contains(&end)
             })
             .await;
-        self.advance(duration);
     }
 }
 
