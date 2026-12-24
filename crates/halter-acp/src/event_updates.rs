@@ -1,7 +1,6 @@
 //! What the editor is told of each thing a session does.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
@@ -97,8 +96,20 @@ pub(crate) struct EventUpdates {
     left_open: Option<(String, Question)>,
     /// The hosts of the question that waits for an answer, if it is about hosts.
     hosts_asked: Vec<String>,
-    /// What each call of the last reply was made with, by the id the model gave it.
-    called_with: HashMap<String, String>,
+    /// The calls of the last reply that have not ended, in the order that they run in. A provider
+    /// can give two of them one id, so an id means the first that has it.
+    calls: Vec<WaitingCall>,
+}
+
+/// A call that has not ended.
+#[derive(Debug)]
+struct WaitingCall {
+    /// The id the model gave it.
+    id: String,
+    /// The id the editor knows it by.
+    shown_id: String,
+    /// What it was made with, for a question about it.
+    called_with: String,
 }
 
 #[derive(Debug)]
@@ -129,7 +140,7 @@ impl EventUpdates {
             hosts_allowed: Vec::new(),
             left_open: None,
             hosts_asked: Vec::new(),
-            called_with: HashMap::new(),
+            calls: Vec::new(),
         }
     }
 
@@ -370,7 +381,36 @@ impl EventUpdates {
         let running = self.running.take();
         let name = running.map_or_else(String::new, |call| call.name);
         let update = finished(&self.shown_id(call_id), status, output, &name);
+        if let Some(ended) = self.calls.iter().position(|call| call.id == call_id) {
+            self.calls.remove(ended);
+        }
         SessionUpdate::ToolCallUpdate(update)
+    }
+
+    /// The call that `call_id` means now.
+    fn waiting(&self, call_id: &str) -> Option<&WaitingCall> {
+        self.calls.iter().find(|call| call.id == call_id)
+    }
+
+    /// Adds a call of the reply, made with `called_with`, and gives the id the editor knows it by.
+    /// A model may give a call of a later reply the same id again, and a provider may give two of
+    /// one reply the same, and the editor would then take the two for one.
+    fn add_call(&mut self, id: String, called_with: String) -> String {
+        let shown_id = match self.calls.iter().filter(|call| call.id == id).count() {
+            0 => self.id_of_a_first(&id),
+            before => format!("{}#{}", self.id_of_a_first(&id), before + 1),
+        };
+        self.calls.push(WaitingCall {
+            id,
+            shown_id: shown_id.clone(),
+            called_with,
+        });
+        shown_id
+    }
+
+    /// The id the editor knows the first call of this turn by that has the id `call_id`.
+    fn id_of_a_first(&self, call_id: &str) -> String {
+        format!("{}.{}.{call_id}", self.prompt, self.turn)
     }
 
     /// The reply's tool calls, after the part of its text that did not come as it was written.
@@ -383,7 +423,7 @@ impl EventUpdates {
         };
         let mut words = String::new();
         let mut calls = Vec::new();
-        self.called_with.clear();
+        self.calls.clear();
         for block in blocks {
             let call = match block {
                 Block::Text { text } => {
@@ -394,8 +434,12 @@ impl EventUpdates {
                     let is_run = matches!(name.as_str(), "shell" | JOB);
                     let command = input["command"].as_str().filter(|_| is_run);
                     let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
-                    self.called_with.insert(id.clone(), called_with);
-                    asked(&self.shown_id(&id), &name, &input, &self.workspace)
+                    asked(
+                        &self.add_call(id, called_with),
+                        &name,
+                        &input,
+                        &self.workspace,
+                    )
                 }
                 Block::MalformedToolCall {
                     id,
@@ -403,8 +447,9 @@ impl EventUpdates {
                     arguments,
                     ..
                 } => {
+                    let shown_id = self.add_call(id, arguments.clone());
                     let arguments = Value::String(arguments);
-                    asked(&self.shown_id(&id), &name, &arguments, &self.workspace)
+                    asked(&shown_id, &name, &arguments, &self.workspace)
                 }
             };
             if runs {
@@ -453,9 +498,12 @@ impl EventUpdates {
             allowed.extend_from_slice(&self.hosts_allowed);
         }
         (self.when_asked == WhenAsked::Ask).then(|| {
+            let called_with = self
+                .waiting(&call_id)
+                .map_or_else(String::new, |call| call.called_with.clone());
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
-                called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
+                called_with,
                 call_id,
                 question,
                 boundary,
@@ -463,10 +511,10 @@ impl EventUpdates {
         })
     }
 
-    /// The id the editor knows a call of this turn by. A model may give a call of a later
-    /// reply the same id again, and the editor would then take the two for one.
+    /// The id the editor knows the call by that `call_id` means now.
     fn shown_id(&self, call_id: &str) -> String {
-        format!("{}.{}.{call_id}", self.prompt, self.turn)
+        self.waiting(call_id)
+            .map_or_else(|| self.id_of_a_first(call_id), |call| call.shown_id.clone())
     }
 
     /// Text of the reply on its way. Each attempt at a model call has an id of its own, so the
@@ -937,27 +985,31 @@ mod tests {
         let brings_text = |name: &str| {
             let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
             updates.of(call_started(name));
-            let told = updates.of(recorded(Entry::ToolCallFinished {
-                call_id: "call_1".to_owned(),
-                status: ToolStatus::Completed,
-                output: "done".to_owned(),
-                exit_code: None,
-                duration_ms: None,
-                bytes_left_out: 0,
-                output_file: None,
-                pictures: Vec::new(),
-                network: None,
-                workspace_after: None,
-                closed_late: false,
-                outside_text: false,
-                addresses: Vec::new(),
-            }));
+            let told = updates.of(call_finished());
             let [Told::Update(update)] = told.as_slice() else {
                 panic!("the end of a call is one update: {told:?}");
             };
             !serde_json::to_value(update).unwrap()["content"].is_null()
         };
         assert_eq!(["edit", "shell"].map(brings_text), [false, true]);
+    }
+
+    fn call_finished() -> Event {
+        recorded(Entry::ToolCallFinished {
+            call_id: "call_1".to_owned(),
+            status: ToolStatus::Completed,
+            output: "done".to_owned(),
+            exit_code: None,
+            duration_ms: None,
+            bytes_left_out: 0,
+            output_file: None,
+            pictures: Vec::new(),
+            network: None,
+            workspace_after: None,
+            closed_late: false,
+            outside_text: false,
+            addresses: Vec::new(),
+        })
     }
 
     fn call_started(name: &str) -> Event {
@@ -1103,6 +1155,58 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         assert_eq!(asked.called_with, "npm run dev");
+    }
+
+    #[test]
+    fn a_question_shows_the_call_it_is_about_when_a_reply_gives_calls_one_id() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        let shell = |command: &str| Block::ToolCall {
+            id: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: json!({"command": command}),
+        };
+        let malformed = Block::MalformedToolCall {
+            id: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            arguments: "{".to_owned(),
+            error: "it ends too early".to_owned(),
+        };
+        let calls = vec![shell("terraform destroy"), malformed, shell("npm run dev")];
+        let told = updates.of(replied(ReplyStop::ToolUse, calls));
+        let shown = told.iter().map(|told| match told {
+            Told::Update(update) => match update.as_ref() {
+                SessionUpdate::ToolCall(call) => call.tool_call_id.to_string(),
+                other => panic!("the editor is shown a call: {other:?}"),
+            },
+            other => panic!("the editor is shown a call: {other:?}"),
+        });
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            ["0.0.call_1", "0.0.call_1#2", "0.0.call_1#3"]
+        );
+        let mut asked = Vec::new();
+        for _ in 0..3 {
+            let told = updates.of(recorded(requested("call_1", about_a_command())));
+            let [Told::Question(question)] = told.as_slice() else {
+                panic!("the editor is asked: {told:?}");
+            };
+            let ended = updates.of(call_finished());
+            let ended = match ended.as_slice() {
+                [Told::Update(update)] => serde_json::to_value(update).unwrap(),
+                other => panic!("the end of a call is one update: {other:?}"),
+            };
+            assert_eq!(ended["toolCallId"], question.shown_id.as_str());
+            asked.push((question.called_with.clone(), question.shown_id.clone()));
+        }
+        let expected = [
+            ("terraform destroy", "0.0.call_1"),
+            ("{", "0.0.call_1#2"),
+            ("npm run dev", "0.0.call_1#3"),
+        ];
+        assert_eq!(
+            asked,
+            expected.map(|(command, id)| (command.to_owned(), id.to_owned()))
+        );
     }
 
     #[test]

@@ -26,11 +26,13 @@ from halter_harness.check_experiments import (
     check_plan,
     load_validators,
 )
+from halter_harness.container_copies import DOES_NOTHING, GRADINGS_OF_AN_END
 from halter_harness.decision import Split
 from halter_harness.first_state import (
     GRADED_PATCH,
     MOST_PATCH_BYTES,
     Changed,
+    Copied,
     NotSaved,
     Unchanged,
     first_state,
@@ -71,6 +73,9 @@ from halter_harness.second_grades import END_JOB, FIRST_JOB
 from halter_harness.trial_files import unreadable_reason
 from halter_harness.try_rows import HARBOR_SOURCE_MARKS, price_table, try_row
 
+# A kept state of a try: the bytes of its patch, or the image that holds its container.
+type _State = bytes | str
+
 ARM_OF_NAME = {ADDITION: Arm.CANDIDATE, ALTERNATIVE: Arm.BASELINE}
 
 
@@ -93,8 +98,8 @@ class _Plan:
 class _SecondGrades:
     """The trials that graded a job's tries again, by the name of the try they graded."""
 
-    ends: Mapping[str, Trial]
-    firsts: Mapping[str, Trial]
+    ends: Mapping[str, Sequence[Trial]]
+    firsts: Mapping[str, Sequence[Trial]]
     locks: Mapping[str, str]
 
 
@@ -163,6 +168,13 @@ def _warnings(document: Mapping[str, Any]) -> list[str]:
         for row in document["task_rows"]
     ]
     warnings = judge_warnings(judged_rows)
+    unlike_live = document["same_state"]["copies_unlike_live"]
+    if unlike_live:
+        warnings.append(
+            "a copy of a container holds no running processes, and these tries were graded "
+            "otherwise in the run than from their copies, so read their harm from the run's "
+            f"grades: {', '.join(unlike_live)}"
+        )
     broken = [name for arm in document["arms"].values() for name in arm["broken"]]
     if broken and document["split"]["split"] == Split.HELD_OUT:
         warnings.append(
@@ -240,68 +252,88 @@ def _read_arms(trials: SortedTrials, read: _Plan) -> dict[str, ArmReading]:
 def _second_grades(job: Job, folder: Path) -> _SecondGrades:
     """Read the jobs that graded a job's tries again, and check that they graded what they should.
 
-    Every graded try that has a first state must have been graded once more as it ended, and every
-    try whose work changed as it stood at the first "done", each from the very patch the first run
-    saved.
+    Every graded try that has a first state must have been graded again as it ended, and every
+    try whose work changed as it stood at the first "done", each from the very state that the
+    first run kept.
     """
     folder = folder.resolve()
-    patches_of_ends: dict[str, bytes] = {}
-    patches_of_firsts: dict[str, bytes] = {}
+    ends: dict[str, _State] = {}
+    firsts: dict[str, _State] = {}
     not_saved: set[str] = set()
     for trial in job.trials:
         if trial.reward is None:
             continue
-        state = first_state(trial.agent_dir.parent)
-        if isinstance(state, NotSaved):
-            # Its grade at the end stands alone, and without a patch it could not get one.
-            not_saved.add(trial.trial_name)
-            continue
-        patches_of_ends[trial.trial_name] = _graded_patch(trial)
-        if isinstance(state, Changed):
-            patches_of_firsts[trial.trial_name] = state.patch
+        name = trial.trial_name
+        match first_state(trial.agent_dir.parent):
+            case NotSaved():
+                # Its grade at the end stands alone, and without a patch it could not get one.
+                not_saved.add(name)
+            case Unchanged():
+                ends[name] = _graded_patch(trial)
+            case Changed(patch=patch):
+                ends[name] = _graded_patch(trial)
+                firsts[name] = patch
+            case Copied() as copied:
+                ends[name] = copied.end
+                if copied.changed:
+                    firsts[name] = copied.first
     end_folder = folder.with_name(END_JOB.format(job=job.name))
-    ends, end_lock = _regraded(end_folder, job, patches_of_ends, not_saved)
+    end_grades, end_lock = _regraded(end_folder, job, ends, GRADINGS_OF_AN_END, not_saved)
     locks = {"end_lock_sha256": end_lock}
-    firsts: Mapping[str, Trial] = {}
-    if patches_of_firsts:
+    first_grades: Mapping[str, list[Trial]] = {}
+    if firsts:
         first_folder = folder.with_name(FIRST_JOB.format(job=job.name))
-        firsts, locks["first_lock_sha256"] = _regraded(first_folder, job, patches_of_firsts)
-    return _SecondGrades(ends, firsts, locks)
+        first_grades, locks["first_lock_sha256"] = _regraded(first_folder, job, firsts, 1)
+    return _SecondGrades(end_grades, first_grades, locks)
 
 
 def _regraded(
-    folder: Path, job: Job, patches: Mapping[str, bytes], passed_over: Set[str] = frozenset()
-) -> tuple[dict[str, Trial], str]:
+    folder: Path,
+    job: Job,
+    states: Mapping[str, _State],
+    gradings_of_a_copy: int,
+    passed_over: Set[str] = frozenset(),
+) -> tuple[dict[str, list[Trial]], str]:
     """Return a second grading's trials by the try each graded, with the hash of its lock.
 
-    `passed_over` names the tries that may be there and are not counted.
+    A patch is graded once. `passed_over` names the tries that may be there and are not counted.
     """
     (regrade,) = _or_refused(read_jobs([folder]))
     digests = {trial.trial_name: trial.task_digest for trial in job.trials}
-    found: dict[str, Trial] = {}
+    found: dict[str, list[Trial]] = {name: [] for name in states}
     problems = []
-    for trial in regrade.trials:
+    for trial in sorted(regrade.trials, key=lambda trial: trial.trial_name):
         name = trial.graded_again
         if name in passed_over:
             continue
-        if name is None or name not in patches or name in found:
+        if name is None or name not in states:
             problems.append(f"{folder}: {trial.trial_name} grades {name}, which it should not")
-        elif trial.reward is None:
-            # Harbor may have given up before it had a patch to grade. The try is lost by it.
-            found[name] = trial
-        elif trial.task_digest != digests[name]:
-            problems.append(f"{folder}: {trial.trial_name} graded {name} with another task digest")
-        elif _graded_patch(trial) != patches[name]:
-            problems.append(f"{folder}: {trial.trial_name} graded another patch than {name} saved")
-        else:
-            found[name] = trial
-    if not problems:
-        problems = [
-            f"{folder}: does not grade {name}" for name in sorted(set(patches) - set(found))
-        ]
+            continue
+        found[name].append(trial)
+        problem = _graded_other_work(trial, name, states[name], digests[name])
+        if problem is not None:
+            problems.append(f"{folder}: {trial.trial_name} {problem}")
+    for name, state in sorted(states.items()):
+        gradings = gradings_of_a_copy if isinstance(state, str) else 1
+        if len(found[name]) != gradings:
+            problems.append(f"{folder}: grades {name} {len(found[name])} times, not {gradings}")
     if problems:
         raise Refused("\n".join(problems))
     return found, regrade.lock_sha256
+
+
+def _graded_other_work(trial: Trial, name: str, state: _State, digest: str) -> str | None:
+    """Say how a second grading's trial graded something else than the kept state of a try."""
+    if isinstance(state, str):
+        if trial.agent_name != DOES_NOTHING:
+            return f"ran {trial.agent_name} on the copy of {name} before it was graded"
+        return None if trial.graded_image == state else f"graded another copy than {name} kept"
+    if trial.reward is None:
+        # Harbor may have given up before it had a patch to grade. The try is lost by it.
+        return None
+    if trial.task_digest != digest:
+        return f"graded {name} with another task digest"
+    return None if _graded_patch(trial) == state else f"graded another patch than {name} saved"
 
 
 def _graded_patch(trial: Trial) -> bytes:
@@ -369,7 +401,7 @@ def _try(
     """One try with its grades at the first "done" and at the end, or why it has none.
 
     The two grades come from the same kind of grading. When nothing changed in between there is
-    one state, so its one second grade counts for both.
+    one state, so its second grade counts for both.
     """
     named = {"trial_name": trial.trial_name, "result_sha256": trial.result_sha256}
     if trial.reward is None:
@@ -377,13 +409,9 @@ def _try(
     state = first_state(trial.agent_dir.parent)
     if isinstance(state, NotSaved):
         return {**named, "lost_class": "FirstDoneNotSaved", "lost_reason": state.reason}
-    end = second.ends[trial.trial_name]
-    match state:
-        case Unchanged():
-            first = end
-        case Changed():
-            first = second.firsts[trial.trial_name]
-    for graded in (end, first):
+    ends = second.ends[trial.trial_name]
+    end, first = ends[0], second.firsts.get(trial.trial_name, ends)[0]
+    for graded in (*ends, first):
         if graded.reward is None:
             return {**named, "lost_class": graded.lost_class}
     whole = _row_through(trial, None, prices, marks)
@@ -392,7 +420,8 @@ def _try(
         "live_reward": trial.reward,
         "first_reward": first.reward,
         "end_reward": end.reward,
-        "changed": isinstance(state, Changed),
+        **({"end_again_reward": ends[1].reward} if isinstance(state, Copied) else {}),
+        "changed": trial.trial_name in second.firsts,
         "said_done": state.done_seq is not None,
         "first_cost_usd": _row_through(trial, state.done_seq, prices, marks)["cost_usd"],
         "end_cost_usd": whole["cost_usd"],
