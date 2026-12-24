@@ -24,7 +24,7 @@ use crate::grant::Mask;
 use crate::hook::Hook;
 use crate::job_input::JOB;
 use crate::limits::Limits;
-use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
+use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
 use crate::more_tools::{MoreTools, manifest_now, system_prompt_now};
 use crate::person_at::PersonAt;
@@ -745,7 +745,13 @@ pub(crate) struct InDoubt {
 /// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
 /// resume with no prompt needs an unfinished prompt to carry on. The last prompt is the last on
 /// the active path, and a new one gets a number no prompt of the record has had.
+///
+/// An inspection has no next step. Its prompt is the user's own words to another agent, so a model
+/// that got it would do the work again.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
+    if is_inspection(lines) {
+        return Err(SessionError::WasInspection);
+    }
     let message_unseen = message_unseen(lines);
     let record = lines;
     let new_number = last_prompt_number(lines) + 1;
@@ -825,6 +831,12 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
         in_doubt.hook_after_ended = hook_after_ended;
     }
     Ok(step)
+}
+
+fn is_inspection(lines: &[Line]) -> bool {
+    lines.first().is_some_and(|line| {
+        matches!(&line.entry, Entry::SessionStarted(manifest) if manifest.mode == Mode::Inspection)
+    })
 }
 
 /// Whether a hook that runs after a call has ended since the last call started.

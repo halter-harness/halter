@@ -217,9 +217,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
-            Some(OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper) | None => {
-                tool_findings(word, &tool.spec.name, input, lines)
-            }
+            Some(
+                OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
+            )
+            | None => tool_findings(word, &tool.spec.name, input, lines),
         }
     }
 
@@ -418,7 +419,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            Some(OwnTool::View | OwnTool::Helper) | None => None,
+            Some(OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding) | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -439,6 +440,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ToolRunner::Tool(runner) => runner,
             ToolRunner::Helper(helper) => {
                 return self.answer_of_helper(helper, call_id, input, limit).await;
+            }
+            ToolRunner::Report(work) => {
+                return Ok((self.answer_of_report(work, input), false));
             }
         };
         let (stop, stopped) = oneshot::channel::<()>();

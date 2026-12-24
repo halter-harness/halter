@@ -4015,6 +4015,11 @@
           "description": "The session stays open and takes prompts one after another, from the terminal or an editor.",
           "type": "string",
           "const": "interactive"
+        },
+        {
+          "description": "Its one prompt is an inspection of finished work. It can't be resumed.",
+          "type": "string",
+          "const": "inspection"
         }
       ]
     },
@@ -4425,6 +4430,11 @@
           "description": "The test's file was not there when the prompt began.",
           "type": "string",
           "const": "test_not_there_before"
+        },
+        {
+          "description": "The file is no test, or the command did not show that it fails.",
+          "type": "string",
+          "const": "test_not_failing"
         },
         {
           "description": "The command did not run in this inspection.",

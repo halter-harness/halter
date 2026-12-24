@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::{self, UnboundedReceiver};
@@ -17,36 +18,46 @@ use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::checkpoints::CheckpointsOff;
 use crate::clock::Clock;
+use crate::context::last_words;
 use crate::event::{EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, SwitchedHook, Totals};
 use crate::helper::{Helper, SharedModel, question_in};
 use crate::helper_run::{HELPERS_FOLDER, HelperOutcome, helper_record};
+use crate::inspector::{ToInspect, report_tool};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
-use crate::model::{Block, ModelClient, Usage};
+use crate::model::{ModelClient, Usage};
 use crate::network_use::NetworkUse;
 use crate::person_at::PersonAt;
 use crate::prompt::helper_prompt;
 use crate::record::{Record, RecordError, read_lines};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::session_checkpoints::CheckpointSetup;
-use crate::tool::shell_alone;
+use crate::tool::{ToolSpec, shell_alone};
 use crate::tool_findings::has_outside_text;
 use crate::totals::session_totals;
 use crate::when_asked::WhenAsked;
 
 /// What came of a helper.
-struct HelperRun {
+pub(super) struct HelperRun {
     /// Why its conversation ended.
-    end: EndReason,
+    pub(super) end: EndReason,
     /// Its own record.
-    lines: Vec<Line>,
+    pub(super) lines: Vec<Line>,
+}
+
+/// What is said to a helper.
+pub(super) enum Said {
+    /// This question. It answers in one prompt.
+    Question(String),
+    /// The two messages of an inspection of this work.
+    Work(Arc<ToInspect>),
 }
 
 /// What a helper needs to start.
-struct Start {
+pub(super) struct Start {
     /// The helper's number.
-    number: u32,
-    question: String,
+    pub(super) number: u32,
+    said: Said,
     limits: Limits,
     /// Where its commands run, or none in the `outside` setting.
     sandbox: Option<SessionSandbox>,
@@ -70,7 +81,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: Duration,
     ) -> Result<(ToolAnswer, bool), SessionError> {
         let start = question_in(input)
-            .and_then(|question| self.prepared(helper, question.to_owned(), limit));
+            .and_then(|question| self.prepared(helper, Said::Question(question.to_owned()), limit));
         let start = match start {
             Ok(start) => start,
             Err(why) => return Ok((answer(CallEnding::NotSent { why }), false)),
@@ -80,12 +91,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok((answer(ending_of(&run)), asked_to_stop))
     }
 
-    /// What `helper` needs to start on `question` with `limit`, or why it can't, as a sentence.
-    /// Nothing is written yet.
-    fn prepared(
+    /// What `helper` needs to start on what is `said` to it with `limit`, or why it can't, as a
+    /// sentence. Nothing is written yet.
+    pub(super) fn prepared(
         &self,
         helper: &Helper,
-        question: String,
+        said: Said,
         limit: Duration,
     ) -> Result<Start, String> {
         let limits = self.limits_for(helper, limit);
@@ -102,7 +113,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             })?;
         Ok(Start {
             number,
-            question,
+            said,
             limits,
             sandbox,
         })
@@ -126,7 +137,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Runs `helper` until it ends. A cancel stops it, and it still ends its record
     /// as any session does. A message that comes meanwhile is written at once. Returns what came of
     /// it, and whether it was asked to stop.
-    async fn run_helper(
+    pub(super) async fn run_helper(
         &mut self,
         helper: &Helper,
         call_id: Option<&str>,
@@ -173,25 +184,36 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     fn start_helper(&self, helper: &Helper, start: Start) -> Result<SessionHandle, SessionError> {
         let Start {
             number,
-            question,
+            said,
             limits,
             sandbox,
         } = start;
-        let (parts, first_line) = self.helper_parts(helper, number, limits, sandbox)?;
+        let (tools, added_tools) = match &said {
+            Said::Question(_) => (shell_alone(self.gate.sandbox), Vec::new()),
+            // It gets its tools once it has read the task.
+            Said::Work(work) => (Vec::new(), vec![report_tool(Arc::clone(work))]),
+        };
+        let (mut parts, first_line) = self.helper_parts(helper, number, limits, sandbox, tools)?;
+        parts.added_tools = added_tools;
         Ok(spawn(parts, move |mut session| async move {
             session.announce(first_line).await;
-            let ended = session.run_prompt(1, question.into()).await;
+            let ended = match said {
+                Said::Question(question) => session.run_prompt(1, question.into()).await,
+                Said::Work(work) => session.inspect_as_told(&work).await,
+            };
             session.close_jobs(ended).await
         }))
     }
 
-    /// Creates the record of the helper number `number` and what its session is made from.
+    /// Creates the record of the helper number `number`, which is offered `tools`, and what its
+    /// session is made from.
     fn helper_parts(
         &self,
         helper: &Helper,
         number: u32,
         limits: Limits,
         sandbox: Option<SessionSandbox>,
+        tools: Vec<ToolSpec>,
     ) -> Result<(Parts<C, SharedModel>, Line), SessionError> {
         let folder = self.log.record.folder();
         let gate = CallGate {
@@ -214,7 +236,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     .as_ref()
                     .map_or_default(SessionSandbox::prompt_facts),
             ),
-            tools: shell_alone(gate.sandbox),
+            tools,
             limits,
             workspace: self.workspace.to_string_lossy().into_owned(),
             project_instructions: None,
@@ -353,7 +375,7 @@ async fn followed(
 
 /// What the call that asked a helper answers with, once the helper has ended as `run` says.
 fn ending_of(run: &HelperRun) -> CallEnding {
-    let said = last_words(&run.lines);
+    let said = last_words(&run.lines.iter().collect::<Vec<_>>());
     let stopped = |why: &str| {
         let mut text = format!("The helper stopped before it was done: {why}.");
         if !said.is_empty() {
@@ -395,22 +417,6 @@ fn answer(ending: CallEnding) -> ToolAnswer {
         addresses: Vec::new(),
         network: None,
     }
-}
-
-/// The text of the last reply in `lines`.
-fn last_words(lines: &[Line]) -> String {
-    let blocks = lines.iter().rev().find_map(|line| match &line.entry {
-        Entry::AssistantMessage { blocks, .. } => Some(blocks),
-        _ => None,
-    });
-    let texts = blocks
-        .into_iter()
-        .flatten()
-        .filter_map(|block| match block {
-            Block::Text { text } => Some(text.as_str()),
-            Block::ToolCall { .. } | Block::MalformedToolCall { .. } => None,
-        });
-    texts.collect::<Vec<_>>().join("\n")
 }
 
 /// What a helper's own record adds up to.
