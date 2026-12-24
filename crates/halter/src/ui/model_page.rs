@@ -1253,6 +1253,7 @@ fn filled(mut line: Line<'static>, width: usize) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use halter_core::model::Effort;
+    use halter_core::model_list::{ModelSpeed, ModelTest};
     use halter_core::policy::OnlyLocal;
     use halter_models::KNOWN_PROVIDERS;
 
@@ -1311,6 +1312,51 @@ mod tests {
     }
 
     use KeyCode::{Backspace, Char, Down, Enter, Esc, Left, Right, Up};
+
+    #[test]
+    fn the_page_stands_on_a_model_that_came_and_says_what_its_test_told() {
+        let mut choices = made_up_choices();
+        let mut came = choices.used[0].clone();
+        came.profile.model.provider = Provider::Local;
+        came.profile.model.id = "example-8b".to_owned();
+        choices.used.push(came);
+        let last = choices.used.len() - 1;
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        assert!(!shown(&page).contains("example-8b before its first use"));
+        page.go_to_local("example-9b");
+        assert_eq!(page.chosen, 0);
+        page.go_to_local("example-8b");
+        assert_eq!(page.chosen, last);
+        let speed = ModelSpeed {
+            prompt_processing: 290,
+            generation: 38,
+        };
+        let fast = "example-8b processes 290 tokens/s of a prompt here and generates 38 tokens/s.";
+        for (tool_calls, says) in [
+            (
+                None,
+                "Halter makes a test tool call with example-8b before its first use.",
+            ),
+            (Some(ToolCalls::Work), fast),
+            (Some(ToolCalls::Unclear), fast),
+            (
+                Some(ToolCalls::Fail),
+                "example-8b can't be used: it made no correct tool call in Halter's test.",
+            ),
+        ] {
+            page.choices.used[last].test = tool_calls.map(|tool_calls| ModelTest {
+                tool_calls,
+                speed: Some(speed),
+            });
+            assert!(shown(&page).contains(says), "{}", shown(&page));
+            let can_be_used = tool_calls != Some(ToolCalls::Fail);
+            assert_eq!(
+                picked(&press(&mut page, &[Enter])).is_some(),
+                can_be_used,
+                "{tool_calls:?}"
+            );
+        }
+    }
 
     #[test]
     fn return_uses_the_model_the_user_is_on_at_the_effort_they_chose() {

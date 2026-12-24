@@ -492,6 +492,7 @@ fn fits(tokens: u64, picked: &Picked, lines: &[RecordLine]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model_list::ModelSpeed;
     use halter_core::profile::{ContextSettings, Prices};
     use halter_core::receipt::FilesUntouched;
     use halter_core::session::Event;
@@ -694,6 +695,17 @@ mod tests {
             );
             assert!(words.contains(says), "{words}");
         }
+        // 9,820 tokens and the last reply at 290 tokens/s, rounded up.
+        picked.prices = prices(0.0, 0.0);
+        picked.speed = Some(ModelSpeed {
+            prompt_processing: 290,
+            generation: 38,
+        });
+        let words = page(picked.clone(), &record(9_820)).length();
+        assert!(
+            words.contains("takes about 35s longer. It costs nothing."),
+            "{words}"
+        );
         // No reply says how long a conversation is that never got one.
         picked.prices = prices(1.0, 0.0);
         let words = page(picked, &record(0)[..3]).length();

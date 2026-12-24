@@ -470,7 +470,7 @@ fn write_later(file: &Path, bytes: &[u8]) {
 
 /// Runs one prompt with the model of [`set_up`], after `change` to its profile, and returns what
 /// Halter printed and whether the run went well.
-fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
+fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) -> (String, bool) {
     let model = scratch.path("outside/model.gguf");
     let known = LocalFile::at(model, sha256_hex(MODEL)).expect("the setup wrote it");
     let mut list = ModelList::default();
@@ -480,7 +480,7 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
         window_tokens: 65_536,
         template: Some("of the maker".to_owned()),
         test: Some(ModelTest {
-            tool_calls: ToolCalls::Work,
+            tool_calls,
             speed: None,
         }),
     });
@@ -518,7 +518,7 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
     let scratch = Scratch::new();
     set_up(&scratch, "serve");
     // It costs nothing and runs here, so neither the cost cap nor the policy file stops it.
-    let (printed, went_well) = run_a_prompt(&scratch, ("", ""));
+    let (printed, went_well) = run_a_prompt(&scratch, ("", ""), ToolCalls::Work);
     assert!(went_well, "{printed}");
     assert!(
         printed.contains("example-8b 65536 of the maker"),
@@ -536,14 +536,26 @@ fn a_run_says_which_part_of_a_local_model_is_missing() {
     let scratch = Scratch::new();
     set_up(&scratch, "serve");
     let unknown = "has no model example-9b with the file that the profile names";
-    let (printed, went_well) = run_a_prompt(&scratch, ("example-8b", "example-9b"));
+    let (printed, went_well) =
+        run_a_prompt(&scratch, ("example-8b", "example-9b"), ToolCalls::Work);
     assert!(!went_well && printed.contains(unknown), "{printed}");
     let checksum = sha256_hex(MODEL);
-    let (printed, went_well) = run_a_prompt(&scratch, (&checksum, &"0".repeat(64)));
+    let (printed, went_well) =
+        run_a_prompt(&scratch, (&checksum, &"0".repeat(64)), ToolCalls::Work);
     assert!(
         !went_well && printed.contains("has no model example-8b"),
         "{printed}"
     );
+}
+
+#[test]
+fn a_run_with_a_model_that_cannot_call_tools_says_so() {
+    let scratch = Scratch::new();
+    set_up(&scratch, "serve");
+    let (printed, went_well) = run_a_prompt(&scratch, ("", ""), ToolCalls::Fail);
+    let told = "it made no correct tool call in Halter's test";
+    assert!(!went_well && printed.contains(told), "{printed}");
+    assert!(!socket(&scratch).exists());
 }
 
 /// A setup whose model was never tested and is on the list.
