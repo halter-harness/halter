@@ -62,7 +62,7 @@ pub(crate) fn not_tracked(
 
 /// How the user's repository moved between two snapshots, or none when it did not or there was
 /// none at either.
-pub(super) fn repository_change(
+pub(crate) fn repository_change(
     then: Option<&RepositoryState>,
     now: Option<&RepositoryState>,
 ) -> Option<RepositoryChange> {

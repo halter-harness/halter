@@ -1,5 +1,7 @@
 //! The receipt of a rewind: what it put back, what it left alone and what it can't reach.
 
+use std::path::Path;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -164,6 +166,33 @@ pub struct NotTracked {
     pub more_paths: u64,
 }
 
+impl NotTracked {
+    /// The place among these that holds the workspace's `file`, or is it. None for a file that the
+    /// snapshots cover.
+    pub(crate) fn place_of(&self, file: &str) -> Option<&str> {
+        let NotTracked {
+            ignored_folders,
+            changed_large_files,
+            unreadable_files,
+            nested_repositories,
+            outside_folders: _,
+            not_known,
+            more_paths: _,
+        } = self;
+        [
+            ignored_folders,
+            changed_large_files,
+            unreadable_files,
+            nested_repositories,
+            not_known,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .find(|place| Path::new(file).starts_with(place))
+    }
+}
+
 /// How the user's own repository moved between a rewind's target and the rewind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepositoryChange {
@@ -257,4 +286,21 @@ pub enum FilesUntouched {
         /// Why not.
         failure: crate::checkpoints::CheckpointFailure,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_no_snapshot_covers_has_the_place_that_holds_it() {
+        let not_tracked = NotTracked {
+            ignored_folders: vec!["target".to_owned()],
+            not_known: vec!["src".to_owned()],
+            ..NotTracked::default()
+        };
+        assert_eq!(not_tracked.place_of("target/debug/a"), Some("target"));
+        assert_eq!(not_tracked.place_of("src/dates.py"), Some("src"));
+        assert_eq!(not_tracked.place_of("targets/a"), None);
+    }
 }

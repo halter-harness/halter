@@ -12,7 +12,6 @@ use crate::active_path::active_path;
 use crate::added_tool::AddedTool;
 use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
-use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
 use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
@@ -39,9 +38,9 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
-    added_tools_in, boundary_with_sandbox, checks_finish, end_after, gate_environment,
-    granted_uses, hidden_keys, hooks_in, os_sandbox, recorded_allowed_hosts, review_setup,
-    session_and_client, spawn, spawn_open, workspace_folder,
+    added_tools_in, boundary_with_sandbox, checks_finish, end_after, hidden_keys, hooks_in,
+    os_sandbox, recorded_allowed_hosts, review_setup, session_and_client, session_gate, spawn,
+    spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -473,17 +472,12 @@ fn take_over<C: Clock, M, T>(
         sandbox.as_ref(),
         review.as_ref(),
     );
-    let gate = CallGate {
-        sandbox: setting,
-        when_asked: setup.when_asked,
-        refuses_unreadable: false,
-        rules: setup.policy.rules.clone(),
-        environment: gate_environment(
-            std::mem::take(&mut setup.gate_environment),
-            sandbox.as_ref(),
-        ),
-        grants: granted_uses(sandbox.as_ref()),
-    };
+    let gate = session_gate(
+        (setting, setup.when_asked),
+        &setup.policy,
+        std::mem::take(&mut setup.gate_environment),
+        sandbox.as_ref(),
+    );
     let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
     let recorded_checkpoints =
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
@@ -525,6 +519,7 @@ fn take_over<C: Clock, M, T>(
         added_tools,
         hooks: hooks_in(setting, setup.hooks),
         allowed_hosts,
+        started_by: None,
     };
     Ok((parts, resumed, planned))
 }

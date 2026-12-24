@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::{
-    Command, Event, Parts, Session, SessionError, SessionHandle, Watched, granted_uses,
+    Command, Event, Parts, Session, SessionError, SessionHandle, StartedBy, Watched, granted_uses,
     only_when_sent, spawn, until_done,
 };
 use crate::added_tool::{CallEnding, ToolAnswer};
@@ -111,6 +111,8 @@ pub(super) struct Start {
     /// The helper's number.
     pub(super) number: u32,
     said: Said,
+    /// The snapshot of the workspace just before it, or none when none was taken.
+    pub(super) workspace_before: Option<String>,
     limits: Limits,
     /// Where its commands run, or none in the `outside` setting.
     sandbox: Option<SessionSandbox>,
@@ -169,6 +171,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(Start {
             number,
             said,
+            workspace_before: None,
             limits,
             sandbox,
         })
@@ -219,7 +222,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             model: helper.profile.model.id.clone(),
             call_id: call_id.map(str::to_owned),
             record: helper_record(number),
-            workspace_before: None,
+            workspace_before: start.workspace_before.clone(),
         })
         .await?;
         let handle = self.start_helper(helper, start)?;
@@ -266,35 +269,47 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Start {
             number,
             said,
+            workspace_before,
             limits,
             sandbox,
         } = start;
-        let (tools, added_tools) = match &said {
-            Said::Question(_) => (shell_alone(self.gate.sandbox), Vec::new()),
+        let (tools, added_tools, checkpoints) = match &said {
+            Said::Question(_) => (
+                shell_alone(self.gate.sandbox),
+                Vec::new(),
+                self.no_snapshots_of_its_own(),
+            ),
             // It gets its tools once it has read the task.
-            Said::Work(work) => (Vec::new(), vec![report_tool(Arc::clone(work))]),
+            Said::Work(work) => (
+                Vec::new(),
+                vec![report_tool(Arc::clone(work))],
+                self.checkpoints_of_inspector(workspace_before.is_some()),
+            ),
         };
-        let (mut parts, first_line) = self.helper_parts(helper, number, limits, sandbox, tools)?;
+        let keeps_repository = matches!(said, Said::Work(_));
+        let (mut parts, first_line) =
+            self.helper_parts(helper, number, limits, sandbox, (tools, checkpoints))?;
         parts.added_tools = added_tools;
+        parts.gate.keeps_repository_of = keeps_repository.then(|| self.workspace.clone());
         Ok(spawn(parts, move |mut session| async move {
             session.announce(first_line).await;
             let ended = match said {
                 Said::Question(question) => session.run_prompt(1, question.into()).await,
-                Said::Work(work) => session.inspect_as_told(&work).await,
+                Said::Work(work) => session.inspect_and_put_back(&work).await,
             };
             session.close_jobs(ended).await
         }))
     }
 
-    /// Creates the record of the helper number `number`, which is offered `tools`, and what its
-    /// session is made from.
+    /// Creates the record of the helper number `number`, which is offered `tools` and takes
+    /// `checkpoints`, and what its session is made from.
     fn helper_parts(
         &self,
         helper: &Helper,
         number: u32,
         limits: Limits,
         sandbox: Option<SessionSandbox>,
-        tools: Vec<ToolSpec>,
+        (tools, checkpoints): (Vec<ToolSpec>, CheckpointSetup),
     ) -> Result<(Parts<C, SharedModel>, Line), SessionError> {
         let folder = self.log.record.folder();
         let gate = CallGate {
@@ -323,7 +338,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             project_instructions: None,
             profile_defaults: None,
             boundary: helper_boundary(&self.log.lines, sandbox.as_ref()),
-            checkpoints: None,
+            checkpoints: Some(checkpoints.recorded()),
             extensions: None,
         };
         let (record, first_line) =
@@ -347,7 +362,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             offers_jobs: false,
             stays_open: false,
             person: PersonAt::Nowhere,
-            checkpoints: self.no_snapshots_of_its_own(),
+            checkpoints,
+            started_by: Some(StartedBy {
+                id: self.id.clone(),
+                sessions_dir: self.log.record.sessions_dir().to_owned(),
+            }),
             added_tools: Vec::new(),
             hooks: self.hooks_now(),
         };
