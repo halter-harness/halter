@@ -66,12 +66,13 @@
     },
     "same_state": {
       "type": "object",
-      "description": "Every try's end was graded in the run and again from its saved patch. These are the tries whose two grades differ.",
+      "description": "Every try's end was graded twice in the same way: in the run and again from its saved patch, or twice from a copy of its container. These are the tries whose two grades differ.",
       "additionalProperties": false,
-      "required": ["tries", "differing"],
+      "required": ["tries", "differing", "copies_unlike_live"],
       "properties": {
         "tries": { "type": "integer", "minimum": 0 },
-        "differing": { "$ref": "#/$defs/trial_names" }
+        "differing": { "$ref": "#/$defs/trial_names" },
+        "copies_unlike_live": { "$ref": "#/$defs/trial_names", "description": "The tries whose copies both got another grade than the run itself gave, as when the grader needs a server that was running." }
       }
     },
     "arms": {
@@ -206,6 +207,7 @@
         "live_reward": { "$ref": "#/$defs/grade", "description": "The grade the run itself gave." },
         "first_reward": { "$ref": "#/$defs/grade" },
         "end_reward": { "$ref": "#/$defs/grade" },
+        "end_again_reward": { "$ref": "#/$defs/grade", "description": "The second grade of a copied container's end." },
         "changed": { "type": "boolean" },
         "said_done": { "type": "boolean", "description": "False when the model never said it was done, as at a cap. Both grades are then the end's." },
         "first_cost_usd": { "$ref": "#/$defs/usd" },

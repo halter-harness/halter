@@ -5,7 +5,9 @@ The Python side of [Halter](https://github.com/halter-harness/halter): the Harbo
 It holds:
 
 - `harbor_agent.py`: `HalterAgent`, which Harbor runs as `-a halter_harness.harbor_agent:HalterAgent`. The job files in `harbor/` show its settings. `HalterBaseline` and `HalterCandidate` are the same adapter under the names of a comparison's two arms.
-- `first_done.py`: used by the adapter when a job sets `save_first_done`. It saves a DeepSWE task's patch as it stood when the model first said it was done, so the try can be graded there and at its end.
+- `first_done.py`: used by the adapter when a job sets `save_first_done`. It keeps the work as it stood when the model first said it was done, so the try can be graded there and at its end.
+- `kept_work.py`: how that work is kept. `save_first_done: patch` saves the patch a DeepSWE task's grader takes. `container` copies the whole container into a Docker image on the machine that runs the try, for a Terminal-Bench task. The images stay until `docker image prune --all --filter label=halter.kept-work` deletes them.
+- `container_copies.py`: used by `halter-second-grades` to have such copies graded, each as the image its task starts from.
 - `atif_trace.py`: turns a session record into an ATIF trace, which the adapter saves as `trajectory.json` in each trial's agent folder for Harbor's viewer and Phoenix.
 - `draw_tasks.py`: `halter-draw-tasks <tasks folder> <seed>`, which prints a dataset's tasks without a GPU in a fixed random order.
 - `check_experiments.py`: `halter-check-experiments`, which CI runs on `experiments/`.
