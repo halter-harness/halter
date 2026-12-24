@@ -11,7 +11,7 @@ use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::helper::SharedModel;
-use halter_core::model::{Block, Message, StopReason};
+use halter_core::model::{Block, Message, ModelFailure, ModelReply, StopReason};
 use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RewindKind,
@@ -278,23 +278,33 @@ async fn a_credential_is_hidden_in_why_the_changes_cannot_be_told() {
     assert_eq!(told, Err(FilesUntouched::SnapshotFailed { failure }));
 }
 
-/// A session with `checkpoints` whose model runs `command`, if any, and then asks the advisor, and
-/// that advisor.
-fn asking_after(
+/// The model's reply that runs `command`.
+fn runs(command: &str) -> Result<ModelReply, ModelFailure> {
+    let call = Block::ToolCall {
+        id: "call_1".to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": command}),
+    };
+    reply(StopReason::ToolUse, vec![call])
+}
+
+/// The model's reply that asks the advisor.
+fn asks() -> Result<ModelReply, ModelFailure> {
+    let call = Block::ToolCall {
+        id: "call_2".to_owned(),
+        name: ASK_ADVISOR.to_owned(),
+        input: json!({"question": "Is that all?"}),
+    };
+    reply(StopReason::ToolUse, vec![call])
+}
+
+/// A session with `checkpoints` whose model gives `replies`, and the advisor that it can ask.
+fn with_an_advisor(
     scratch: &Scratch,
     checkpoints: CheckpointStore,
-    command: Option<&str>,
+    replies: Vec<Result<ModelReply, ModelFailure>>,
 ) -> (OpenSessionHandle, ScriptedModel) {
-    let call = |id: &str, name: &str, input| Block::ToolCall {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        input,
-    };
-    let runs = command.map(|command| call("call_1", "shell", json!({"command": command})));
-    let asks = call("call_2", ASK_ADVISOR, json!({"question": "Is that all?"}));
-    let calls = runs.into_iter().chain([asks]);
-    let replies = calls.map(|call| reply(StopReason::ToolUse, vec![call]));
-    let model = ScriptedModel::new(replies.chain([done()]).collect());
+    let model = ScriptedModel::new(replies);
     let advisor = ScriptedModel::new(vec![done()]);
     let mut setup = scratch.setup(Policy::default());
     let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
@@ -328,7 +338,8 @@ async fn the_advisor_gets_a_diff_of_the_sessions_changes_without_what_the_projec
     write("made-up.env", "OLD=1\n");
     let store = real_store(&scratch, &clock()).await;
     let command = format!("echo {TOKEN} >> list.txt; echo x > new.txt; echo NEW=2 > made-up.env");
-    let (mut session, advisor) = asking_after(&scratch, store, Some(&command));
+    let (mut session, advisor) =
+        with_an_advisor(&scratch, store, vec![runs(&command), asks(), done()]);
     let words = format!("use {TOKEN}");
     send(&session, Command::Message(words)).await;
     within_3_seconds(prompt_end(&mut session.events)).await;
@@ -357,7 +368,8 @@ async fn a_file_that_was_ignored_until_the_session_took_the_rule_away_is_only_na
     }
     let store = real_store(&scratch, &clock()).await;
     let command = "mv app backend; echo plums >> list.txt";
-    let (mut session, advisor) = asking_after(&scratch, store, Some(command));
+    let (mut session, advisor) =
+        with_an_advisor(&scratch, store, vec![runs(command), asks(), done()]);
     prompt(&mut session).await;
     close(session).await;
 
@@ -371,6 +383,35 @@ async fn a_file_that_was_ignored_until_the_session_took_the_rule_away_is_only_na
 }
 
 #[tokio::test]
+async fn an_ignore_file_that_the_user_changed_after_the_session_names_what_is_below_it() {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    fs::create_dir(work.join("app")).expect("the workspace is writable");
+    let write = |name: &str, contents: &str| {
+        fs::write(work.join(name), contents).expect("the workspace is writable");
+    };
+    write("app/.gitignore", "*.env\n");
+    write("app/made-up.env", "KEY=1\n");
+    let store = real_store(&scratch, &clock()).await;
+    let command = "echo log > app/.gitignore; echo KEY=2 > app/made-up.env";
+    let replies = vec![runs(command), done(), asks(), done()];
+    let (mut session, advisor) = with_an_advisor(&scratch, store, replies);
+    prompt(&mut session).await;
+    write("app/.gitignore", "log\nout/\n");
+    prompt(&mut session).await;
+    close(session).await;
+
+    let text = read_by(&advisor);
+    assert!(!text.contains("KEY=1"), "{text}");
+    for told in [
+        "whether the other agent did it:\n    app/.gitignore\n",
+        "is not shown:\n    app/made-up.env\n",
+    ] {
+        assert!(text.contains(told), "{text}");
+    }
+}
+
+#[tokio::test]
 async fn a_cancel_ends_the_wait_for_what_the_advisor_is_to_read() {
     for work in [
         "",
@@ -378,7 +419,7 @@ async fn a_cancel_ends_the_wait_for_what_the_advisor_is_to_read() {
     ] {
         let scratch = Scratch::new();
         let store = hanging_store(&scratch.0, scratch.0.join("work"), work).await;
-        let (mut session, advisor) = asking_after(&scratch, store, None);
+        let (mut session, advisor) = with_an_advisor(&scratch, store, vec![asks(), done()]);
         send(&session, Command::Message("go on".to_owned())).await;
         within_3_seconds(async {
             while let Some(event) = session.events.recv().await {
