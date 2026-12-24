@@ -6,7 +6,7 @@ use std::panic::resume_unwind;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::clock::Clock;
 use crate::job_ending::JobEnding;
@@ -14,7 +14,7 @@ use crate::network_use::NetworkUse;
 use crate::tool::job_file::job_file;
 use crate::tool::job_output::{JobOutput, JobPrinter};
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder};
-use crate::tool::shell::{Ending, JobRun, Shell};
+use crate::tool::shell::{Ending, JobRun, NetworkSoFar, Shell};
 
 /// How many jobs run at once.
 pub const MOST_AT_ONCE: usize = 5;
@@ -25,8 +25,10 @@ pub const MOST_AT_ONCE: usize = 5;
 ///
 /// - A job runs on beside everything else the session does, in the async runtime that called
 ///   [`Jobs::start`].
-/// - A job that ended has no process left, except where its shell has no sandbox: there a process
-///   that the command left behind runs on.
+/// - A job that ended has no process left, with two exceptions. Where its shell has no sandbox, a
+///   process that the command left behind runs on. In a Seatbelt sandbox, one can leave the job's
+///   group and then kill the process that would stop it. It runs on in the sandbox, without a
+///   proxy.
 /// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
 ///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
 ///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's
@@ -47,6 +49,7 @@ pub struct Jobs<C> {
 struct RunningJob {
     command: String,
     output: JobOutput,
+    network: Option<NetworkSoFar>,
     /// Sends how the job is to count as ended. None once it was asked to stop.
     stop: Option<oneshot::Sender<JobEnding>>,
 }
@@ -144,6 +147,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         let running = RunningJob {
             command: command.clone(),
             output: output.clone(),
+            network: shell.network_so_far(),
             stop: Some(stop),
         };
         self.running.insert(job, running);
@@ -183,9 +187,20 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         self.running.keys().copied()
     }
 
+    /// Whether the job with the number `job` runs, as [`Jobs::running`] counts it.
+    pub fn is_running(&self, job: u32) -> bool {
+        self.running.contains_key(&job)
+    }
+
     /// What the job with the number `job` prints, or none when it doesn't run.
     pub fn output(&self, job: u32) -> Option<&JobOutput> {
         self.running.get(&job).map(|running| &running.output)
+    }
+
+    /// The hosts that the job with the number `job` has reached and was refused so far, with granted
+    /// credentials masked, or none when it doesn't run or has no proxy.
+    pub fn network(&self, job: u32) -> Option<NetworkUse> {
+        Some(self.running.get(&job)?.network.as_ref()?.now())
     }
 
     /// Asks the job with the number `job` to stop, to count as ended as `ending`. Its processes get
@@ -215,14 +230,28 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         self.join_next().await
     }
 
+    /// The next job that has ended already and was not told of, or none when there is none now.
+    pub fn next_ended_already(&mut self) -> Option<EndedJob> {
+        if let Some(ended) = self.untold.pop_front() {
+            return Some(ended);
+        }
+        let joined = self.tasks.try_join_next()?;
+        Some(self.ended(joined))
+    }
+
     async fn join_next(&mut self) -> Option<EndedJob> {
-        let ended = match self.tasks.join_next().await? {
+        let joined = self.tasks.join_next().await?;
+        Some(self.ended(joined))
+    }
+
+    fn ended(&mut self, joined: Result<EndedJob, JoinError>) -> EndedJob {
+        let ended = match joined {
             Ok(ended) => ended,
             // Nothing cancels a task while this value is there, so it panicked.
             Err(error) => resume_unwind(error.into_panic()),
         };
         self.running.remove(&ended.job);
-        Some(ended)
+        ended
     }
 
     /// Stops every job because the session closes, and returns how each one ended, once none of
