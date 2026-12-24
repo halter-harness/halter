@@ -1090,7 +1090,6 @@ mod tests {
             script_files: Vec::new(),
             changed_beside: Vec::new(),
             more_changed_beside: 0,
-            beside_sha256: None,
             runs_unshown_code: false,
         }
     }

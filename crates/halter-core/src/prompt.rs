@@ -151,9 +151,9 @@ mod tests {
     use crate::call_gate::{
         CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_CHANGED_BESIDE, REFUSED_LOSS_NOT_SHOWN,
-        REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD,
-        REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
+        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
+        REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -688,10 +688,6 @@ mod tests {
             (
                 "Refusal when script files can't be read",
                 REFUSED_SCRIPTS_UNREAD.as_bytes().to_vec(),
-            ),
-            (
-                "Refusal after a file beside a script changed",
-                REFUSED_CHANGED_BESIDE.as_bytes().to_vec(),
             ),
             (
                 "Refusal of a loss the question did not show",

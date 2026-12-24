@@ -21,7 +21,6 @@ use std::time::Duration;
 use command_fds::CommandFdExt;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
-use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
@@ -51,7 +50,6 @@ use crate::sandbox::seatbelt::{PassedPipes, SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
-use crate::tool::files_beside::beside_sha256;
 use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
@@ -898,53 +896,14 @@ impl Shell {
         paths: Vec<String>,
         changed_since: (i64, i64),
     ) -> Result<ReadScripts, String> {
-        let request = self.about_scripts(workspace, paths, changed_since);
-        self.look_at_scripts(request, read_scripts, EntryRequest::Scripts)
-            .await
-    }
-
-    /// The hash of what lies beside the script files at `paths`, where a file that changed at or
-    /// after `changed_since` counts with its bytes. Two that are the same say that nothing changed
-    /// between them. It looks where this shell's commands run, as [`Shell::read_scripts`] does.
-    ///
-    /// A caller can rely on what `beside_sha256` promises, judged against the folders this shell's
-    /// commands may write in. Fails with the reason when a script file could not be read, or when
-    /// the sandbox could not start or gave no hash back.
-    pub async fn beside_sha256(
-        &self,
-        workspace: &Path,
-        paths: Vec<String>,
-        changed_since: (i64, i64),
-    ) -> Result<String, String> {
-        let request = self.about_scripts(workspace, paths, changed_since);
-        self.look_at_scripts(request, beside_sha256, EntryRequest::Beside)
-            .await
-    }
-
-    fn about_scripts(
-        &self,
-        workspace: &Path,
-        paths: Vec<String>,
-        changed_since: (i64, i64),
-    ) -> ScriptRequest {
-        ScriptRequest {
+        let request = ScriptRequest {
             workspace: workspace.to_path_buf(),
             paths,
             writable: self.writable.clone(),
             changed_since,
-        }
-    }
-
-    /// Answers `request` where this shell's commands run: with `look` in this process for a plain
-    /// shell, and otherwise in the sandbox, which is asked with the request that `asking` makes.
-    async fn look_at_scripts<T: DeserializeOwned + Send + 'static>(
-        &self,
-        request: ScriptRequest,
-        look: fn(&ScriptRequest) -> Result<T, String>,
-        asking: fn(ScriptRequest) -> EntryRequest,
-    ) -> Result<T, String> {
+        };
         match &self.launch {
-            Launch::Plain => tokio::task::spawn_blocking(move || look(&request))
+            Launch::Plain => tokio::task::spawn_blocking(move || read_scripts(&request))
                 .await
                 .map_err(|error| error.to_string())?,
             Launch::Seatbelt { seatbelt, .. } => {
@@ -952,13 +911,13 @@ impl Shell {
                 program
                     .args(seatbelt.mode_arguments(EDIT_MODE))
                     .current_dir(&self.workspace);
-                sandboxed_edit::look_at_scripts(program, &asking(request)).await
+                sandboxed_edit::read_scripts(program, &request).await
             }
             Launch::Bubblewrap { bubblewrap, .. } => {
                 let start = bubblewrap.start_edit()?;
                 let mut program = Command::new(bubblewrap.program());
                 program.args(start.arguments());
-                let read = sandboxed_edit::look_at_scripts(program, &asking(request)).await;
+                let read = sandboxed_edit::read_scripts(program, &request).await;
                 start.restore_protected();
                 read
             }

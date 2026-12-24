@@ -25,11 +25,6 @@ pub enum Question {
         /// How many more changed beside them than are listed.
         #[serde(default, skip_serializing_if = "is_zero")]
         more_changed_beside: u64,
-        /// The SHA-256 over all that lay in the script files' folders, when a background job ran
-        /// that could change it before the answer. The answer covers the command only while this
-        /// stays the same.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        beside_sha256: Option<String>,
         /// Whether the command also runs project code no word of it points at, such as a
         /// Makefile's recipes, a package's scripts or a Python module.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

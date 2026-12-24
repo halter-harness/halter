@@ -7,7 +7,6 @@ use std::process::ExitCode;
 
 use halter_core::tool::edit_step::{EntryRequest, answer};
 use halter_core::tool::file_read::read_file;
-use halter_core::tool::files_beside::beside_sha256;
 use halter_core::tool::script_read::read_scripts;
 
 /// Reads one request, takes its step and writes the reply. A request that cannot be read gets
@@ -33,7 +32,6 @@ fn take_step() -> Result<(), String> {
     let reply = match &request {
         EntryRequest::Edit(edit) => serde_json::to_vec(&answer(edit)),
         EntryRequest::Scripts(scripts) => serde_json::to_vec(&read_scripts(scripts)),
-        EntryRequest::Beside(scripts) => serde_json::to_vec(&beside_sha256(scripts)),
         EntryRequest::File(file) => with_bytes(read_file(file)),
     }
     .map_err(|error| format!("the edit reply cannot be written: {error}"))?;

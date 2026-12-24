@@ -565,7 +565,7 @@ fn needs_a_person(step: &Step) -> bool {
         return false;
     };
     not_started.iter().any(|starting| match &starting.asked {
-        Asked::Open { shown, .. } => need_a_certain_person(&shown.findings),
+        Asked::Open { findings, .. } => need_a_certain_person(findings),
         Asked::Nothing
         | Asked::Allowed(_)
         | Asked::Refused { .. }
@@ -590,8 +590,16 @@ fn answer_open_question(
         .iter_mut()
         .find_map(|StartingCall { call, asked }| match asked {
             Asked::Open {
-                shown, asked_at, ..
-            } => Some((call.id.clone(), shown.clone(), *asked_at, asked)),
+                findings,
+                script_files,
+                asked_at,
+                ..
+            } => Some((
+                call.id.clone(),
+                (findings.clone(), script_files.clone()),
+                *asked_at,
+                asked,
+            )),
             Asked::Nothing
             | Asked::Allowed(_)
             | Asked::Refused { .. }
@@ -605,7 +613,7 @@ fn answer_open_question(
                 given.call_id
             ),
         }),
-        (Some((call_id, shown, asked_at, asked)), None) => {
+        (Some((call_id, (findings, script_files), asked_at, asked)), None) => {
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
@@ -614,12 +622,13 @@ fn answer_open_question(
                 WhenAsked::Ask | WhenAsked::Wait => {
                     return Err(SessionError::WaitingForDecision {
                         call_id,
-                        finding: findings_text(&shown.findings),
+                        finding: findings_text(&findings),
                     });
                 }
             };
             *asked = Asked::AnsweredOnResume {
-                shown,
+                findings,
+                script_files,
                 asked_at,
                 decided,
             };
@@ -633,9 +642,10 @@ fn answer_open_question(
                 ),
             })
         }
-        (Some((_, shown, asked_at, asked)), Some(given)) => {
+        (Some((_, (findings, script_files), asked_at, asked)), Some(given)) => {
             *asked = Asked::AnsweredOnResume {
-                shown,
+                findings,
+                script_files,
                 asked_at,
                 decided: (given.decision, DecidedBy::ResumeFlag),
             };
@@ -1082,7 +1092,7 @@ fn take_approval<'a>(
     call_id: &str,
 ) -> Result<Asked, &'static str> {
     let ours = |id: &String| id == call_id;
-    let (shown, asked_at) = match rest.peek() {
+    let (findings, script_files, asked_at) = match rest.peek() {
         Some(Line {
             entry: Entry::ApprovalRequested {
                 call_id, question, ..
@@ -1090,22 +1100,16 @@ fn take_approval<'a>(
             ts,
             ..
         }) if ours(call_id) => {
-            let (findings, script_files, beside_sha256) = match question {
+            let (findings, script_files) = match question {
                 Question::Command {
                     findings,
                     script_files,
-                    beside_sha256,
                     ..
-                } => (findings.clone(), script_files.clone(), beside_sha256),
-                Question::ToolCall { findings, .. } => (findings.clone(), Vec::new(), &None),
-                Question::Hosts { .. } => (Vec::new(), Vec::new(), &None),
+                } => (findings.clone(), script_files.clone()),
+                Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
+                Question::Hosts { .. } => (Vec::new(), Vec::new()),
             };
-            let shown = Shown {
-                findings,
-                script_files,
-                beside_sha256: beside_sha256.clone(),
-            };
-            (shown, *ts)
+            (findings, script_files, *ts)
         }
         _ => return Ok(Asked::Nothing),
     };
@@ -1129,15 +1133,19 @@ fn take_approval<'a>(
             decided_by,
             ..
         }) if ours(call_id) => match decision {
-            Decision::Allowed => Asked::Allowed(shown),
+            Decision::Allowed => Asked::Allowed(Shown {
+                findings,
+                script_files,
+            }),
             Decision::Refused => Asked::Refused {
-                findings: shown.findings,
+                findings,
                 decided_by: *decided_by,
             },
         },
         None => {
             return Ok(Asked::Open {
-                shown,
+                findings,
+                script_files,
                 asked_at,
                 reviewed,
             });
@@ -2177,18 +2185,14 @@ mod tests {
         }
     }
 
-    /// What the fixture's question about `call_3` showed.
-    fn call_3_shown() -> Shown {
-        Shown {
-            findings: call_3_findings(),
-            script_files: vec![crate::approval::ScriptFile {
-                path: "Makefile".to_owned(),
-                size: 412,
-                sha256: "9".repeat(64),
-                changed_in_session: false,
-            }],
-            beside_sha256: None,
-        }
+    /// The findings of the fixture's question about `call_3`.
+    fn call_3_script_files() -> Vec<crate::approval::ScriptFile> {
+        vec![crate::approval::ScriptFile {
+            path: "Makefile".to_owned(),
+            size: 412,
+            sha256: "9".repeat(64),
+            changed_in_session: false,
+        }]
     }
 
     fn call_3_findings() -> Vec<Finding> {
@@ -2228,7 +2232,8 @@ mod tests {
             assert_eq!(
                 asked_after(&record),
                 Asked::Open {
-                    shown: call_3_shown(),
+                    findings: call_3_findings(),
+                    script_files: call_3_script_files(),
                     asked_at: record[12].ts,
                     reviewed: (last_seq == 13).then_some(crate::approval::ReviewAnswer::Deny),
                 },
@@ -2272,7 +2277,8 @@ mod tests {
         assert_eq!(
             not_started[0].asked,
             Asked::AnsweredOnResume {
-                shown: call_3_shown(),
+                findings: call_3_findings(),
+                script_files: call_3_script_files(),
                 asked_at: boundary_record_through(12)[12].ts,
                 decided: (Decision::Refused, DecidedBy::ResumeFlag),
             }
@@ -2319,7 +2325,8 @@ mod tests {
             assert_eq!(
                 not_started[0].asked,
                 Asked::AnsweredOnResume {
-                    shown: call_3_shown(),
+                    findings: call_3_findings(),
+                    script_files: call_3_script_files(),
                     asked_at: record[12].ts,
                     decided,
                 }
@@ -2362,7 +2369,13 @@ mod tests {
         };
         assert_eq!(not_started.len(), 1);
         assert_eq!(not_started[0].call.id, "call_3");
-        assert_eq!(not_started[0].asked, Asked::Allowed(call_3_shown()));
+        assert_eq!(
+            not_started[0].asked,
+            Asked::Allowed(Shown {
+                findings: call_3_findings(),
+                script_files: call_3_script_files()
+            })
+        );
 
         let step = next_step(&boundary_record_through(15), None).unwrap();
         assert!(

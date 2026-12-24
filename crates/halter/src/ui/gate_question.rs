@@ -129,7 +129,6 @@ impl GateQuestion {
                     script_files,
                     changed_beside,
                     more_changed_beside,
-                    beside_sha256: _,
                     runs_unshown_code,
                 } => (
                     findings,
@@ -393,7 +392,6 @@ mod tests {
             script_files: Vec::new(),
             changed_beside: Vec::new(),
             more_changed_beside: 0,
-            beside_sha256: None,
             runs_unshown_code: false,
         }
     }
@@ -468,7 +466,6 @@ mod tests {
             }],
             changed_beside: Vec::new(),
             more_changed_beside: 0,
-            beside_sha256: None,
             runs_unshown_code: false,
         };
         let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None, None);
@@ -509,7 +506,6 @@ mod tests {
                 script_files: files,
                 changed_beside: beside.iter().map(|path| (*path).to_owned()).collect(),
                 more_changed_beside: if unshown { 3 } else { 0 },
-                beside_sha256: None,
                 runs_unshown_code: unshown,
             };
             GateQuestion::new("call_1", &question, "./a.sh", None, None)

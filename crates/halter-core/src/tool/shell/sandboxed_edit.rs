@@ -1,4 +1,4 @@
-//! Runs one step of an edit, or a look at script files, in the session's sandbox, through the
+//! Runs one step of an edit, or a read of script files, in the session's sandbox, through the
 //! halter binary's edit mode.
 //!
 //! The edit mode reads the request on standard input and writes its reply on standard output.
@@ -6,11 +6,11 @@
 //! an edit cannot reach a path a command could not, even when a folder on the way is swapped
 //! for a link while the edit runs.
 
-use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
 use super::entry_process::{NoAnswer, ask_once};
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep, EntryRequest};
+use crate::tool::script_read::{ReadScripts, ScriptRequest};
 
 /// Takes the step `request` asks for with `program`, a command that starts the edit mode in
 /// the sandbox.
@@ -26,13 +26,15 @@ pub(super) async fn take_step(program: Command, request: &EditRequest) -> EditRe
     }
 }
 
-/// What `program`, a command that starts the edit mode in the sandbox, answers to a `request` about
-/// script files. Fails with the reason when a file could not be read or no answer came back.
-pub(super) async fn look_at_scripts<T: DeserializeOwned>(
+/// Reads the script files `request` names, and lists the files changed beside them, with
+/// `program`, a command that starts the edit mode in the sandbox. Fails with the reason when a
+/// file could not be read or no list came back.
+pub(super) async fn read_scripts(
     program: Command,
-    request: &EntryRequest,
-) -> Result<T, String> {
-    match ask_once::<Result<T, String>>(program, request).await {
+    request: &ScriptRequest,
+) -> Result<ReadScripts, String> {
+    let request = EntryRequest::Scripts(request.clone());
+    match ask_once::<Result<ReadScripts, String>>(program, &request).await {
         Ok(read) => read,
         Err(NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) => Err(problem),
     }

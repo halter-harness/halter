@@ -67,18 +67,24 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 
 /// Reads each path in `request` that leads to a regular file in a folder a command may write.
 ///
-/// A path that leads nowhere, to a folder, or to a file a command could not have written gives
-/// nothing. Two paths that lead to the same file give it once.
-/// Fails with the reason when a file that may count can't be read whole: it can't be opened, it is
-/// a named pipe, which a job can fill after somebody looked, its path is not UTF-8, it is larger than [`LARGEST_SCRIPT`], or its path starts with `~`,
+/// A path that leads nowhere, to something other than a regular file, or to a file a command
+/// could not have written gives nothing. Two paths that lead to the same file give it once.
+/// Fails with the reason when a file that may count can't be read whole: it can't be opened,
+/// its path is not UTF-8, it is larger than [`LARGEST_SCRIPT`], or its path starts with `~`,
 /// which bash would expand to a home folder this read does not know.
 ///
-/// A file beside a script counts when it is anything but a link and a command could have
-/// written it. A folder changes when an entry is made in it, so a
+/// A file beside a script counts when it is a regular file or a folder, not itself a link,
+/// that a command could have written. A folder changes when an entry is made in it, so a
 /// package planted beside a script shows as its folder. A folder that can't be listed lists
 /// nothing, since what it holds is shown, not checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
-    let (workspace, writable) = real_paths(request);
+    let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
+    let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
+        folders
+            .iter()
+            .map(|folder| fs::canonicalize(folder).unwrap_or(folder.clone()))
+            .collect()
+    });
     let mut files: Vec<ReadScript> = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     for named in &request.paths {
@@ -115,17 +121,7 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     })
 }
 
-/// The workspace of `request` and the folders a command may write in, with no links in them.
-pub(super) fn real_paths(request: &ScriptRequest) -> (PathBuf, Option<Vec<PathBuf>>) {
-    let real = |folder: &PathBuf| fs::canonicalize(folder).unwrap_or(folder.clone());
-    let writable = request
-        .writable
-        .as_ref()
-        .map(|folders| folders.iter().map(real).collect());
-    (real(&request.workspace), writable)
-}
-
-/// The files and folders in `folder`, not links, that changed at or after `since` and
+/// The regular files and folders in `folder`, not links, that changed at or after `since` and
 /// that a command could have written, each a path and whether it is a folder.
 fn changed_in(
     folder: &Path,
@@ -141,14 +137,14 @@ fn changed_in(
         .filter_map(|path| {
             let details = fs::symlink_metadata(&path).ok()?;
             let changed = (details.ctime(), details.ctime_nsec()) >= since;
-            (changed && !details.is_symlink() && may_write(&path, writable))
+            let kind_counts = details.is_file() || details.is_dir();
+            (changed && kind_counts && may_write(&path, writable))
                 .then_some((path, details.is_dir()))
         })
         .collect()
 }
 
-/// The script file that `named` leads to, with the folder it lies in.
-pub(super) fn read_one(
+fn read_one(
     workspace: &Path,
     named: &str,
     writable: Option<&[PathBuf]>,
@@ -176,12 +172,8 @@ pub(super) fn read_one(
     };
     let unread = |error: io::Error| format!("{shown}: {error}");
     // Its type is known before it is opened, so a named pipe is never opened.
-    let kind = fs::metadata(&path).map_err(unread)?.file_type();
-    if kind.is_dir() {
+    if !fs::metadata(&path).map_err(unread)?.is_file() {
         return Ok(None);
-    }
-    if !kind.is_file() {
-        return Err(format!("{shown} is not a regular file"));
     }
     let file = File::options()
         .read(true)
@@ -221,7 +213,7 @@ pub fn read_as_shown(workspace: &Path, file: &ScriptFile) -> Option<Vec<u8>> {
 
 /// Whether a command could write the file at `path`: inside one of `writable`, or with no
 /// folders given, when the operating system lets this process write it or its folder.
-pub(super) fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
+fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
     match writable {
         Some(folders) => folders.iter().any(|folder| path.starts_with(folder)),
         None => {
@@ -235,7 +227,7 @@ pub(super) fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
 
 /// `path` relative to `workspace` when inside it, absolute otherwise, or none when it is not
 /// UTF-8.
-pub(super) fn shown_path(workspace: &Path, path: &Path) -> Option<String> {
+fn shown_path(workspace: &Path, path: &Path) -> Option<String> {
     let shown = path.strip_prefix(workspace).unwrap_or(path);
     shown.to_str().map(str::to_owned)
 }

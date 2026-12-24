@@ -320,7 +320,6 @@ async fn a_gated_call_asks_and_runs_once_when_the_person_allows_it() {
             script_files: Vec::new(),
             changed_beside: Vec::new(),
             more_changed_beside: 0,
-            beside_sha256: None,
             runs_unshown_code: false,
         }
     );
@@ -531,7 +530,6 @@ async fn an_unreadable_command_asks_outside_the_sandbox_but_not_under_refuse() {
             script_files: Vec::new(),
             changed_beside: Vec::new(),
             more_changed_beside: 0,
-            beside_sha256: None,
             runs_unshown_code: false,
         })
     );

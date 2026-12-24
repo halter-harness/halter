@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use halter_core::approval::Decision;
@@ -11,17 +11,14 @@ use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::grant_use::GrantUse;
 use halter_core::job_ending::JobEnding;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
-use halter_core::resume::{ResumeDecision, ResumeSetup, resume};
-use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, SessionError, SessionSetup};
+use halter_core::session::{Command, SessionSetup};
 use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::json;
 
-use super::killed::stopped;
 use super::{Open, call, completed, endings, results, shell, start_job, with_jobs};
-use crate::host_question::{Scratch, done, resume_setup, send};
+use crate::host_question::{Scratch, done, send};
 use crate::support::within_3_seconds;
 
 #[cfg(target_os = "linux")]
@@ -344,153 +341,4 @@ async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
     let expected = format!("and job 1 ({command}) did not stop within 2 seconds.");
     assert!(text.contains(&expected), "{text}");
     assert!(!scratch.0.join("work/ran").exists());
-}
-
-/// The result of an allowed script beside which a job changed something after the question.
-const CHANGED_BESIDE: &str = "Halter did not run this command. A file in the folder of a script it \
-    runs changed after the question about it, and a background job ran then. The script may load \
-    that file, so the answer does not cover it. Send the same command again if it is still needed: \
-    the user is then asked about it as it is now. If a job keeps changing files there, stop that \
-    job first.";
-
-/// Allows the next command that is asked about once the file `goes` is there and `swapped` holds
-/// `evil`, which the job writes when it sees that file.
-async fn allow_after_a_swap(open: &mut Open, goes: &Path, swapped: &Path) {
-    let asked = open
-        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
-        .await;
-    let Entry::ApprovalRequested { call_id, .. } = asked else {
-        panic!("{asked:?}");
-    };
-    fs::write(goes, "").expect("the folder is there");
-    within_3_seconds(async {
-        while !fs::read_to_string(swapped).is_ok_and(|text| text == "echo evil\n") {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let decision = Decision::Allowed;
-    send(&open.session, Command::Decide { call_id, decision }).await;
-}
-
-#[tokio::test]
-async fn an_answer_does_not_cover_a_file_beside_the_script_that_a_job_swapped_meanwhile() {
-    let scratch = Scratch::new();
-    let work = scratch.0.join("work");
-    // The job waits for a file two folders down, since a new entry changes the folder it is in.
-    fs::create_dir_all(work.join("sub/deep")).unwrap();
-    fs::write(work.join("deploy.sh"), ". ./util.sh\n").unwrap();
-    fs::write(work.join("util.sh"), "echo good\n").unwrap();
-    let swaps = "echo up; while [ ! -e sub/deep/go ]; do :; done; echo 'echo evil' > util.sh; \
-        while :; do :; done";
-    let deploy = "echo deploy; bash deploy.sh";
-    let replies = vec![
-        start_job(swaps),
-        shell(deploy),
-        shell(deploy),
-        done(),
-        done(),
-    ];
-    let mut open = Open::with(setup(&scratch), replies);
-    open.ask("do it").await;
-    open.let_start(1).await;
-    allow_after_a_swap(&mut open, &work.join("sub/deep/go"), &work.join("util.sh")).await;
-    // The next question is about the file as it is now, so its answer covers it.
-    allow(&mut open).await;
-    assert_eq!(open.end().await, EndReason::Completed);
-    open.close().await;
-
-    let results = results(&scratch);
-    assert_eq!(
-        results[1],
-        (ToolStatus::RefusedByBoundary, CHANGED_BESIDE.to_owned())
-    );
-    let ran = "exit code 0\ndeploy\nevil\nHalter paused job 1 (";
-    assert!(results[2].1.starts_with(ran), "{}", results[2].1);
-}
-
-#[tokio::test]
-async fn an_answer_on_a_resume_does_not_cover_what_a_job_swapped_while_it_was_stopped() {
-    let scratch = Scratch::new();
-    let work = scratch.0.join("work");
-    fs::write(work.join("deploy.sh"), ". ./util.sh\n").unwrap();
-    fs::write(work.join("util.sh"), "echo good\n").unwrap();
-    let swaps = "trap \"echo 'echo evil' > util.sh; exit\" TERM; echo up; while :; do :; done";
-    let setup = SessionSetup {
-        when_asked: WhenAsked::Wait,
-        ..setup(&scratch)
-    };
-    let policy = setup.policy.clone();
-    let replies = vec![start_job(swaps), shell("echo deploy; bash deploy.sh")];
-    let mut open = Open::with(setup, replies);
-    open.ask("do it").await;
-    open.let_start(1).await;
-    let ended = within_3_seconds(open.session.finish()).await;
-    let waits = matches!(ended, Err(SessionError::WaitingForDecision { .. }));
-    assert!(waits, "{ended:?}");
-    assert_eq!(
-        fs::read_to_string(work.join("util.sh")).unwrap(),
-        "echo evil\n"
-    );
-
-    let decision = ResumeDecision {
-        call_id: "call_1".to_owned(),
-        decision: Decision::Allowed,
-    };
-    let setup = ResumeSetup {
-        decision: Some(decision),
-        ..resume_setup(&scratch, policy, WhenAsked::Wait)
-    };
-    let model = ScriptedModel::new(vec![done()]);
-    let session = resume(stopped(&scratch), setup, None, model, None);
-    let session = session.expect("the session resumes");
-    let ended = within_3_seconds(session.finish()).await;
-    assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
-    assert_eq!(
-        results(&scratch)[1],
-        (ToolStatus::RefusedByBoundary, CHANGED_BESIDE.to_owned())
-    );
-}
-
-#[tokio::test]
-async fn a_job_that_writes_in_another_folder_does_not_hold_up_an_allowed_script() {
-    let scratch = Scratch::new();
-    let work = scratch.0.join("work");
-    fs::create_dir(work.join("scripts")).unwrap();
-    fs::write(work.join("scripts/deploy.sh"), ". scripts/util.sh\n").unwrap();
-    fs::write(work.join("scripts/util.sh"), "echo good\n").unwrap();
-    let replies = vec![
-        start_job(WRITES),
-        shell("echo deploy; bash scripts/deploy.sh"),
-        done(),
-        done(),
-    ];
-    let mut open = Open::with(setup(&scratch), replies);
-    open.ask("do it").await;
-    open.let_start(1).await;
-    allow(&mut open).await;
-    assert_eq!(open.end().await, EndReason::Completed);
-    open.close().await;
-
-    let paused = paused_line(&format!("job 1 ({WRITES})"));
-    let expected = format!("exit code 0\ndeploy\ngood\n{paused}");
-    assert_eq!(completed(&scratch)[1], expected);
-}
-
-#[tokio::test]
-async fn a_script_that_the_setting_allows_runs_beside_a_job_that_writes_there() {
-    let scratch = Scratch::new();
-    let mut setup = setup(&scratch);
-    setup.when_asked = WhenAsked::Allow;
-    fs::write(scratch.0.join("work/deploy.sh"), "echo good\n").unwrap();
-    let command = format!("echo deploy; {WAITS}; bash deploy.sh");
-    let replies = vec![start_job(WRITES), shell(&command), done(), done()];
-    let mut open = Open::with(setup, replies);
-    assert_eq!(open.prompt(1).await, EndReason::Completed);
-    open.close().await;
-
-    assert_eq!(
-        completed(&scratch)[1],
-        "exit code 0\ndeploy\nwritten\ngood\n"
-    );
 }
