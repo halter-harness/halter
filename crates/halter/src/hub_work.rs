@@ -287,3 +287,59 @@ fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
     };
     set.or_else(stored).map(|key| PastedKey::pasted(&key))
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn made_up_loading() -> Loading {
+        Loading {
+            id: "Example-Coder-30B".to_owned(),
+            file_sha256: "ab".repeat(32),
+            progress: at(9_200_000_000, DownloadStage::Downloading),
+            per_second: Some(35_000_000),
+        }
+    }
+
+    fn at(done: u64, stage: DownloadStage) -> DownloadProgress {
+        DownloadProgress {
+            done,
+            total: 27_500_000_000,
+            stage,
+        }
+    }
+
+    fn second(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap()
+    }
+
+    #[test]
+    fn the_speed_is_that_of_the_last_seconds() {
+        let mut noted = Vec::new();
+        let mut speed_at = |seconds, done, stage| {
+            note(&mut noted, second(seconds), at(done, stage));
+            per_second(&noted)
+        };
+        let loads = DownloadStage::Downloading;
+        assert_eq!(speed_at(0, 0, loads), None);
+        // What an earlier download left does not count.
+        assert_eq!(speed_at(5, 5_000, loads), None);
+        assert_eq!(speed_at(6, 5_100, loads), Some(100));
+        assert_eq!(speed_at(7, 5_500, loads), Some(250));
+        // Ten seconds count, and no more.
+        assert_eq!(speed_at(17, 5_500, loads), Some(0));
+        assert_eq!(speed_at(18, 5_550, loads), Some(50));
+        // A wait begins the count anew.
+        assert_eq!(speed_at(19, 5_550, DownloadStage::Checking), None);
+        assert_eq!(speed_at(20, 6_000, loads), None);
+        assert_eq!(speed_at(22, 6_100, loads), Some(50));
+    }
+
+    #[test]
+    fn two_looks_at_the_same_moment_count_once() {
+        let mut noted = Vec::new();
+        note(&mut noted, second(1), at(100, DownloadStage::Downloading));
+        note(&mut noted, second(1), at(200, DownloadStage::Downloading));
+        assert_eq!(noted, [(second(1), 100)]);
+    }
+}

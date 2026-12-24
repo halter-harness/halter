@@ -1227,7 +1227,9 @@ mod tests {
             | Asked::Close
             | Asked::LookAgain
             | Asked::NotInSight
-            | Asked::TestKey(..) => None,
+            | Asked::TestKey(..)
+            | Asked::Hub(_)
+            | Asked::Download(_) => None,
         }
     }
 
@@ -1824,7 +1826,9 @@ mod tests {
             | Asked::Close
             | Asked::LookAgain
             | Asked::NotInSight
-            | Asked::TestKey(..) => None,
+            | Asked::TestKey(..)
+            | Asked::Hub(_)
+            | Asked::Download(_) => None,
         }
     }
 

@@ -84,7 +84,12 @@ impl OfferPage {
         match self {
             OfferPage::Offer(reviewed) => reviewed.keys(send, narrow, around),
             OfferPage::Refused(why) if original_of(why).is_some() => {
-                vec![KeyHint::new(send, "search for the original model")]
+                let searches = if narrow {
+                    "search for the original"
+                } else {
+                    "search for the original model"
+                };
+                vec![KeyHint::new(send, searches)]
             }
             OfferPage::Refused(_) => Vec::new(),
         }
@@ -414,7 +419,10 @@ impl Reviewed {
         ));
         page.gap(1);
         let own = self.of.own_template.as_deref().unwrap_or_default();
-        for row in whole_file_diff(&original.text, own).rows {
+        // The end of the last line is no difference.
+        let [original_text, own] =
+            [&original.text, own].map(|text| format!("{}\n", text.trim_end()));
+        for row in whole_file_diff(&original_text, &own).rows {
             let (mark, colour) = match row.kind {
                 RowKind::Same => (" ", theme.quiet),
                 RowKind::Added => (marks::ADDED, theme.red),

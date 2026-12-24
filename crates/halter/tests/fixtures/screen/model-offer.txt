@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Download Example-Coder-30B?
+
+      Made by          Qwen, as the uploader says
+      Uploaded by      Unsloth
+      Page             huggingface.co/unsloth/Example-Coder-30B-GGUF
+      Quantization     Q5_K_M
+      Download         27.5 GB, with 212 GB free on this Mac
+      Memory           ~31 GB of 48 GB while it runs
+      Context window   128K
+      Licence          apache-2.0
+      Chat template    the file's own, from Unsloth
+
+      Halter verifies the file's SHA-256 checksum. It has read the file's header, and nothing
+      comes after the end of the model's data.
+
+      The model runs in llama.cpp, which Halter downloads as well, in a sandbox with no network
+      access.
+
+
+
+
+
+      return   download it
+      z        choose another quantization
+
+   esc go back without downloading                           context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

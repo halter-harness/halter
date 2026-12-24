@@ -498,9 +498,16 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         }
         Some(Page::Models(page)) => {
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
+            let foot = model_page_foot(
+                page,
+                area,
+                (&chosen, heading),
+                state.page_top,
+                now,
+                (look.keys.send, &look.theme),
+            );
             in_sight = Some((chosen, heading));
-            let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
-            (lines.into(), foot_keys(&keys, area, &look.theme))
+            (lines.into(), foot)
         }
         Some(Page::Switch(page)) => {
             let (lines, chosen, heading) = switch_lines(page, area, look);
@@ -561,6 +568,27 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     put(buffer, area, status_row, &status);
 }
 
+/// The keys at the foot of the model page, whose chosen lines and heading are `in_sight`. The keys
+/// are named with `send` and in the colours of `theme`. Some count only once the end of a text is in sight, so the page is told of that first.
+fn model_page_foot(
+    page: &mut ModelPage,
+    area: Rect,
+    in_sight: (&Range<usize>, usize),
+    top: usize,
+    now: Timestamp,
+    (send, theme): (&str, &Theme),
+) -> Vec<Vec<Span<'static>>> {
+    let (chosen, heading) = in_sight;
+    let foot = |page: &ModelPage| {
+        let keys = page.keys(send, area.width < ROOM_FOR_SENTENCES.0);
+        foot_keys(&keys, area, theme)
+    };
+    let rows = usize::from(place_of_page(area, foot(page).len()).height);
+    let (_, whole) = top_with(chosen, heading, top, rows);
+    page.drawn_at(now, whole);
+    foot(page)
+}
+
 /// The first line to show of a page with room for `rows` of them, so that its `chosen` lines are in
 /// sight, and whether all of those are. It is as near to `top`, the one of before, as it can be.
 fn top_with(chosen: &Range<usize>, heading: usize, top: usize, rows: usize) -> (usize, bool) {
@@ -603,11 +631,17 @@ pub(crate) fn draw_first_start(
         page.drawn_at(now, false);
         return top;
     }
-    let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
-    let foot = foot_keys(&keys, area, theme);
+    let (lines, chosen, heading) = page.lines(now, &look.time_zone, width, theme);
+    let foot = model_page_foot(
+        page,
+        area,
+        (&chosen, heading),
+        top,
+        now,
+        (look.keys.send, theme),
+    );
     let shown = place_of_page(area, foot.len());
     let rows = usize::from(shown.height);
-    let (lines, chosen, heading) = page.lines(now, &look.time_zone, width, theme);
     let (top, whole) = top_with(&chosen, heading, top, rows);
     let top = top.min(lines.len().saturating_sub(rows));
     page.drawn_at(now, whole);
@@ -1695,9 +1729,16 @@ mod tests {
 
     use super::*;
     use crate::held_prompts::HeldPrompts;
+    use crate::hub_work::tests::made_up_loading;
+    use crate::hub_work::{HubAnswer, HubAsk};
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
+    use crate::open_models::NoOffer;
+    use crate::open_models::tests::{
+        made_up_changed_offer, made_up_downloads, made_up_offer, made_up_search,
+        made_up_unknown_offer,
     };
     use crate::skill_commands::SkillCommand;
     use crate::stored_keys::MissingKey;
@@ -1721,6 +1762,7 @@ mod tests {
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
+    use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -1729,7 +1771,7 @@ mod tests {
     use halter_core::sha256::sha256_hex;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
-    use halter_models::KNOWN_PROVIDERS;
+    use halter_models::{KNOWN_PROVIDERS, ModelFileError};
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -4035,6 +4077,112 @@ mod tests {
             let name = format!("model-replace-key{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
+    }
+
+    /// The choices of a Mac that can run models.
+    fn choices_with_downloads() -> ModelChoices {
+        ModelChoices {
+            downloads: Some(made_up_downloads()),
+            ..made_up_choices_with_keys_to_add()
+        }
+    }
+
+    /// The page that finds a model to download.
+    fn on_the_page_of_downloads(choices: ModelChoices) -> State {
+        let mut state = on_the_page_of(choices, "/model");
+        for _ in 0..20 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Up));
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state
+    }
+
+    fn assert_at_all_sizes(page: &str, state: &mut State) {
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("{page}{size}");
+            assert_fixture(&name, &drawn(state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn an_open_model_is_searched_for_on_the_model_page() {
+        let mut choices = choices_with_downloads();
+        assert_at_all_sizes(
+            "model-get-row",
+            &mut on_the_page_of(choices.clone(), "/model"),
+        );
+        let mut state = on_the_page_of_downloads(choices.clone());
+        assert_at_all_sizes("model-get", &mut state);
+
+        typed(&mut state, "/example coder");
+        assert_at_all_sizes("model-get-typed", &mut state);
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(
+            state.screen_action.take(),
+            Some(ScreenAction::Models(ModelsAsk::Hub(HubAsk::Search(words)))) if words == "example coder"
+        ));
+        state.take_hub_answer(HubAnswer::Found(Ok(made_up_search())));
+        assert_at_all_sizes("model-get-found", &mut state);
+
+        let unfinished = made_up_offer().to_get(&ModelList::default());
+        let mut here = made_up_downloads();
+        here.unfinished = vec![(unfinished, 9_200_000_000)];
+        choices.downloads = Some(here);
+        assert_at_all_sizes(
+            "model-get-unfinished",
+            &mut on_the_page_of_downloads(choices),
+        );
+    }
+
+    #[test]
+    fn all_that_is_known_of_a_model_is_shown_before_its_download() {
+        let offered = |offer| {
+            let mut state = on_the_page_of_downloads(choices_with_downloads());
+            state.take_hub_answer(HubAnswer::Looked(Ok(Box::new(offer))));
+            state
+        };
+        let mut state = offered(made_up_offer());
+        assert_at_all_sizes("model-offer", &mut state);
+        state.take_key(KeyEvent::from(KeyCode::Char('z')));
+        assert_at_all_sizes("model-offer-sizes", &mut state);
+
+        for (name, offer) in [
+            ("model-offer-changed", made_up_changed_offer()),
+            ("model-offer-unknown", made_up_unknown_offer()),
+        ] {
+            let mut state = offered(offer);
+            drawn(&mut state, 100, 30, "00:55.000");
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+            assert_at_all_sizes(name, &mut state);
+        }
+    }
+
+    #[test]
+    fn a_refused_model_says_why() {
+        let id = "someone/Example-Coder-30B-GGUF".to_owned();
+        let trailing = NoOffer::File {
+            id: id.clone(),
+            made_from: Some("Qwen/Example-Coder-30B".to_owned()),
+            problem: ModelFileError::MoreAfterTheEnd { extra: 114_000_000 },
+        };
+        let terms = NoOffer::NeedsTerms { id, had_key: false };
+        for (name, why) in [("model-refused", trailing), ("model-terms", terms)] {
+            let mut state = on_the_page_of_downloads(choices_with_downloads());
+            state.take_hub_answer(HubAnswer::Looked(Err(why)));
+            assert_at_all_sizes(name, &mut state);
+        }
+    }
+
+    #[test]
+    fn a_running_download_shows_above_the_writing_area() {
+        let mut state = finished();
+        assert!(state.set_loading(Some(made_up_loading())));
+        assert!(!state.set_loading(Some(made_up_loading())));
+        assert_at_all_sizes("model-loading", &mut state);
+        let mut state = on_the_page_of_downloads(choices_with_downloads());
+        state.set_loading(Some(made_up_loading()));
+        assert_at_all_sizes("model-get-loading", &mut state);
     }
 
     #[test]
