@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use halter_core::event::CheckSetting;
 use halter_core::notes::NoteText;
 
 use crate::skill_commands::SkillCommand;
@@ -24,6 +25,10 @@ pub(crate) enum SlashCommand {
     Theme(ThemeName),
     /// Lets the terminal's bell ring, or keeps it quiet.
     Bell(Bell),
+    /// Says what the session's check is, or none when it has none.
+    ShowCheck,
+    /// Makes this the session's check, or takes it away.
+    SetCheck(CheckSetting),
     /// Shows the key list.
     Help,
     /// Shows the meter's row for every model call.
@@ -79,6 +84,9 @@ pub(crate) enum Then {
 /// The command that takes a note after it.
 const REMEMBER: &str = "/remember";
 
+/// The command that takes the user's check after it.
+const CHECK: &str = "/check";
+
 /// The command that can take a model's name after it.
 const MODEL: &str = "/model";
 
@@ -86,7 +94,7 @@ const MODEL: &str = "/model";
 const COMPACT: &str = "/compact";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 13] = [
+static COMMANDS: [Choice; 14] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -126,6 +134,11 @@ static COMMANDS: [Choice; 13] = [
         label: Cow::Borrowed(MODEL),
         about: Cow::Borrowed("change the model or its reasoning effort"),
         then: Then::Run(SlashCommand::Model(None)),
+    },
+    Choice {
+        label: Cow::Borrowed(CHECK),
+        about: Cow::Borrowed("name a command that has to pass before the work is done"),
+        then: Then::Fill(Cow::Borrowed("/check ")),
     },
     Choice {
         label: Cow::Borrowed("/settings"),
@@ -380,6 +393,9 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
             .map(SlashCommand::Remember)
             .map_err(|why| format!("The note was not kept: {why}."));
     }
+    if command.label == CHECK {
+        return check_command(text.trim_start().strip_prefix(CHECK).unwrap_or_default());
+    }
     if command.label == MODEL && !rest.is_empty() {
         return Ok(SlashCommand::Model(Some(rest.join(" "))));
     }
@@ -398,6 +414,20 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
             })
             .ok_or_else(|| takes(name)),
         (Then::Fill(_), _) => Err(takes(name)),
+    }
+}
+
+/// What `/check` with this `rest` after it asks. The spaces in a command are the user's own.
+fn check_command(rest: &str) -> Result<SlashCommand, String> {
+    match rest.trim() {
+        "" => Ok(SlashCommand::ShowCheck),
+        "off" => Ok(SlashCommand::SetCheck(CheckSetting::Off)),
+        lines if lines.contains('\n') => {
+            Err("The check was not changed: it takes one line.".to_owned())
+        }
+        command => Ok(SlashCommand::SetCheck(CheckSetting::Command(
+            command.to_owned(),
+        ))),
     }
 }
 
@@ -438,6 +468,7 @@ mod tests {
                 "/status",
                 "/jobs",
                 "/model",
+                "/check",
                 "/settings",
                 "/remember",
                 "/notes",
@@ -464,7 +495,7 @@ mod tests {
             parse("/exit now", &[]),
             Err("/exit takes nothing after it.".to_owned())
         );
-        assert_eq!(labels("/c"), ["/compact"]);
+        assert_eq!(labels("/c"), ["/compact", "/check"]);
         assert_eq!(labels("/cl"), Vec::<String>::new());
         assert_eq!(labels("/u"), Vec::<String>::new());
         assert_eq!(labels("/e"), Vec::<String>::new());
@@ -553,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn a_check_is_named_shown_or_taken_away() {
+        let set = |setting| Ok(SlashCommand::SetCheck(setting));
+        let command = |text: &str| set(CheckSetting::Command(text.to_owned()));
+        for (typed, asks) in [
+            ("/check", Ok(SlashCommand::ShowCheck)),
+            ("/check  ", Ok(SlashCommand::ShowCheck)),
+            ("/check off", set(CheckSetting::Off)),
+            (" /check make  test ", command("make  test")),
+            ("/check off-by-one-test", command("off-by-one-test")),
+            (
+                "/check make\ntest",
+                Err("The check was not changed: it takes one line.".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(typed, &[]), asks, "{typed:?}");
+        }
+        // Return on a listed choice runs it, so the list must not offer to take the check away.
+        assert_eq!(labels("/check "), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_wrong_command_says_why_and_how_to_send_words() {
         assert_eq!(
             parse("/usr/bin is missing", &[]),
@@ -589,8 +641,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[12..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[13].about, "skill: Fills in forms.");
+        assert_eq!(last[13..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[14].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

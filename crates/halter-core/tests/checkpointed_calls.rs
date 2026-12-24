@@ -94,6 +94,20 @@ impl Scratch {
         self.answer(number, &format!("echo '{answer}'"));
     }
 
+    /// Has the snapshot with this number say that nobody had looked at `places` yet.
+    fn not_known(&self, number: u32, places: &[&str]) {
+        let note = json!({
+            "left_out": [],
+            "unnamed": 0,
+            "not_known": places,
+            "modes": {"usual": 420, "others": {}},
+            "repository": null,
+        });
+        let answer = json!({"answer": {"Ok": [note]}});
+        let place = self.path(&format!("store/answers/note {number}"));
+        fs::write(place, format!("echo '{answer}'")).unwrap();
+    }
+
     /// What each snapshot saw in the workspace's `state.txt`, in order.
     fn seen(&self) -> Vec<String> {
         let seen = fs::read_to_string(self.path("store/seen")).unwrap();
@@ -475,6 +489,8 @@ async fn every_call_that_runs_has_a_snapshot_on_each_side() {
         scratch.seen(),
         ["start", "start", "one", "one", "two", "two", "two"]
     );
+    // None of them can lose a file, so no time goes into asking what the snapshots lack.
+    assert!(scratch.jobs().iter().all(|job| job["job"] != "notes"));
     let Entry::SessionStarted(manifest) = &lines[0].entry else {
         panic!("line 0 is not the manifest");
     };
@@ -1565,6 +1581,61 @@ async fn an_allowed_command_that_loses_files_gets_one_more_try_at_its_snapshot()
     );
 }
 
+#[tokio::test]
+async fn a_command_that_loses_files_nobody_has_saved_yet_is_asked_about() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("workspace/build")).unwrap();
+    scratch.not_known(2, &["build"]);
+    scratch.not_known(3, &["build"]);
+    let script = vec![vec![shell("call_1", LOSE), shell("call_2", LOSE_TWICE)]];
+
+    let (_, lines) = scratch.start(&clock(), script).await.end().await;
+
+    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "build"])]]);
+    assert_eq!(
+        said(&lines),
+        [
+            started("call_1", Some(2)),
+            finished("call_1", DONE, Some(2)),
+            finished("call_2", ToolStatus::RefusedByBoundary, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_allowed_command_that_loses_unsaved_files_runs_as_it_was_asked_about() {
+    let scratch = Scratch::new();
+    for number in 2..=3 {
+        scratch.not_known(number, &["state.txt"]);
+    }
+    let script = vec![vec![shell("call_1", LOSE)]];
+    let policy = Policy::default();
+    let store = scratch.store(&policy.checkpoints).await;
+
+    let running = scratch.start_asking(&clock(), script, policy, store, WhenAsked::Allow);
+    let (_, lines) = running.end().await;
+
+    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "state.txt"])]]);
+    assert_eq!(
+        said(&lines),
+        [
+            started("call_1", Some(3)),
+            finished("call_1", DONE, Some(3))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_loses_files_is_asked_about_when_its_snapshot_cannot_be_read() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("store/answers/note 2"), "exit 1").unwrap();
+    let script = vec![vec![shell("call_1", LOSE)]];
+
+    let (_, lines) = scratch.start(&clock(), script).await.end().await;
+
+    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "state.txt"])]]);
+}
+
 /// Runs a command that loses files, which the user's rule asks about and the setting allows.
 async fn lose_under_an_ask_rule(scratch: &Scratch) -> Vec<Line> {
     let policy = Policy {
@@ -1592,6 +1663,22 @@ async fn a_question_about_something_else_is_followed_by_a_fresh_snapshot() {
     };
     assert_eq!(asked(&lines), [[rule]]);
     assert_eq!(said(&lines)[0], started("call_1", Some(3)));
+}
+
+#[tokio::test]
+async fn an_answer_that_was_not_about_unsaved_files_does_not_cover_them() {
+    let scratch = Scratch::new();
+    // The files were known before the question, and are not after it.
+    scratch.not_known(3, &["state.txt"]);
+
+    let lines = lose_under_an_ask_rule(&scratch).await;
+
+    assert_eq!(asked(&lines).len(), 1);
+    assert_eq!(
+        said(&lines),
+        [finished("call_1", ToolStatus::RefusedByBoundary, None)]
+    );
+    assert!(scratch.path("workspace/state.txt").exists());
 }
 
 #[tokio::test]

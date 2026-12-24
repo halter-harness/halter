@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use crate::checkpoint_store::difference::in_either as sorted_places;
 use crate::checkpoint_store::repository_state::RepositoryState;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason, SnapshotNote};
 use crate::receipt::{NotTracked, RepositoryChange, RepositoryPlace};
@@ -25,7 +24,8 @@ pub(crate) fn not_tracked(
         more_paths: then.unnamed.max(now.unnamed),
         ..NotTracked::default()
     };
-    let not_known = sorted_places(&then.not_known, &now.not_known);
+    let not_known = then.not_known.or(&now.not_known);
+    let not_known = not_known.places();
     let named = not_known.iter().take(NAMED_NOT_KNOWN);
     found.not_known = named.map(ToString::to_string).collect();
     found.more_paths += (not_known.len() - found.not_known.len()) as u64;
@@ -89,6 +89,7 @@ pub(super) fn repository_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkpoint_store::not_known::NotKnown;
     use crate::checkpoint_store::snapshot_note::FileModes;
 
     fn path(text: &str) -> WorkspacePath {
@@ -107,7 +108,7 @@ mod tests {
         SnapshotNote {
             left_out,
             unnamed: 0,
-            not_known: Vec::new(),
+            not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
         }
@@ -161,7 +162,10 @@ mod tests {
     #[test]
     fn places_that_were_not_known_yet_are_told_up_to_a_number() {
         let of = |places: Vec<String>| SnapshotNote {
-            not_known: places.iter().map(|place| path(place)).collect(),
+            not_known: NotKnown::new(
+                &places.iter().map(|place| path(place)).collect::<Vec<_>>(),
+                &[],
+            ),
             ..note(&[])
         };
         let then = of(vec!["src".to_owned(), "tests/deep".to_owned()]);

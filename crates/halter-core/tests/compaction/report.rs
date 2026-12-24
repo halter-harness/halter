@@ -743,14 +743,27 @@ fn a_rewind_of_files_that_was_cut_off_leaves_open_what_changed() {
 }
 
 #[test]
-fn what_a_background_job_reached_is_not_known() {
+fn what_a_background_job_reached_is_known_once_it_ended() {
+    let first = BOUNDARY_RECORD.lines().next().unwrap();
+    let first: Value = serde_json::from_str(first).unwrap();
     let mut record = Record::new();
+    record.change(0, |line| line["boundary"] = first["boundary"].clone());
     record.prompt("serve it");
-    let known = |record: &Record| session_report(&record.lines, None).left_machine.hosts_known;
-    let before = known(&record);
+    let before = session_report(&record.lines, None).left_machine;
+    assert!(before.hosts_known);
     record.add("job_started", job());
-    record.add("job_ended", job_ended());
-    assert_eq!((before, known(&record)), (true, false));
+    let running = session_report(&record.lines, None).left_machine;
+    assert!(!running.hosts_known);
+
+    let mut ended = job_ended();
+    ended["network"] = json!({"reached": ["packages.example"], "refused": []});
+    record.add("job_ended", ended);
+    let left = session_report(&record.lines, None).left_machine;
+    assert!(left.hosts_known);
+    let [job] = &left.calls[..] else {
+        panic!("one job reached a host");
+    };
+    assert_eq!(job.hosts, ["packages.example"]);
 }
 
 #[test]

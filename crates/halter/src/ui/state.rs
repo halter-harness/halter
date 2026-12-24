@@ -23,8 +23,8 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, SwitchedSkill,
-    ToolStatus, Totals,
+    CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
+    SwitchedSkill, ToolStatus, Totals,
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
@@ -54,6 +54,7 @@ use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
+use halter_core::user_check::{Verdict, check_now, verdict};
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use halter_core::when_asked::WhenAsked;
@@ -558,6 +559,16 @@ pub(crate) enum Activity {
     CutOff,
 }
 
+/// What the steps of the check have in place of a tool call's id.
+const CHECK_STEP: &str = "check";
+
+/// When the check runs, for the user who names one.
+pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and each time the model \
+                                     says that it is done, so it has to be safe to repeat.";
+
+/// The result of a run of the check that nobody saw end.
+const CHECK_CUT_OFF: &str = "Halter stopped before the check ended";
+
 /// The note while a picture opens.
 const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
 
@@ -582,6 +593,8 @@ pub(crate) struct State {
     pub(crate) meter: Option<MeterRow>,
     /// The model the session was changed to while it is open, or none.
     changed_model: Option<ModelFacts>,
+    /// What the last run of the check said of the work, until the next prompt or run.
+    pub(crate) check_verdict: Option<Verdict>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -839,6 +852,7 @@ impl State {
             activity: Activity::Idle,
             meter: None,
             changed_model: None,
+            check_verdict: None,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -1291,6 +1305,7 @@ impl State {
         self.cut_off = None;
         self.prompt_started = None;
         self.notes_proposed = 0;
+        self.check_verdict = None;
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
         // Other text is about to stand where the user selected some.
@@ -1384,7 +1399,6 @@ impl State {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::Compacted { .. }
-            | Entry::CheckFinished { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. } => {
@@ -1417,10 +1431,12 @@ impl State {
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
-            Entry::SessionChanged(change) => self.profile_changed(record, line.seq, change),
-            Entry::RewindStarted { .. }
-            | Entry::NotesWritten { .. }
-            | Entry::CheckStarted { .. } => {}
+            Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
+            Entry::RewindStarted { .. } | Entry::NotesWritten { .. } => {}
+            Entry::CheckStarted { command, .. } => {
+                self.start_check(line.seq, line.ts, command);
+            }
+            Entry::CheckFinished { .. } => self.check_ended(&line.entry),
         }
     }
 
@@ -1443,6 +1459,12 @@ impl State {
     fn call_stopped(&mut self) {
         self.drop_streamed_reply();
         self.notice("The model call was stopped before the reply finished.".to_owned());
+    }
+
+    /// Says what the user changed in the open session, as far as no page said it already.
+    fn session_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
+        self.profile_changed(record, seq, change);
+        self.check_changed(change);
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -1490,6 +1512,109 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+        if self.check_runs() {
+            self.end_step(
+                CHECK_STEP,
+                StepEnd {
+                    status: ToolStatus::Unknown,
+                    exit_code: None,
+                    duration_ms: None,
+                    output: CHECK_CUT_OFF.to_owned(),
+                    passed: false,
+                    picture: None,
+                },
+            );
+        }
+    }
+
+    /// Adds a step for a run of the user's check.
+    fn start_check(&mut self, seq: u64, at: Timestamp, command: &str) {
+        self.check_verdict = None;
+        self.items.push(Item::Command {
+            mark: marks::CHECK,
+            call_id: CHECK_STEP.to_owned(),
+            seq,
+            command: format!("check {command}"),
+            started: at,
+            live: String::new(),
+            end: None,
+        });
+    }
+
+    /// Takes in how a run of the user's check ended.
+    fn check_ended(&mut self, entry: &Entry) {
+        let Entry::CheckFinished {
+            status,
+            output,
+            exit_code,
+            duration_ms,
+            ..
+        } = entry
+        else {
+            return;
+        };
+        let said = verdict(*status, *exit_code);
+        self.check_verdict = Some(said);
+        self.end_step(
+            CHECK_STEP,
+            StepEnd {
+                status: *status,
+                exit_code: *exit_code,
+                duration_ms: *duration_ms,
+                output: output.clone(),
+                passed: said == Verdict::Passed,
+                picture: None,
+            },
+        );
+    }
+
+    /// Whether the last run of the check has no end.
+    fn check_runs(&self) -> bool {
+        self.items.iter().rev().any(|item| {
+            matches!(
+                item,
+                Item::Command { mark, end: None, .. } if *mark == marks::CHECK
+            )
+        })
+    }
+
+    /// Says what the user made the check, when `change` holds that.
+    fn check_changed(&mut self, change: &SessionChange) {
+        let words = match &change.check {
+            None => return,
+            Some(CheckSetting::Command(command)) => format!(
+                "The check is {} now. {CHECK_RUNS}",
+                crate::text_log::shown(command)
+            ),
+            Some(CheckSetting::Off) => "The check is off.".to_owned(),
+        };
+        self.check_verdict = None;
+        self.notice(words);
+    }
+
+    /// Asks the session to make `setting` its check, unless it is the check already.
+    fn set_check(&mut self, setting: CheckSetting) -> Option<Action> {
+        let now = check_now(&self.lines);
+        let holds = match &setting {
+            CheckSetting::Command(command) => now == Some(command),
+            CheckSetting::Off => now.is_none(),
+        };
+        if holds {
+            self.show_check();
+            return None;
+        }
+        Some(Action::Change(SessionChange {
+            check: Some(setting),
+            ..SessionChange::default()
+        }))
+    }
+
+    /// Says what the session's check is.
+    fn show_check(&mut self) {
+        self.note = Some(match check_now(&self.lines) {
+            Some(command) => format!("The check is {command}. /check off takes it away."),
+            None => "There is no check. Name one as in /check make test.".to_owned(),
+        });
     }
 
     /// Shows what a rewind to `place` did, and warns when it changed files and there is no
@@ -1635,8 +1760,8 @@ impl State {
                 end: end @ None,
                 ..
             } if id == call_id => {
-                // Only a command has an exit code.
-                if *mark != marks::COMMAND {
+                // Only a command has an exit code, and the check is one.
+                if ![marks::COMMAND, marks::CHECK].contains(mark) {
                     ended.passed = ended.status == ToolStatus::Completed;
                 }
                 if *mark == marks::PICTURE {
@@ -2925,7 +3050,10 @@ impl State {
             return None;
         }
         let held = self.replaced_by.is_some()
-            && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
+            && matches!(
+                command,
+                SlashCommand::Settings | SlashCommand::Model(_) | SlashCommand::SetCheck(_)
+            );
         let waits = matches!(
             command,
             SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
@@ -2987,6 +3115,8 @@ impl State {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
+            SlashCommand::ShowCheck => self.show_check(),
+            SlashCommand::SetCheck(setting) => return self.set_check(setting),
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
@@ -3773,6 +3903,7 @@ impl State {
         self.message_became_a_prompt(text, attached);
         self.is_compacted = false;
         self.prompt_started = Some(at);
+        self.check_verdict = None;
         self.activity = Activity::Working;
         self.items.push(Item::Prompt {
             text: shown_words(text, attached),
@@ -3985,9 +4116,6 @@ fn notice_words(entry: &Entry) -> Option<String> {
             user_messages,
             ..
         } => Some(compacted_words(*calls, digest, *user_messages)),
-        Entry::CheckFinished {
-            status, exit_code, ..
-        } => Some(check_words(*status, *exit_code)),
         Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
         _ => job_words(entry),
     }
@@ -4013,15 +4141,6 @@ fn compacted_words(calls: u32, digest: &str, user_messages: u32) -> String {
     format!(
         "Compacted {calls} into a digest of {tokens} tokens. Your {messages} kept word for word."
     )
-}
-
-/// What the end of the user's check says.
-fn check_words(status: ToolStatus, exit_code: Option<i32>) -> String {
-    match (status, exit_code) {
-        (ToolStatus::Completed, Some(0)) => "The check passed.".to_owned(),
-        (ToolStatus::Completed, Some(code)) => format!("The check failed with exit code {code}."),
-        _ => "The check did not run to its end.".to_owned(),
-    }
 }
 
 /// What a clear of old pictures says.
@@ -5999,29 +6118,184 @@ mod tests {
         assert_eq!(state.due(), None);
     }
 
+    /// Has `state` run the check `make test` as its lines 3 and 4, and end this way.
+    fn check(state: &mut State, status: &str, exit_code: Option<i32>) {
+        start_a_check(state);
+        state.take_event(line(
+            4,
+            "00:04.000",
+            "check_finished",
+            serde_json::json!({
+                "status": status, "output": "2 of 9 tests ran", "exit_code": exit_code,
+                "duration_ms": 2000, "bytes_left_out": 0,
+            }),
+        ));
+    }
+
+    fn start_a_check(state: &mut State) {
+        let fields = serde_json::json!({"command": "make test"});
+        state.take_event(line(3, "00:02.000", "check_started", fields));
+    }
+
     #[test]
-    fn the_end_of_a_check_says_whether_it_passed() {
-        for (status, exit_code, text) in [
-            ("completed", Some(0), "The check passed."),
-            ("completed", Some(2), "The check failed with exit code 2."),
-            ("timed_out", None, "The check did not run to its end."),
+    fn a_run_of_the_check_is_a_step_with_its_output_and_its_verdict() {
+        for (status, exit_code, verdict) in [
+            ("completed", Some(0), Verdict::Passed),
+            ("completed", Some(2), Verdict::Failed),
+            ("completed", Some(127), Verdict::NotRun),
+            ("timed_out", None, Verdict::NotRun),
         ] {
             let mut state = working();
-            state.take_event(line(
-                4,
-                "00:02.000",
-                "check_finished",
-                serde_json::json!({
-                    "status": status, "output": "", "exit_code": exit_code, "duration_ms": 5,
-                    "bytes_left_out": 0,
-                }),
-            ));
-            let last = state.items.last();
-            assert!(
-                matches!(last, Some(Item::Notice { text: said }) if said == text),
-                "{last:?}"
+            check(&mut state, status, exit_code);
+
+            assert_eq!(state.check_verdict, Some(verdict));
+            let Some(Item::Command {
+                mark,
+                command,
+                end: Some(end),
+                ..
+            }) = state.items.last()
+            else {
+                panic!("the check is a step: {:?}", state.items);
+            };
+            assert_eq!((*mark, command.as_str()), (marks::CHECK, "check make test"));
+            assert_eq!(end.passed, verdict == Verdict::Passed);
+            assert_eq!(end.output, "2 of 9 tests ran");
+            let shown = conversation_lines(
+                &state.items,
+                state.activity,
+                "2027-01-10T09:00:02Z".parse().unwrap(),
+                80,
+                Layout {
+                    view: View::Folded,
+                    spacing: Spacing::Compact,
+                    picture_hint: None,
+                },
+                &DARK,
+            );
+            let copied = shown.copies.last().unwrap();
+            assert_eq!(
+                (copied.what, copied.text.as_str()),
+                ("the check", "make test")
             );
         }
+    }
+
+    #[test]
+    fn a_check_shows_its_output_as_it_runs() {
+        let mut state = working();
+        start_a_check(&mut state);
+
+        state.take_event(Event::ToolOutput {
+            call_seq: 3,
+            text: "test 1 ok".to_owned(),
+            bytes_skipped: 0,
+        });
+
+        assert!(
+            matches!(state.items.last(), Some(Item::Command { live, .. }) if live == "test 1 ok")
+        );
+    }
+
+    #[test]
+    fn a_verdict_holds_until_the_next_run_prompt_or_check() {
+        for next in [
+            prompt_started(5, "00:05.000", "and the leap years?"),
+            line(
+                5,
+                "00:05.000",
+                "check_started",
+                serde_json::json!({"command": "make test"}),
+            ),
+            line(
+                5,
+                "00:05.000",
+                "session_changed",
+                serde_json::json!({"check": "off"}),
+            ),
+        ] {
+            let mut state = working();
+            check(&mut state, "completed", Some(1));
+            state.take_event(turn_started(5, "00:04.500"));
+            assert_eq!(state.check_verdict, Some(Verdict::Failed));
+
+            state.take_event(next);
+
+            assert_eq!(state.check_verdict, None);
+        }
+    }
+
+    #[test]
+    fn a_check_that_nobody_saw_end_is_closed_when_the_session_goes_on() {
+        let mut live = working();
+        start_a_check(&mut live);
+        let mut state = State::new();
+        state.show_earlier(&live.lines);
+
+        state.take_event(session_resumed(4, "50:00.000", &serde_json::json!({})));
+
+        assert_eq!(state.check_verdict, None);
+        let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+            panic!("the check has an end: {:?}", state.items);
+        };
+        assert_eq!(end.status, ToolStatus::Unknown);
+        assert_eq!(end.output, "Halter stopped before the check ended");
+    }
+
+    #[test]
+    fn slash_check_sets_the_check_and_says_what_it_means() {
+        let mut state = working();
+        let send = |state: &mut State, text: &str| {
+            typed(state, text);
+            state.take_key(press(KeyCode::Enter))
+        };
+        let change = |check| {
+            Some(Action::Change(SessionChange {
+                check: Some(check),
+                ..SessionChange::default()
+            }))
+        };
+        // The first return completes the name, as for each command that takes something after it.
+        assert_eq!(send(&mut state, "/check"), None);
+        assert_eq!(state.text(), "/check ");
+        assert_eq!(send(&mut state, ""), None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some("There is no check. Name one as in /check make test.")
+        );
+
+        let make_test = CheckSetting::Command("make test".to_owned());
+        assert_eq!(
+            send(&mut state, "/check make test"),
+            change(make_test.clone())
+        );
+        let fields = serde_json::json!({"check": {"command": "make test"}});
+        state.take_event(line(3, "00:02.000", "session_changed", fields));
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text })
+                if text == "The check is make test now. Halter runs it before the next turn and \
+                            each time the model says that it is done, so it has to be safe to \
+                            repeat."),
+            "{:?}",
+            state.items.last()
+        );
+
+        assert_eq!(send(&mut state, "/check make test"), None, "it is that");
+        assert_eq!(
+            state.note.as_deref(),
+            Some("The check is make test. /check off takes it away.")
+        );
+        assert_eq!(send(&mut state, "/check off"), change(CheckSetting::Off));
+        let fields = serde_json::json!({"check": "off"});
+        state.take_event(line(4, "00:03.000", "session_changed", fields));
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == "The check is off.")
+        );
+        assert_eq!(send(&mut state, "/check off"), None, "there is none");
+    }
+
+    #[test]
+    fn a_guards_message_is_told_in_a_few_words() {
         assert_eq!(
             guard_words(Guard::Check),
             "Sent the output of the check back to the model."
@@ -6125,10 +6399,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 13);
+        assert_eq!(choices.len(), 14);
         assert_eq!(chosen, 0);
 
-        for _ in 0..11 {
+        for _ in 0..12 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -6519,10 +6793,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..13 {
+        for _ in 0..14 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 12);
+        assert_eq!(state.command_list().1, 13);
 
         typed(&mut state, "v");
 
