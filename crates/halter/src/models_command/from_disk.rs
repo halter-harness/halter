@@ -110,8 +110,18 @@ async fn noted(home: &Path, model: LocalModel, files: Vec<LocalFile>) -> Result<
     let mut unfinished = list.unfinished.iter();
     if let Some(begun) = unfinished.find(|it| it.file_sha256() == Some(first)) {
         // The whole model is here, so what came of it is of no use, and the list forgets it below.
-        let deleted = model_folder(home).delete(&file_places(home, begun));
-        deleted.map_err(|why| format!("its download can't be ended: {why}"))?;
+        // Unless it is that download, which was killed before it was noted.
+        let its_own = file_places(home, begun);
+        let real = |file: &PathBuf| file.canonicalize().ok();
+        let added: Vec<_> = read.iter().filter_map(|file| real(&file.path)).collect();
+        let is_added = its_own
+            .iter()
+            .filter_map(real)
+            .any(|file| added.contains(&file));
+        if !is_added {
+            let deleted = model_folder(home).delete(&its_own);
+            deleted.map_err(|why| format!("its download can't be ended: {why}"))?;
+        }
     }
     let added = ModelList::add_local_model(home, model.clone(), &SystemClock).await;
     added.map_err(|why| why.to_string())?;
@@ -139,6 +149,7 @@ fn name_of(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model_list::{UnfinishedFile, UnfinishedModel};
     use halter_core::sha256::sha256_hex;
 
     use super::*;
@@ -192,11 +203,45 @@ mod tests {
             ("example", &copy)
         );
 
+        // The files of a download that was killed right at its end, and then those of one part way.
+        let begun_at = |name: &str| UnfinishedModel {
+            id: name.to_owned(),
+            repository: format!("example-lab/{name}"),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            files: vec![UnfinishedFile {
+                path: format!("{name}.gguf"),
+                bytes: 5,
+                sha256: sha256_hex(name.as_bytes()),
+            }],
+            window_tokens: 65_536,
+            template: None,
+        };
+        for name in ["whole", "partly"] {
+            let download = begun_at(name);
+            let place = file_places(&home, &download).remove(0);
+            std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+            ModelList::add_unfinished(&home, download, &SystemClock)
+                .await
+                .unwrap();
+            let (added, kept) = if name == "whole" {
+                std::fs::write(&place, name).unwrap();
+                (place.clone(), place)
+            } else {
+                let part = place.with_added_extension("part");
+                std::fs::write(&part, "par").unwrap();
+                (keep(name), part)
+            };
+            let model = noted(&home, begun.clone(), vec![at(&added)]).await;
+            assert!(matches!(model, Ok(Noted::New(_))), "{model:?}");
+            assert_eq!(kept.exists(), name == "whole");
+        }
+        assert_eq!(ModelList::read(&home).unwrap().unfinished, []);
+
         let looked_at = at(&other);
         std::fs::write(&other, "something else").unwrap();
         let changed = noted(&home, begun, vec![looked_at]).await;
         assert_eq!(changed.unwrap_err(), "it changed while Halter looked at it");
-        assert_eq!(local().len(), 2);
+        assert_eq!(local().len(), 4);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
