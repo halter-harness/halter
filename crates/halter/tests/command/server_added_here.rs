@@ -133,6 +133,19 @@ fn a_key_that_is_set_already_is_never_sent_to_a_new_address() {
     assert_eq!(policy(&scratch), "");
 }
 
+#[test]
+fn a_server_at_an_address_of_this_machine_is_added_without_a_question() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    let mut halter = on_the_page_that_adds_one(&scratch);
+
+    paste(&mut halter, "http://127.0.0.1:9/mcp");
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
+    leave(halter, &scratch);
+    let table = "[mcp.server]\nurl = \"http://127.0.0.1:9/mcp\"\n";
+    assert_eq!(policy(&scratch), table);
+}
+
 // On a Mac the key would go into the Keychain of whoever runs the tests.
 #[cfg(target_os = "linux")]
 #[test]
@@ -166,7 +179,9 @@ fn a_package_is_added_from_its_config_and_its_key_goes_into_the_key_file() {
     let about = json!({"version": "1.2.0", "bin": {"tracker-mcp": "./bin/serve"}});
     fs::write(package.join("package.json"), about.to_string()).unwrap();
     halter.press_until_a_row("\r", "Enter the hosts that tracker needs");
-    halter.press_until_a_row("\r", FIRST_STEP);
+    // The review comes at once, since the session has the key that was just stored.
+    halter.press_until("\r", || !policy(&scratch).is_empty());
+    halter.written.wait_for_a_row(FIRST_STEP);
     halter.written.wait_for_a_row(TOKEN_NAME);
     let shown = leave(halter, &scratch);
 
