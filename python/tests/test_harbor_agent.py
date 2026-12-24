@@ -64,6 +64,9 @@ class Executed:
     return_code: int = 0
 
 
+ENDED_WELL = Executed(stdout="halter: prompt ended: completed\n")
+
+
 @dataclass
 class FakeSandbox:
     """A task sandbox that records what it is asked to do and answers from a script."""
@@ -77,6 +80,9 @@ class FakeSandbox:
     commands: list[tuple[str, dict[str, str] | None, str | None]] = field(default_factory=list)
     uploads: dict[str, bytes] = field(default_factory=dict)
 
+    def is_path_mounted(self, *_: Any) -> bool:
+        return True
+
     async def exec(
         self, command: str, env: dict[str, str] | None = None, user: str | None = None, **_: Any
     ) -> Executed:
@@ -89,6 +95,8 @@ class FakeSandbox:
             if self.halter_is_cancelled:
                 raise asyncio.CancelledError
             return self.halter_output
+        if "rev-parse" in command:
+            return Executed(stdout="0" * 40 + "\n")
         return Executed()
 
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:
@@ -272,6 +280,18 @@ def test_a_cancelled_run_stops_halter_as_root_and_stays_cancelled(
     assert sandbox.commands[-1] == (stop_command(), None, "root")
 
 
+def test_a_cancelled_run_still_tells_how_the_saving_went(setup_files: dict[str, Path]) -> None:
+    agent = make_agent(setup_files, save_first_done=True)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            agent.run("Do the task.", FakeSandbox(halter_is_cancelled=True), AgentContext())  # type: ignore[arg-type]
+        )
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    assert context.metadata is not None
+    assert context.metadata["first_done"]["problem"] == "no record of the run could be read"
+
+
 def test_a_build_that_knows_the_flags_runs_outside_and_refuses_what_the_gate_stops(
     setup_files: dict[str, Path],
 ) -> None:
@@ -319,6 +339,31 @@ def test_a_build_whose_help_fails_is_not_run_without_its_flags(
     with pytest.raises(NonZeroAgentExitCodeError, match=f"status {status}"):
         asyncio.run(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
     assert not [command for command, _, _ in sandbox.commands if "--profile" in command]
+
+
+def test_the_work_at_the_first_done_is_saved_only_when_asked(setup_files: dict[str, Path]) -> None:
+    run_agent(setup_files, ENDED_WELL, "Do the task.")
+    assert not (setup_files["logs"] / "first-done").exists()
+
+    run_agent(setup_files, ENDED_WELL, "Do the task.", save_first_done=True)
+    assert (setup_files["logs"] / "first-done").exists()
+
+
+def test_how_the_saving_went_is_told_beside_the_sessions_own_facts(
+    setup_files: dict[str, Path],
+) -> None:
+    agent = make_agent(setup_files, save_first_done=True)
+    asyncio.run(agent.run("Do the task.", FakeSandbox(halter_output=ENDED_WELL), AgentContext()))  # type: ignore[arg-type]
+    usage = {"input_tokens": 1, "cache_read_tokens": 1, "cache_write_tokens": 1, "output_tokens": 1}
+    write_prompt_ended(setup_files["logs"] / "halter" / "session-1", usage, 0.5)
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    problem = "no record of the run could be read"
+    assert context.metadata == {
+        "first_done": {"done_seq": None, "first_sha256": None, "problem": problem, "detail": ""},
+        "halter_session_id": "session-1",
+        "end_reason": "completed",
+    }
 
 
 def test_run_passes_the_time_and_cost_caps(setup_files: dict[str, Path]) -> None:
