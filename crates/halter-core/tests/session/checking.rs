@@ -61,7 +61,7 @@ async fn run_checked(
 }
 
 /// The type of each line, as the record names it.
-fn types(lines: &[Line]) -> Vec<String> {
+pub(super) fn types(lines: &[Line]) -> Vec<String> {
     let name = |line| {
         serde_json::to_value(line).unwrap()["type"]
             .as_str()

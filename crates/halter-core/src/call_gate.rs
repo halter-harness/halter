@@ -132,6 +132,9 @@ const CUT_OFF_COLUMNS_QUOTED: usize = 60;
 pub(crate) struct CallGate {
     pub(crate) sandbox: SandboxSetting,
     pub(crate) when_asked: WhenAsked,
+    /// Whether an unreadable command is refused under the refuse setting in `outside` too, as for a
+    /// helper of a session that asks about it.
+    pub(crate) refuses_unreadable: bool,
     pub(crate) rules: Vec<SourcedRule>,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
@@ -170,14 +173,22 @@ pub(crate) enum GateStep {
 }
 
 impl CallGate {
+    /// Whether an unreadable command needs a decision. It does only in the `outside` setting, since
+    /// in `os` the sandbox holds it. Under the refuse setting it still runs, because a refusal
+    /// would cost a benchmark task for a command nobody can judge, unless the gate
+    /// `refuses_unreadable`.
+    pub(crate) fn asks_about_unreadable(&self) -> bool {
+        self.sandbox == SandboxSetting::Outside
+            && (self.when_asked != WhenAsked::Refuse || self.refuses_unreadable)
+    }
+
     /// What happens to `command`, whose call lists the grants in `listed`, after what the
     /// session did `earlier`.
     ///
     /// A name the session was not granted refuses the call before anything else. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
     /// once the session has read outside text. An unreadable command needs a decision
-    /// only in the `outside` setting without the refuse setting: in `os` the sandbox holds it,
-    /// and the refuse setting would cost a benchmark task for a command nobody can judge. A
+    /// only where [`CallGate::asks_about_unreadable`] says so. A
     /// command that repeats one that was cut off needs a decision whatever its grants' use settings.
     pub(crate) fn check(&self, command: &str, listed: &[String], earlier: &Earlier) -> GateStep {
         if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
@@ -208,8 +219,7 @@ impl CallGate {
             }
             Verdict::Findings { findings } => findings,
         };
-        let unreadable_asks =
-            self.sandbox == SandboxSetting::Outside && self.when_asked != WhenAsked::Refuse;
+        let unreadable_asks = self.asks_about_unreadable();
         asked.extend(
             findings.into_iter().filter(|finding| {
                 unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
@@ -453,6 +463,7 @@ mod tests {
         CallGate {
             sandbox,
             when_asked,
+            refuses_unreadable: false,
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),

@@ -397,7 +397,9 @@ async fn a_saved_picture_can_be_opened_again_by_the_name_the_model_knows() {
     let scratch = with_files(&[]);
     let outputs = scratch.path(&format!("halter/sessions/{SESSION}/outputs"));
     fs::create_dir_all(&outputs).unwrap();
-    let runner = viewer(&scratch, &clock()).runner;
+    let ToolRunner::Tool(runner) = viewer(&scratch, &clock()).runner else {
+        panic!("a viewer is no helper");
+    };
     fs::write(outputs.join("7-1.png"), file(&picture(false), &png("kept"))).unwrap();
     let input = json!({"path": "$HALTER_OUTPUTS/7-1.png"});
     let call = runner.run(VIEW, &input, Duration::from_secs(60), Box::pin(pending()));
@@ -559,7 +561,9 @@ async fn what_cannot_be_saved_is_not_shown() {
 async fn a_call_that_is_stopped_or_takes_too_long_shows_nothing() {
     let scratch = with_files(&[("scan.png", b"never answers\n".to_vec())]);
     let clock = clock();
-    let runner = viewer(&scratch, &clock).runner;
+    let ToolRunner::Tool(runner) = viewer(&scratch, &clock).runner else {
+        panic!("a viewer is no helper");
+    };
     let input = json!({"path": "scan.png"});
     let limit = Duration::from_secs(5);
 
