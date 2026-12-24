@@ -44,7 +44,7 @@ async fn a_digest_names_the_files_that_each_call_changed() {
     let scratch = Scratch::new();
     let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
     let changed = json!({"path": "state.txt", "before": file("a"), "after": file("b")});
-    let answer = json!({"answer": {"Ok": [{"changes": [changed]}]}});
+    let answer = json!({"answer": {"Ok": [{"changes": [changed], "not_known": []}]}});
     let compare = scratch.path("store/answers/compare");
     fs::write(compare, format!("echo '{answer}'")).unwrap();
 
@@ -67,9 +67,9 @@ async fn a_digest_names_the_files_that_each_call_changed() {
 
 #[tokio::test]
 async fn a_digest_does_not_say_that_nothing_changed_where_nobody_had_looked() {
-    for (not_known, is_told) in [(json!({}), false), (json!({"not_known": ["src"]}), true)] {
+    for (not_known, is_told) in [(json!([]), false), (json!(["src"]), true)] {
         let scratch = Scratch::new();
-        let answer = json!({"answer": {"Ok": [{"changes": [], "changed_unknown": not_known}]}});
+        let answer = json!({"answer": {"Ok": [{"changes": [], "not_known": not_known}]}});
         let compare = scratch.path("store/answers/compare");
         fs::write(compare, format!("echo '{answer}'")).unwrap();
 

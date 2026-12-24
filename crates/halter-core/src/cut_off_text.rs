@@ -39,8 +39,7 @@ pub(crate) fn with_list(
 ) -> String {
     let named_as = |name: &str| quoted(mask.text(name));
     let told: BTreeSet<&WorkspacePath> = found.changes.iter().map(|change| &change.path).collect();
-    let untold = found.untold.places().collect();
-    let untracked = not_tracked(&found.before, &found.after, &untold, &told);
+    let untracked = not_tracked(&found.before, &found.after, &told);
     let mut lines = vec![MAY_HAVE_RUN.to_owned()];
     let changed = changed_paths(found, &untracked, named_as);
     if changed.is_empty() {
@@ -172,7 +171,6 @@ fn time_ago(then: Timestamp, now: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checkpoint_store::difference::Untold;
     use crate::checkpoint_store::not_known::NotKnown;
     use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut};
     use crate::grant::mask_for;
@@ -213,7 +211,6 @@ mod tests {
             left_out,
             unnamed,
             not_known: NotKnown::default(),
-            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
@@ -224,7 +221,6 @@ mod tests {
     fn text(changes: Vec<PathChange>, before: SnapshotNote, after: SnapshotNote) -> String {
         let found = Compared {
             changes,
-            untold: Untold::default(),
             before,
             after,
         };

@@ -37,7 +37,7 @@ case $job in
     if [ -f answers/compare ]; then
         . ./answers/compare
     else
-        echo '{"answer":{"Ok":[{"changes":[]}]}}'
+        echo '{"answer":{"Ok":[{"changes":[],"not_known":[]}]}}'
     fi
     ;;
 *'"job":"notes"'*)

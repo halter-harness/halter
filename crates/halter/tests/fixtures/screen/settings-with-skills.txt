@@ -2,6 +2,9 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
+      Settings
+
+      This project    Now
       MCP servers     None
    ❯  Skills          1 on, 1 needs review
       Hooks           None
@@ -16,9 +19,6 @@
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
-      Explorers       Off
-      Advisor         Off
-
 
       Folders with instructions for one kind of task. The model reads one when a task matches it,
       and / with its name calls it.
@@ -34,10 +34,10 @@
 
 
 
+
+
+
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-
-
-
 
 
 

@@ -25,16 +25,16 @@ const RECORD: &str = include_str!("../../../halter-core/tests/fixtures/rewound_r
 const ITS_ID: &str = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90";
 const ITS_WORKSPACE: &str = "/home/dev/dates";
 
-pub(crate) fn at(second: i64) -> Timestamp {
+fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).expect("the time is in range")
 }
 
-pub(crate) fn sessions(scratch: &Scratch) -> PathBuf {
+fn sessions(scratch: &Scratch) -> PathBuf {
     scratch.path("home/.halter/sessions")
 }
 
 /// A new session `id` that works in the folder `work` of the scratch folder.
-pub(crate) fn session(scratch: &Scratch, id: &str, work: &str) -> Record {
+fn session(scratch: &Scratch, id: &str, work: &str) -> Record {
     let folder = sessions(scratch).join(id);
     fs::create_dir_all(&folder).expect("the scratch folder is writable");
     let first = RECORD.lines().next().expect("the record has a line");
@@ -45,7 +45,7 @@ pub(crate) fn session(scratch: &Scratch, id: &str, work: &str) -> Record {
     opened.record
 }
 
-pub(crate) fn begin(record: &mut Record, second: i64, before: &str) {
+fn begin(record: &mut Record, second: i64, before: &str) {
     let started = Entry::ToolCallStarted {
         call_id: "call".to_owned(),
         name: "shell".to_owned(),
@@ -60,7 +60,7 @@ pub(crate) fn begin(record: &mut Record, second: i64, before: &str) {
     written.expect("the scratch folder is writable");
 }
 
-pub(crate) fn end(record: &mut Record, second: i64, after: &str) {
+fn end(record: &mut Record, second: i64, after: &str) {
     let finished = Entry::ToolCallFinished {
         call_id: "call".to_owned(),
         status: ToolStatus::Completed,
@@ -89,7 +89,7 @@ async fn snapshot(jobs: &StoreJobs, session: &str) -> String {
     taken.expect("the snapshot is taken")
 }
 
-pub(crate) async fn plan(
+async fn plan(
     jobs: &StoreJobs,
     lines: &[Line],
     now: &str,

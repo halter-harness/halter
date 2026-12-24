@@ -15,17 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use halter_core::advisor::ASK_ADVISOR;
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
-use halter_core::explorer::EXPLORE;
 use halter_core::extensions::OfferedSkill;
-use halter_core::helper_run::read_helper_lines;
 use halter_core::hook::Hook;
 use halter_core::key_store::KeyStore;
 use halter_core::notes::NoteAnswer;
-use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{
     ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
 };
@@ -88,12 +84,12 @@ use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, ToReview,
-    hook_stays_off, hook_switched_here, new_sessions_only, own_tool_switched_here, saved,
+    hook_stays_off, hook_switched_here, new_sessions_only, proposals_switched_here, saved,
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
-    skill_switched_here, taken_back, words_for_a_tool, words_for_the_search,
+    skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
 use crate::ui::state::{
-    Action, Activity, Focus, Item, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+    Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
 };
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings, with_home_as_tilde};
@@ -317,19 +313,23 @@ fn do_screen_action(
     match action {
         ScreenAction::Pager => {
             let width = usize::from(screen.size()?.width);
-            let text = whole_conversation(state, &state.items, state.activity, clock.now(), width);
+            let theme = state.colours();
+            // The pager is for reading all of it, so it shows the full view.
+            let everything = Layout {
+                view: View::Full,
+                spacing: Spacing::Roomy,
+                picture_hint: None,
+            };
+            let conversation = conversation_lines(
+                &state.items,
+                state.activity,
+                clock.now(),
+                width,
+                everything,
+                &theme,
+            );
+            let text = state.glyphs.text(ansi_text(&conversation.lines, &theme));
             show_in_pager(screen, state, handover, &text)?;
-        }
-        ScreenAction::ReadHelper(helper) => {
-            let width = usize::from(screen.size()?.width);
-            match helper_text(state, facts, &handover.sessions, helper, clock.now(), width) {
-                Ok(text) => {
-                    show_in_pager(screen, state, handover, &text)?;
-                }
-                Err(why) => {
-                    state.note = Some(format!("Halter can't show what the helper did: {why}."));
-                }
-            }
         }
         ScreenAction::ReadScripts(files) => {
             let text = scripts_text(&facts.workspace, &files);
@@ -407,47 +407,6 @@ fn do_screen_action(
         }
     }
     Ok(())
-}
-
-/// The conversation in `items` as the user's pager gets it, for a window `width` columns wide. The
-/// pager is for reading all of it, so it is in the full view.
-fn whole_conversation(
-    state: &State,
-    items: &[Item],
-    activity: Activity,
-    now: Timestamp,
-    width: usize,
-) -> String {
-    let theme = state.colours();
-    let everything = Layout {
-        view: View::Full,
-        spacing: Spacing::Roomy,
-        picture_hint: None,
-    };
-    let conversation = conversation_lines(items, activity, now, width, everything, &theme);
-    state.glyphs.text(ansi_text(&conversation.lines, &theme))
-}
-
-/// The conversation of the session's helper number `helper`, read from its own record, or why it
-/// can't be read.
-fn helper_text(
-    state: &State,
-    facts: &Facts,
-    sessions: &Result<PathBuf, String>,
-    helper: u32,
-    now: Timestamp,
-    width: usize,
-) -> Result<String, String> {
-    let sessions = sessions.as_ref().map_err(Clone::clone)?;
-    let lines = read_helper_lines(sessions, &facts.session_id, helper);
-    let mut own = State::new();
-    own.show_earlier(&lines.map_err(|why| why.to_string())?);
-    let activity = if state.helper_runs(helper) {
-        Activity::Working
-    } else {
-        own.activity
-    };
-    Ok(whole_conversation(state, &own.items, activity, now, width))
 }
 
 /// Asks `action` of the session, if there is one to ask.
@@ -811,10 +770,10 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = Some(search_switched_here(on, &in_force));
         }
-        SettingsAsk::SwitchHere(change) => {
-            changed = switch_here(&change, state, &in_force, None).into_action();
+        SettingsAsk::SwitchProposals(on) => {
+            changed = switch_proposals_here(on, state, &in_force).into_action();
             in_force = in_force_now(state, facts, handover);
-            said = own_tool_switched_here(&change, &in_force);
+            said = Some(proposals_switched_here(on, &in_force));
         }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
@@ -1353,7 +1312,7 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::ShowScript(_)
         | SettingsAsk::SetToolHere(..)
         | SettingsAsk::SwitchSearch(_)
-        | SettingsAsk::SwitchHere(_)
+        | SettingsAsk::SwitchProposals(_)
         | SettingsAsk::OpenFile(_) => None,
     };
     let hook = turned_on.and_then(|key| hooks.iter().find(|hook| hook.settings_sha256 == key));
@@ -1470,15 +1429,7 @@ fn switch_here(
         }
         PolicyChange::Search(on) => switch_search_here(*on, state, in_force),
         PolicyChange::OnlyLocal(on) => keep_to_local_models(*on, state, in_force),
-        PolicyChange::NoteProposals(on) => {
-            switch_own_tool_here(PROPOSE_NOTE, Addition::ProposedNotes, *on, state, in_force)
-        }
-        PolicyChange::Explorers(on) => {
-            switch_own_tool_here(EXPLORE, Addition::Explorers, *on, state, in_force)
-        }
-        PolicyChange::Advisor(on) => {
-            switch_own_tool_here(ASK_ADVISOR, Addition::Advisor, *on, state, in_force)
-        }
+        PolicyChange::NoteProposals(on) => switch_proposals_here(*on, state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -1578,43 +1529,28 @@ fn model_came(in_force: &InForce, state: &State) -> bool {
         })
 }
 
-/// Keeps the open session to models that run on this machine, or no longer. Its web search and its
-/// advisor, which may be anywhere, go off with it, and on a hosted model it takes no prompt until another is picked.
+/// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
+/// with it, and on a hosted model it takes no prompt until another is picked.
 fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
     let only_local = OnlyLocal {
         by_user: on,
         ..in_force.only_local
     };
     state.keep_to_local_models(on, why_this_one_waits(only_local, in_force, state));
-    if !on {
-        return SwitchedHere::Not;
-    }
-    if !in_force.can_ask_the_advisor() {
-        join(Addition::Advisor, false, state, in_force);
-        return switch_search_here(false, state, in_force);
-    }
-    let mut words = words_for_a_tool(ASK_ADVISOR, false);
-    if in_force.has_the_search() {
-        words.extend(words_for_the_search(false));
+    if on {
+        switch_search_here(false, state, in_force)
     } else {
-        join(Addition::WebSearch, false, state, in_force);
+        SwitchedHere::Not
     }
-    SwitchedHere::Told(state.give_words(words))
 }
 
-/// Switches Halter's own `tool` in the open session, which gets it as `addition` with its next
-/// prompt where it runs without it.
-fn switch_own_tool_here(
-    tool: &str,
-    addition: Addition,
-    on: bool,
-    state: &mut State,
-    in_force: &InForce,
-) -> SwitchedHere {
-    if in_force.has(&addition) {
-        return SwitchedHere::Told(state.give_words(words_for_a_tool(tool, on)));
+/// Switches proposed notes in the open session, which gets them with its next prompt where it runs
+/// without them.
+fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if in_force.can_propose_notes() {
+        return SwitchedHere::Told(state.give_words(words_for_proposals(on)));
     }
-    join(addition, on, state, in_force)
+    join(Addition::ProposedNotes, on, state, in_force)
 }
 
 /// Has the open session get `addition` with its next prompt, or no longer.
@@ -1634,9 +1570,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         PolicyChange::Server { on, .. }
         | PolicyChange::Skill { on, .. }
         | PolicyChange::Search(on)
-        | PolicyChange::NoteProposals(on)
-        | PolicyChange::Explorers(on)
-        | PolicyChange::Advisor(on) => (!on).then_some("Off"),
+        | PolicyChange::NoteProposals(on) => (!on).then_some("Off"),
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
@@ -1864,11 +1798,8 @@ mod tests {
     use crate::open_models::DownloadsHere;
     use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::stored_keys::MissingKey;
-    use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::sample::changed_to;
-    use crate::ui::sample::{
-        command_started, job_started, prompt_started, reply, session_started, turn_started,
-    };
+    use crate::ui::sample::{job_started, prompt_started, reply, session_started, turn_started};
     use crate::ui::screen::tests::facts;
     use crate::ui::settings_page::tests::in_force;
     use crate::ui::state::Page;
@@ -2103,11 +2034,7 @@ mod tests {
         let mut with_the_search = session.clone();
         with_the_search.tools = words_for_the_search(true);
         let mut with_proposals = session.clone();
-        with_proposals.tools = words_for_a_tool(PROPOSE_NOTE, true);
-        let mut with_explorers = session.clone();
-        with_explorers.tools = words_for_a_tool(EXPLORE, true);
-        let mut with_an_advisor = session.clone();
-        with_an_advisor.tools = words_for_a_tool(ASK_ADVISOR, true);
+        with_proposals.tools = words_for_proposals(true);
         for (change, session, is_switched) in [
             (server("github", false), &session, true),
             (server("docs", true), &session, true),
@@ -2119,10 +2046,6 @@ mod tests {
             (PolicyChange::Search(false), &session, false),
             (PolicyChange::NoteProposals(false), &with_proposals, true),
             (PolicyChange::NoteProposals(false), &session, false),
-            (PolicyChange::Explorers(false), &with_explorers, true),
-            (PolicyChange::Explorers(false), &session, false),
-            (PolicyChange::Advisor(false), &with_an_advisor, true),
-            (PolicyChange::Advisor(false), &session, false),
             (hook("/opt/guard.sh", true), &session, true),
             (hook("/opt/other.sh", true), &session, false),
             (skill(false), &session, false),
@@ -2153,15 +2076,13 @@ mod tests {
                 server("wiki", on),
                 PolicyChange::Search(on),
                 PolicyChange::NoteProposals(on),
-                PolicyChange::Explorers(on),
-                PolicyChange::Advisor(on),
             ] {
                 let switched = switch_here(&change, &mut state, &session, None);
                 assert_eq!(switched, then, "{change:?}");
                 let there = switch_here(&change, &mut State::new(), &outside, None);
                 assert_eq!(there, SwitchedHere::Not, "{change:?}");
             }
-            assert_eq!(state.joining().len(), if on { 5 } else { 0 });
+            assert_eq!(state.joining().len(), if on { 3 } else { 0 });
         }
     }
 
@@ -2206,53 +2127,6 @@ mod tests {
     }
 
     #[test]
-    fn a_helpers_step_with_no_end_is_cut_off_only_once_the_helper_is_no_longer_running() {
-        let facts = facts();
-        let name = format!("halter-a-helper-{}", std::process::id());
-        let sessions = std::env::temp_dir().join(name);
-        let own = sessions.join(&facts.session_id).join("helpers/4");
-        std::fs::create_dir_all(&own).unwrap();
-        let events = [
-            session_started(),
-            prompt_started(1, "00:00.000", "Where are dates parsed?"),
-            turn_started(2, "00:00.010"),
-            command_started(3, "00:01.000", "call-1", "rg parse"),
-        ];
-        let mut record = String::new();
-        for event in events {
-            let Event::Recorded(mut line) = event else {
-                panic!("it is a line of the record");
-            };
-            if let halter_core::event::Entry::SessionStarted(manifest) = &mut line.entry {
-                manifest.session_id = "4".to_owned();
-            }
-            record.push_str(&serde_json::to_string(&line).unwrap());
-            record.push('\n');
-        }
-        std::fs::write(own.join("record.jsonl"), record).unwrap();
-        let shown_of = |state: &State, helper| {
-            let at = Timestamp::UNIX_EPOCH;
-            helper_text(state, &facts, &Ok(sessions.clone()), helper, at, 80)
-        };
-
-        // The advisor, number 4, starts with the line after the first 32 and was cut off.
-        let session = a_record_with_helpers();
-        for (lines, is_cut_off) in [(33, false), (session.len(), true)] {
-            let mut state = State::new();
-            for line in session.iter().take(lines).cloned() {
-                state.take_event(Event::Recorded(line));
-            }
-            let text = shown_of(&state, 4).unwrap();
-            assert!(text.contains("Where are dates parsed?"), "{text}");
-            assert!(text.contains("rg parse"), "{text}");
-            assert_eq!(text.contains("cut off"), is_cut_off, "{text}");
-        }
-        let missing = shown_of(&State::new(), 3);
-        std::fs::remove_dir_all(&sessions).unwrap();
-        assert!(missing.is_err(), "{missing:?}");
-    }
-
-    #[test]
     fn a_read_without_the_cache_costs_the_last_request_and_its_reply() {
         let mut state = State::new();
         assert_eq!(uncached_once(&state, Some(0.14)), None);
@@ -2282,8 +2156,6 @@ mod tests {
             (PolicyChange::Search(true), None),
             (PolicyChange::NoteProposals(false), Some("Off")),
             (PolicyChange::NoteProposals(true), None),
-            (PolicyChange::Explorers(false), Some("Off")),
-            (PolicyChange::Advisor(false), Some("Off")),
             (hook("/opt/guard.sh", false), Some("Off")),
             (hook("/opt/guard.sh", true), Some("On")),
             (PolicyChange::Checkpoints(false), None),
@@ -2381,20 +2253,6 @@ mod tests {
         let note = "Only local models are allowed, and example-hosted runs elsewhere. /model picks \
                     another.";
         assert_eq!(state.note.as_deref(), Some(note));
-
-        // An advisor can be anywhere, so it goes off too, with the search or alone.
-        let advisor_off = words_for_a_tool(ASK_ADVISOR, false);
-        session.tools.extend(words_for_a_tool(ASK_ADVISOR, true));
-        let mut both_off = words_for_the_search(false);
-        both_off.extend(advisor_off.clone());
-        for expected in [both_off, advisor_off] {
-            let switched = switch_here(&PolicyChange::OnlyLocal(true), &mut state, &session, None);
-            let Some(Action::Change(change)) = switched.into_action() else {
-                panic!("the advisor goes off");
-            };
-            assert_eq!(change.tools, expected);
-            session.tools = words_for_a_tool(ASK_ADVISOR, true);
-        }
 
         // The project's own file still asks for it.
         session.only_local.by_project = true;

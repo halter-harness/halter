@@ -22,8 +22,7 @@ const GIT_LOCKS: [&str; 4] = ["index.lock", "HEAD.lock", "config.lock", "packed-
 /// reference, directly in it.
 pub(crate) const SESSION_REFERENCES: &str = "refs/sessions";
 
-/// Where the references to the copies of the workspace are that running programs make, one for
-/// each.
+/// Where the references to the copies of the workspace are that running programs make, one for each.
 pub(crate) const PROGRAM_REFERENCES: &str = "refs/programs";
 
 /// Where the store at `store` lies, with links and `..` followed. It need not exist yet.
