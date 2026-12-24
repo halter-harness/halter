@@ -21,6 +21,7 @@ use crate::credential_warning::credential_warning;
 use crate::credentials::Credentials;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::explorer_setup::explorer;
 use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::grant_warning;
@@ -138,19 +139,21 @@ fn ready_as(
     let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
-    let added = added_tools(
+    let in_sandbox = os_sandbox.as_ref();
+    let mut added = added_tools(
         &policy,
         &places,
-        os_sandbox.as_ref(),
+        in_sandbox,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
         &person,
     )?;
+    let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
+    added.tools.extend(tools);
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
-    let in_sandbox = os_sandbox.as_ref();
     let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
     notices.extend(granted.unwrap_or_default());
     let (checkpoints, no_checkpoints) =

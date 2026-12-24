@@ -124,6 +124,23 @@ impl Adapter {
         }
     }
 
+    /// Another client for `model`, which this one calls. A model that Halter runs is the same
+    /// running one, so it is in memory once.
+    pub(crate) fn another(
+        &self,
+        model: &ModelSettings,
+        session: &ForSession<'_>,
+        person: &PersonAt,
+    ) -> Result<Adapter, String> {
+        match self {
+            Adapter::Local(running) => Ok(Adapter::Local(Arc::clone(running))),
+            Adapter::Anthropic(_)
+            | Adapter::OpenaiCompatible(_)
+            | Adapter::OpenaiResponses(_)
+            | Adapter::Missing(_) => Adapter::for_a_person(model, session, person),
+        }
+    }
+
     /// Why no call can be made, when none can.
     pub(crate) fn missing(&self) -> Option<&HeldPrompts> {
         match self {

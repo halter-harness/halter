@@ -49,7 +49,12 @@ pub(super) struct SavedAnswer {
 
 impl SavedAnswer {
     /// The call's result line.
-    fn line(self, call_id: String, lasted: Duration, workspace_after: Option<String>) -> Entry {
+    pub(super) fn line(
+        self,
+        call_id: String,
+        lasted: Duration,
+        workspace_after: Option<String>,
+    ) -> Entry {
         Entry::ToolCallFinished {
             call_id,
             status: self.status,
@@ -179,7 +184,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Whether a call to `tool` may change the workspace, by itself or by a hook after it. A helper
     /// may where no sandbox holds its commands, and by a hook after one of them.
-    fn can_write(&self, tool: &AddedTool) -> bool {
+    pub(super) fn can_write(&self, tool: &AddedTool) -> bool {
         let by_helper = tool.own == Some(OwnTool::Helper)
             && (self.sandbox.is_none() || self.has_hook_after("shell"));
         tool.writes_workspace || by_helper || self.has_hook_after(&tool.spec.name)
@@ -213,7 +218,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// What a call to `tool` with `input` needs an answer for as things are now.
-    fn findings_of(&self, tool: &AddedTool, input: &serde_json::Value) -> Vec<Finding> {
+    pub(super) fn findings_of(&self, tool: &AddedTool, input: &serde_json::Value) -> Vec<Finding> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
@@ -329,7 +334,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Saves the answer to the call whose `tool_call_started` line is `seq` whole, and shortens its
     /// text as a command's output is.
-    fn keep(&mut self, answer: ToolAnswer, asked_to_stop: bool, seq: u64) -> SavedAnswer {
+    pub(super) fn keep(
+        &mut self,
+        answer: ToolAnswer,
+        asked_to_stop: bool,
+        seq: u64,
+    ) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let (status, mut text) = match answer.ending {
             CallEnding::Viewed(viewed) => return self.keep_viewed(*viewed, seq),
@@ -395,7 +405,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// The tool beyond the two that a call to `name` with `input` runs, or the status and the
     /// text of its result when it can't run.
-    fn tool_to_run(
+    pub(super) fn tool_to_run(
         &self,
         name: &str,
         input: &serde_json::Value,

@@ -34,6 +34,7 @@ mod scripts;
 mod search_service;
 mod server;
 mod session_changes;
+mod side_by_side;
 mod store;
 mod support;
 mod view;
