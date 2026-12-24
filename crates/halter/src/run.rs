@@ -102,7 +102,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &PersonAt::Nowhere,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
+    warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }
