@@ -229,11 +229,6 @@ impl Scratch {
         self.on_the_session("rewind", extra)
     }
 
-    /// `halter report`, in the same way.
-    pub(crate) fn report(&self) -> Command {
-        self.on_the_session("report", &[])
-    }
-
     fn on_the_session(&self, mode: &str, extra: &[&str]) -> Command {
         let id = self.session_id();
         let sessions = self.sessions();
