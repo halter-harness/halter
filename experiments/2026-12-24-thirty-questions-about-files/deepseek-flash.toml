@@ -1,0 +1,19 @@
+# harbor/deepseek-flash.toml with one key added: reads_pictures, so that Halter shows this model
+# pictures. A build without the tool `view` reads the key and does nothing with it.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+# DeepSeek gives the window as 1 million tokens. The meter reads it, and nothing is cleared,
+# since the profile has no [context] table.
+window_tokens = 1_000_000
+reads_pictures = true
+
+[price_usd_per_million_tokens]
+input = 0.30
+output = 1.20
+cache_read = 0.006
+cache_write = 0.0
