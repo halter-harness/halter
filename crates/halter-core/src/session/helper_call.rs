@@ -1,6 +1,7 @@
 //! Runs a helper: starts a session of its own inside this one, waits for it and writes its lines.
 
 use std::future::{Future, pending};
+use std::ops::ControlFlow;
 use std::panic::resume_unwind;
 use std::path::Path;
 use std::pin::pin;
@@ -16,6 +17,7 @@ use super::{
     only_when_sent, spawn, until_done,
 };
 use crate::added_tool::{CallEnding, ToolAnswer};
+use crate::advisor::{ASKED_TOO_OFTEN, asked_too_often};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::checkpoints::CheckpointsOff;
@@ -23,7 +25,7 @@ use crate::clock::Clock;
 use crate::context::last_words;
 use crate::event::{EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, SwitchedHook, Totals};
 use crate::helper::{Helper, SharedModel, question_in};
-use crate::helper_run::{HELPERS_FOLDER, HelperOutcome, helper_record};
+use crate::helper_run::{HELPERS_FOLDER, HelperOutcome, HelperRole, helper_record};
 use crate::inspector::{ToInspect, report_tool};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
@@ -33,6 +35,7 @@ use crate::person_at::PersonAt;
 use crate::prompt::helper_prompt;
 use crate::record::{Record, RecordError, read_lines};
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::sandbox_setting::SandboxSetting;
 use crate::session_checkpoints::CheckpointSetup;
 use crate::tool::{ToolSpec, shell_alone};
 use crate::tool_findings::has_outside_text;
@@ -126,8 +129,9 @@ struct Reckoning {
 }
 
 impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
-    /// Asks `helper` the question in `input`, for the call `call_id`, and gives it `limit`. Returns
-    /// what the call answers, and whether the user stopped it.
+    /// Asks `helper` the question in `input`, for the call `call_id`, and gives it `limit`, or what is
+    /// left of the prompt's time by then. Returns what the call answers, and whether the user stopped
+    /// it.
     pub(super) async fn answer_of_helper(
         &mut self,
         helper: &Helper,
@@ -135,12 +139,31 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         limit: Duration,
     ) -> Result<(ToolAnswer, bool), SessionError> {
-        let start = question_in(input).and_then(|question| {
-            self.prepared(helper, Said::Question(question.to_owned()), limit, 1)
-        });
-        let start = match start {
+        let not_sent = |why| Ok((answer(CallEnding::NotSent { why }), false));
+        let question = match question_in(input) {
+            Ok(question) => question,
+            Err(why) => return not_sent(why),
+        };
+        let said = match helper.role {
+            HelperRole::Advisor if asked_too_often(&self.log.lines, self.prompt) => {
+                return not_sent(ASKED_TOO_OFTEN.to_owned());
+            }
+            HelperRole::Advisor => match self.for_the_advisor(call_id, question).await? {
+                ControlFlow::Continue(message) => message,
+                ControlFlow::Break(stopped) => {
+                    let why = "The advisor was not asked, since the prompt was over first.";
+                    let not_asked = CallEnding::NotSent {
+                        why: why.to_owned(),
+                    };
+                    return Ok((answer(not_asked), stopped));
+                }
+            },
+            HelperRole::Explorer | HelperRole::Inspector => question.to_owned(),
+        };
+        let limit = limit.min(self.limits.time_left(self.prompt_time()));
+        let start = match self.prepared(helper, Said::Question(said), limit, 1) {
             Ok(start) => start,
-            Err(why) => return Ok((answer(CallEnding::NotSent { why }), false)),
+            Err(why) => return not_sent(why),
         };
         let (run, asked_to_stop) = self.run_helper(helper, Some(call_id), start).await?;
         // Whether the helper read a stranger's text stands on the line that ends it.
@@ -178,7 +201,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// The caps on `helper` for one question. The cost is an equal share of what the session has
-    /// left for each of the `at_once` helpers, so all of them together stay under its cap.
+    /// left for each of the `at_once` helpers, so all of them together stay under its cap. Nobody
+    /// waits for an advisor's model that can't be reached, since the session can go on without it.
     fn limits_for(&self, helper: &Helper, limit: Duration, at_once: u32) -> Limits {
         let spent = self.used().session_cost_usd;
         Limits {
@@ -188,7 +212,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .limits
                 .max_cost_usd
                 .map(|cap| (cap - spent.unwrap_or(cap)).max(0.0) / f64::from(at_once)),
-            wait_for_model_minutes: self.limits.wait_for_model_minutes,
+            wait_for_model_minutes: match helper.role {
+                HelperRole::Advisor => 0,
+                HelperRole::Explorer | HelperRole::Inspector => self.limits.wait_for_model_minutes,
+            },
         }
     }
 
@@ -272,11 +299,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             sandbox,
         } = start;
         let (tools, added_tools, checkpoints) = match &said {
-            Said::Question(_) => (
-                shell_alone(self.gate.sandbox),
-                Vec::new(),
-                self.no_snapshots_of_its_own(),
-            ),
+            Said::Question(_) => {
+                let has_a_shell = helper.role.runs_commands();
+                let tools = has_a_shell.then(|| shell_alone(self.gate.sandbox));
+                (
+                    tools.unwrap_or_default(),
+                    Vec::new(),
+                    self.no_snapshots_of_its_own(),
+                )
+            }
             // It gets its tools once it has read the task.
             Said::Work(work) => (
                 Vec::new(),
@@ -325,7 +356,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             profile: helper.profile.clone(),
             prompt: helper_prompt(
                 &helper.instructions,
-                gate.sandbox,
+                match helper.role {
+                    // It runs no command that a sandbox could stop.
+                    HelperRole::Advisor => SandboxSetting::Outside,
+                    HelperRole::Explorer | HelperRole::Inspector => gate.sandbox,
+                },
                 &sandbox
                     .as_ref()
                     .map_or_default(SessionSandbox::prompt_facts),

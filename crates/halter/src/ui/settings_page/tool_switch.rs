@@ -26,7 +26,11 @@ pub(super) struct ToolSwitch {
     /// What the model does with it, as in "the model can propose notes".
     pub(super) lets: &'static str,
     /// What the row says of it.
-    pub(super) about: &'static str,
+    pub(super) about: String,
+    /// Whether only sessions in Halter's sandbox get it.
+    pub(super) needs_sandbox: bool,
+    /// Why it can be turned on nowhere, as the end of a sentence, or none when it can.
+    pub(super) cannot_be_on: Option<&'static str>,
     /// Whether the policy file has it on.
     pub(super) in_file: bool,
     /// Why the open session can't be given it, in a sentence, or none when it can.
@@ -52,7 +56,7 @@ impl ToolSwitch {
         let word = in_force.tools.get(self.tool);
         let here = word.is_some_and(|word| *word != ToolWord::Off);
         let in_file = self.in_file;
-        let is_usable = policy.sandbox != Some(SandboxSetting::Outside);
+        let is_usable = !self.needs_sandbox || policy.sandbox != Some(SandboxSetting::Outside);
         let is_getting_it = in_force.is_getting(&self.addition);
         let turns_on = !(if word.is_some() {
             here
@@ -62,12 +66,14 @@ impl ToolSwitch {
             in_file
         });
         let not_for_new_ones = turns_on && !in_file && !is_usable;
-        let is_blocked = not_for_new_ones && !self.is_there(in_force);
-        let mut about = vec![self.about.to_owned()];
-        if is_blocked {
-            about.push(format!(
-                "It can't be turned on: {NEW_SESSIONS_ARE_OUTSIDE}."
-            ));
+        let blocked = if not_for_new_ones && !self.is_there(in_force) {
+            Some(NEW_SESSIONS_ARE_OUTSIDE)
+        } else {
+            self.cannot_be_on.filter(|_| turns_on)
+        };
+        let mut about = vec![self.about.clone()];
+        if let Some(why) = blocked {
+            about.push(format!("It can't be turned on: {why}."));
         } else {
             if !is_usable && (in_file || turns_on) {
                 about.push(format!(
@@ -87,7 +93,7 @@ impl ToolSwitch {
             more: Vec::new(),
             about,
             does: format!("turn {} {}", self.brings, on_or_off(turns_on)),
-            then: if is_blocked {
+            then: if blocked.is_some() {
                 OnReturn::Nothing
             } else if in_file == turns_on || not_for_new_ones {
                 OnReturn::SwitchHere((self.change)(turns_on))

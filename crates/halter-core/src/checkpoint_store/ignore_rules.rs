@@ -1,6 +1,7 @@
 //! Asks git which paths the workspace's ignore rules name.
 
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::iter::successors;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::thread;
@@ -13,6 +14,35 @@ use crate::workspace_path::WorkspacePath;
 /// How many parts git writes for each path: the file with the rule, its line, the rule and the
 /// path.
 const PARTS: usize = 4;
+
+/// Whether an ignore rule names each of `paths`, or a folder it lies in. One behind a link counts as
+/// named, since git can't tell.
+pub(crate) fn are_ignored(
+    git: &WorkspaceGit,
+    paths: &[WorkspacePath],
+) -> Result<Vec<bool>, CheckpointFailure> {
+    let is_link = |folder: WorkspacePath| {
+        let found = git.workspace().join(folder.as_path()).symlink_metadata();
+        found.is_ok_and(|found| found.is_symlink())
+    };
+    let is_behind_a_link =
+        |path: &WorkspacePath| successors(path.folder(), WorkspacePath::folder).any(is_link);
+    let can_tell: Vec<bool> = paths.iter().map(|path| !is_behind_a_link(path)).collect();
+    let asked: Vec<WorkspacePath> = paths
+        .iter()
+        .zip(&can_tell)
+        .filter(|(_, can_tell)| **can_tell)
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut named = IgnoreRules::start(git)?.name(&asked)?.into_iter();
+    let answers = can_tell.iter().map(|can_tell| {
+        !can_tell
+            || named
+                .next()
+                .expect("there is an answer for each path asked of")
+    });
+    Ok(answers.collect())
+}
 
 /// One git that answers for any number of paths, one batch after the other.
 pub(crate) struct IgnoreRules {

@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod advice;
 mod checking;
 mod compacting;
 mod file_keeper;

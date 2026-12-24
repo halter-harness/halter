@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::active_path::active_path;
+use halter_core::advisor::ASK_ADVISOR;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::approval::{NoAnswerReason, ReviewAnswer};
 use halter_core::attached_files::{
@@ -1828,7 +1829,7 @@ impl State {
                         job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
                     }
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
-                    EXPLORE => format!("{name} {}", text("question")),
+                    EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
                 },

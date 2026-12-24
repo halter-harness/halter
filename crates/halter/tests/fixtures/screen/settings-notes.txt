@@ -9,7 +9,7 @@
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off
-
+      …
 
       Lets the model propose notes about the project. You keep or discard
       each one in /notes, and no session is sent it before you keep it.

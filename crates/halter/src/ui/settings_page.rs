@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
+use halter_core::advisor::ASK_ADVISOR;
 use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::explorer::EXPLORE;
@@ -45,6 +46,7 @@ use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
 
 mod add_server;
+mod advisor;
 mod allowed_hosts;
 mod explorers;
 mod hooks;
@@ -62,6 +64,7 @@ mod tool_switch;
 mod web_search;
 
 use add_server::{AddServer, Stepped};
+use advisor::advisor;
 pub(crate) use allowed_hosts::taken_back;
 use explorers::explorers;
 use hooks::HookOff;
@@ -140,6 +143,9 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return note_proposals(*on, in_force).saved(*on, in_force);
         }
         PolicyChange::Explorers(on) => return explorers(*on, in_force).saved(*on, in_force),
+        PolicyChange::Advisor(on) => {
+            return advisor(&Policy::default(), in_force).saved(*on, in_force);
+        }
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -160,6 +166,9 @@ pub(crate) fn own_tool_switched_here(change: &PolicyChange, in_force: &InForce) 
             Some(note_proposals(*on, in_force).switched_here(*on, in_force))
         }
         PolicyChange::Explorers(on) => Some(explorers(*on, in_force).switched_here(*on, in_force)),
+        PolicyChange::Advisor(on) => {
+            Some(advisor(&Policy::default(), in_force).switched_here(*on, in_force))
+        }
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -298,6 +307,12 @@ impl InForce {
     /// off.
     pub(crate) fn can_ask_explorers(&self) -> bool {
         self.tools.contains_key(EXPLORE)
+    }
+
+    /// Whether the session was set up to let the model ask the advisor, also while the user has that
+    /// off.
+    pub(crate) fn can_ask_the_advisor(&self) -> bool {
+        self.tools.contains_key(ASK_ADVISOR)
     }
 
     /// Whether the session was set up with the web search, also while the user has it off.
@@ -1760,6 +1775,7 @@ fn settings_rows(
         model_outages::settings_row(policy, in_force),
         local_models::settings_row(policy, in_force),
         explorers(policy.explore, in_force).settings_row(policy, in_force),
+        advisor(policy, in_force).settings_row(policy, in_force),
     ]
 }
 
