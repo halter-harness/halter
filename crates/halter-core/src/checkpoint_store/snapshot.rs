@@ -15,7 +15,9 @@ use crate::checkpoint_store::listing::list_workspace;
 use crate::checkpoint_store::repository_state::repository_state;
 use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, sort_paths};
-use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
+use crate::checkpoint_store::store_folder::{
+    PROGRAM_REFERENCES, SESSION_REFERENCES, remove_leftovers, write_whole,
+};
 use crate::checkpoint_store::store_git::{StoreGit, output_of, why_it_failed};
 use crate::checkpoint_store::tidying::{cannot_pack, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
@@ -154,6 +156,7 @@ fn update_store(
     Ok(SnapshotNote {
         left_out,
         unnamed: no_room.len() as u64,
+        not_known: Vec::new(),
         modes,
         repository: repository_state(git.workspace()),
     })
@@ -199,11 +202,23 @@ fn write_modes(store: &Path, modes: &FileModes) -> Result<(), CheckpointFailure>
 /// Fails for an id that is not plain letters, digits, `-` and `_`: any other could name a
 /// place outside the sessions' own folder.
 pub(crate) fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
-    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
-    if session.is_empty() || !session.bytes().all(is_plain) {
+    if !is_plain_id(session) {
         return Err(failure("the session's id cannot name its snapshots"));
     }
     Ok(format!("{SESSION_REFERENCES}/{session}"))
+}
+
+/// The reference that keeps the copy a running program makes. Fails as [`session_reference`] does.
+pub(crate) fn program_reference(program: &str) -> Result<String, CheckpointFailure> {
+    if !is_plain_id(program) {
+        return Err(failure("the program's id cannot name its copy"));
+    }
+    Ok(format!("{PROGRAM_REFERENCES}/{program}"))
+}
+
+fn is_plain_id(id: &str) -> bool {
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    !id.is_empty() && id.bytes().all(is_plain)
 }
 
 /// A snapshot as the store keeps it.
