@@ -136,18 +136,12 @@ fn a_key_that_is_set_already_is_never_sent_to_a_new_address() {
 // On a Mac the key would go into the Keychain of whoever runs the tests.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_package_is_added_from_its_config_and_gets_its_key_from_the_key_file() {
+fn a_package_is_added_from_its_config_and_its_key_goes_into_the_key_file() {
     use serde_json::json;
 
-    use crate::mcp_servers::{offered, results};
-    use crate::model_server::{text, tool_call};
-    use crate::server_review_here::{go_back, looks_around};
+    use crate::server_review_here::looks_around;
 
-    let model = ModelServer::start(vec![
-        tool_call("c1", "tracker__look", &json!({})),
-        text("I looked."),
-    ]);
-    let scratch = Scratch::on_disk(&model.base_url);
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
     let mut halter = on_the_page_that_adds_one(&scratch);
 
     let config = json!({"mcpServers": {"Tracker": {
@@ -167,12 +161,59 @@ fn a_package_is_added_from_its_config_and_gets_its_key_from_the_key_file() {
     let package = "home/mcp/tracker/node_modules/@acme/tracker-mcp";
     let package = scratch.path().join(package);
     fs::create_dir_all(package.join("bin")).unwrap();
-    write_script(&package.join("bin/serve"), &looks_around());
+    let program = package.join("bin/serve");
+    write_script(&program, &looks_around());
     let about = json!({"version": "1.2.0", "bin": {"tracker-mcp": "./bin/serve"}});
     fs::write(package.join("package.json"), about.to_string()).unwrap();
     halter.press_until_a_row("\r", "Enter the hosts that tracker needs");
     halter.press_until_a_row("\r", FIRST_STEP);
     halter.written.wait_for_a_row(TOKEN_NAME);
+    let shown = leave(halter, &scratch);
+
+    let table = format!(
+        "[mcp.tracker]\ncommand = [\"{}\"]\ncredentials = [{TOKEN_NAME:?}]\n",
+        program.canonicalize().unwrap().display()
+    );
+    assert_eq!(policy(&scratch), table);
+    let kept = fs::read_to_string(scratch.path().join("home/.halter/keys.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["names"][TOKEN_NAME], TOKEN);
+    assert!(!shown.contains(TOKEN), "{shown}");
+}
+
+// On a Mac the key would come from the Keychain of whoever runs the tests.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_with_its_key_in_the_key_file_offers_the_one_tool_that_the_user_allows() {
+    use halter_core::key_store::{KeyOwner, KeyStore};
+    use serde_json::json;
+
+    use crate::mcp_servers::{offered, results, set_up, write_program};
+    use crate::model_server::{text, tool_call};
+    use crate::server_review_here::{go_back, looks_around, on_the_list_with};
+
+    let model = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        text("I looked."),
+    ]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    write_program(&scratch, &looks_around());
+    let program = scratch.path().join("home/tracker/serve");
+    let halter_home = scratch.path().join("home/.halter");
+    let table = format!(
+        "[mcp.tracker]\ncommand = [{program:?}]\ncredentials = [{TOKEN_NAME:?}]\n\n\
+         [mcp.tracker.tools]\nerase = \"off\"\nfetch = \"off\"\nlook = \"off\"\n"
+    );
+    fs::write(halter_home.join("policy.toml"), table).unwrap();
+    KeyStore::in_a_file(&halter_home)
+        .add(&KeyOwner::Name(TOKEN_NAME.to_owned()), TOKEN)
+        .unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = on_the_list_with(&scratch, &flags, &[]);
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
 
     say_yes(&mut halter, SECOND_STEP);
     halter.press("\u{1b}[B\u{1b}[B\r");
@@ -200,10 +241,6 @@ fn a_package_is_added_from_its_config_and_gets_its_key_from_the_key_file() {
     let project = scratch.workspace().canonicalize().unwrap();
     let policy = policy(&scratch);
     assert!(policy.contains("look = \"read\""), "{policy}");
-    assert!(
-        policy.contains(&format!("credentials = [{TOKEN_NAME:?}]")),
-        "{policy}"
-    );
     assert!(
         policy.contains(&format!("path = {project:?}\nmcp = [\"tracker\"]")),
         "{policy}"

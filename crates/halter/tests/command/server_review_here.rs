@@ -38,7 +38,11 @@ fn on_the_list_of_servers(scratch: &Scratch) -> OnTerminal {
 }
 
 /// Does the same in a Halter that is started with `flags` and these environment variables.
-fn on_the_list_with(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+pub(crate) fn on_the_list_with(
+    scratch: &Scratch,
+    flags: &[&str],
+    env: &[(&str, &str)],
+) -> OnTerminal {
     let mut halter = OnTerminal::start_with_env(scratch, flags, env);
     halter.written.wait_for("Type what you want done");
     halter.press("/settings\r");
