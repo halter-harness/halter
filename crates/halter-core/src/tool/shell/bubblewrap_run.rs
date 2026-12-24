@@ -5,9 +5,10 @@
 //! halter binary inside stops everything when Halter closes the stop pipe.
 
 use std::ffi::OsString;
+use std::future::pending;
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
 
@@ -16,14 +17,14 @@ use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
-use super::{Capped, DRAIN, Ending, GRACE, OutputCap, Reading, TimeLimit, drain, read_into};
+use super::{
+    CommandOutput, DRAIN, Ending, GRACE, Reading, drain, first_opened, read_into, stopped_by,
+};
 use crate::clock::Clock;
-use crate::grant::Mask;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::first_process::wait_until_gone;
-use crate::tool::live_output::LiveOutput;
-use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputSaver};
+use crate::tool::output_file::OUTPUTS_VARIABLE;
 
 /// What a sandboxed command needs besides the command itself.
 pub(super) struct Sandboxed<'a> {
@@ -43,6 +44,8 @@ struct Sandbox {
     bubblewrap: Child,
     // Only the halter binary inside writes it.
     status: Receiver,
+    /// What was read from `status` while the command ran.
+    reported: Vec<u8>,
     // bubblewrap's standard error. A command can write to it too, so it is read only when the
     // command never started.
     messages: Receiver,
@@ -162,6 +165,7 @@ pub(super) fn start(
         sandbox: Sandbox {
             bubblewrap: child,
             status,
+            reported: Vec::new(),
             messages,
             info,
             stop: Some(stop),
@@ -171,36 +175,44 @@ pub(super) fn start(
 }
 
 impl Running {
-    /// Waits for the sandbox to end, or stops it when the limit runs out or the prompt is
-    /// cancelled. Returns how the command ended and its output.
+    /// Waits for the sandbox to end, or stops it when `stop` gives a reason or a path that `closed`
+    /// had closed may be open. Returns how the command ended.
     pub(super) async fn finish(
         mut self,
-        limit: TimeLimit,
         clock: &impl Clock,
-        cancel: impl Future<Output = ()>,
-        saver: OutputSaver,
-        mask: Mask,
-        live: &mut LiveOutput,
-    ) -> (Ending, Capped) {
-        let mut cap = OutputCap::new(saver, mask);
+        stop: impl Future<Output = Ending>,
+        closed: Option<&BubblewrapStart>,
+        output: &mut CommandOutput,
+    ) -> Ending {
         let mut reading = Reading::Open;
         let ending = {
-            let mut read = pin!(read_into(&mut self.output, &mut cap, live));
-            let mut time_up = pin!(clock.sleep(limit.duration()));
-            let mut cancel = pin!(cancel);
-            let stopped = loop {
-                // Biased for the same reasons as a plain command: an end that came with the
-                // limit counts as an end, and a busy output cannot hide the limit.
-                tokio::select! {
-                    biased;
-                    status = self.sandbox.bubblewrap.wait() => break Err(status),
-                    () = &mut time_up => break Ok(Ending::TimedOut(limit)),
-                    () = &mut cancel => break Ok(Ending::Cancelled),
-                    result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
+            let mut read = pin!(read_into(&mut self.output, output));
+            let stopped = {
+                let Sandbox {
+                    bubblewrap,
+                    status,
+                    reported,
+                    ..
+                } = &mut self.sandbox;
+                let mut stop = pin!(stopped_by(stop, opened(closed, status, reported, clock)));
+                loop {
+                    // Biased for the same reasons as a plain command: an end that came with the
+                    // limit counts as an end, and a busy output cannot hide the limit.
+                    tokio::select! {
+                        biased;
+                        status = bubblewrap.wait() => break Err(status),
+                        ending = &mut stop => break Ok(ending),
+                        result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
+                    }
                 }
             };
             let ending = match stopped {
                 Err(status) => self.sandbox.ending(status, clock).await,
+                // The command could read what is open now for as long as it may tidy up.
+                Ok(ending @ Ending::ClosedFileOpened(_)) => {
+                    self.sandbox.kill().await;
+                    ending
+                }
                 Ok(ending) => {
                     self.sandbox.stop(clock).await;
                     ending
@@ -211,10 +223,29 @@ impl Running {
             ending
         };
         if let Reading::Ended(Err(error)) = &reading {
-            cap.note_read_error(error);
+            output.note_read_error(error);
         }
-        cap.end(live);
-        (ending, cap.finish())
+        ending
+    }
+}
+
+/// The first path that `closed` had closed and that may be open. None is looked for without it.
+///
+/// It waits for the first line on `status`, which comes once every mount is in place, and keeps it
+/// in `reported`. Until then the empty files that close missing paths are not there.
+async fn opened(
+    closed: Option<&BubblewrapStart>,
+    status: &mut Receiver,
+    reported: &mut Vec<u8>,
+    clock: &impl Clock,
+) -> PathBuf {
+    let Some(closed) = closed else {
+        return pending().await;
+    };
+    match status.read_buf(reported).await {
+        Ok(1..) => first_opened(|| closed.first_opened(), clock).await,
+        // The sandbox never came up, and how it ended says why.
+        Ok(0) | Err(_) => pending().await,
     }
 }
 
@@ -232,7 +263,9 @@ impl Sandbox {
                 "the sandbox ended without saying how the command ended ({status})"
             ))
         };
-        match EntryReport::read(&read_all(&mut self.status, clock).await) {
+        let mut report = String::from_utf8_lossy(&self.reported).into_owned();
+        report.push_str(&read_all(&mut self.status, clock).await);
+        match EntryReport::read(&report) {
             EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
             EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
             EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
@@ -256,6 +289,11 @@ impl Sandbox {
             _ = self.bubblewrap.wait() => {}
             () = clock.sleep(GRACE) => {}
         }
+        self.kill().await;
+    }
+
+    /// Kills bubblewrap and with it everything inside, and returns once it has exited.
+    async fn kill(&mut self) {
         // A kill to bubblewrap ends everything inside. It fails only when bubblewrap has
         // already been reaped, and then there is nothing left to kill.
         let _ = self.bubblewrap.start_kill();

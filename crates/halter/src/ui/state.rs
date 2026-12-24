@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::{own_words, without_called_skill, words_to_send_again};
+use halter_core::attached_files::{
+    attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
+};
 use halter_core::boundary::Boundary;
 use halter_core::changed_profile::profile_now;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
@@ -3739,20 +3741,22 @@ pub(crate) fn newest_picture(item: &Item) -> Option<&SavedPicture> {
 }
 
 /// The user's words of a message as the conversation shows them. The files `attached` to it have
-/// rows of their own.
+/// rows of their own. Words that name them by number get the list of what the numbers stand for.
 fn shown_words(text: &str, attached: &[MessageFile]) -> String {
-    let words = if attached.is_empty() {
-        without_called_skill(text)
-    } else {
-        own_words(text)
-    };
+    if attached.is_empty() {
+        return without_called_skill(text).to_owned();
+    }
+    let words = own_words(text);
+    if names_by_number(text) {
+        return format!("{words}\n\n{}", attached_list(text).join("\n"));
+    }
     words.to_owned()
 }
 
 /// The user's words of an earlier message, for them to send again. The files `attached` to it are
 /// named in the words, so they come again too. What an editor sent along does not.
 fn words_that_come_back(text: &str, attached: &[MessageFile]) -> String {
-    if attached.is_empty() {
+    if attached.is_empty() || names_by_number(text) {
         words_to_send_again(text)
     } else {
         own_words(text).to_owned()

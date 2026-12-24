@@ -15,6 +15,7 @@ mod editor_questions;
 mod environment_names;
 mod exit;
 mod extensions_setup;
+mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;

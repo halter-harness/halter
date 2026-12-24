@@ -10,6 +10,7 @@ mod failed_snapshot;
 mod hidden_credential;
 mod hook;
 mod host_question;
+mod job;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
