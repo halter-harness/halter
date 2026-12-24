@@ -18,6 +18,7 @@ mod web_calls;
 
 use std::fs;
 use std::future::Future;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -418,25 +419,28 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailur
     })
 }
 
-/// Waits for `work` for at most 3 seconds of real time, which no result depends on.
-async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), work)
-        .await
-        .expect("the session got there within 3 seconds")
+/// Waits for `work` for at most 3 seconds of real time, which no result depends on. When it takes
+/// longer, the panic names the line that waited.
+#[track_caller]
+fn within_3_seconds<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    let waited_at = Location::caller();
+    async move {
+        tokio::time::timeout(Duration::from_secs(3), work)
+            .await
+            .unwrap_or_else(|_| panic!("the session did not get past {waited_at} within 3 seconds"))
+    }
 }
 
-/// Reads the session to its end, and returns why its prompt ended and its lines.
+/// Reads the session to its end, and returns why its prompt ended and its lines. Each event has
+/// 3 seconds of its own, so a long session doesn't run out of them on a busy machine.
 async fn end(mut handle: SessionHandle) -> (EndReason, Vec<Line>) {
-    within_3_seconds(async {
-        let mut lines = Vec::new();
-        while let Some(event) = handle.events.recv().await {
-            if let Event::Recorded(line) = event {
-                lines.push(line);
-            }
+    let mut lines = Vec::new();
+    while let Some(event) = within_3_seconds(handle.events.recv()).await {
+        if let Event::Recorded(line) = event {
+            lines.push(line);
         }
-        (handle.finish().await.unwrap(), lines)
-    })
-    .await
+    }
+    (within_3_seconds(handle.finish()).await.unwrap(), lines)
 }
 
 /// Runs a session to its end and returns its lines, with the model it ran.
