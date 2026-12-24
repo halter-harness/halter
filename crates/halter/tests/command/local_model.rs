@@ -36,7 +36,6 @@ fn know_of(scratch: &Scratch, ids: &[&str]) {
             files: vec![LocalFile::at(path, sha256_hex(id.as_bytes())).unwrap()],
             window_tokens: 65_536,
             template: None,
-            test: None,
         });
     }
     fs::create_dir_all(home(scratch)).unwrap();
