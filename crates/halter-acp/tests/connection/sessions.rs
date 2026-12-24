@@ -76,7 +76,7 @@ impl Editor {
 
 /// Cuts the record of `s1` after the first line that `wanted` picks, as a Halter killed right
 /// there leaves it.
-fn cut_after(scratch: &Scratch, wanted: impl Fn(&Entry) -> bool) {
+pub(super) fn cut_after(scratch: &Scratch, wanted: impl Fn(&Entry) -> bool) {
     let last = scratch.entries("s1").iter().position(wanted).unwrap();
     let record = scratch.0.join("sessions/s1/record.jsonl");
     let text = fs::read_to_string(&record).unwrap();

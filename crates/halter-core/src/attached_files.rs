@@ -143,6 +143,14 @@ pub fn attached_list(text: &str) -> Vec<&str> {
     })
 }
 
+/// Whether the user's words name each thing that came with the prompt by its number, as those from an
+/// editor do. In a terminal they name each one as it was typed.
+#[must_use]
+pub fn names_by_number(text: &str) -> bool {
+    let (words, attached) = (own_words(text), attached_list(text).len());
+    attached > 0 && (1..=attached).all(|number| words.contains(&format!("[{number}]")))
+}
+
 /// A prompt's text up to the first place that has the form `with_attached` writes, and the text
 /// from the list on. All of a file comes after that place, so none can move it. What only a
 /// skill's instructions have in that form was not attached.
@@ -189,6 +197,20 @@ mod tests {
              </attached_files>"
         );
         assert_eq!(with_attached("Go on.", &[]), "Go on.");
+    }
+
+    #[test]
+    fn only_words_that_hold_every_number_name_their_files_by_number() {
+        let files = [attached("a.py", None), attached("b.py", None)];
+        for (words, by_number) in [
+            ("Compare [1] with [2].", true),
+            ("Compare [1] with b.py.", false),
+            ("Compare a.py with b.py.", false),
+        ] {
+            let text = with_attached(words, &files);
+            assert_eq!(names_by_number(&text), by_number, "{words}");
+        }
+        assert!(!names_by_number("Go on with [1]."), "nothing came with it");
     }
 
     #[test]
