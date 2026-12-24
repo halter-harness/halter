@@ -52,15 +52,29 @@ pub(crate) fn program_without_modes(scratch: &Scratch) -> PathBuf {
     program
 }
 
+/// A name no other scratch folder has.
+fn scratch_name() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "halter-sandbox-test-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 impl Scratch {
     pub(crate) fn new() -> Scratch {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "halter-sandbox-test-{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = scratch_folder(&name);
+        Scratch::at(scratch_folder(&scratch_name()))
+    }
+
+    /// One with a short path wherever Halter is built. A socket's path has little more than 100
+    /// bytes, and a socket in Halter's home folder needs some of them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn for_a_socket() -> Scratch {
+        Scratch::at(Path::new("/var/tmp").join(scratch_name()))
+    }
+
+    fn at(root: PathBuf) -> Scratch {
         for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }

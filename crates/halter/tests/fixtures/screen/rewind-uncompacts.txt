@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Rewind to before prompt 2
+      start the server first
+
+
+      There are no files to restore.
+
+      Halter can't undo these
+
+         Commands ran without a sandbox, so Halter doesn't know what they
+         reached.
+
+      The conversation was compacted again after this prompt. Rewinding it
+      brings back in full what that compaction took out.
+
+
+      return   rewind the files and the conversation
+      c        rewind only the conversation
+      f        rewind only the files
+
+   esc go back                                       cache 76%   cost $0.0040
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
