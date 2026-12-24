@@ -19,13 +19,10 @@ jobs:
   macos:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
-    strategy:
-      fail-fast: false
-      matrix: {part: [1, 2, 3, 4, 5, 6, 7, 8]}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/pause_probe.sh ${{ matrix.part }}
+      - run: scripts/check.sh
