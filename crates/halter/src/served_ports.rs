@@ -299,5 +299,9 @@ mod tests {
             let line = format!("   0: 0100007F:1435 00000000:0000 {state} {queues}");
             assert_eq!(has_a_client(&line), waits, "{line}");
         }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(a_client_waits());
     }
 }
