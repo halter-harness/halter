@@ -79,12 +79,13 @@ thing; tell the user what changed.";
 pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command: the script \
 files it runs could not be read to check them ({problem}).";
 
-/// The result of an allowed call that a file beside its script changed under while a background job
-/// ran. `{path}` is filled in.
-pub(crate) const REFUSED_CHANGED_BESIDE: &str = "Halter did not run this command. {path} lies \
-beside a script file it runs and changed after the question about it, while a background job \
-ran, so the answer does not cover it. Send the same command again if it is still needed: the user \
-is then asked about it as it is now. If a job keeps changing files there, stop that job first.";
+/// The result of an allowed call when something in the folder of a script file it runs changed after
+/// the question, which a background job ran beside.
+pub(crate) const REFUSED_CHANGED_BESIDE: &str = "Halter did not run this command. A file in the \
+folder of a script it runs changed after the question about it, and a background job ran then. The \
+script may load that file, so the answer does not cover it. Send the same command again if it is \
+still needed: the user is then asked about it as it is now. If a job keeps changing files there, \
+stop that job first.";
 
 /// The result of an allowed call that would lose files of the workspace, when the question about
 /// it did not say so because they were in a checkpoint then.

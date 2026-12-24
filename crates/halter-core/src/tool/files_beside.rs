@@ -1,102 +1,109 @@
-//! Tells whether a file beside the script files of a questioned command changed while the question
-//! was open and a background job ran, so that an answer doesn't cover a file that a job swapped.
+//! Tells whether something beside the script files of a questioned command changed while the
+//! question was open and a background job ran, so that an answer doesn't cover a file that a job
+//! swapped.
 
 use std::fs::{self, File, Metadata};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nix::fcntl::OFlag;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use super::script_read::{ScriptRequest, may_write, read_one, real_paths, shown_path};
-use crate::sha256::sha256_hex_read;
+use super::script_read::{ScriptRequest, may_write, read_one, real_paths};
+use crate::sha256::{sha256_hex, sha256_hex_read};
 
-/// A file, a folder or a link beside a script file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileBeside {
-    /// Relative to the workspace when inside it, absolute otherwise. A folder's ends in `/`.
-    pub path: String,
-    /// When its content or details last changed, in seconds and nanoseconds since 1970.
-    pub changed_at: (i64, i64),
-    /// The SHA-256 of a regular file's bytes, or none for anything else, for a file that did not
-    /// change in the session, for one that can't be read and for one past [`MOST_BYTES_HASHED`].
-    pub sha256: Option<String>,
-}
-
-/// The most bytes read in one look, over all files beside the scripts. A file past it is known by
-/// the time of its last change alone.
+/// The most bytes read in one look, over all files beside the scripts, the smallest first. A file
+/// past it is known by the time of its last change alone.
 pub const MOST_BYTES_HASHED: u64 = 64 * 1024 * 1024;
 
-/// What lies beside the script files that `request` names, in order of path: each regular file,
-/// folder and link that a command could have written, the script files among them.
+/// The SHA-256 over what lies in the folders of the script files that `request` names. It is
+/// another one once an entry there that a command could have written is new, gone or changed.
 ///
-/// A file that changed at or after the time in `request` comes with the hash of its bytes, since a
-/// program that keeps a file mapped can write to it again without a new time of change. Git's own folder is left out: no job can write there, and Git itself changes
-/// it when the user asks for a status. Fails with the reason when a script file can't be read, as
-/// `read_scripts` does. A folder that can't be listed gives nothing.
-pub fn files_beside(request: &ScriptRequest) -> Result<Vec<FileBeside>, String> {
+/// A file that changed at or after the time in `request` counts with its bytes, since a program that
+/// keeps a file mapped can write to it again without a new time of change. Every other entry, a
+/// folder, a link or a named pipe among them, counts with that time. Git's own folder is left out:
+/// no job can write there, and Git itself changes it when the user asks for a status.
+///
+/// Fails with the reason when a script file can't be read, as `read_scripts` does. A folder that
+/// can't be listed counts as empty.
+pub fn beside_sha256(request: &ScriptRequest) -> Result<String, String> {
     let (workspace, writable) = real_paths(request);
-    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
     for named in &request.paths {
-        if let Some((_, folder)) = read_one(&workspace, named, writable.as_deref())?
-            && !folders.contains(&folder)
-        {
-            folders.push(folder);
+        if let Some((_, folder)) = read_one(&workspace, named, writable.as_deref())? {
+            paths.extend(entries_of(&folder));
         }
     }
-    let mut paths: Vec<PathBuf> = folders
-        .iter()
-        .filter_map(|folder| fs::read_dir(folder).ok())
-        .flat_map(|entries| entries.filter_map(Result::ok))
-        .map(|entry| entry.path())
-        .filter(|path| !path.ends_with(".git") && may_write(path, writable.as_deref()))
-        .collect();
-    paths.sort();
-    let mut bytes_left = MOST_BYTES_HASHED;
-    Ok(paths
-        .iter()
+    paths.retain(|path| !path.ends_with(".git") && may_write(path, writable.as_deref()));
+    let mut entries: Vec<(PathBuf, Metadata)> = paths
+        .into_iter()
         .filter_map(|path| {
-            look_at(path, request.changed_since, &mut bytes_left)
-                .and_then(|look| Some(named(shown_path(&workspace, path)?, look)))
+            let details = fs::symlink_metadata(&path).ok()?;
+            Some((path, details))
         })
-        .collect())
+        .collect();
+    entries.sort_by(|(path, details), (other_path, other)| {
+        (details.len(), path).cmp(&(other.len(), other_path))
+    });
+    let mut bytes_left = MOST_BYTES_HASHED;
+    let states: Vec<State> = entries
+        .iter()
+        .map(|(path, details)| state_of(path, details, request.changed_since, &mut bytes_left))
+        .collect();
+    let bytes = serde_json::to_vec(&states).map_err(|error| error.to_string())?;
+    Ok(sha256_hex(&bytes))
 }
 
-/// The path of the first file in `now` that is not in `before` as it is now, or none when nothing
-/// changed. One that is gone doesn't count, since a program can't load it.
-pub(crate) fn changed_since<'a>(before: &[FileBeside], now: &'a [FileBeside]) -> Option<&'a str> {
-    let is_as_before = |now: &FileBeside| {
-        before.iter().any(|before| {
-            before.path == now.path
-                && match (&before.sha256, &now.sha256) {
-                    (Some(before), Some(now)) => before == now,
-                    _ => before.changed_at == now.changed_at,
-                }
-        })
-    };
-    now.iter()
-        .find(|now| !is_as_before(now))
-        .map(|changed| changed.path.as_str())
+fn entries_of(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder).map_or_else(
+        |_| Vec::new(),
+        |entries| entries.filter_map(Result::ok).map(|e| e.path()).collect(),
+    )
 }
 
-/// One entry of a folder: its details and the hash of its bytes.
-type Look = (Metadata, Option<String>);
+/// An entry of a folder as far as a change of it matters.
+#[derive(Serialize)]
+struct State<'a> {
+    path: &'a [u8],
+    /// Its kind and its permissions.
+    mode: u32,
+    content: Content,
+}
 
-fn look_at(path: &Path, since: (i64, i64), bytes_left: &mut u64) -> Option<Look> {
-    let details = fs::symlink_metadata(path).ok()?;
-    if !(details.is_file() || details.is_dir() || details.is_symlink()) {
-        return None;
-    }
-    let sha256 = if details.is_file() && changed_at(&details) >= since {
+#[derive(Serialize)]
+enum Content {
+    /// The SHA-256 of a file's bytes.
+    Bytes(String),
+    /// When it last changed, in seconds and nanoseconds since 1970.
+    ChangedAt(i64, i64),
+}
+
+fn state_of<'a>(
+    path: &'a Path,
+    details: &Metadata,
+    since: (i64, i64),
+    bytes_left: &mut u64,
+) -> State<'a> {
+    let changed_at = (details.ctime(), details.ctime_nsec());
+    let sha256 = if details.is_file() && changed_at >= since {
         hash_of(path, bytes_left)
     } else {
         None
     };
-    Some((details, sha256))
+    State {
+        path: path.as_os_str().as_bytes(),
+        mode: details.mode(),
+        content: sha256.map_or(
+            Content::ChangedAt(changed_at.0, changed_at.1),
+            Content::Bytes,
+        ),
+    }
 }
 
 /// The hash of the file at `path`, when it is no larger than `bytes_left`, from which its size is
-/// taken.
+/// taken. None when it is larger or can't be read.
 fn hash_of(path: &Path, bytes_left: &mut u64) -> Option<String> {
     let file = File::options()
         .read(true)
@@ -107,61 +114,14 @@ fn hash_of(path: &Path, bytes_left: &mut u64) -> Option<String> {
     if !details.is_file() || details.len() > *bytes_left {
         return None;
     }
-    let (sha256, size) = sha256_hex_read(std::io::Read::take(file, *bytes_left)).ok()?;
+    let (sha256, size) = sha256_hex_read(file.take(*bytes_left)).ok()?;
     *bytes_left -= size;
     Some(sha256)
-}
-
-fn named(path: String, (details, sha256): Look) -> FileBeside {
-    FileBeside {
-        path: if details.is_dir() {
-            format!("{path}/")
-        } else {
-            path
-        },
-        changed_at: changed_at(&details),
-        sha256,
-    }
-}
-
-fn changed_at(details: &Metadata) -> (i64, i64) {
-    (details.ctime(), details.ctime_nsec())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sha256::sha256_hex;
-
-    fn file(path: &str, second: i64, sha256: Option<&str>) -> FileBeside {
-        FileBeside {
-            path: path.to_owned(),
-            changed_at: (second, 0),
-            sha256: sha256.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn a_file_counts_as_changed_by_its_bytes_and_without_them_by_its_time() {
-        let before = [
-            file("lib/", 5, None),
-            file("log", 5, None),
-            file("util.sh", 5, Some("aa")),
-        ];
-        let after = |now: FileBeside| changed_since(&before, &[now]).map(str::to_owned);
-        assert_eq!(changed_since(&before, &before), None);
-        // Written anew with the same bytes.
-        assert_eq!(after(file("util.sh", 6, Some("aa"))), None);
-        // New bytes and an old time, as a write to a mapped file can leave them.
-        let swapped = after(file("util.sh", 5, Some("bb")));
-        assert_eq!(swapped.as_deref(), Some("util.sh"));
-        assert_eq!(after(file("lib/", 6, None)).as_deref(), Some("lib/"));
-        // Too large to be read the first time.
-        assert_eq!(after(file("log", 6, Some("cc"))).as_deref(), Some("log"));
-        let new = after(file("json.py", 1, Some("aa")));
-        assert_eq!(new.as_deref(), Some("json.py"));
-        assert_eq!(changed_since(&before, &[]), None);
-    }
 
     #[test]
     fn the_most_bytes_hold_for_all_files_together() {

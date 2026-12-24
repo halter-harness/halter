@@ -188,6 +188,7 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
                 script_files,
                 changed_beside,
                 more_changed_beside,
+                beside_sha256: None,
                 runs_unshown_code,
             },
         ..

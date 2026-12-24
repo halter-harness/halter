@@ -15,8 +15,8 @@ live check measured.
 ## 2026-12-24, a file that a job changed beside a script, system prompt version 1
 
 A new refusal is for an allowed command that runs a script file, when another file in the script's
-folder changed while the question was open and a background job ran. It names the file and tells the
-model to send the command again, or to stop a job that keeps changing files there.
+folder changed after the question and a background job ran then. It tells the model to send the
+command again, or to stop a job that keeps changing files there.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -62,7 +62,7 @@ model to send the command again, or to stop a job that keeps changing files ther
 | Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
 | Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
 | Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
-| Refusal after a file beside a script changed | 330 | not measured yet | 2ea27288877c7287573a6e4581f63733f91fd43c819cda3028b5247bee0f7c3e |
+| Refusal after a file beside a script changed | 360 | not measured yet | 709bac20fca9ca829a3de5f2899d743c4d8458f043b345639c9f23174e25782a |
 | Refusal of a loss the question did not show | 281 | not measured yet | 68d6f27a2f32bf2728c00f33c0c62cbbcd328fcbea7e0d392b22f4d53f6bff65 |
 | Gate finding phrases, one per line | 1657 | not measured yet | 1113ad62160697609a5c098b07d4411e1c714cda48330836fc52b189bc6fa910 |
 | Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |

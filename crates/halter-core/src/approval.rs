@@ -18,13 +18,18 @@ pub enum Question {
         /// The script files the command runs, as they were when the question was asked.
         script_files: Vec<ScriptFile>,
         /// Up to five other files and folders in the script files' folders that changed in
-        /// this session, which an import could load, a folder's path ending in `/`. Shown, and
-        /// tied to the answer only when a background job ran while the question was open.
+        /// this session, which an import could load, a folder's path ending in `/`. Shown, not
+        /// tied to the answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed_beside: Vec<String>,
         /// How many more changed beside them than are listed.
         #[serde(default, skip_serializing_if = "is_zero")]
         more_changed_beside: u64,
+        /// The SHA-256 over all that lay in the script files' folders, when a background job ran
+        /// that could change it before the answer. The answer covers the command only while this
+        /// stays the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beside_sha256: Option<String>,
         /// Whether the command also runs project code no word of it points at, such as a
         /// Makefile's recipes, a package's scripts or a Python module.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -14,7 +14,7 @@ use crate::tool::script_read::ScriptRequest;
 /// The halter binary's hidden mode that takes one step of an edit, reads script files or reads
 /// one file, inside a sandbox. It reads an [`EntryRequest`] as JSON on standard input and writes
 /// the reply as JSON on standard output: an [`EditReply`] for an edit, the files read for
-/// script files, and the files beside them. For one file, the reply is a line that says whether it was read, and its bytes
+/// script files, and the hash of what lies beside them. For one file, the reply is a line that says whether it was read, and its bytes
 /// follow.
 pub const EDIT_MODE: &str = "edit-entry";
 
@@ -26,7 +26,7 @@ pub enum EntryRequest {
     Edit(EditRequest),
     /// Read the script files a questioned command runs.
     Scripts(ScriptRequest),
-    /// List what lies beside those script files.
+    /// Hash what lies beside those script files.
     Beside(ScriptRequest),
     /// Read one whole file.
     File(FileRequest),

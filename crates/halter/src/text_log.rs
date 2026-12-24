@@ -413,6 +413,7 @@ fn approval_requested(question: &Question) -> String {
             script_files,
             changed_beside,
             more_changed_beside,
+            beside_sha256: _,
             runs_unshown_code,
         } => {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
@@ -747,6 +748,7 @@ mod tests {
             script_files: Vec::new(),
             changed_beside: vec!["lib/util.py".to_owned()],
             more_changed_beside: 0,
+            beside_sha256: None,
             runs_unshown_code: false,
         };
         assert_eq!(
@@ -803,6 +805,7 @@ mod tests {
                 "scripts/\u{1b}x".to_owned(),
             ],
             more_changed_beside: 2,
+            beside_sha256: None,
             runs_unshown_code: true,
         };
         assert_eq!(

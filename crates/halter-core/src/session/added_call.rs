@@ -326,7 +326,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let shown = Shown {
             findings,
             script_files: Vec::new(),
-            beside: None,
+            beside_sha256: None,
         };
         self.decide(call_id, AskedAbout::ToolCall, shown, decided, waited)
             .await
