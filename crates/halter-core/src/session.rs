@@ -3824,10 +3824,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::Change(change)) => {
                     return Some(WithCutOff::Line(changed(change)));
                 }
-                // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. }) => continue,
-                // A session that was just opened again has no job, since none outlives its process.
-                Some(Command::StopJob(_)) => continue,
+                // No question is open before the prompt is carried on. And a session that was just
+                // opened again has no job, since none outlives its process.
+                Some(Command::Decide { .. } | Command::StopJob(_)) => continue,
                 Some(Command::Close) | None => return None,
             };
             return Some(WithCutOff::Choice(choice));

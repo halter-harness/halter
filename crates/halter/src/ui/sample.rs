@@ -1,6 +1,7 @@
 //! Made-up record lines and events for the UI's tests.
 
 use halter_core::event::Line;
+use halter_core::job_ending::JobEnding;
 use halter_core::profile::Profile;
 use halter_core::session::Event;
 use serde_json::{Value, json};
@@ -263,4 +264,44 @@ pub(crate) fn call_finished(
             "bytes_left_out": 0
         }),
     )
+}
+
+/// A background job starting, on these ports.
+pub(crate) fn job_started(seq: u64, at: &str, job: u32, command: &str, ports: &[u16]) -> Event {
+    line(
+        seq,
+        at,
+        "job_started",
+        json!({
+            "job": job,
+            "call_id": format!("call-{job}"),
+            "command": command,
+            "ports": ports,
+            "output_file": format!("outputs/job-{job}.txt"),
+        }),
+    )
+}
+
+/// A background job ending this way after `ran_ms`, with this much output.
+pub(crate) fn job_ended(
+    seq: u64,
+    at: &str,
+    job: u32,
+    ending: &JobEnding,
+    ran_ms: u64,
+    output_bytes: u64,
+) -> Event {
+    let mut fields = serde_json::to_value(ending).expect("an ending is JSON");
+    fields["job"] = json!(job);
+    fields["ran_ms"] = json!(ran_ms);
+    fields["output_bytes"] = json!(output_bytes);
+    line(seq, at, "job_ended", fields)
+}
+
+/// The ending of a job whose command ended by itself with this exit code.
+pub(crate) fn job_exit(exit_code: i32) -> JobEnding {
+    JobEnding::Exited {
+        exit_code: Some(exit_code),
+        signal: None,
+    }
 }

@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Jobs
+
+      Job   Command        State
+   ❯  1     npm run dev    running
+      return open the job's output
+      s stop the job
+      esc back to the conversation
+
+   esc go back  2 jobs   cost $0.0041
+--- fills
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+

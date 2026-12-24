@@ -21,8 +21,8 @@ use crate::model_choices::Picked;
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, cost_of, dollars, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
+use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_page::{Drawn, filled};
-use crate::ui::running_jobs::running_jobs;
 use crate::ui::theme::{Theme, marks};
 
 /// The bytes of old output that count as one token, as Halter estimates when it clears some.

@@ -7,6 +7,7 @@ mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
 mod clipboard_picture;
+mod closing_page;
 mod code_colours;
 mod columns;
 mod credential_question;
@@ -25,11 +26,14 @@ pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
 pub(crate) mod item_lines;
+mod job_output;
 mod job_words;
+mod jobs_page;
 mod key_hints;
 mod key_list;
 mod key_names;
 mod layout;
+mod listed_jobs;
 mod model_facts;
 mod model_page;
 mod named_files;
@@ -43,7 +47,6 @@ mod reply_text;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
-mod running_jobs;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -1945,6 +1948,7 @@ fn in_place_of(
             | Action::ReadChanges
             | Action::Change(_)
             | Action::Rewind(_)
+            | Action::StopJob(_)
             | Action::Quit,
         )
         | None => None,
@@ -2074,6 +2078,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::ReadChanges => Command::ReadChanges,
         Action::Change(change) => Command::Change(change),
         Action::Rewind(to) => Command::Rewind(to),
+        Action::StopJob(job) => Command::StopJob(job),
         // A session that takes this one's place closes it.
         Action::NewSession
         | Action::OpenSession(_)
@@ -2150,6 +2155,7 @@ mod tests {
             (Action::ReadDifferences(to), Command::ReadDifferences(to)),
             (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
+            (Action::StopJob(2), Command::StopJob(2)),
             (Action::Change(change.clone()), Command::Change(change)),
         ] {
             assert_eq!(session_command(Some(action)), Some(command));
