@@ -334,17 +334,17 @@ mod tests {
         let folder = PortFolder::new(scratch());
         let (first, second) = (free_port(), free_port());
         let JobPorts { mut served, inside } = folder.listen(&[first, second]).unwrap();
-        let mut inside = StdUnixStream::from(inside);
+        let inside = StdUnixStream::from(inside);
         let mut answers = served.answers();
         assert_eq!(names(folder.answering()), [""; 0]);
 
-        let mut tell = |port, answers| {
+        let tell = |mut inside: &StdUnixStream, port, answers| {
             let change = PortChange { port, answers };
             inside.write_all(&change.bytes()).unwrap();
         };
         // One that the job did not name changes nothing.
-        tell(1, true);
-        tell(first, true);
+        tell(&inside, 1, true);
+        tell(&inside, first, true);
         let shows = async |answers: &mut watch::Receiver<BTreeSet<u16>>, ports: &[u16]| {
             let ports = BTreeSet::from_iter(ports.iter().copied());
             answers.wait_for(|now| *now == ports).await.unwrap();
@@ -352,11 +352,11 @@ mod tests {
         let checks = async {
             shows(&mut answers, &[first]).await;
             assert_eq!(names(folder.answering()), [first.to_string()]);
-            tell(first, false);
+            tell(&inside, first, false);
             shows(&mut answers, &[]).await;
             assert_eq!(names(folder.answering()), [""; 0]);
-            tell(first, true);
-            tell(second, true);
+            tell(&inside, first, true);
+            tell(&inside, second, true);
             shows(&mut answers, &[first, second]).await;
             // The program inside ends.
             drop(inside);

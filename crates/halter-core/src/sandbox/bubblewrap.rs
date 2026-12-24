@@ -887,6 +887,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_sandbox_that_may_reach_the_ports_of_jobs_is_shown_their_sockets() {
+        let scratch = Scratch::new("job-ports");
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules(&scratch.0))
+            .reaching_job_ports("/sockets".into());
+        let holds = |start: &BubblewrapStart, wanted: &[&str]| {
+            let arguments = start.arguments();
+            arguments.windows(wanted.len()).any(|some| some == wanted)
+        };
+        let shown = ["--ro-bind-try", "/sockets", PORTS_INSIDE];
+
+        let start = bubblewrap.start(1, PIPES).unwrap();
+        assert!(holds(&start, &shown) && holds(&start, &["--job-ports"]));
+        assert!(!holds(&start, &["--serves-ports"]));
+
+        let closed = bubblewrap.closed_to_job_ports();
+        for start in [closed.start(1, PIPES), bubblewrap.start_program(19, None)] {
+            let start = start.unwrap();
+            assert!(!holds(&start, &shown) && !holds(&start, &["--job-ports"]));
+        }
+        let serves = PassedPipes {
+            serves_ports: true,
+            ..PIPES
+        };
+        let start = closed.start(1, serves).unwrap();
+        assert!(holds(&start, &["--serves-ports"]) && !holds(&start, &["--job-ports"]));
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
