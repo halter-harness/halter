@@ -15,6 +15,7 @@ use nix::unistd::mkfifo;
 
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
+    without_and_with,
 };
 
 #[tokio::test]
@@ -557,6 +558,19 @@ async fn a_link_above_a_protected_or_hidden_path_stops_the_next_command() {
     }
 
     assert!(!scratch.path("outside/written").exists());
+}
+
+#[tokio::test]
+async fn nothing_can_be_made_in_the_place_of_a_hidden_folder() {
+    let scratch = Scratch::new();
+    let keys = scratch.path("home/.ssh");
+    let command = format!("cd '{}' && echo x > config", keys.display());
+    let run = without_and_with(&scratch, &command).await;
+    assert!(
+        run.output.contains("Read-only file system"),
+        "{}",
+        run.output
+    );
 }
 
 #[tokio::test]
