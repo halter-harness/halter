@@ -78,46 +78,6 @@ async fn a_process_that_has_the_kernel_wake_it_stands_still_during_a_pause() {
 }
 
 #[tokio::test]
-async fn a_process_that_was_held_as_it_woke_goes_on_after_the_pause() {
-    let Calls {
-        timer_create,
-        timer_settime,
-        ..
-    } = CALLS;
-    // Each is woken every 50 microseconds, so some run again before they are held.
-    let program = perl(&format!(
-        "fork for 1..3; $SIG{{CONT}} = sub {{}}; \
-         my $event = pack(\"x8 l l x48\", SIGCONT, 0); my $timer = pack(\"q\", 0); \
-         syscall({timer_create}, 1, $event, $timer) == 0 or die; \
-         my $times = pack(\"q4\", 0, 50000, 0, 50000); \
-         syscall({timer_settime}, unpack(\"q\", $timer), 0, $times, 0) == 0 or die; \
-         my $file = \"woken$$\"; note($file) while 1"
-    ));
-    let mut running = Running::new(&[&program], &[]).await;
-    let work = running.place.path("work");
-    let woken = || -> Vec<String> {
-        let files = std::fs::read_dir(&work).unwrap();
-        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-        names.filter(|name| name.starts_with("woken")).collect()
-    };
-    within_3_seconds(async {
-        while woken().len() < 8 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let files = woken();
-    let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    for _ in 0..5 {
-        // It may take too long, and then all of them go on too.
-        let _ = within_3_seconds(running.jobs.pause()).await;
-        running.jobs.go_on();
-        running.all_grow(&files).await;
-    }
-    within_3_seconds(running.jobs.close()).await;
-}
-
-#[tokio::test]
 async fn a_job_that_blinds_the_program_that_pauses_it_is_not_taken_for_paused() {
     let prlimit = CALLS.prlimit;
     // The program that pauses started bash, which became this one. From now on it can open no file.

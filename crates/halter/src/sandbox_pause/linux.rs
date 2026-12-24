@@ -152,7 +152,35 @@ fn thread_state(stat: &str) -> Option<State> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+
+    /// Whether another process holds `pid` as a debugger does.
+    fn is_held(pid: Pid) -> bool {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        !status.lines().any(|line| line == "TracerPid:\t0")
+    }
+
+    #[test]
+    fn a_process_that_runs_while_it_is_held_is_let_go_of_too() {
+        let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
+        // It looked stopped and was woken before it was held.
+        let state = State::Stopped;
+        let mut holds = Holds::default();
+        let kept = holds.keep_stopped(&[Other { pid, state }]);
+        let was_held = is_held(pid);
+        holds.let_go();
+        holds.let_go_of_the_rest();
+        let is_held_still = is_held(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert!(matches!(kept, Kept::NotYet));
+        assert!(was_held);
+        assert!(!is_held_still);
+    }
 
     #[test]
     fn a_thread_is_judged_by_the_letter_after_its_programs_name() {
