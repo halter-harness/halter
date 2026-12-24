@@ -649,7 +649,7 @@ fn cleared_line(output_file: Option<&str>) -> String {
 }
 
 /// Whether a reply was finished, so its tool calls run and it is sent back on later turns.
-fn is_complete(stop: StopReason) -> bool {
+pub(crate) fn is_complete(stop: StopReason) -> bool {
     match stop {
         StopReason::EndTurn | StopReason::ToolUse => true,
         StopReason::OutputLimit | StopReason::ContextFull | StopReason::Refused => false,
@@ -658,7 +658,7 @@ fn is_complete(stop: StopReason) -> bool {
 
 /// The id of a block that asks for a tool and the tool's name, including one whose input is not
 /// valid JSON, since that call also needs a result.
-fn id_and_name(block: &Block) -> Option<(&str, &str)> {
+pub(crate) fn id_and_name(block: &Block) -> Option<(&str, &str)> {
     match block {
         Block::ToolCall { id, name, .. } | Block::MalformedToolCall { id, name, .. } => {
             Some((id, name))
