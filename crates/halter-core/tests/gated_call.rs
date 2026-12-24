@@ -126,6 +126,7 @@ fn setup(
         hooks: Vec::new(),
         person: PersonAt::Terminal,
         job_tool: false,
+        check: None,
     }
 }
 
@@ -628,6 +629,7 @@ fn resume_setup(
         skills: None,
         person: PersonAt::Terminal,
         decision,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }
