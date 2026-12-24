@@ -45,6 +45,8 @@ pub(crate) enum WhyNot {
     /// Its window is known only once it is loaded, and it may be too small. A server drops the
     /// start of a conversation that is too long for it without an error.
     NotLoaded,
+    /// The user is asked about it each time, and there is no session yet that it could be for.
+    AskedEachTime,
 }
 
 /// What a list calls the program that serves models.
