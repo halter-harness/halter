@@ -444,6 +444,20 @@ mod tests {
     }
 
     #[test]
+    fn the_open_list_takes_in_jobs_that_start_and_end() {
+        let mut state = with_two_jobs();
+        run(&mut state, "/jobs");
+        state.take_event(done(6, 1));
+        let stop = key(KeyCode::Char('s'));
+        assert_eq!(state.take_key(stop), None, "the first job has ended");
+        state.take_event(job_started(7, "00:50.000", 3, "make docs", &[]));
+        for _ in 0..2 {
+            state.take_key(key(KeyCode::Down));
+        }
+        assert_eq!(state.take_key(stop), Some(Action::StopJob(3)));
+    }
+
+    #[test]
     fn a_job_is_stopped_from_the_list_and_from_its_output() {
         let mut state = with_two_jobs();
         assert_eq!(run(&mut state, "/jobs"), None);
