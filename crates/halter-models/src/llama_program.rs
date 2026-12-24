@@ -113,6 +113,11 @@ impl ProgramSource {
         Ok(ProgramSource { site, archive })
     }
 
+    /// Where this build of the program is in `folder` once it was downloaded.
+    pub fn program_in(folder: &Path) -> PathBuf {
+        folder.join(BUILD).join(PROGRAM)
+    }
+
     /// The path of the program in `folder`, which is made when missing. The program is downloaded
     /// first when this build of it isn't there yet.
     ///
@@ -121,7 +126,7 @@ impl ProgramSource {
     /// future the next call begins again, as it does when the program is missing from it. Nothing else in `folder` is changed.
     pub async fn get(&self, folder: &Path, clock: &impl Clock) -> Result<PathBuf, ProgramError> {
         let place = folder.join(BUILD);
-        let program = place.join(PROGRAM);
+        let program = ProgramSource::program_in(folder);
         if program.is_file() {
             return Ok(program);
         }

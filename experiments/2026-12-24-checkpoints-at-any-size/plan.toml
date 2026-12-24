@@ -1,0 +1,85 @@
+schema_version = 2
+kind = "measurement"
+title = "What a checkpoint costs in a workspace of up to a million files"
+hypothesis = """
+A checkpoint today looks at every file before and after each command, so its cost grows with the
+workspace, and past 300,000 files there are no checkpoints at all. In the rewind table of 22
+December 2026 a later snapshot of 150,000 files took a median of 0.641 s on Linux and 1.735 s on an
+Intel Mac, and the first command waited 22.86 s and 107.01 s.
+
+When the operating system tells Halter which files changed, a checkpoint stores those alone, and the
+first copy of the workspace is made in the background. The session of the rewind table is run twice
+in workspaces of 1,000, 100,000, 150,000 and 1,000,000 files. In the "whole" session the first
+reply of the model comes only once the first copy is complete. In the "early" session it comes at once, so
+commands run while the copy is going on. A change there counts as made before the copy was complete
+when the snapshot before its call names folders that are not known yet. It is expected that:
+
+1. Whole session: a later snapshot costs the same at every size. The waits before a call and the
+   waits after one are judged apart. Each has a median of at most 0.1 s on Linux and 0.3 s on a Mac,
+   a 95th percentile of at most three times that, and at 1,000,000 files a median of at most twice
+   the one at 1,000 files on the same machine.
+2. Early session: the first command waits at most 1 s at every size, and so does the first command
+   after each resume.
+3. The first copy of 1,000,000 files ends within 5 minutes on Linux and 15 minutes on a Mac, from
+   the start of Halter in the whole session, and a session has checkpoints at that size. In the early
+   session each run of Halter goes on with the copy where the one before it stopped, the killed one
+   included, and does not copy a file again that has not changed.
+4. Whole session: every change ends in the outcome that python/src/halter_harness/rewind_script.py
+   expects, at every size. No other path changes, the undo brings every path back, and the second
+   rewind ends where the first one did.
+5. Early session: a change made before the copy was complete ends as in the whole session, or is
+   named as not restored. None is missed in silence that the script does not expect to be. No other
+   path changes, nothing is removed because it had no copy, the undo brings back every path that the
+   rewind changed, and the second rewind ends where the first one did.
+6. A command that writes 100,000 new files, run once more at the end of the whole session at
+   100,000 files, is taken back by a rewind to the point before it, also when the system drops
+   reports of it. Where Halter cannot tell, it names the folder.
+
+The model is a script, so no model is called and nothing is paid for. Before the run,
+halter-rewind-table gets the two sessions, the held reply, the waits after a resume, the times of
+the copy and the large command. This plan does not cover a workspace on a network disk.
+
+The run counts as it comes out. A time over its bound, or a change with another outcome, is named in
+notes.md with its reason, and the fix gets its own run.
+"""
+cost_cap_usd = 0.0
+
+[[counts]]
+count = "Seconds each command waits for its snapshots in both sessions: the first command, the first after each resume, and the median and 95th percentile of the later waits before a call and after one, at each size"
+over = ["scripted session", "workspaces", "Halter build", "machines"]
+answers = "Whether the cost of a checkpoint follows the files that changed and no longer the size of the workspace"
+
+[[counts]]
+count = "Seconds from Halter's start until the first copy is complete in the whole session, the files copied by the end of each run of Halter in the early one, and the store's size, at each size"
+over = ["workspaces", "Halter build", "machines"]
+answers = "What a workspace costs once, in time and disk, before all of it can be rewound, and whether short runs of Halter get there too"
+
+[[counts]]
+count = "Changes by outcome, and paths that no change explains or that the undo or the second rewind left different, in the whole session, and in the early one for the changes before and after the copy was complete"
+over = ["scripted session", "workspaces", "Halter build", "machines"]
+answers = "Whether a rewind stays as exact when Halter is told of changes and does not look for them"
+
+[[counts]]
+count = "Files of the large command that the rewind removed, named or missed, and whether the system dropped reports of them"
+over = ["scripted session", "Halter build", "machines"]
+answers = "Whether changes that come faster than the system reports them are still taken back"
+
+[[inputs]]
+name = "scripted session"
+source = "python/src/halter_harness/rewind_script.py, the session of the rewind table, run once as the whole session and once as the early one"
+pin = "The commit that notes.md records"
+
+[[inputs]]
+name = "workspaces"
+source = "python/src/halter_harness/made_up_workspace.py makes each from its number of files alone, so every run and every machine gets the same files"
+pin = "The same commit"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter as of the first commit on main whose checkpoints store only what the operating system reports and whose halter-rewind-table runs both sessions, or a later one that notes.md names, built with: cargo build --release --locked -p halter-harness"
+pin = "notes.md records the commit and the binary's sha256"
+
+[[inputs]]
+name = "machines"
+source = "One Linux machine with bubblewrap and one Mac, both in the os sandbox, each running halter-rewind-table with --files 1000 100000 150000 1000000"
+pin = "notes.md records each machine's processor and disk, its system's version and the git version"

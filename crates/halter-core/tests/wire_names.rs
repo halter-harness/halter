@@ -127,6 +127,10 @@ fn model_failures_are_written_under_kind_with_their_details() {
             json!({"kind": "bad_request", "message": "made-up message"}),
         ),
         (
+            ModelFailure::LocalModelStopped { message: message() },
+            json!({"kind": "local_model_stopped", "message": "made-up message"}),
+        ),
+        (
             ModelFailure::UnexpectedStatus {
                 status: 409,
                 message: message(),
@@ -150,6 +154,7 @@ fn model_failures_are_written_under_kind_with_their_details() {
             | ModelFailure::ContextTooLong
             | ModelFailure::CertificateRejected { .. }
             | ModelFailure::BadRequest { .. }
+            | ModelFailure::LocalModelStopped { .. }
             | ModelFailure::UnexpectedStatus { .. }
             | ModelFailure::BadReply { .. } => {}
         }
@@ -193,9 +198,13 @@ fn stop_reasons_efforts_and_providers_have_their_written_names() {
         (Provider::Anthropic, "anthropic"),
         (Provider::OpenaiCompatible, "openai-compatible"),
         (Provider::OpenaiResponses, "openai-responses"),
+        (Provider::Local, "local"),
     ] {
         match provider {
-            Provider::Anthropic | Provider::OpenaiCompatible | Provider::OpenaiResponses => {}
+            Provider::Anthropic
+            | Provider::OpenaiCompatible
+            | Provider::OpenaiResponses
+            | Provider::Local => {}
         }
         assert_eq!(written(&provider), json!(name));
     }

@@ -34,6 +34,7 @@ mod listed_hooks;
 mod listed_servers;
 mod listed_skills;
 mod local_models;
+mod local_run;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;

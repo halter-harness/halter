@@ -3,7 +3,6 @@
 
 use std::path::Path;
 
-use halter_core::key_store::KeyStore;
 use halter_core::manifest::ProfileDefaults;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -11,7 +10,7 @@ use halter_core::profile::Profile;
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::when_asked::WhenAsked;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::exit::Outcome;
 use crate::model_catalog::{ProviderList, Wanted};
 use crate::only_local::check_is_local;
@@ -40,14 +39,14 @@ pub(crate) fn fallback(flag: Option<WhenAskedChoice>, person: &PersonAt) -> Fall
 
 /// The reviewer for a session set to `when_asked`, or none for any setting but `review`. Reads
 /// the profile the policy's `[review]` table names, fills its prices from `list_for` as of
-/// `today`, and sets up its adapter with its own key, from the environment or else from `stored`. Fails when the policy names no reviewer,
-/// or its profile or key can't be read, so the session doesn't start.
+/// `today`, and sets up its adapter for `session` with its own key. Fails when the policy names no
+/// reviewer, or its profile or key can't be read, so the session doesn't start.
 pub(crate) fn reviewer(
     when_asked: WhenAsked,
     policy: &Policy,
     fallback: Fallback,
     today: &str,
-    stored: Option<&KeyStore>,
+    session: &ForSession<'_>,
     list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<Option<Reviewer<Adapter>>, Outcome> {
     match when_asked {
@@ -63,7 +62,7 @@ pub(crate) fn reviewer(
     };
     let (profile, _) = read_profile(&review.profile, today, list_for)?;
     check_is_local(policy.only_local, &profile.model).map_err(of_the_reviewer)?;
-    let model = Adapter::new(&profile.model, stored)
+    let model = Adapter::new(&profile.model, session)
         .map_err(|error| Outcome::CannotRun(format!("the reviewer: {error}")))?;
     Ok(Some(Reviewer {
         model,
@@ -138,6 +137,7 @@ pub(crate) fn hidden_keys(session_keys: Vec<String>, policy: &Policy) -> Vec<Str
 
 #[cfg(test)]
 mod tests {
+    use halter_core::sandbox_setting::SandboxSetting;
     use std::path::PathBuf;
 
     use halter_core::policy::ReviewSettings;
@@ -179,7 +179,11 @@ mod tests {
             policy,
             Fallback::Wait,
             "2026-12-17",
-            None,
+            &ForSession {
+                id: "made-up-session",
+                setting: SandboxSetting::Os,
+                stored: None,
+            },
             model_catalog::built_in,
         )
     }

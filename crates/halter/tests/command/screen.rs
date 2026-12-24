@@ -66,7 +66,10 @@ pub(crate) const CLEAR_SCREEN: &str = "\u{1b}[2J";
 /// Wipes every line of the screen below the top one, then the top one.
 const WIPE_SCREEN: &str = "\u{1b}[2;1H\u{1b}[J\u{1b}[1;1H\u{1b}[2K";
 
-/// Ends a frame the terminal shows all at once.
+/// Begins a frame the terminal shows all at once.
+const BEGIN_FRAME: &str = "\u{1b}[?2026h";
+
+/// Ends such a frame.
 const END_FRAME: &str = "\u{1b}[?2026l";
 
 /// Asks the terminal to say when its window gains and loses focus.
@@ -210,11 +213,20 @@ fn shows(written: &[u8], wanted: &str) -> bool {
     (1..=STATUS_ROW).any(|row| shown_row(written, row).contains(wanted))
 }
 
+/// The part of `text` that a terminal shows: all but a frame whose end has not come yet.
+fn without_a_half_frame(text: &str) -> &str {
+    match text.rfind(BEGIN_FRAME) {
+        Some(begin) if !text[begin..].contains(END_FRAME) => &text[..begin],
+        _ => text,
+    }
+}
+
 /// The text that `written` leaves on row `row` of the screen, counted from 1. Follows cursor
 /// moves, carriage returns, new lines and whole-screen clears, and skips every other escape
 /// code. Each character takes one cell, which holds for the narrow text the tests look for.
 fn shown_row(written: &[u8], row: usize) -> String {
     let text = String::from_utf8_lossy(written);
+    let text = without_a_half_frame(&text);
     let mut chars = text.chars().peekable();
     let (mut at_row, mut at_column) = (1, 1);
     let mut cells: Vec<char> = Vec::new();
@@ -525,6 +537,16 @@ fn printed_after_the_screen(written: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn a_frame_counts_only_once_all_of_it_has_come() {
+    let first = format!("{BEGIN_FRAME}\u{1b}[1;1Hold{END_FRAME}");
+    let half = format!("{first}{BEGIN_FRAME}\u{1b}[1;1Hnew");
+    assert!(shows(half.as_bytes(), "old"));
+    let whole = format!("{half}{END_FRAME}");
+    assert!(shows(whole.as_bytes(), "new"));
+    assert!(shows(format!("{whole}\nafter").as_bytes(), "after"));
 }
 
 #[test]
@@ -1210,6 +1232,24 @@ fn a_new_session_reads_the_files_again_and_starts_on_the_same_screen() {
     assert!(records[1].contains("\"max_turns\":7"));
     let second = server.requests()[1].body.to_string();
     assert!(!second.contains("fix the dates"), "{second}");
+}
+
+#[test]
+fn a_branch_switched_while_a_session_is_open_shows_on_the_screen() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let head = scratch.workspace().join(".git/HEAD");
+    fs::create_dir_all(head.parent().unwrap()).unwrap();
+    fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    // Read in the start table, since a long temporary folder leaves the header no room for it.
+    halter.written.wait_for_a_row("On branch main.");
+
+    fs::write(&head, "ref: refs/heads/new-look\n").unwrap();
+    halter.written.wait_for_a_row("On branch new-look.");
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

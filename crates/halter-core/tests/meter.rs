@@ -662,17 +662,21 @@ fn other_settings_of_the_same_model_leave_the_cache_check_as_it_is() {
 }
 
 #[test]
-fn the_same_model_at_another_address_has_a_cache_of_its_own() {
-    let mut record = Record::new(None);
-    record.turn(1);
-    record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
-    record.change_model(|profile| {
-        profile.model.base_url = Some("https://other.example.com/v1".to_owned());
-    });
-    record.turn(2);
-    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+fn the_same_model_at_another_address_or_in_another_file_has_a_cache_of_its_own() {
+    let at_another_address: fn(&mut Profile) =
+        |profile| profile.model.base_url = Some("https://other.example.com/v1".to_owned());
+    let in_another_file: fn(&mut Profile) =
+        |profile| profile.model.file_sha256 = Some("a".repeat(64));
+    for change in [at_another_address, in_another_file] {
+        let mut record = Record::new(None);
+        record.turn(1);
+        record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
+        record.change_model(change);
+        record.turn(2);
+        record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
 
-    assert_eq!(record.rows()[1].cold, None);
+        assert_eq!(record.rows()[1].cold, None);
+    }
 }
 
 #[test]
