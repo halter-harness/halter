@@ -92,6 +92,7 @@ pub mod rewind_targets;
 pub mod sandbox;
 pub mod sandbox_setting;
 pub mod saved_model;
+pub mod saved_results;
 mod script_file;
 pub mod scripted_model;
 pub mod sent_as;
