@@ -377,6 +377,9 @@ pub(crate) enum ModelsAsk {
     Edit,
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// Look again where the session's model runs, since the user wants to send it something that
+    /// `not_local` keeps back, and give the answer to `looked_again`.
+    LookAgain,
 }
 
 /// What a key asks of the user's notes about the project.
@@ -549,6 +552,10 @@ pub(crate) struct State {
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
+    /// Whether the user allowed only local models in this session or no longer, once they did.
+    keeps_to_local: Option<bool>,
+    /// Why the model in use may not be sent a prompt, as the end of a sentence.
+    not_local: Option<String>,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -772,6 +779,8 @@ impl State {
             rewinding: None,
             start_says: Vec::new(),
             settings_changed: false,
+            keeps_to_local: None,
+            not_local: None,
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -2476,6 +2485,9 @@ impl State {
         control: bool,
         ends_armed: bool,
     ) -> Option<Action> {
+        if code == KeyCode::Enter && self.may_not_be_sent() {
+            return None;
+        }
         let cut_off = self.cut_off.as_mut()?;
         let action = match code {
             KeyCode::Enter => Action::CarryOn,
@@ -2647,6 +2659,9 @@ impl State {
             self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
+        if matches!(command, SlashCommand::Skill { .. }) && self.may_not_be_sent() {
+            return None;
+        }
         let held = self.replaced_by.is_some()
             && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
         let waits = matches!(
@@ -2739,6 +2754,59 @@ impl State {
         } else {
             self.joining.remove(&addition)
         }
+    }
+
+    /// Allows only local models from now on, or no longer. `not_local` is why the one in use is none
+    /// while only those are allowed, and with it the session takes no prompt.
+    pub(crate) fn keep_to_local_models(&mut self, on: bool, not_local: Option<String>) {
+        self.keeps_to_local = Some(on);
+        self.not_local = not_local;
+    }
+
+    /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
+    /// allows. The page of models opens for it, unless the user picked another already.
+    pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
+        self.not_local = not_local;
+        if self.picked.is_none()
+            && let Some(says) = self.says_not_local()
+        {
+            self.note = Some(says);
+            self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        }
+    }
+
+    /// Takes in what came of looking again where the model runs. When nothing keeps it from being
+    /// used, what the user wanted to send goes to it.
+    pub(crate) fn looked_again(&mut self, not_local: Option<String>) -> Option<Action> {
+        self.not_local = not_local;
+        self.note = self.says_not_local();
+        if self.not_local.is_some() {
+            return None;
+        }
+        self.take_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    fn says_not_local(&self) -> Option<String> {
+        let why = plain(self.not_local.as_ref()?);
+        Some(format!(
+            "Only local models are allowed, and {why}. /model picks another."
+        ))
+    }
+
+    /// Whether the user's file allows only local models in this session, which `began` so.
+    pub(crate) fn keeps_to_local(&self, began: bool) -> bool {
+        self.keeps_to_local.unwrap_or(began)
+    }
+
+    /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
+    /// is none, and has that looked at again, since its server may have started meanwhile.
+    fn may_not_be_sent(&mut self) -> bool {
+        if self.not_local.is_none() {
+            return false;
+        }
+        self.note = self.says_not_local();
+        self.screen_action = Some(ScreenAction::Models(ModelsAsk::LookAgain));
+        true
     }
 
     /// Whether the session has read text from a website or an MCP server.
@@ -3304,6 +3372,9 @@ impl State {
         if let Some(replaced_by) = self.gives_way_to() {
             // Sent now, it would go to the session that is about to close.
             self.note = Some(replaced_by.under_way().to_owned());
+            return None;
+        }
+        if self.may_not_be_sent() {
             return None;
         }
         if self.waits_for_files(&text) {
@@ -8041,6 +8112,23 @@ mod tests {
 
         assert!(state.cut_off.is_none());
         assert_eq!(state.activity, Activity::Idle);
+    }
+
+    #[test]
+    fn a_cut_off_prompt_is_not_carried_on_with_a_model_that_may_not_be_used() {
+        let mut state = State::new();
+        state.show_earlier(&rewound_lines(13));
+        state.hold_prompts(Some("example-1 runs elsewhere".to_owned()));
+        state.screen_action = None;
+        state.note = None;
+        assert_eq!(state.take_key(enter()), None);
+        assert!(state.cut_off.is_some());
+        let note = state.note.clone().unwrap();
+        assert!(note.contains("example-1 runs elsewhere"), "{note}");
+
+        // The other keys of the bar need no model.
+        assert_eq!(state.take_key(press(KeyCode::Char('r'))), None);
+        assert!(state.page.is_some());
     }
 
     #[test]

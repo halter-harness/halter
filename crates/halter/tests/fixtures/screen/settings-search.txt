@@ -2,7 +2,6 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-
       This project    Now
       MCP servers     None
       Skills          None
@@ -16,6 +15,7 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
+      Local only      Off
 
 
       Gives the model web_search and web_fetch. Searches and page addresses go to Parallel, which
@@ -41,8 +41,8 @@
 
 
 
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 

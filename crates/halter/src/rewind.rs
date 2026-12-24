@@ -116,7 +116,10 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
 /// Does the rewind `to` and returns its receipt.
 fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
     let credentials = Credentials::of_this_user();
-    let prepared = prepare_before_opening(sessions_dir, id, &[], &credentials)?;
+    let prepared =
+        prepare_before_opening(sessions_dir, id, &[], |manifest, lines, dir, granted| {
+            prepare(manifest, lines, dir, granted, &credentials)
+        })?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
