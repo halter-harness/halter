@@ -195,9 +195,8 @@ impl StoppedSession {
 ///   an `Err`, and the only line written then is a `session_resumed` that keeps the count of
 ///   torn bytes `StoppedSession::open` cut, when it cut any.
 /// - The first line written is `session_resumed`. Each background job that was running when the
-///   harness stopped gets a line that says it was cut off, and none is started again. When this
-///   process takes snapshots, those lines come 3 seconds after this function was called at the
-///   soonest, with a snapshot from then, unless one is taken for a call as below.
+///   harness stopped gets a line that says it was cut off, and none is started again. A process
+///   of such a job can still be ending for up to 3 seconds after this function was called.
 /// - Then a call that was running when the harness stopped gets its result line before anything
 ///   else happens: a shell command gets `unknown` with a list of what changed on disk since it
 ///   started, and an edit is made,
@@ -715,18 +714,6 @@ pub(crate) enum Step {
         in_doubt: Option<Box<InDoubt>>,
         not_started: Vec<StartingCall>,
     },
-}
-
-impl Step {
-    /// Whether it begins with closing a call that had a snapshot before it, which takes a late one.
-    pub(crate) fn takes_a_late_snapshot(&self) -> bool {
-        match self {
-            Step::CloseCalls { in_doubt, .. } => in_doubt
-                .as_ref()
-                .is_some_and(|in_doubt| in_doubt.workspace_before.is_some()),
-            Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => false,
-        }
-    }
 }
 
 /// A call whose intent line was written and whose result line was not.

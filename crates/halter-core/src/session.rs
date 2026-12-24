@@ -1326,72 +1326,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Writes that each job was cut off that ran when an earlier process was killed. The jobs were
-    /// killed with it, and none is started again. They share one snapshot from once nothing of them
-    /// is left for certain, so that what the user changes later counts as theirs. None is taken here
-    /// when the first `step` closes a call with one.
-    pub(crate) async fn write_cut_off_jobs(
-        &mut self,
-        step: Option<&Step>,
-    ) -> Result<(), SessionError> {
-        let cut_off = jobs_without_an_end(&self.log.lines);
-        if cut_off.is_empty() {
-            return Ok(());
-        }
-        let has_one_later = step.is_some_and(Step::takes_a_late_snapshot);
-        let (workspace_after, failures) = if has_one_later || !self.checkpoints.are_on() {
-            (None, Vec::new())
-        } else {
-            self.snapshot_after_cut_off_jobs().await
-        };
-        for job in cut_off {
+    /// killed with it, and none is started again. No snapshot is taken for them: a rewind takes what
+    /// changed up to the next one for changes beside them.
+    pub(crate) async fn write_cut_off_jobs(&mut self) -> Result<(), SessionError> {
+        for job in jobs_without_an_end(&self.log.lines) {
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::CutOff,
                 ran_ms: None,
                 output_bytes: None,
                 network: None,
-                workspace_after: workspace_after.clone(),
-            })
-            .await?;
-        }
-        for failure in failures {
-            self.write(Entry::CheckpointFailed {
-                call_id: None,
-                failure,
+                workspace_after: None,
             })
             .await?;
         }
         Ok(())
-    }
-
-    /// Takes a snapshot once every job of an earlier process is gone for certain, and returns it, or
-    /// none with each reason why a snapshot failed: the first one of this process counts too. Each of
-    /// the two gets [`SNAPSHOT_GRACE`].
-    async fn snapshot_after_cut_off_jobs(&mut self) -> (Option<String>, Vec<CheckpointFailure>) {
-        let until_gone = LEFT_COMMAND_ENDS_WITHIN.saturating_sub(self.since(self.opened));
-        let Session {
-            checkpoints, clock, ..
-        } = self;
-        clock.sleep(until_gone).await;
-        let mut failures = Vec::new();
-        let first = in_time(checkpoints.first_failure(), SNAPSHOT_GRACE, &*clock).await;
-        let taken = match first {
-            Some(failure) => {
-                failures.extend(failure);
-                in_time(checkpoints.take(&*clock), SNAPSHOT_GRACE, &*clock).await
-            }
-            None => None,
-        };
-        let taken = taken.unwrap_or_else(|| {
-            checkpoints.tell_of_failure(CheckpointFailure::TimedOut);
-            Some(Err(CheckpointFailure::TimedOut))
-        });
-        match taken {
-            Some(Ok(snapshot)) => return (Some(snapshot), failures),
-            Some(Err(failure)) => failures.push(failure),
-            None => {}
-        }
-        (None, failures)
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.
@@ -1421,7 +1370,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         step: Step,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
-        self.write_cut_off_jobs(Some(&step)).await?;
+        self.write_cut_off_jobs().await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
         self.carry_on(step).await
@@ -1436,7 +1385,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         cut_off: Option<Step>,
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
-        self.write_cut_off_jobs(cut_off.as_ref()).await?;
+        self.write_cut_off_jobs().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;

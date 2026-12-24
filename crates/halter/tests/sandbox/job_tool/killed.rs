@@ -8,11 +8,9 @@ use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, preview_rewind, reopen, rewind};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind_plan::Include;
-use halter_core::session_checkpoints::CheckpointSetup;
 
 use super::rewind::{CHANGES_A_FILE, checkpoints_by, with_checkpoints};
 use super::*;
-use crate::failed_snapshot::{failing_store, failures};
 use crate::store::halter;
 
 /// How long after a resume what an earlier process left running is gone for certain.
@@ -239,8 +237,9 @@ async fn a_session_cut_after_any_line_starts_no_job_again_and_accounts_for_each(
     assert!(cut_off > 5, "{cut_off}");
 }
 
+/// The clock stands still, so a wait would never end.
 #[tokio::test]
-async fn one_snapshot_follows_the_jobs_that_were_cut_off_once_they_are_gone() {
+async fn a_session_goes_on_at_once_after_its_jobs_were_cut_off() {
     let scratch = Scratch::new();
     let replies = vec![start_job(LASTING), start_job(LASTING), done(), done()];
     let mut open = Open::with(with_checkpoints(&scratch).await, replies);
@@ -249,18 +248,10 @@ async fn one_snapshot_follows_the_jobs_that_were_cut_off_once_they_are_gone() {
     kill_before_an_end(&scratch);
 
     let setup = resuming_with_checkpoints(&scratch).await;
-    let clock = setup.clock.clone();
-    let requests = once_gone(clock, carry_on(&scratch, setup, Some("go on"))).await;
-    assert_eq!(requests.len(), 1);
-    let after = snapshots_after(&scratch);
-    let snapshot = after[0].2.clone();
-    assert!(snapshot.is_some());
+    carry_on(&scratch, setup, Some("go on")).await;
     assert_eq!(
-        after,
-        [
-            (1, JobEnding::CutOff, snapshot.clone()),
-            (2, JobEnding::CutOff, snapshot)
-        ]
+        snapshots_after(&scratch),
+        [(1, JobEnding::CutOff, None), (2, JobEnding::CutOff, None)]
     );
     assert_eq!(
         since_the_resume(&scratch)[..4],
@@ -274,7 +265,7 @@ async fn one_snapshot_follows_the_jobs_that_were_cut_off_once_they_are_gone() {
 }
 
 #[tokio::test]
-async fn a_command_that_was_cut_off_beside_a_job_has_the_snapshot_for_both() {
+async fn a_command_that_was_cut_off_beside_a_job_still_gets_its_snapshot() {
     let scratch = Scratch::new();
     let replies = vec![
         start_job(LASTING),
@@ -307,65 +298,43 @@ async fn a_command_that_was_cut_off_beside_a_job_has_the_snapshot_for_both() {
 }
 
 #[tokio::test]
-async fn a_failed_snapshot_after_a_job_that_was_cut_off_has_its_line() {
-    let scratch = Scratch::new();
-    killed_with_a_job(&scratch).await;
-    let store = failing_store(&scratch.0, scratch.0.join("work")).await;
-    let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
-    setup.checkpoints = CheckpointSetup::On(Box::new(store));
-    let clock = setup.clock.clone();
-    once_gone(clock, carry_on(&scratch, setup, Some("go on"))).await;
-    assert_eq!(snapshots_after(&scratch), [(1, JobEnding::CutOff, None)]);
-    // The first one is this process's own first snapshot.
-    let failures = failures(scratch.lines());
-    assert_eq!(failures.len(), 2, "{failures:?}");
-    assert_eq!(
-        since_the_resume(&scratch)[..4],
-        [
-            "session_resumed",
-            "job_ended",
-            "checkpoint_failed",
-            "checkpoint_failed"
-        ]
-    );
-}
+async fn a_rewind_after_a_kill_puts_back_what_changed_beside_the_job_only_when_asked() {
+    for (job_changes, left) in [(false, Some("job\n")), (true, None)] {
+        let to = RewindTo {
+            target: 0,
+            kind: RewindKind::FilesAndConversation,
+            include: Include {
+                interrupted: true,
+                job_changes,
+            },
+        };
+        let scratch = Scratch::new();
+        killed_with_a_job(&scratch).await;
+        let before: Vec<Line> = scratch.lines();
+        let setup = resuming_with_checkpoints(&scratch).await;
+        let sessions = scratch.sessions();
+        let previewed = preview_rewind(
+            &before,
+            &sessions,
+            &setup.checkpoints,
+            None,
+            to,
+            &setup.clock,
+        );
+        let previewed = within_3_seconds(previewed).await.unwrap().unwrap();
 
-#[tokio::test]
-async fn a_rewind_after_a_kill_leaves_alone_what_changed_beside_the_job() {
-    let to = RewindTo {
-        target: 0,
-        kind: RewindKind::FilesAndConversation,
-        include: Include {
-            interrupted: true,
-            job_changes: false,
-        },
-    };
-    let scratch = Scratch::new();
-    killed_with_a_job(&scratch).await;
-    let log = scratch.0.join("work").join("log.txt");
-    let before: Vec<Line> = scratch.lines();
-    let setup = resuming_with_checkpoints(&scratch).await;
-    let sessions = scratch.sessions();
-    let previewed = preview_rewind(
-        &before,
-        &sessions,
-        &setup.checkpoints,
-        None,
-        to,
-        &setup.clock,
-    );
-    let previewed = within_3_seconds(previewed).await.unwrap().unwrap();
-
-    let clock = setup.clock.clone();
-    let rewound = once_gone(clock, Box::pin(rewind(stopped(&scratch), setup, to))).await;
-    let Entry::Rewound { receipt, .. } = rewound.unwrap().unwrap().entry else {
-        panic!("the last line is that of the rewind");
-    };
-    assert_eq!(*receipt, previewed);
-    assert_eq!(receipt.stopped_jobs, []);
-    assert_eq!(fs::read_to_string(log).unwrap(), "job\n");
-    assert_eq!(
-        since_the_resume(&scratch),
-        ["session_resumed", "job_ended", "rewind_started", "rewound"]
-    );
+        let rewound = Box::pin(rewind(stopped(&scratch), setup, to));
+        let rewound = within_3_seconds(rewound).await;
+        let Entry::Rewound { receipt, .. } = rewound.unwrap().unwrap().entry else {
+            panic!("the last line is that of the rewind");
+        };
+        assert_eq!(*receipt, previewed);
+        assert_eq!(receipt.stopped_jobs, []);
+        let log = fs::read_to_string(scratch.0.join("work").join("log.txt"));
+        assert_eq!(log.ok().as_deref(), left);
+        assert_eq!(
+            since_the_resume(&scratch),
+            ["session_resumed", "job_ended", "rewind_started", "rewound"]
+        );
+    }
 }
