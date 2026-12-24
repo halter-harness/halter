@@ -28,6 +28,7 @@ use halter_core::policy::{
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::request_estimate::conversation_tokens;
+use halter_core::rewind::differences::FileDifferences;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -331,12 +332,12 @@ fn do_screen_action(
             let text = scripts_text(&facts.workspace, &files);
             show_in_pager(screen, state, handover, &text)?;
         }
-        ScreenAction::Differences { place, differences } => {
-            let width = usize::from(screen.size()?.width);
-            let theme = state.colours();
-            let lines = difference_lines(&place, &differences, width, &theme);
-            let text = state.glyphs.text(ansi_text(&lines, &theme));
+        ScreenAction::ReadDigest(text) => {
+            let text = state.glyphs.text(plain(&text));
             show_in_pager(screen, state, handover, &text)?;
+        }
+        ScreenAction::Differences { place, differences } => {
+            show_differences(screen, state, handover, &place, &differences)?;
         }
         ScreenAction::Copy(text) => {
             state.take_copied(handover.clipboard.copy(&text, screen.backend_mut())?);
@@ -1621,6 +1622,22 @@ fn edited(
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
     Ok(edited)
+}
+
+/// Shows what a rewind to `place` would change in each file, in the user's pager. Returns what
+/// `show_in_pager` does.
+fn show_differences(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    place: &str,
+    differences: &FileDifferences,
+) -> io::Result<Option<ExitStatus>> {
+    let width = usize::from(screen.size()?.width);
+    let theme = state.colours();
+    let lines = difference_lines(place, differences, width, &theme);
+    let text = state.glyphs.text(ansi_text(&lines, &theme));
+    show_in_pager(screen, state, handover, &text)
 }
 
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager

@@ -19,6 +19,8 @@ use halter_core::changed_profile::profile_now;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::compacted_view::read_in_place;
+use halter_core::compaction::due_when_asked;
 use halter_core::event::{
     CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, SwitchedSkill,
     ToolStatus, Totals,
@@ -39,8 +41,8 @@ use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
-use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
@@ -328,6 +330,8 @@ pub(crate) enum Action {
     Rewind(RewindTo),
     /// Stop the background job with this number.
     StopJob(u32),
+    /// Compact the older turns before the next turn, and have the model keep this in its notes.
+    Compact(Option<String>),
     /// Start a new session, and close this one once that has started.
     NewSession,
     /// Open the earlier session with this id, and close this one once that is open.
@@ -348,6 +352,8 @@ pub(crate) enum ScreenAction {
     /// Show the bytes of these script files, as the gate's question showed them, in the
     /// user's pager.
     ReadScripts(Vec<ScriptFile>),
+    /// Show what the model reads in place of the older turns, in the user's pager.
+    ReadDigest(String),
     /// Show what a rewind would change in each file, in the user's pager.
     Differences {
         /// Where the rewind goes back to, as in `before prompt 2`.
@@ -735,6 +741,20 @@ pub(crate) struct State {
     sent: Vec<String>,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
     recall: Option<Recall>,
+    // A compaction that the user asked for, until the next turn.
+    to_compact: Option<ToCompact>,
+    // Whether the latest prompt has a compaction in it.
+    is_compacted: bool,
+    // Whether the last key sent something, so the next press of the send key can be one too many.
+    just_sent: bool,
+}
+
+/// A compaction that the user asked for.
+struct ToCompact {
+    // What the model has to keep in its notes.
+    keep: Option<String>,
+    // Whether the session knows of it. One that takes the place of an open session does not.
+    is_told: bool,
 }
 
 /// Where Up and Down have got to among the texts sent before.
@@ -798,6 +818,9 @@ impl State {
             boundary: None,
             sent: Vec::new(),
             recall: None,
+            to_compact: None,
+            is_compacted: false,
+            just_sent: false,
             waiting: Vec::new(),
             screen_action: None,
             rewind_armed: false,
@@ -1188,6 +1211,14 @@ impl State {
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
         );
+        match line.entry {
+            Entry::Compacted { .. } => self.just_sent = false,
+            // The session compacts before a turn, so by now it has, unless it was not told yet.
+            Entry::TurnStarted { .. } => {
+                self.to_compact = self.to_compact.take().filter(|asked| !asked.is_told);
+            }
+            _ => {}
+        }
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         lines.push(line);
@@ -1205,6 +1236,7 @@ impl State {
     /// session's `lines` says is done. The prompt that was taken back is ready to be changed and
     /// sent again, unless something else is being written.
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
+        self.is_compacted = false;
         self.items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
@@ -1311,6 +1343,7 @@ impl State {
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. } => {
+                self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
                 }
@@ -1687,6 +1720,8 @@ impl State {
         if key.kind == KeyEventKind::Release {
             return None;
         }
+        let just_sent = std::mem::take(&mut self.just_sent);
+        self.just_sent = just_sent && key.code == KeyCode::Enter;
         if self.question.is_some() {
             return self.key_in_question(key);
         }
@@ -2782,6 +2817,7 @@ impl State {
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Jobs => self.open_jobs(),
             SlashCommand::Rewind => self.open_rewind(),
+            SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
                 self.open_page(Page::Changes(Box::default()));
                 return Some(Action::ReadChanges);
@@ -2802,6 +2838,26 @@ impl State {
             SlashCommand::Quit => return self.quit(),
         }
         None
+    }
+
+    /// Has the session compact its older turns before the next turn, when there are any.
+    fn compact_next(&mut self, keep: Option<String>) {
+        self.note = Some(if due_when_asked(&self.lines).is_some() {
+            let is_told = false;
+            self.to_compact = Some(ToCompact { keep, is_told });
+            "Halter compacts the older turns before the next turn.".to_owned()
+        } else {
+            "There is nothing to compact yet, since the newest turns always stay.".to_owned()
+        });
+    }
+
+    /// Whether the status line says that the send key opens the digest. It does so for the rest of the
+    /// prompt with the compaction and until the next one, while nothing is typed.
+    pub(crate) fn offers_the_digest(&self) -> bool {
+        self.is_compacted
+            && !self.just_sent
+            && self.writing.is_empty()
+            && self.waits_for_an_arrival().is_none()
     }
 
     /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
@@ -2919,6 +2975,13 @@ impl State {
         if let Some(action) = self.due_for_files() {
             return Some(action);
         }
+        if self.replaced_by.is_none()
+            && !self.leaving
+            && let Some(asked) = &mut self.to_compact
+            && !std::mem::replace(&mut asked.is_told, true)
+        {
+            return Some(Action::Compact(asked.keep.clone()));
+        }
         if self.leaving || !self.can_open_again() {
             return None;
         }
@@ -3006,10 +3069,17 @@ impl State {
             self.replaced_by,
             Some(ReplacedBy::ThisOneWithMore | ReplacedBy::ThisOneWithItsKey)
         );
+        let same_record =
+            same_session || self.replaced_by == Some(ReplacedBy::ThisOneWithAnotherModel);
+        let to_compact = self.to_compact.filter(|_| same_record);
         let mut next = State {
             writing: self.writing,
             sent: self.sent,
             recall: self.recall,
+            to_compact: to_compact.map(|asked| ToCompact {
+                is_told: false,
+                ..asked
+            }),
             chosen: self.chosen,
             named: self.named.unread(),
             picked_names: self.picked_names,
@@ -3378,6 +3448,13 @@ impl State {
         if self.line_goes_on() {
             return None;
         }
+        if self.writing.is_empty() && self.waits_for_an_arrival().is_none() {
+            // The first press may have sent something, and the second meant the same.
+            if !self.just_sent {
+                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadDigest);
+            }
+            return None;
+        }
         self.send()
     }
 
@@ -3498,6 +3575,7 @@ impl State {
             Action::SendWithFiles(message.clone(), files)
         };
         self.sent.push(words);
+        self.just_sent = true;
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
                 text: message,
@@ -3518,6 +3596,7 @@ impl State {
 
     fn prompt_recorded(&mut self, at: Timestamp, text: &str, attached: &[MessageFile]) {
         self.message_became_a_prompt(text, attached);
+        self.is_compacted = false;
         self.prompt_started = Some(at);
         self.activity = Activity::Working;
         self.items.push(Item::Prompt {
@@ -5529,6 +5608,201 @@ mod tests {
         }
     }
 
+    /// The first lines of a session with three compactions, the last one in its second prompt.
+    fn long_run(count: usize) -> Vec<Line> {
+        include_str!("../../../halter-core/tests/fixtures/long_run_record.jsonl")
+            .lines()
+            .take(count)
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    fn shown_again(record: &[Line]) -> State {
+        let mut state = State::new();
+        state.show_earlier(record);
+        state
+    }
+
+    /// Two turns of which the newest is so long that the first can leave the model's view.
+    fn an_older_turn() -> Vec<Line> {
+        let mut lines = long_run(13);
+        let Entry::ToolCallFinished { output, .. } = &mut lines[12].entry else {
+            panic!("line 12 is the end of a call");
+        };
+        *output = "x".repeat(90_000);
+        lines
+    }
+
+    /// The state of a session that is at rest after the lines of `record`.
+    fn at_rest_after(record: &[Line]) -> State {
+        let mut state = shown_again(record);
+        state.cut_off = None;
+        state.activity = Activity::Idle;
+        state
+    }
+
+    #[test]
+    fn the_send_key_with_nothing_typed_opens_what_the_model_reads_after_a_compaction() {
+        let mut state = shown_again(&long_run(40));
+        assert!(state.offers_the_digest());
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        let Some(ScreenAction::ReadDigest(text)) = state.screen_action.take() else {
+            panic!("the digest is not opened: {:?}", state.screen_action);
+        };
+        let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
+        assert!(at("Digest 1, shortened.") < at("Digest 2."));
+        assert!(at("Digest 2.") < at("Digest 3."));
+        assert!(at("Digest 3.") < at("What the user wrote, word for word"));
+
+        // Something typed is sent.
+        typed(&mut state, "go on");
+        assert!(!state.offers_the_digest());
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("go on".to_owned()))
+        );
+        // A second press may have come by accident.
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.screen_action, None);
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::ReadDigest(_))
+        ));
+    }
+
+    #[test]
+    fn the_digest_is_offered_from_the_compaction_to_the_next_prompt() {
+        let record = long_run(40);
+        let mut state = State::new();
+        let offered: Vec<u64> = record
+            .iter()
+            .filter(|line| {
+                state.take_event(Event::Recorded((*line).clone()));
+                state.offers_the_digest()
+            })
+            .map(|line| line.seq)
+            .collect();
+        let expected: Vec<u64> = (14..=30).chain(34..=39).collect();
+        assert_eq!(offered, expected);
+
+        let mut state = shown_again(&record[..14]);
+        assert!(!state.offers_the_digest());
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_compaction_is_offered_right_after_a_message_was_sent_too() {
+        let record = long_run(15);
+        let mut state = shown_again(&record[..13]);
+        state.cut_off = None;
+        typed(&mut state, "and the docs");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(Event::Recorded(record[13].clone()));
+        assert!(!state.offers_the_digest());
+        state.take_event(Event::Recorded(record[14].clone()));
+        assert!(state.offers_the_digest());
+    }
+
+    #[test]
+    fn the_send_key_opens_no_digest_while_a_picture_is_on_its_way() {
+        let mut state = shown_again(&long_run(15));
+        state.cut_off = None;
+        assert!(state.offers_the_digest());
+        state.take_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(!state.offers_the_digest());
+        state.take_key(enter());
+        assert_eq!(state.screen_action, None);
+        assert!(state.note.is_some(), "the message waits for the picture");
+    }
+
+    /// Sends `command` as typed, and gives what the session is asked then.
+    fn asked_by(state: &mut State, command: &str) -> Option<Action> {
+        typed(state, command);
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        state.due()
+    }
+
+    #[test]
+    fn a_compaction_that_is_asked_for_goes_to_the_session_once() {
+        let record = an_older_turn();
+        for (command, keep) in [
+            ("/compact", None),
+            ("/compact the parser", Some("the parser".to_owned())),
+        ] {
+            let mut state = at_rest_after(&record);
+            assert_eq!(asked_by(&mut state, command), Some(Action::Compact(keep)));
+            assert_eq!(
+                state.note.as_deref(),
+                Some("Halter compacts the older turns before the next turn.")
+            );
+            assert_eq!(state.due(), None);
+        }
+    }
+
+    #[test]
+    fn a_session_with_no_older_turn_is_not_asked_to_compact() {
+        for lines in [0, 9, 13] {
+            let mut state = at_rest_after(&long_run(lines));
+            assert_eq!(asked_by(&mut state, "/compact"), None, "{lines}");
+            assert_eq!(
+                state.note.as_deref(),
+                Some("There is nothing to compact yet, since the newest turns always stay.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_compaction_that_waits_is_asked_of_the_same_session_opened_again() {
+        let record = an_older_turn();
+        let asked = || {
+            let mut state = at_rest_after(&record);
+            let action = asked_by(&mut state, "/compact the parser");
+            assert!(action.is_some());
+            (state, action)
+        };
+        for (replaced_by, stays) in [
+            (ReplacedBy::ThisOneWithMore, true),
+            (ReplacedBy::ThisOneWithAnotherModel, true),
+            (ReplacedBy::NewSession, false),
+            (ReplacedBy::EarlierSession, false),
+        ] {
+            let (mut state, action) = asked();
+            state.wait_for(replaced_by);
+            let mut next = state.for_the_next_session();
+            next.show_again(&record);
+            assert_eq!(next.due(), action.filter(|_| stays), "{replaced_by:?}");
+        }
+
+        // A turn that started before the session heard of it leaves it to be asked.
+        let mut state = at_rest_after(&record);
+        typed(&mut state, "/compact");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(turn_started(13, "00:05.000"));
+        assert_eq!(state.due(), Some(Action::Compact(None)));
+
+        // By the next turn it is done.
+        let (mut state, _) = asked();
+        let Event::Recorded(turn) = turn_started(13, "00:05.000") else {
+            unreachable!("a turn's start is a recorded line");
+        };
+        state.take_line(turn);
+        state.wait_for(ReplacedBy::ThisOneWithMore);
+        assert_eq!(state.for_the_next_session().due(), None);
+    }
+
+    #[test]
+    fn no_compaction_is_asked_of_a_session_that_is_being_left() {
+        let mut state = at_rest_after(&an_older_turn());
+        state.wait_for(ReplacedBy::ThisOneWithMore);
+        assert_eq!(asked_by(&mut state, "/compact"), None);
+        state.replaced_by = None;
+        state.leaving = true;
+        assert_eq!(state.due(), None);
+    }
+
     #[test]
     fn the_end_of_a_check_says_whether_it_passed() {
         for (status, exit_code, text) in [
@@ -5655,10 +5929,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 12);
+        assert_eq!(choices.len(), 13);
         assert_eq!(chosen, 0);
 
-        for _ in 0..10 {
+        for _ in 0..11 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -5924,10 +6198,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..12 {
+        for _ in 0..13 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 11);
+        assert_eq!(state.command_list().1, 12);
 
         typed(&mut state, "v");
 

@@ -436,13 +436,33 @@ mod tests {
     use super::*;
     use crate::receipt::RestoreAction;
 
-    #[test]
-    fn only_the_jobs_a_rewind_stopped_just_now_are_named() {
+    /// A made-up record with a job for each way to end.
+    fn job_record() -> Vec<Line> {
         let record = include_str!("../tests/fixtures/job_record.jsonl");
-        let mut lines: Vec<Line> = record
+        record
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_job_runs_at_a_target_between_its_start_and_its_end() {
+        let lines = job_record();
+        let is_start = |line: &Line| matches!(line.entry, Entry::JobStarted { job: 1, .. });
+        let is_end = |line: &Line| matches!(line.entry, Entry::JobEnded { job: 1, .. });
+        let started = lines.iter().find(|line| is_start(line)).unwrap().seq;
+        let ended = lines.iter().find(|line| is_end(line)).unwrap().seq;
+        let runs_at = |target| {
+            let running = running_at(&lines, target);
+            running.iter().any(|name| name.starts_with("job 1 "))
+        };
+        let runs = [started - 1, started, ended - 1, ended].map(runs_at);
+        assert_eq!(runs, [false, true, true, false]);
+    }
+
+    #[test]
+    fn only_the_jobs_a_rewind_stopped_just_now_are_named() {
+        let mut lines = job_record();
         let rewound = |line: &Line| matches!(&line.entry, Entry::JobEnded { ending, .. } if *ending == JobEnding::Rewound);
         let at = lines.iter().position(rewound).unwrap();
         lines.truncate(at + 1);
