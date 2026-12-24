@@ -7,6 +7,9 @@ mod both;
 mod cut_off_rewind;
 mod edits;
 mod failed_snapshot;
+// The tests inside the library need the same, and this program can't reach what is only for those.
+#[path = "../../../halter-core/src/sandbox/free_port.rs"]
+mod free_port;
 mod helpers;
 mod hidden_credential;
 mod hook;
