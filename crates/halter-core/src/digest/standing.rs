@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::what_ran::in_workspace;
-use super::{ToDigest, file_name, named};
+use super::{STOOD_HEADING, ToDigest, file_name, named};
 use crate::cut_text::one_line;
 use crate::event::{Entry, ToolStatus};
 use crate::model::Block;
@@ -76,13 +76,8 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
         stood.files.add(of.through_seq, What::ByJob(job));
     }
     let lines = stood.lines(of);
-    (!lines.is_empty()).then(|| {
-        format!(
-            "Where things stood at #{}\n{}\n",
-            of.through_seq,
-            lines.join("\n")
-        )
-    })
+    (!lines.is_empty())
+        .then(|| format!("{STOOD_HEADING}{}\n{}\n", of.through_seq, lines.join("\n")))
 }
 
 /// What the lines so far add up to.

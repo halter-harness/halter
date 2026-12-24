@@ -15,7 +15,8 @@ use reqwest::Response;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::hugging_face::{FileRefusal, HubFiles, RepositoryFile};
+use crate::hugging_face::{HubFiles, RepositoryFile};
+use crate::remote_files::FileRefusal;
 
 /// What stays free on the disk, in bytes. A Mac with less than this slows down and can't update.
 pub const KEPT_FREE: u64 = 10_000_000_000;

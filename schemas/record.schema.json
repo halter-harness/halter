@@ -4955,6 +4955,11 @@
           "description": "`~/.agents/skills/`, the user's own.",
           "type": "string",
           "const": "home"
+        },
+        {
+          "description": "Inside the Halter binary.",
+          "type": "string",
+          "const": "halter"
         }
       ]
     },
