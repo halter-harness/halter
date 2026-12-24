@@ -86,9 +86,9 @@ def _tokens_and_cost(
     else:
         return {}
     cost = math.fsum(count * price for count, price in priced) / 1_000_000
-    # A reviewer may be another model, so its calls cost what Halter recorded for them.
-    reviewed = record.reviewer_cost_usd if record is not None else 0.0
-    return {"tokens": tokens, "cost_usd": cost + reviewed}
+    # A reviewer or a helper may be another model, so its calls cost what Halter recorded for them.
+    apart = record.reviewer_cost_usd + record.helper_cost_usd if record is not None else 0.0
+    return {"tokens": tokens, "cost_usd": cost + apart}
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,9 @@ import os
 import stat
 from pathlib import Path
 
+# Far above the longest record a real trial writes, and far below the memory of the machine.
+MOST_RECORD_BYTES = 1 << 30
+
 
 def stays_inside(path: Path, folder: Path) -> bool:
     """Whether a path, with every link followed, stays inside a folder.

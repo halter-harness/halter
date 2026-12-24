@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::made_up_record::{LONG_RUN_RECORD, Record};
 
 const REWOUND_RECORD: &str = include_str!("../fixtures/rewound_record.jsonl");
+const HELPER_RECORD: &str = include_str!("../fixtures/helper_record.jsonl");
 const BOUNDARY_RECORD: &str = include_str!("../fixtures/boundary_record.jsonl");
 const VERSION_2_RECORD: &str = include_str!("../fixtures/version_2_record.jsonl");
 const EXTENSION_RECORD: &str = include_str!("../fixtures/extension_record.jsonl");
@@ -138,8 +139,89 @@ fn the_time_of_a_session_adds_up_to_its_length() {
         between_prompts_ms: 32,
         stopped_ms: 64,
         halter_ms: 128,
+        inspection_ms: 256,
     };
-    assert_eq!(each_part.length_ms(), 255);
+    assert_eq!(each_part.length_ms(), 511);
+}
+
+#[test]
+fn a_helpers_time_cost_and_leftovers_are_in_the_report() {
+    let report = report(HELPER_RECORD);
+
+    let left = report.needs_a_look.iter().filter_map(|look| match look {
+        NeedsALook::InspectionLeftAChange {
+            seq,
+            files,
+            repository_moved,
+        } => Some((*seq, files.join(" "), *repository_moved)),
+        _ => None,
+    });
+    // The first inspection left nothing changed.
+    assert_eq!(
+        left.collect::<Vec<_>>(),
+        [(26, "src/dates.db".to_owned(), true)]
+    );
+
+    // An explorer and an advisor count as the calls they run in, and an inspection as itself, up to
+    // where its files are back.
+    let by_hand = TimeSpent {
+        model_ms: 8_000,
+        commands_ms: 4_045,
+        inspection_ms: 50_070,
+        between_prompts_ms: 60_005,
+        stopped_ms: 9_000,
+        questions_ms: 10,
+        halter_ms: 80,
+        ..TimeSpent::default()
+    };
+    assert_eq!(report.time, by_hand);
+    let costs: Vec<_> = report
+        .models
+        .iter()
+        .map(|model| (model.model.as_str(), model.cost_usd.unwrap()))
+        .collect();
+    let [("example-model-1", main), ("example-advisor-1", advisor)] = costs[..] else {
+        panic!("two models were called: {costs:?}");
+    };
+    assert!((advisor - 0.0125).abs() < 1e-12);
+    assert!((main + advisor - report.totals.cost_usd.unwrap()).abs() < 1e-12);
+}
+
+#[test]
+fn a_helper_is_named_with_its_model_when_a_call_of_it_was_answered_or_counted() {
+    // Turns, input tokens and whether the model is one that was called.
+    for (turns, tokens, was_called) in [(0, 5, true), (1, 0, true), (0, 0, false)] {
+        let mut record = Record::new();
+        let started = json!({"helper": 1, "role": "advisor", "model": "adviser",
+            "record": "helpers/1/record.jsonl"});
+        record.add("helper_started", started);
+        let usage = json!({"input_tokens": tokens, "cache_read_tokens": 0,
+            "cache_write_tokens": 0, "output_tokens": 0});
+        let used = json!({"turns": turns, "usage": usage, "cost_usd": 0.5});
+        let ended = json!({"helper": 1, "outcome": "cut_off", "used": used});
+        record.add("helper_ended", ended);
+        let models = session_report(&record.lines, None).models;
+        let adviser = models.iter().find(|model| model.model == "adviser");
+        let cost = adviser.and_then(|model| model.cost_usd);
+        assert_eq!(cost, was_called.then_some(0.5), "{turns} {tokens}");
+    }
+}
+
+#[test]
+fn an_inspection_needs_a_look_for_a_file_or_a_repository_it_left_changed() {
+    for (files, moved, needs_a_look) in [
+        (json!(["a.db"]), false, true),
+        (json!([]), true, true),
+        (json!([]), false, false),
+    ] {
+        let mut record = Record::new();
+        let inspected = json!({"helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "not_put_back": files, "repository_moved": moved});
+        record.add("inspected", inspected);
+        let looks = session_report(&record.lines, None).needs_a_look;
+        let is_it = |look: &NeedsALook| matches!(look, NeedsALook::InspectionLeftAChange { .. });
+        assert_eq!(looks.iter().any(is_it), needs_a_look, "{files} {moved}");
+    }
 }
 
 #[test]
@@ -496,6 +578,29 @@ fn a_file_counts_as_changed_since_the_check_only_when_something_says_so() {
     assert_eq!(since(&record), SinceLastRun::NothingChanged);
     call(&mut record, "shell", None, None);
     assert_eq!(since(&record), SinceLastRun::NotKnown);
+}
+
+#[test]
+fn an_inspection_since_the_check_counts_by_what_it_left() {
+    let started = |role: &str| json!({"helper": 1, "role": role, "model": "m", "record": "helpers/1/record.jsonl"});
+    let mut record = checked();
+    record.add("helper_started", started("explorer"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    record.add("helper_started", started("inspector"));
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    for (after, expected) in [
+        ("two", SinceLastRun::Changed),
+        ("one", SinceLastRun::NothingChanged),
+    ] {
+        let inspected = json!({"helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "repository_moved": false, "workspace_after": after});
+        record.add("inspected", inspected);
+        assert_eq!(since(&record), expected);
+    }
+    let mut from_another = started("inspector");
+    from_another["workspace_before"] = json!("two");
+    record.add("helper_started", from_another);
+    assert_eq!(since(&record), SinceLastRun::Changed);
 }
 
 #[test]

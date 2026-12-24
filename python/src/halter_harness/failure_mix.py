@@ -21,11 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from halter_harness.arm_reading import MOST_RECORD_BYTES
 from halter_harness.atif_trace import RecordNotTraceable, read_record, reasoning_characters
 from halter_harness.job_folder import JobRefused, Trial, read_job
 from halter_harness.shell_writes import ROUTES, stopped_on_syntax_error, write_route
-from halter_harness.trial_files import unreadable_reason
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 # The lines that carry the usage of one of the session's own model calls.
 _USAGE_LINES = (

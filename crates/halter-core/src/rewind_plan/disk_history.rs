@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use crate::approval::Question;
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::event::{Entry, Line};
+use crate::helper_run::HelperRole;
 use crate::job_ending::JobEnding;
 
 /// The stretches between a session's snapshots, in the order they happened.
@@ -28,6 +29,9 @@ pub(super) struct DiskHistory {
     pub(super) unfinished: Option<Timestamp>,
     /// The background jobs that ran after the target, those that were running there too.
     pub(super) job_runs: Vec<JobRun>,
+    /// When each inspection ran that ended. What it changed is mostly put back before its second
+    /// snapshot, so no stretch shows it.
+    pub(super) inspections: Vec<Span>,
 }
 
 /// The time between two snapshots.
@@ -45,10 +49,12 @@ pub(super) enum Whose {
     /// Those of a call of the session, or of a rewind of it.
     Session(Span),
     /// Those of a call or a rewind that was cut off, and of anyone who changed a file before a
-    /// later process took its second snapshot.
+    /// later process took its second snapshot. Or those of an inspection that Halter could not all
+    /// put back, and of anyone who changed a file meanwhile.
     CutOff(Span),
     /// Those of a background job of the session and of anyone else, which nobody can tell apart.
-    /// A job ran for the whole time, and no call of the session with a snapshot before it.
+    /// A job ran for the whole time, and no call of the session with a snapshot before it. Or a job
+    /// ran at some moment of an inspection.
     BesideJobs(Span),
     /// Those of anyone else.
     Others,
@@ -119,6 +125,9 @@ enum What {
     Call,
     /// A run of the user's check. When Halter dies as it runs, no line ever ends it.
     Check,
+    /// An inspection of the work. Halter puts back what it changed, and when Halter dies as it runs,
+    /// no line ever ends it.
+    Inspection,
     Rewind,
 }
 
@@ -175,6 +184,7 @@ impl DiskHistory {
             without_both: reader.without_both,
             unfinished: began,
             job_runs,
+            inspections: reader.inspections,
         }
     }
 }
@@ -214,13 +224,21 @@ pub(crate) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
         | Entry::JobEnded {
             workspace_after: snapshot,
             ..
+        }
+        | Entry::HelperStarted {
+            workspace_before: snapshot,
+            ..
+        }
+        | Entry::Inspected {
+            workspace_after: snapshot,
+            ..
         } => snapshot.as_deref(),
         _ => None,
     })
 }
 
-/// Whether `lines`, a whole record, ends inside a call, a run of the check or a rewind that can change
-/// files, so no snapshot says what it did.
+/// Whether `lines`, a whole record, ends inside a call, a run of the check, an inspection or a rewind
+/// that can change files, so no snapshot says what it did.
 pub(crate) fn ends_inside_a_change(lines: &[Line]) -> bool {
     let mut reader = Reader::default();
     for line in lines {
@@ -249,6 +267,9 @@ struct Reader {
     /// before or after all of them.
     had_no_job: bool,
     job_runs: Vec<JobRun>,
+    inspections: Vec<Span>,
+    /// Whether the inspection that has not ended left a change that Halter could not put back.
+    left_a_change: bool,
 }
 
 /// The latest snapshot a reader has come to.
@@ -283,10 +304,15 @@ impl Reader {
             | Entry::CheckStarted {
                 workspace_before, ..
             }
+            | Entry::HelperStarted {
+                role: HelperRole::Inspector,
+                workspace_before,
+                ..
+            }
             | Entry::RewindStarted {
                 workspace_before, ..
             } => {
-                // What a cut-off check changed ends with the next first snapshot.
+                // What a cut-off check or inspection changed ends with the next first snapshot.
                 if let Some(cut_off) = self.unfinished.take() {
                     self.end(&cut_off, workspace_before.as_deref(), true, line_before);
                 }
@@ -300,6 +326,7 @@ impl Reader {
                     what: match line.entry {
                         Entry::RewindStarted { .. } => What::Rewind,
                         Entry::CheckStarted { .. } => What::Check,
+                        Entry::HelperStarted { .. } => What::Inspection,
                         _ => What::Call,
                     },
                 });
@@ -315,8 +342,11 @@ impl Reader {
                 ..
             } => {
                 // A call that never started, or can't write, has no snapshot and changed nothing.
-                let begun = self.unfinished.take_if(|begun| begun.what != What::Check);
-                if let Some(begun) = begun {
+                let is_call_or_rewind = |begun: &mut Begun| match begun.what {
+                    What::Call | What::Rewind => true,
+                    What::Check | What::Inspection => false,
+                };
+                if let Some(begun) = self.unfinished.take_if(is_call_or_rewind) {
                     self.end(&begun, workspace_after.as_deref(), *closed_late, line.ts);
                 }
             }
@@ -324,6 +354,16 @@ impl Reader {
                 workspace_after, ..
             } => {
                 if let Some(begun) = self.unfinished.take() {
+                    self.end(&begun, workspace_after.as_deref(), false, line.ts);
+                }
+            }
+            Entry::Inspected {
+                workspace_after,
+                not_put_back,
+                ..
+            } => {
+                if let Some(begun) = self.unfinished.take() {
+                    self.left_a_change = !not_put_back.is_empty();
                     self.end(&begun, workspace_after.as_deref(), false, line.ts);
                 }
             }
@@ -346,6 +386,17 @@ impl Reader {
             // Its changes can't be told from those made before it.
             (None, _) => Whose::Others,
             (Some(_), true) => Whose::CutOff(span),
+            (Some(_), false) if begun.what == What::Inspection => {
+                self.inspections.push(span);
+                if self.left_a_change {
+                    Whose::CutOff(span)
+                } else if self.ran_since.is_empty() {
+                    // What the inspection changed was put back, so what is left is someone else's.
+                    Whose::Others
+                } else {
+                    Whose::BesideJobs(span)
+                }
+            }
             (Some(_), false) => Whose::Session(span),
         };
         if let Some(after) = after {
@@ -378,8 +429,8 @@ impl Reader {
                 workspace_before,
                 ..
             } => {
-                // No call with a snapshot runs then, so one that has not ended is a check that Halter
-                // died with. What it changed ends here.
+                // No call with a snapshot runs then, so what has not ended is a check or an
+                // inspection that Halter died with. What it changed ends here.
                 if after_target
                     && let Some(before) = workspace_before
                     && let Some(cut_off) = self.unfinished.take()

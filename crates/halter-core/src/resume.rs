@@ -770,6 +770,9 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::CheckFinished { .. }
                     | Entry::JobStarted { .. }
                     | Entry::JobEnded { .. }
+                    | Entry::HelperStarted { .. }
+                    | Entry::HelperEnded { .. }
+                    | Entry::Inspected { .. }
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
@@ -960,6 +963,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::HelperEnded { .. }
+        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -1235,6 +1241,8 @@ mod tests {
             end,
             prompt_totals: totals,
             session_totals: totals,
+            helper_totals: None,
+            open_findings: Vec::new(),
         }
     }
 
