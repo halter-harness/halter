@@ -1840,7 +1840,7 @@ impl State {
                 self.page = None;
                 self.pick(picked);
             }
-            model_page::Asked::LookAgain => {
+            model_page::Asked::LookAgain | model_page::Asked::FindAgain => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
             }
             model_page::Asked::Edit => {
@@ -1848,9 +1848,6 @@ impl State {
             }
             model_page::Asked::TestKey(of, key) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
-            }
-            model_page::Asked::FindAgain => {
-                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
             }
             model_page::Asked::Hub(ask) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Hub(ask)));
