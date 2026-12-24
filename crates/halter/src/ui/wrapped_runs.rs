@@ -112,3 +112,26 @@ pub(crate) fn wrapped(runs: &[Run], width: usize, first: &str, hanging: &str) ->
     rows.push(row);
     rows
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(words: &str, width: usize) -> Vec<String> {
+        let rows = wrapped(&[(words.to_owned(), Style::new())], width, "", "  ");
+        let text = |row: &Row| row.iter().map(|span| span.content.as_ref()).collect();
+        rows.iter().map(text).collect()
+    }
+
+    #[test]
+    fn the_spaces_between_words_count_towards_the_width() {
+        assert_eq!(rows("aa bb cc", 8), ["aa bb cc"]);
+        assert_eq!(rows("aa bb cc", 7), ["aa bb", "  cc"]);
+    }
+
+    #[test]
+    fn a_word_breaks_after_its_hyphen_only_where_the_rest_fits_beside_the_hanging_start() {
+        assert_eq!(rows("ab-cdefg", 7), ["ab-", "  cdefg"]);
+        assert_eq!(rows("a-bcdefg", 7), ["a-bcdef", "  g"]);
+    }
+}

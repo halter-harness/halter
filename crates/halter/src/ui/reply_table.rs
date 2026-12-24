@@ -2,6 +2,7 @@
 //! the window is too narrow for that.
 
 use std::iter;
+use std::ops::RangeInclusive;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -16,8 +17,8 @@ use crate::ui::wrapped_runs::{Row, Run, natural_width, widest_word, wrapped};
 const AROUND: usize = 3;
 
 /// The columns a long word can claim before it may be broken, so that one path or address doesn't
-/// push the other columns out. Where the grid doesn't fit with the first, the second is tried.
-const WORD_KEEPS: [usize; 2] = [20, 12];
+/// push the other columns out: the most of these with which the grid still fits.
+const WORD_KEEPS: RangeInclusive<usize> = 12..=20;
 
 /// The character between those of one emoji, such as a family's, which asks to draw them as one.
 const JOINER: char = '\u{200d}';
@@ -153,8 +154,8 @@ pub(crate) fn table_rows(table: &Table, width: usize, theme: &Theme) -> Vec<Row>
         .map(|column| widest(column, &natural_width))
         .collect();
     let words: Vec<usize> = columns.map(|column| widest(column, &widest_word)).collect();
-    let fitted = WORD_KEEPS.iter().find_map(|keeps| {
-        let least = words.iter().map(|word| *word.min(keeps)).collect();
+    let fitted = WORD_KEEPS.rev().find_map(|keeps| {
+        let least = words.iter().map(|word| (*word).min(keeps)).collect();
         widths(&natural, least, width)
     });
     let Some(widths) = fitted else {
@@ -437,6 +438,9 @@ mod tests {
         let narrow = values_of(&laid(&lines, 20));
         assert_eq!(narrow[1..], ["Retrieval- / 1", "Augmented /"]);
         assert_eq!(text(&laid(&lines, 18))[1], "  Retrieval-");
+
+        let lines = ["| Topic | n |", "|---|---|", "| Collaborative | 1 |"];
+        assert_eq!(values_of(&laid(&lines, 21))[1..], ["Collaborative / 1"]);
     }
 
     #[test]
