@@ -11,7 +11,6 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
@@ -112,7 +111,7 @@ fn asked(path: &str, range: Option<&str>, key: Option<&str>) -> Asked {
 /// A server that gives its replies one after another, and 500 when it has none left.
 struct StandIn {
     port: u16,
-    asked: Arc<Mutex<Vec<Asked>>>,
+    asked: watch::Sender<Vec<Asked>>,
     task: JoinHandle<()>,
 }
 
@@ -120,8 +119,8 @@ impl StandIn {
     async fn start(replies: impl IntoIterator<Item = Reply>) -> StandIn {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let noted = Arc::clone(&requests);
+        let requests = watch::Sender::new(Vec::new());
+        let noted = requests.clone();
         let mut replies: VecDeque<Reply> = replies.into_iter().collect();
         let task = tokio::spawn(async move {
             let mut silent = Vec::new();
@@ -129,7 +128,7 @@ impl StandIn {
                 let Some(request) = read_request(&mut connection).await else {
                     continue;
                 };
-                noted.lock().unwrap().push(request);
+                noted.send_modify(|requests| requests.push(request));
                 let none_left = || Reply::new(500, "", b"");
                 let reply = replies.pop_front().unwrap_or_else(none_left);
                 if send(&mut connection, &reply).await == Then::KeepSilent {
@@ -153,7 +152,13 @@ impl StandIn {
     }
 
     fn asked(&self) -> Vec<Asked> {
-        self.asked.lock().unwrap().clone()
+        self.asked.borrow().clone()
+    }
+
+    /// Waits until `count` requests are here.
+    async fn wait_until_asked(&self, count: usize) {
+        let mut asked = self.asked.subscribe();
+        asked.wait_for(|asked| asked.len() >= count).await.unwrap();
     }
 }
 
@@ -457,6 +462,8 @@ async fn a_broken_connection_waits_longer_each_time_and_goes_on() {
         // After some bytes came, the wait begins from the shortest again.
         for (kept, wait) in [(0, 1), (0, 2), (600, 1), (600, 2)] {
             if (kept, wait) == (600, 2) {
+                // One given up sooner would leave its reply to the next request.
+                server.wait_until_asked(4).await;
                 clock.advance_through_sleep(Duration::from_secs(60)).await;
             }
             let waiting = told.wait_for(|progress| {
