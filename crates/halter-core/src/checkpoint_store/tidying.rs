@@ -1,6 +1,6 @@
 //! Drops the snapshots of sessions that ended long ago, and packs the store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,8 @@ use std::process::Stdio;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_store::object_reader::ObjectReader;
+use crate::checkpoint_store::object_reader::{ObjectReader, is_object_id};
+use crate::checkpoint_store::pack_joining::{ToJoin, has_new_packs, note_joined};
 use crate::checkpoint_store::serve_job::{StorePaths, locked_git, take_lock};
 use crate::checkpoint_store::snapshot::{failure, read_commit};
 use crate::checkpoint_store::store_folder::{
@@ -32,6 +33,18 @@ const LOOSE_OBJECTS: usize = 10_000;
 /// The store's file that is there from the moment it needs packing until that is done.
 const TO_PACK_FILE: &str = "to-pack";
 
+/// What that file holds when only new objects need packing. Else everything does.
+const NEW_ONES: &str = "new";
+
+/// What of the store needs packing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToPack {
+    /// What was stored since the last packing.
+    New,
+    /// Everything, and what no snapshot holds goes.
+    Everything,
+}
+
 /// What a tidying did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Tidied {
@@ -42,9 +55,10 @@ pub struct Tidied {
 }
 
 /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
-/// most once a day, and packs the store when it needs it: when it has never been packed, when
-/// snapshots were dropped, when a snapshot stored many files at once in packs of their own, and
-/// when it holds more than 10,000 loose objects. Packing also removes what no snapshot holds.
+/// most once a day, and packs the store when it needs it: when it has never been packed, when a
+/// snapshot stored many files at once in packs of their own, when it holds more than 10,000 loose
+/// objects, and when snapshots were dropped. Only in that last case does it read the whole store,
+/// and remove what no snapshot holds. Otherwise it costs time for the files that are new.
 ///
 /// Other sessions go on taking snapshots beside it. It holds the store's lock only at its start
 /// and at its end, and not while it packs, which takes minutes for a large store. While another
@@ -60,7 +74,7 @@ pub async fn tidy(
     let Some(tidying) = tidying.map_err(|error| cannot_pack(&error))? else {
         return Ok(Tidied::default());
     };
-    let (dropped_sessions, packed) = {
+    let (dropped_sessions, to_pack) = {
         let lock = take_lock(paths, clock).await?;
         let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
         let dropped = sweep(&git, keep, clock.now())?;
@@ -69,18 +83,129 @@ pub async fn tidy(
             start_packing(&paths.store).map_err(|error| cannot_pack(&error))?,
         )
     };
-    if packed {
-        // Git gets this lock in place of the store's, and keeps it even when Halter dies.
-        let git = locked_git(paths, &tidying).map_err(|error| failure(&error.to_string()))?;
-        let pack = write_pack(&git)?;
-        let lock = take_lock(paths, clock).await?;
-        let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
-        remove_what_it_replaces(&git, pack.as_deref())?;
+    if let Some(to_pack) = to_pack {
+        let joined = match join_new(paths, &tidying, clock).await {
+            Ok(lock) => Some(lock),
+            // Something in the store that git can't read stops this, and not the packing of what
+            // the snapshots hold.
+            Err(CheckpointFailure::GitFailed { .. }) => None,
+            Err(failure) => return Err(failure),
+        };
+        let loose = loose_objects(&paths.store.join("objects"));
+        let are_few = loose.is_ok_and(|loose| loose.len() <= LOOSE_OBJECTS);
+        if to_pack == ToPack::New && joined.is_some() && are_few {
+            note_what_is_left(&paths.store)?;
+        } else {
+            // What was not joined can hold files that no one compared with each other yet.
+            let how = joined.as_ref().map_or(&["--no-reuse-delta"][..], |_| &[]);
+            drop(joined);
+            pack_everything(paths, how, &tidying, clock).await?;
+        }
     }
     Ok(Tidied {
         dropped_sessions,
-        packed,
+        packed: to_pack.is_some(),
     })
+}
+
+/// Packs the new objects, whether a snapshot holds them or not. Returns the store's lock, so that
+/// nothing new comes before the caller has noted what is done.
+async fn join_new(
+    paths: &StorePaths,
+    tidying: &StoreLock,
+    clock: &impl Clock,
+) -> Result<StoreLock, CheckpointFailure> {
+    // Git gets this lock in place of the store's, and keeps it even when Halter dies.
+    let git = locked_git(paths, tidying).map_err(|error| failure(&error.to_string()))?;
+    let loose = loose_objects(&paths.store.join("objects"));
+    let mut loose = loose.map_err(|error| cannot_pack(&error))?;
+    let joining = ToJoin::of(&paths.store, loose.len()).map_err(|error| cannot_pack(&error))?;
+    let pack = joining
+        .write_pack(&git)
+        .map_err(|error| cannot_pack(&error))?;
+    if let Some(id) = &pack {
+        remove_loose_copies(&git, id)?;
+    }
+    let lock = take_lock(paths, clock).await?;
+    let replaced = joining.replace_with(&paths.store, pack.as_deref());
+    replaced.map_err(|error| cannot_pack(&error))?;
+    loose.retain(|_, file| file.exists());
+    remove_unreadable(&git, &loose)?;
+    Ok(lock)
+}
+
+/// Removes those of the `loose` objects that git can't read, which is why no pack took them. A
+/// snapshot with the same contents would find the file there and count on it.
+///
+/// The caller holds the store's lock.
+fn remove_unreadable(
+    git: &StoreGit,
+    loose: &HashMap<String, PathBuf>,
+) -> Result<(), CheckpointFailure> {
+    let mut reader = ObjectReader::start(git)?;
+    for (id, file) in loose {
+        let found = is_object_id(id).then(|| reader.ask_for(id));
+        if matches!(found, Some(Ok(Some(_)))) {
+            continue;
+        }
+        // One that cannot be removed must not keep the rest from being tidied.
+        let _ = fs::remove_file(file);
+        if matches!(found, Some(Err(_))) {
+            // Git answers nothing more after it.
+            reader = ObjectReader::start(git)?;
+        }
+    }
+    Ok(())
+}
+
+/// Joins the store's small packs into one that still counts as new for [`tidy`], since each git that
+/// reads the store opens every pack in it. It does nothing when the new pack can take more than the
+/// `room` on the disk, in bytes.
+///
+/// It holds the store's lock only at its end. While another session tidies the store, this does
+/// nothing. Killed part way, it has lost nothing.
+pub(crate) async fn join_small_packs(
+    paths: &StorePaths,
+    room: u64,
+    clock: &impl Clock,
+) -> Result<(), CheckpointFailure> {
+    let tidying = StoreLock::try_take_tidying(&paths.store);
+    let Some(tidying) = tidying.map_err(|error| cannot_pack(&error))? else {
+        return Ok(());
+    };
+    let git = locked_git(paths, &tidying).map_err(|error| failure(&error.to_string()))?;
+    let joining = ToJoin::small_ones(&paths.store).map_err(|error| cannot_pack(&error))?;
+    let bytes = joining.bytes(&paths.store);
+    if bytes.map_err(|error| cannot_pack(&error))? > room {
+        return Ok(());
+    }
+    let pack = joining.write_pack_quickly(&git);
+    let _lock = take_lock(paths, clock).await?;
+    let joined = pack
+        .and_then(|pack| joining.remove_joined(&paths.store, pack.as_deref()))
+        .map_err(|error| cannot_pack(&error));
+    if joined.is_err() {
+        // What git had written of the pack can be large.
+        let folder = paths.store.join("objects/pack");
+        PackFiles::list(&folder)
+            .and_then(|packs| packs.remove_left_behind(&folder))
+            .map_err(|error| cannot_pack(&error))?;
+    }
+    joined
+}
+
+/// Packs what the snapshots hold into one pack, `how` git is told to, and removes the rest.
+async fn pack_everything(
+    paths: &StorePaths,
+    how: &[&str],
+    tidying: &StoreLock,
+    clock: &impl Clock,
+) -> Result<(), CheckpointFailure> {
+    let git = locked_git(paths, tidying).map_err(|error| failure(&error.to_string()))?;
+    let pack = write_pack(&git, how)?;
+    let lock = take_lock(paths, clock).await?;
+    let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
+    remove_what_it_replaces(&git, pack.as_deref())
 }
 
 /// Drops the sessions that are too old, unless the last sweep was less than a day before `now`.
@@ -99,7 +224,7 @@ fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, 
     if !old.is_empty() {
         // Written first. Once the references are gone, nothing else tells that their files are
         // still there.
-        note_packing(git.store()).map_err(|error| cannot_pack(&error))?;
+        note_packing_of_everything(git.store()).map_err(|error| cannot_pack(&error))?;
         delete_references(git, &old)?;
     }
     write_whole(&swept_file, now.as_second().to_string().as_bytes())
@@ -108,8 +233,8 @@ fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, 
     Ok(sessions.count())
 }
 
-/// The references of the sessions and the programs whose last snapshot is older than `keep`, or is no longer in
-/// the store, since git packs no store with such a reference.
+/// The references of the sessions and the programs whose last snapshot is older than `keep`, or is
+/// no longer in the store, since git packs no store with such a reference.
 ///
 /// A session whose last snapshot is there and cannot be read stays, and does not stop the
 /// others from being dropped.
@@ -174,20 +299,32 @@ fn delete_references(git: &StoreGit, references: &[String]) -> Result<(), Checkp
     sent.map_err(cannot)
 }
 
-/// Whether the store needs packing. When it does, this notes it, so a packing that is killed is
-/// done again, and removes what a killed one left.
+/// What of the store needs packing, or none when nothing does. When something does, this notes it,
+/// so a packing that is killed is done again, and removes what a killed one left.
 ///
 /// The caller holds the store's lock and the one of tidying, so no git is writing a pack.
-fn start_packing(store: &Path) -> io::Result<bool> {
+fn start_packing(store: &Path) -> io::Result<Option<ToPack>> {
     let objects = store.join("objects");
     let packs = PackFiles::list(&objects.join("pack"))?;
     let most = if packs.whole { LOOSE_OBJECTS } else { 0 };
-    if !store.join(TO_PACK_FILE).exists() && loose_objects(&objects)?.len() <= most {
-        return Ok(false);
-    }
+    let to_pack = match noted(store)? {
+        Some(to_pack) => to_pack,
+        None if loose_objects(&objects)?.len() > most => ToPack::New,
+        None => return Ok(None),
+    };
     note_packing(store)?;
     packs.remove_left_behind(&objects.join("pack"))?;
-    Ok(true)
+    Ok(Some(to_pack))
+}
+
+/// What the store's note says of what needs packing.
+fn noted(store: &Path) -> io::Result<Option<ToPack>> {
+    match fs::read_to_string(store.join(TO_PACK_FILE)) {
+        Ok(text) if text == NEW_ONES => Ok(Some(ToPack::New)),
+        Ok(_) => Ok(Some(ToPack::Everything)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Removes the packs that a git left half written, which can be large. While a session tidies the
@@ -206,8 +343,15 @@ pub(crate) fn remove_half_packs(store: &Path) -> io::Result<()> {
     PackFiles::list(&folder)?.remove_left_behind(&folder)
 }
 
-/// Has the next tidying pack the store.
+/// Has the next tidying pack what is new in the store.
 pub(crate) fn note_packing(store: &Path) -> io::Result<()> {
+    if noted(store)?.is_some() {
+        return Ok(());
+    }
+    write_whole(&store.join(TO_PACK_FILE), NEW_ONES.as_bytes())
+}
+
+fn note_packing_of_everything(store: &Path) -> io::Result<()> {
     write_whole(&store.join(TO_PACK_FILE), b"")
 }
 
@@ -223,7 +367,7 @@ impl PackFiles {
     fn list(folder: &Path) -> io::Result<PackFiles> {
         let names = fs::read_dir(folder)?
             .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-            .collect::<io::Result<Vec<String>>>()?;
+            .collect::<io::Result<HashSet<String>>>()?;
         // Git writes a pack's index last, and does not see a pack without one. The names it
         // gives files until they are whole, `tmp_pack_x` and `.tmp-1-pack-x.pack`, have none
         // either.
@@ -266,8 +410,9 @@ fn loose_objects(objects: &Path) -> io::Result<HashMap<String, PathBuf>> {
 }
 
 /// Packs what the snapshots and the index hold now. Everything stays in the store, in this pack
-/// or where it was. Returns the name of the pack, or none when they hold nothing.
-fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
+/// or where it was. `how` holds more arguments for git. Returns the name of the pack without an
+/// ending, or none when they hold nothing.
+fn write_pack(git: &StoreGit, how: &[&str]) -> Result<Option<String>, CheckpointFailure> {
     let written = output_of(
         PACKING,
         git.command().map(|mut command| {
@@ -277,12 +422,10 @@ fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
                     "--quiet",
                     "--non-empty",
                     "--delta-base-offset",
-                    // A snapshot of many files left them in packs uncompressed against each
-                    // other, and git takes what is in one pack for as small as it gets.
-                    "--no-reuse-delta",
                 ])
                 // The index too: the next snapshot counts on what it holds.
                 .args(["--all", "--indexed-objects"])
+                .args(how)
                 .arg(git.store().join("objects/pack/pack"));
             command
         }),
@@ -294,7 +437,7 @@ fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
     // The files that are in the pack now go here already. That is slow when they are many, and
     // others would wait for it under the store's lock.
     remove_loose_copies(git, &id)?;
-    Ok(Some(format!("pack-{id}.pack")))
+    Ok(Some(format!("pack-{id}")))
 }
 
 /// Removes the file of each object that is also in the pack `id`, and leaves its folder.
@@ -336,12 +479,27 @@ fn remove_what_it_replaces(git: &StoreGit, pack: Option<&str>) -> Result<(), Che
         PACKING,
         git.command().map(|mut command| {
             command.args(["repack", "-a", "-d", "--quiet", "--no-write-bitmap-index"]);
-            command.args(pack.map(|pack| format!("--keep-pack={pack}")));
+            command.args(pack.map(|pack| format!("--keep-pack={pack}.pack")));
             command
         }),
     )?;
     remove_loose_that_nothing_holds(git)?;
-    fs::remove_file(git.store().join(TO_PACK_FILE)).map_err(|error| cannot_pack(&error))
+    note_joined(git.store(), pack).map_err(|error| cannot_pack(&error))?;
+    note_what_is_left(git.store())
+}
+
+/// Notes that the store is packed, or that packs came while it was, which the next tidying joins.
+/// The caller holds the store's lock.
+fn note_what_is_left(store: &Path) -> Result<(), CheckpointFailure> {
+    let note = store.join(TO_PACK_FILE);
+    let noted = has_new_packs(store).and_then(|has_new| {
+        if has_new {
+            write_whole(&note, NEW_ONES.as_bytes())
+        } else {
+            fs::remove_file(note)
+        }
+    });
+    noted.map_err(|error| cannot_pack(&error))
 }
 
 /// Removes each loose object that no snapshot holds and the index doesn't either, and with them

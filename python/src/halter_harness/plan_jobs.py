@@ -26,7 +26,7 @@ from halter_harness.check_experiments import (
     load_validator,
     schema_errors,
 )
-from halter_harness.held_tasks import held_tasks
+from halter_harness.held_tasks import graded_by, held_tasks
 from halter_harness.job_files import (
     BenchmarkTasks,
     HalterArm,
@@ -43,7 +43,6 @@ from halter_harness.job_files import (
 from halter_harness.split_rules import split_file_problems
 
 PLAN_FILE = "plan.toml"
-PATCH_ARTIFACT = "/logs/artifacts/model.patch"
 SPLIT_SCHEMA = "split.schema.json"
 
 # Harbor reads a job's task names as glob patterns, so a name holding one of these would pick
@@ -173,15 +172,6 @@ def longest_limit(tasks: Mapping[str, Task]) -> float | list[str]:
     return max(given)
 
 
-def grades_a_patch(task: Task) -> bool:
-    """Whether the task's grader is given the patch of the work, as a DeepSWE task's is."""
-    sources = [
-        artifact if isinstance(artifact, str) else artifact.source
-        for artifact in task.config.artifacts
-    ]
-    return PATCH_ARTIFACT in sources
-
-
 def model_host(profile: dict[str, Any]) -> str | None:
     """The host a profile's model is reached on, or None when the profile names none."""
     model = profile.get("model", {})
@@ -273,9 +263,10 @@ def _graded_twice_jobs(
     }
     tasks = _benchmark_tasks(plan, split, split_path, task_folders, problems)
     problems += [
-        f"{name}: its grader is given no patch, so its work can't be graded twice"
+        f"{benchmark.benchmark}: its tries can't be graded twice, since not every task is graded "
+        "by its patch, nor every one by its only container"
         for benchmark in tasks
-        for name in benchmark.without_patch
+        if benchmark.graded_by is None
     ]
     addition = arms["addition"]
     if problems or addition is None:
@@ -322,6 +313,7 @@ def _benchmark_tasks(
         if isinstance(limit, list):
             problems += [f"{folder}: {reason}" for reason in limit]
             continue
+        ways = {graded_by(task) for task in held.values()}
         found.append(
             BenchmarkTasks(
                 benchmark=benchmark,
@@ -329,7 +321,7 @@ def _benchmark_tasks(
                 dataset_version=dataset["version"],
                 task_names=tuple(task["name"] for task in tasks),
                 longest_limit_seconds=limit,
-                without_patch=tuple(name for name in held if not grades_a_patch(held[name])),
+                graded_by=ways.pop() if len(ways) == 1 else None,
             )
         )
     return found

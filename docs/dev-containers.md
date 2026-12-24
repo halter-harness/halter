@@ -38,7 +38,7 @@ halter --sandbox outside
 
 This needs no change to the container. Halter then adds no sandbox, no proxy and no clean environment. A command can read everything in the container, the model's key included, and reach every host the container reaches. Four things can lead out of it:
 
-- **Your project's folder**, which is usually your own machine's. A command can change `.git/hooks`, `.git/config`, `.devcontainer/` and `.devcontainer.json`, and those can run programs on your machine when you use Git there or build the container again. Look at them first.
+- **Your project's folder**, which is usually your own machine's. A command can change `.git/hooks`, `.git/config`, `.git/config.worktree`, `.devcontainer/` and `.devcontainer.json`, and those can run programs on your machine when you use Git there or build the container again. Look at them first.
 - **Your SSH agent.** VS Code passes it into the container, and then a command can log in wherever you can.
 - **Your Git sign-in.** VS Code also lets Git in the container use the sign-ins stored on your machine, so a command can ask Git for your GitHub token. A container started with `devcontainer up`, as below, gets neither this nor the agent.
 - **Docker's socket.** Never mount it in such a container.

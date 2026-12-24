@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 
 from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
-from halter_harness.first_done import FirstDoneSaver, NotSaved, Saved, open_record
+from halter_harness.first_done import FirstDoneSaver, Saved, open_record
+from halter_harness.kept_work import KeptAs, NotSaved, PatchKeeper
 
 TEXT = {"type": "text", "text": "The dates are fixed."}
 DONE = {"type": "assistant_message", "stop": "end_turn", "blocks": [TEXT]}
@@ -120,7 +121,8 @@ def run_beside(sandbox: LocalSandbox, run: Callable[[], Any]) -> str:
     """Run `run` as Halter's run with the saver beside it, and return what `run` gave."""
 
     async def whole() -> str:
-        saver = FirstDoneSaver(sandbox, sandbox.logs, str(sandbox.pid_file), at_once)  # type: ignore[arg-type]
+        keeper = PatchKeeper(sandbox, sandbox.logs)  # type: ignore[arg-type]
+        saver = FirstDoneSaver(sandbox, sandbox.logs, str(sandbox.pid_file), keeper, at_once)  # type: ignore[arg-type]
         await saver.prepare()
         try:
             return await saver.beside(run())
@@ -151,8 +153,11 @@ def test_the_first_patch_holds_the_first_done_and_the_end_patch_the_end(
     # What a DeepSWE task's own hook would take for the grader.
     assert sandbox.patch("end.patch") == sandbox.git("diff", "--binary", base, "HEAD")
     assert "+second\n" in sandbox.patch("end.patch")
+    end = sha256(sandbox.patch("end.patch").encode()).hexdigest()
     first = sha256(sandbox.patch("first.patch").encode()).hexdigest()
-    assert sandbox.saved == Saved(done_seq=1, first_sha256=first, problem=None, detail="")
+    assert sandbox.saved == Saved(
+        KeptAs.PATCH, done_seq=1, first=first, end=end, problem=None, detail=""
+    )
 
 
 def test_a_patch_the_model_swaps_after_the_save_does_not_match_its_digest(
@@ -173,7 +178,7 @@ def test_a_patch_the_model_swaps_after_the_save_does_not_match_its_digest(
     assert sandbox.patch("first.patch") == "a better patch\n"
     # At the end the work is what it was at the first "done".
     kept = sha256(sandbox.patch("end.patch").encode()).hexdigest()
-    assert (sandbox.saved.first_sha256, sandbox.saved.problem) == (kept, None)
+    assert (sandbox.saved.first, sandbox.saved.problem) == (kept, None)
 
 
 def test_halter_stands_still_while_the_patch_is_taken_and_goes_on_after(
@@ -256,9 +261,20 @@ def test_a_command_that_starts_just_before_halter_stands_still_leaves_no_first_g
     assert "had started before the work was saved" in sandbox.saved.problem
 
 
-@pytest.mark.parametrize("told", ["", "strange words"])
-def test_a_save_that_does_not_tell_the_records_size_leaves_no_first_grade(
-    sandbox: LocalSandbox, told: str
+DIGEST = f"{'0' * 64}  -\n"
+
+
+@pytest.mark.parametrize(
+    ("told", "problem"),
+    [
+        ("", "the patch's digest is not known"),
+        ("strange words", "the patch's digest is not known"),
+        (DIGEST, "the record's size at the save is not known"),
+        (f"{DIGEST}strange words", "the record's size at the save is not known"),
+    ],
+)
+def test_a_save_that_does_not_tell_its_digest_and_the_records_size_leaves_no_first_grade(
+    sandbox: LocalSandbox, told: str, problem: str
 ) -> None:
     sandbox.told_by_a_save = told
 
@@ -267,8 +283,8 @@ def test_a_save_that_does_not_tell_the_records_size_leaves_no_first_grade(
         return "the run's result"
 
     assert run_beside(sandbox, run) == "the run's result"
-    assert sandbox.saved.problem == "the patch's digest and the record's size are not known"
-    assert sandbox.saved.detail == told
+    assert sandbox.saved.problem == problem
+    assert sandbox.saved.detail == told.removeprefix(DIGEST)
 
 
 def test_looking_for_a_record_that_is_not_there_yet_keeps_no_file_open(tmp_path: Path) -> None:
@@ -277,6 +293,35 @@ def test_looking_for_a_record_that_is_not_there_yet_keeps_no_file_open(tmp_path:
 
     assert open_record(tmp_path) is None
     assert len(os.listdir("/dev/fd")) == before
+
+
+def write_helper(sandbox: LocalSandbox, number: int, *lines: dict[str, Any]) -> None:
+    """Add lines to the record of a helper's own, as compact as Halter writes them."""
+    record = sandbox.record.parent / "helpers" / str(number) / "record.jsonl"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with record.open("a") as file:
+        file.writelines(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("its_lines", "saved"), [([{"type": "session_started"}], True), ([CALL_STARTED], False)]
+)
+def test_a_helper_that_starts_at_the_first_done_spoils_it_only_with_a_command(
+    sandbox: LocalSandbox, its_lines: list[dict[str, Any]], saved: bool
+) -> None:
+    async def run() -> str:
+        # A helper that worked before the first done is a part of it.
+        write_helper(sandbox, 1, CALL_STARTED)
+        sandbox.write({"type": "helper_started", "helper": 1})
+        sandbox.write(DONE)
+        sandbox.write({"type": "helper_started", "helper": 2})
+        write_helper(sandbox, 2, *its_lines)
+        await sandbox.until_a_save_was_tried()
+        return ""
+
+    run_beside(sandbox, run)
+    assert (sandbox.saved.problem is None) == saved
+    assert (sandbox.saved.first is not None) == saved
 
 
 @pytest.mark.parametrize("just_before", [[], ["turn_started"], ["prompt_ended"]])

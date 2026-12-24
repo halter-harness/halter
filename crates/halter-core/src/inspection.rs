@@ -73,6 +73,8 @@ pub enum NotShown {
     WordsNotInTask,
     /// The test's file was not there when the prompt began.
     TestNotThereBefore,
+    /// The file is no test, or the command did not show that it fails.
+    TestNotFailing,
     /// The command did not run in this inspection.
     CommandNotRun,
     /// The command did not print the quoted output.
