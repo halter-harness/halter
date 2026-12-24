@@ -2,9 +2,9 @@
 
 import asyncio
 import json
+import os
 import shlex
 import tomllib
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any, override
 
@@ -37,8 +37,6 @@ from halter_harness.atif_trace import (
     read_record,
     trace_from_record,
 )
-from halter_harness.first_done import SAVED, FirstDoneSaver, Saved
-from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason, write_new_file
 
 INSTALL_DIR = "/installed-agent"
 BINARY = f"{INSTALL_DIR}/halter"
@@ -104,11 +102,6 @@ ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
 }
 
 
-# What stops a record from becoming a trace. A record from another Halter version can lack a field
-# the exporter reads, which shows as a KeyError or TypeError.
-NOT_TRACED = (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError)
-
-
 class HalterAgentOptions(InstalledAgentOptions):
     """The settings `HalterAgent` takes, given to Harbor as `--ak name=value`."""
 
@@ -131,14 +124,6 @@ class HalterAgentOptions(InstalledAgentOptions):
         default=None,
         gt=0,
         description="Most the session may spend, in US dollars. Needs prices in the profile.",
-    )
-    save_first_done: bool = Field(
-        default=False,
-        description=(
-            "Also save the patch of a DeepSWE task as it stood when the model first said it was "
-            "done, so the try can be graded there and at its end. Needs auto_mounting in the "
-            "job's environment."
-        ),
     )
 
 
@@ -163,7 +148,6 @@ class HalterAgent(BaseInstalledAgent):
             raise TypeError("Harbor did not parse HalterAgent's settings")
         self._settings = self.options
         self._boundary_flags: list[str] = []
-        self._first_done: Saved | None = None
 
     @staticmethod
     @override
@@ -223,22 +207,13 @@ class HalterAgent(BaseInstalledAgent):
                 f"{self._truncate_output(run_help.stdout)}"
             )
         self._boundary_flags = boundary_flags(run_help.stdout or "")
-        saver = None
-        if self._settings.save_first_done:
-            saver = FirstDoneSaver(environment, self.logs_dir, PID_FILE)
-            await saver.prepare()
-        run = environment.exec(command=self.command(), env=self.session_env())
         try:
-            result = await (saver.beside(run) if saver else run)
+            result = await environment.exec(command=self.command(), env=self.session_env())
         except asyncio.CancelledError:
             # Harbor cancels run() when the task's agent timeout passes. That stops only the exec
             # client on the host, so halter would go on working while the verifier grades.
             await environment.exec(command=stop_command(), user="root")
-            if saver:
-                self._first_done = await saver.save_end()
             raise
-        if saver:
-            self._first_done = await saver.save_end()
         lines = (result.stdout or "").strip().splitlines()
         last_line = lines[-1] if lines else ""
         error = error_for_last_line(last_line)
@@ -291,18 +266,13 @@ class HalterAgent(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        """Save the session's trace, and give Harbor its tokens, cost and saved first "done".
+        """Save the session's trace, and give Harbor its tokens and cost.
 
         The trace goes to `trajectory.json` in the agent's logs folder, where Harbor and
         Phoenix look for it. The tokens and cost come from the record's last `prompt_ended`
         line, and the context is left as it is when the record has no such line, as when
         Harbor stopped Halter before the prompt ended.
-
-        How the saving at the first "done" went is told in either case. Harbor writes it to the
-        trial's `result.json`, outside the logs, so the model's commands can't change it.
         """
-        if self._first_done is not None:
-            context.metadata = {SAVED: asdict(self._first_done)}
         records = sorted((self.logs_dir / "halter").glob("*/record.jsonl"))
         if not records:
             self.logger.warning("Halter left no record in %s", self.logs_dir)
@@ -322,7 +292,6 @@ class HalterAgent(BaseInstalledAgent):
         context.n_output_tokens = usage["output_tokens"]
         context.cost_usd = totals["cost_usd"]
         context.metadata = {
-            **(context.metadata or {}),
             "halter_session_id": records[-1].parent.name,
             "end_reason": ended["reason"],
         }
@@ -333,29 +302,12 @@ class HalterAgent(BaseInstalledAgent):
         A missing trace costs only the viewer, so it never fails a trial that ran.
         """
         try:
-            trace = trace_from_record(read_record(record), self.helper_traces(record.parent))
+            trace = trace_from_record(read_record(record))
             write_new_file(self.logs_dir / TRACE_FILENAME, json.dumps(trace, indent=2) + "\n")
-        # The trial's tokens and cost must still reach Harbor.
-        except NOT_TRACED as error:
+        # A record from another Halter version can lack a field the exporter reads, which shows
+        # as a KeyError or TypeError. The trial's tokens and cost must still reach Harbor.
+        except (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError) as error:
             self.logger.warning("no trace for Halter's record %s: %s", record, error)
-
-    def helper_traces(self, session: Path) -> dict[int, dict[str, Any]]:
-        """The traces of the helpers in a session's folder, by the helpers' numbers.
-
-        One that can't be made is left out with a warning, so the session keeps its own trace.
-        The task's commands can write in the folder, so a record that links out of it goes too.
-        """
-        traces = {}
-        for path in sorted((session / "helpers").glob("*/record.jsonl")):
-            reason = unreadable_reason(path, session, MOST_RECORD_BYTES)
-            if reason is not None:
-                self.logger.warning("no trace for the helper's record %s: it %s", path, reason)
-                continue
-            try:
-                traces[int(path.parent.name)] = trace_from_record(read_record(path))
-            except (*NOT_TRACED, ValueError) as error:
-                self.logger.warning("no trace for the helper's record %s: %s", path, error)
-        return traces
 
 
 class HalterBaseline(HalterAgent):
@@ -379,6 +331,20 @@ class HalterCandidate(HalterAgent):
     @override
     def name() -> str:
         return "halter-candidate"
+
+
+def write_new_file(path: Path, text: str) -> None:
+    """Write a file in a folder the sandbox can also write, never through a link it planted.
+
+    The task's commands can write the agent's logs folder, which is the host's own folder for
+    a local sandbox, so an entry already at `path` is removed and the file is made anew. A link
+    made again between the two steps makes the write fail with FileExistsError, an OSError.
+    """
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
 
 
 def boundary_flags(run_help: str) -> list[str]:

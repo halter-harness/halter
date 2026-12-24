@@ -167,8 +167,7 @@ pub struct ShellRun {
     pub output: String,
     /// How many bytes were cut from the middle of the output.
     pub bytes_left_out: u64,
-    /// How long the command ran, by the clock passed in. Time in which the machine slept is not
-    /// counted.
+    /// How long the command ran, by the clock passed in.
     pub duration: Duration,
     /// Where the whole output was saved, as a path inside the session folder, or none when it
     /// was short or could not be saved.
@@ -184,7 +183,7 @@ pub struct ShellRun {
 pub(crate) struct JobRun {
     /// How it ended.
     pub(crate) ending: Ending,
-    /// How long it ran, as in [`ShellRun`].
+    /// How long it ran.
     pub(crate) ran: Duration,
     /// The hosts its proxy let through and turned away, or none when there is no proxy or it asked
     /// for no host.
@@ -583,7 +582,7 @@ impl Shell {
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
-        let started = clock.awake();
+        let started = clock.now();
         let stop = {
             let disk = disk_filled(self.free_space.clone(), self.workspace.clone(), clock);
             async move {
@@ -668,7 +667,10 @@ impl Shell {
                 }
             }
         };
-        (ending, clock.awake().saturating_sub(started))
+        // The clock can be stepped back while a command runs. A time that went backwards
+        // counts as no time.
+        let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
+        (ending, duration)
     }
 
     /// Runs the command of a job and waits for it to end.

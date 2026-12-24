@@ -1,7 +1,6 @@
 """Read the parts of a session record a result needs, from the made-up record and broken copies."""
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -118,69 +117,6 @@ def test_a_reviewers_calls_are_counted_apart_and_the_whole_matches_halters_total
     assert whole == usage["input_tokens"]
     assert record.tokens.output + record.reviewer_tokens.output == usage["output_tokens"]
     assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
-
-
-def test_a_helpers_calls_are_counted_apart_and_the_whole_matches_halters_totals() -> None:
-    path = FIXTURE.with_name("helper_record.jsonl")
-    record = read_ok(path)
-    assert record.helper_tokens == RecordTokens(
-        uncached_input=13_500, cached_input=30_000, cache_write=0, output=1_700
-    )
-    totals = read_lines_of(path)[-1]["session_totals"]
-    assert isinstance(totals, dict)
-    whole = record.tokens.output + record.helper_tokens.output
-    assert whole == totals["usage"]["output_tokens"]
-    assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
-
-
-def killed_with_a_helper(folder: Path) -> Path:
-    """A session killed while its one helper ran, whose own record is not there yet."""
-    lines = record_lines("2" * 40, end_reason=None)
-    started = {"type": "helper_started", "helper": 1, "role": "inspector", "model": "m"}
-    lines.append({**started, "seq": len(lines), "parent": len(lines) - 1})
-    return write_record(folder, lines)
-
-
-def test_a_helper_that_ran_when_its_session_was_killed_counts_from_its_own_record(
-    tmp_path: Path,
-) -> None:
-    path = killed_with_a_helper(tmp_path)
-    before = read_ok(path)
-    assert before.helper_tokens == RecordTokens(0, 0, 0, 0)
-
-    own = path.parent / "helpers" / "1" / "record.jsonl"
-    own.parent.mkdir(parents=True)
-    shutil.copy(FIXTURE, own)
-    record = read_ok(path)
-    helper = read_ok(own)
-    assert record.tokens == before.tokens
-    assert record.helper_tokens == helper.tokens
-    assert record.helper_cost_usd == helper.recorded_cost_usd
-    assert record.recorded_cost_usd == pytest.approx(before.recorded_cost_usd + 0.00269)
-    assert record.commands == (*before.commands, *helper.commands)
-
-
-def test_a_helper_that_ended_counts_once_and_its_commands_are_read(tmp_path: Path) -> None:
-    path = tmp_path / "record.jsonl"
-    shutil.copy(FIXTURE.with_name("helper_record.jsonl"), path)
-    alone = read_ok(path)
-    own = tmp_path / "helpers" / "2" / "record.jsonl"
-    own.parent.mkdir(parents=True)
-    shutil.copy(FIXTURE, own)
-    record = read_ok(path)
-    assert record.recorded_cost_usd == alone.recorded_cost_usd
-    assert record.commands == (*alone.commands, "python -m pytest tests/test_dates.py")
-
-
-def test_a_helpers_record_that_must_not_be_read_is_named(tmp_path: Path) -> None:
-    path = killed_with_a_helper(tmp_path)
-    own = path.parent / "helpers" / "1" / "record.jsonl"
-    own.parent.mkdir(parents=True)
-    own.symlink_to(FIXTURE)
-    assert "helper 1 links outside the trial's folder" in str(read_record(path))
-    own.unlink()
-    own.write_text("not json\n{}\n")
-    assert "the record of helper 1 can't be read" in str(read_record(path))
 
 
 def test_only_the_refused_status_counts_as_refused(tmp_path: Path) -> None:
