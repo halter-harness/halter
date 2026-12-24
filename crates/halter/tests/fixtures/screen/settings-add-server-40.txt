@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+
+   ┃  { "mcpServers": { "linear": {
+   ┃      "command": "npx", "args":
+   ┃  ["-y", "linear-mcp@2.3.1"],
+   ┃      "env": { "LINEAR_API_KEY":
+   ┃   "••••••••" } } } }
+      return go on
+
+   esc cancel            cost $0.0041
+--- fills
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+

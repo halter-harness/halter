@@ -6,10 +6,12 @@ mod background;
 mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
+mod clipboard_picture;
 mod code_colours;
 mod columns;
 mod cut_off_bar;
 mod driver;
+mod dropped_files;
 mod edit_diff;
 mod editor;
 mod exit_print;
@@ -35,6 +37,7 @@ pub(crate) mod note_words;
 mod notes_page;
 mod outline_lines;
 mod pager;
+mod picture_viewer;
 mod reply_text;
 mod rewind_menu;
 mod rewind_page;
@@ -59,6 +62,7 @@ mod theme;
 mod tool_question;
 mod web_question;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
@@ -78,6 +82,7 @@ use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
+use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -85,6 +90,7 @@ use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
+use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::saved_model::{Saved, save_model};
@@ -103,6 +109,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
+use crate::adapter::Adapter;
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
@@ -116,6 +123,7 @@ use crate::model_choices::{Picked, PickedFor};
 use crate::models_here::models_here;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
+use crate::only_local::why_prompts_wait;
 use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
@@ -373,6 +381,8 @@ struct Begins {
     in_place_of: Vec<String>,
     /// Warnings found before the session started, which the screen shows first.
     start_notices: Vec<String>,
+    /// Why its model may not be sent a prompt, as the end of a sentence.
+    not_local: Option<String>,
     /// What there is to show of it already.
     before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
@@ -489,13 +499,18 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
     };
     let file = file.to_owned();
     let workspace = absolute_workspace(&args.workspace);
-    let setting = sandbox_setting(args.session.sandbox, &check_policy(&workspace)?)?;
+    let policy = check_policy(&workspace)?;
+    let only_local = policy.only_local;
+    let setting = sandbox_setting(args.session.sandbox, &policy)?;
     let folder = with_home_as_tilde(&workspace, home_folder().as_deref());
     let has_cost_cap = args.session.caps.max_cost_usd.is_some();
     let handle = runtime.handle().clone();
     let (picked, taken) = before_the_session(runtime, move |screen, look, stop| {
         let machine = Machine {
-            find: || models_here(&handle, &[], setting, Some(&place), SystemClock.now()),
+            find: || {
+                let now = SystemClock.now();
+                models_here(&handle, &[], setting, Some(&place), only_local, now)
+            },
             store: stored_keys(setting),
             has_cost_cap,
             runtime: &handle,
@@ -661,13 +676,8 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
-    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
-    in_force.skills = given
-        .map(|skill| SessionSkill {
-            is_on: offered.contains(skill),
-            skill: skill.clone(),
-        })
-        .collect();
+    in_force.reviewer = settings_of(reviewer.as_ref());
+    in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
     in_force.told_of = manifest
@@ -699,6 +709,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
+    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -713,6 +724,7 @@ fn ready_again(
         begins: Begins {
             in_place_of: Vec::new(),
             start_notices,
+            not_local,
             before: Before::Earlier(earlier),
             notes,
             public_hosts,
@@ -782,11 +794,13 @@ fn in_force(
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
+        reviewer: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
         keep_days: policy.checkpoints.keep_days,
+        only_local: policy.only_local,
     }
 }
 
@@ -805,6 +819,22 @@ fn servers_of(tools: &[AddedTool]) -> Vec<String> {
         .filter_map(|tool| Some(tool.server.as_ref()?.name.as_str()))
         .collect();
     servers.into_iter().map(str::to_owned).collect()
+}
+
+/// The skills that the session of `manifest` was given, of which `offered` can still be used.
+fn skills_given(manifest: &Manifest, offered: &[OfferedSkill]) -> Vec<SessionSkill> {
+    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
+    given
+        .map(|skill| SessionSkill {
+            is_on: offered.contains(skill),
+            skill: skill.clone(),
+        })
+        .collect()
+}
+
+/// The model of the reviewer that a session has.
+fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
+    reviewer.map(|reviewer| reviewer.profile.model.clone())
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -841,6 +871,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .map(|skill| SessionSkill { skill, is_on: true })
                 .collect(),
             hooks: session_hooks(&setup.hooks),
+            reviewer: settings_of(reviewer.as_ref()),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -867,6 +898,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
+    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -882,6 +914,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             // Printed before the screen is taken over, they would be hidden at once, so the
             // session shows them as its first notices.
             start_notices: notices,
+            not_local,
             before: Before::Nothing,
             notes,
             public_hosts,
@@ -1537,7 +1570,7 @@ fn show_session(
         public_hosts: begins.public_hosts,
         skills: begins.skills,
         hooks: begins.hooks,
-        credentials: begins.credentials,
+        credentials: RefCell::new(begins.credentials),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };
@@ -1554,6 +1587,7 @@ fn show_session(
         drawn.state.start_says = begins.in_place_of;
     }
     drawn.state.add_notices(begins.start_notices);
+    drawn.state.hold_prompts(begins.not_local);
     let thread = thread::spawn(move || {
         driver::run_screen(
             &mut drawn.screen,
@@ -1589,7 +1623,7 @@ fn show_session(
 /// back and printing wait on a terminal that may have stopped reading.
 async fn run_both(
     session: Started,
-    drawn: Drawn,
+    mut drawn: Drawn,
     signals: &mut Signals,
     args: &Arc<OpenArgs>,
     mouse: Mouse,
@@ -1601,6 +1635,7 @@ async fn run_both(
         skills,
         files,
     } = session;
+    drawn.state.has_viewer = files.has_viewer();
     let mut files = MessageFiles::new(files);
     let OnScreen {
         thread,
@@ -1761,6 +1796,9 @@ fn in_place_of(
             | Action::SendWithFiles(..)
             | Action::ReadFile(_)
             | Action::ListFiles(_)
+            | Action::FindDropped { .. }
+            | Action::TakePicture { .. }
+            | Action::OpenPicture(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -1904,7 +1942,12 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::GiveMore(_)
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
-        Action::SendWithFiles(..) | Action::ReadFile(_) | Action::ListFiles(_) => return None,
+        Action::SendWithFiles(..)
+        | Action::ReadFile(_)
+        | Action::ListFiles(_)
+        | Action::FindDropped { .. }
+        | Action::TakePicture { .. }
+        | Action::OpenPicture(_) => return None,
     })
 }
 

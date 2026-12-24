@@ -140,7 +140,11 @@ A note can have 300 characters. One with a character that would not show on your
 
 ## MCP servers
 
-A server you run on your machine gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). Describe it in your policy file, and name it under each project that may use it:
+A server gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). To add one in the terminal UI, open `/settings`, then MCP servers, then "Add a server", and paste the JSON config from the server's README, its command or its URL. For a config that starts with `npx` or `uvx`, the page shows the command that installs the package at a fixed version, and goes on once it is installed. It then asks for a key that the config leaves out and for the hosts the server reaches, writes the server to your policy file, and shows you the two steps of the review below. Each tool is Off until you give it another permission there.
+
+A key from the config goes into the macOS Keychain, or into `~/.halter/keys.json` on Linux, and the policy file holds only the name of its variable. A variable of that name in the environment that Halter starts in wins over the stored key.
+
+You can also describe a server that runs on your machine in the policy file yourself, and name it under each project that may use it:
 
 ```toml
 [mcp.github]
@@ -279,6 +283,8 @@ The model has a tool, `view`, that shows it a picture (PNG, JPEG, GIF or WebP) o
 
 In the terminal UI, type `@` in a message to send a file with it. A list of the project's files opens and narrows as you type, `return` adds the chosen one, and a path that starts with `~/`, `/` or `../` leads anywhere else. Files that `.gitignore` leaves out and names that start with a dot aren't in the list, but you can type them. Under the message box Halter says what will be sent of each file before you send it. A picture goes along itself, a PDF as its text, and any other file as its path alone, since the model can read it there. A file that is hidden from commands is never opened.
 
+A file that you drop on the terminal goes with the message in the same way. Halter takes a paste for files only when it is nothing but full paths and each leads to a file on this machine, so text you copied never sends one. Ctrl+V adds the picture on the clipboard, or on a Mac the file you copied in the Finder. On Linux it needs `wl-paste` or `xclip`. Over SSH neither can reach your own computer, so copy the file to the remote machine first. Ctrl+S opens the newest picture in your viewer as the model got it, and a click on a step opens that one.
+
 The tool opens what a command could open and nothing more. A separate process with no files, no network and no other programs decodes the file, so a file made to break a decoder gets nowhere.
 
 A picture is sent only when the model reads pictures. Halter takes that from the [models.dev](https://models.dev) list. For a model that isn't there, say it in the profile, under `[model]`:
@@ -323,6 +329,7 @@ loopback = "open"                     # on macOS: let commands reach the machine
 refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
 ask = [["kubectl", "apply"]]          # always stop for a decision
 refused_hosts = ["uploads.example"]
+local_only = true                     # only models that run on this machine, and no web search
 
 [checkpoints]
 enabled = true                        # keep a snapshot of the workspace before and after every call
@@ -331,7 +338,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints, whether only local models are allowed and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
@@ -340,6 +347,8 @@ Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A
 The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports on macOS set `loopback = "open"` for the project. On Linux a command has a network of its own, and [the page on databases](docs/databases.md) shows how it gets to a port outside.
 
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
+
+`local_only = true` under `[rules]`, in your file or the project's, allows only models that run on this machine, for the reviewer model too. `/model` then hides the hosted ones, and web search is off. A session on a hosted model still opens at the terminal, with `/model` on the screen, and sends nothing until you pick a local one, and `halter run`, `halter resume` and an editor's session stop with an error. Halter asks the model's server first, and refuses a model that Ollama runs on its own servers. What another server does with the conversation it can't see. This covers models and web search only: commands and MCP servers still reach the hosts you approved. `/settings` has a row for it. A prompt that is running when you turn it on ends on the model it has. A hosted reviewer that answers for you has to be changed first.
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
 

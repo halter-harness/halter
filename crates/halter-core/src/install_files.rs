@@ -228,6 +228,12 @@ fn run_by_env(words: &[&[u8]], search_path: &OsStr) -> Option<PathBuf> {
             break Path::new(OsStr::from_bytes(word));
         }
     };
+    program_in(search_path, program)
+}
+
+/// The file that a shell would start for `program`, a name without a `/`, looked up in the folders
+/// of `search_path`, which is written as `PATH` is. None when no folder has it.
+pub fn program_in(search_path: &OsStr, program: &Path) -> Option<PathBuf> {
     std::env::split_paths(search_path)
         .map(|folder| folder.join(program))
         .find(|file| is_program(file))

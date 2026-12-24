@@ -1,9 +1,10 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
+mod arriving_files;
 mod naming_files;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
+use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
@@ -54,6 +56,8 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use self::arriving_files::Arriving;
+pub(crate) use self::arriving_files::Taken;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
@@ -62,7 +66,9 @@ use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
+use crate::server_config::ServerConfig;
 use crate::server_review::ReadServer;
+use crate::server_setup::NewServer;
 use crate::skill_commands::SkillCommand;
 use crate::stored_keys::is_key_of;
 use crate::ui::background::Shade;
@@ -254,6 +260,8 @@ pub(crate) struct StepEnd {
     pub(crate) output: String,
     /// Whether it went well: a command by its exit code, any other tool by its word.
     pub(crate) passed: bool,
+    /// The picture that the model was shown, if it was shown one.
+    pub(crate) picture: Option<SavedPicture>,
 }
 
 /// What a key press asks the session to do.
@@ -267,6 +275,22 @@ pub(crate) enum Action {
     ReadFile(String),
     /// Find the files in this folder, as it is typed, or in the project when there is none.
     ListFiles(Option<String>),
+    /// Say whether files are at all the paths that one of these ways to read a paste gives.
+    FindDropped {
+        /// The number that the answer brings back.
+        arrival: u64,
+        /// The paths of each way.
+        readings: Vec<Vec<PathBuf>>,
+    },
+    /// Take the picture on the clipboard, under a name that is not one of these.
+    TakePicture {
+        /// The number that the answer brings back.
+        arrival: u64,
+        /// The names that are taken.
+        taken: BTreeSet<String>,
+    },
+    /// Open this picture in the user's viewer.
+    OpenPicture(SavedPicture),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -353,6 +377,9 @@ pub(crate) enum ModelsAsk {
     Edit,
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// Look again where the session's model runs, since the user wants to send it something that
+    /// `not_local` keeps back, and give the answer to `looked_again`.
+    LookAgain,
 }
 
 /// What a key asks of the user's notes about the project.
@@ -394,6 +421,11 @@ pub(crate) enum SettingsAsk {
     ReadServer(String),
     /// Start this server, with its credentials or without, and show the tools it has.
     StartServer(Box<ReadServer>, bool),
+    /// Look for the MCP server of this config.
+    FindServer(Box<ServerConfig>),
+    /// Add this MCP server to the file and store its keys, those of the given names also in the
+    /// place of other ones, and show the first step of its review.
+    AddServer(Box<NewServer>, BTreeSet<String>),
     /// Keep the user's yes to this server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// Show this in the pager, which is all of what the page shows a part of.
@@ -423,6 +455,15 @@ pub(crate) struct CopyRow {
     pub(crate) text: String,
     /// What the text is, as the note after the copy names it.
     pub(crate) what: &'static str,
+}
+
+/// A screen row that shows a picture or its step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PictureRow {
+    /// The row on the screen.
+    pub(crate) row: u16,
+    /// The picture that a click on it opens.
+    pub(crate) picture: SavedPicture,
 }
 
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
@@ -471,6 +512,9 @@ pub(crate) enum Activity {
     CutOff,
 }
 
+/// The note while a picture opens.
+const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
+
 /// The note when a copy reached no clipboard.
 const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
 
@@ -508,6 +552,10 @@ pub(crate) struct State {
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
+    /// Whether the user allowed only local models in this session or no longer, once they did.
+    keeps_to_local: Option<bool>,
+    /// Why the model in use may not be sent a prompt, as the end of a sentence.
+    not_local: Option<String>,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -587,6 +635,20 @@ pub(crate) struct State {
     list_closed: Option<usize>,
     // Whether the text is sent once its files are read.
     send_held: bool,
+    // What was dropped or is taken from the clipboard and is not in the text yet.
+    arriving: Vec<Arriving>,
+    // How many things were ever on their way into the text.
+    arrivals: u64,
+    // The pictures that came from the clipboard, by their names in the messages.
+    from_clipboard: BTreeMap<String, PickedFile>,
+    // What pastes and clicks asked for, until the screen has passed it on.
+    asked: VecDeque<Action>,
+    // The picture that was clicked and when, until a second click can no longer follow.
+    clicked_picture: Option<(SavedPicture, Timestamp)>,
+    // The screen rows of each picture at the last draw.
+    picture_rows: Vec<PictureRow>,
+    /// Whether a picture can be opened in a viewer here.
+    pub(crate) has_viewer: bool,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
@@ -717,6 +779,8 @@ impl State {
             rewinding: None,
             start_says: Vec::new(),
             settings_changed: false,
+            keeps_to_local: None,
+            not_local: None,
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -752,6 +816,13 @@ impl State {
             naming_at: None,
             list_closed: None,
             send_held: false,
+            arriving: Vec::new(),
+            arrivals: 0,
+            from_clipboard: BTreeMap::new(),
+            asked: VecDeque::new(),
+            clicked_picture: None,
+            picture_rows: Vec::new(),
+            has_viewer: false,
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
@@ -888,8 +959,11 @@ impl State {
             | Entry::UserMessage { text, attached, .. } = &line.entry
             {
                 self.sent.push(words_that_come_back(text, attached));
-                let names = attached.iter().map(|file| file.path.clone());
-                self.picked_names.extend(names);
+                for file in attached {
+                    // A picture of another session can have the same name.
+                    self.from_clipboard.remove(&file.path);
+                    self.picked_names.insert(file.path.clone());
+                }
             }
         }
         self.lines = lines.to_vec();
@@ -908,9 +982,11 @@ impl State {
     /// Up and Down go through the same texts as before.
     pub(crate) fn show_again(&mut self, lines: &[Line]) {
         let (sent, recall) = (std::mem::take(&mut self.sent), self.recall.take());
+        let from_clipboard = std::mem::take(&mut self.from_clipboard);
         self.show_earlier(lines);
         self.sent = sent;
         self.recall = recall;
+        self.from_clipboard = from_clipboard;
     }
 
     /// Shows the conversation that the session `lines` is on, in a state that shows none of it
@@ -1158,9 +1234,7 @@ impl State {
                 ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
-                if is_first_web_call(record, line) {
-                    self.notice(WHAT_IS_SENT.to_owned());
-                }
+                self.tell_of_the_web(record, line);
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
@@ -1170,6 +1244,7 @@ impl State {
                 output,
                 exit_code,
                 duration_ms,
+                pictures,
                 ..
             } => self.end_call(
                 call_id,
@@ -1179,6 +1254,7 @@ impl State {
                     duration_ms: *duration_ms,
                     output: output.clone(),
                     passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    picture: pictures.last().cloned(),
                 },
             ),
             Entry::PromptEnded {
@@ -1227,6 +1303,13 @@ impl State {
             | Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
             | Entry::CheckStarted { .. } => {}
+        }
+    }
+
+    /// Says what a web search sends, before the first call that uses the web.
+    fn tell_of_the_web(&mut self, record: &[Line], line: &Line) {
+        if is_first_web_call(record, line) {
+            self.notice(WHAT_IS_SENT.to_owned());
         }
     }
 
@@ -1591,12 +1674,12 @@ impl State {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
         }
-        if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
-            self.escape_at_rest(rewind_armed);
+        if key.code == KeyCode::Esc && send_held {
+            self.leave_out_awaited();
             return None;
         }
-        if key.code == KeyCode::Esc && send_held {
-            self.leave_out_unread();
+        if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
+            self.escape_at_rest(rewind_armed);
             return None;
         }
         // The note under a command that has to wait says to stop Halter this way.
@@ -1955,6 +2038,15 @@ impl State {
             settings_page::Asked::StartServer(server, with_credentials) => {
                 SettingsAsk::StartServer(server, with_credentials)
             }
+            settings_page::Asked::FindServer(config) => SettingsAsk::FindServer(config),
+            settings_page::Asked::AddServer(server, replace) => {
+                SettingsAsk::AddServer(server, replace)
+            }
+            settings_page::Asked::Copy(text) => {
+                self.screen_action = Some(ScreenAction::Copy(text));
+                self.note = Some("Sent the install command to the clipboard.".to_owned());
+                return None;
+            }
             settings_page::Asked::ApproveServer(server) => SettingsAsk::ApproveServer(server),
             settings_page::Asked::ShowInFull(text) => SettingsAsk::ShowInFull(text),
             settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
@@ -2170,7 +2262,7 @@ impl State {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
-        let typed_command = slash_command::is_command(&text);
+        let typed_command = self.is_typed_command(&text);
         let choices = slash_command::choices(&text, &self.skills);
         let new_line = key
             .modifiers
@@ -2212,6 +2304,8 @@ impl State {
                 self.copy_latest_reply();
                 None
             }
+            KeyCode::Char('v') if control => self.paste_picture(),
+            KeyCode::Char('s') if control => self.open_newest_picture(),
             KeyCode::Char('o') if control => {
                 self.change_view(self.view.next());
                 None
@@ -2391,6 +2485,9 @@ impl State {
         control: bool,
         ends_armed: bool,
     ) -> Option<Action> {
+        if code == KeyCode::Enter && self.may_not_be_sent() {
+            return None;
+        }
         let cut_off = self.cut_off.as_mut()?;
         let action = match code {
             KeyCode::Enter => Action::CarryOn,
@@ -2562,6 +2659,9 @@ impl State {
             self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
+        if matches!(command, SlashCommand::Skill { .. }) && self.may_not_be_sent() {
+            return None;
+        }
         let held = self.replaced_by.is_some()
             && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
         let waits = matches!(
@@ -2656,6 +2756,59 @@ impl State {
         }
     }
 
+    /// Allows only local models from now on, or no longer. `not_local` is why the one in use is none
+    /// while only those are allowed, and with it the session takes no prompt.
+    pub(crate) fn keep_to_local_models(&mut self, on: bool, not_local: Option<String>) {
+        self.keeps_to_local = Some(on);
+        self.not_local = not_local;
+    }
+
+    /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
+    /// allows. The page of models opens for it, unless the user picked another already.
+    pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
+        self.not_local = not_local;
+        if self.picked.is_none()
+            && let Some(says) = self.says_not_local()
+        {
+            self.note = Some(says);
+            self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        }
+    }
+
+    /// Takes in what came of looking again where the model runs. When nothing keeps it from being
+    /// used, what the user wanted to send goes to it.
+    pub(crate) fn looked_again(&mut self, not_local: Option<String>) -> Option<Action> {
+        self.not_local = not_local;
+        self.note = self.says_not_local();
+        if self.not_local.is_some() {
+            return None;
+        }
+        self.take_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    fn says_not_local(&self) -> Option<String> {
+        let why = plain(self.not_local.as_ref()?);
+        Some(format!(
+            "Only local models are allowed, and {why}. /model picks another."
+        ))
+    }
+
+    /// Whether the user's file allows only local models in this session, which `began` so.
+    pub(crate) fn keeps_to_local(&self, began: bool) -> bool {
+        self.keeps_to_local.unwrap_or(began)
+    }
+
+    /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
+    /// is none, and has that looked at again, since its server may have started meanwhile.
+    fn may_not_be_sent(&mut self) -> bool {
+        if self.not_local.is_none() {
+            return false;
+        }
+        self.note = self.says_not_local();
+        self.screen_action = Some(ScreenAction::Models(ModelsAsk::LookAgain));
+        true
+    }
+
     /// Whether the session has read text from a website or an MCP server.
     pub(crate) fn has_outside_text(&self) -> bool {
         has_outside_text(&self.lines)
@@ -2675,6 +2828,9 @@ impl State {
             && let Some(to) = page.asks_about()
         {
             return Some(Action::PreviewRewind(to));
+        }
+        if let Some(asked) = self.asked.pop_front() {
+            return Some(asked);
         }
         if let Some(action) = self.due_for_files() {
             return Some(action);
@@ -2749,13 +2905,16 @@ impl State {
     pub(crate) fn for_the_next_session(self) -> State {
         // The model is for this session alone, which stays when it is only given more.
         let same_session = self.replaced_by == Some(ReplacedBy::ThisOneWithMore);
-        State {
+        let mut next = State {
             writing: self.writing,
             sent: self.sent,
             recall: self.recall,
             chosen: self.chosen,
             named: self.named.unread(),
             picked_names: self.picked_names,
+            arriving: self.arriving,
+            arrivals: self.arrivals,
+            from_clipboard: self.from_clipboard,
             view: self.view,
             theme: self.theme,
             spacing: self.spacing,
@@ -2771,7 +2930,9 @@ impl State {
             // The prompt that was taken back still stands in the writing area.
             after_rewind: self.after_rewind.map(|_| AfterRewind::default()),
             ..State::new()
-        }
+        };
+        next.ask_again_for_arrivals();
+        next
     }
 
     /// Empties the writing area.
@@ -2782,6 +2943,7 @@ impl State {
         self.named = NamedFiles::default();
         self.naming_at = None;
         self.list_closed = None;
+        self.arriving.clear();
     }
 
     /// Takes in a mouse event that came at `now`: a click on a copy icon copies, a drag
@@ -2802,7 +2964,7 @@ impl State {
                 }
                 return;
             }
-            MouseEventKind::Up(MouseButton::Left) => return self.release(),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(now),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => return,
         }
@@ -2865,6 +3027,8 @@ impl State {
             _ => 1,
         };
         self.last_press = Some((spot, now, presses));
+        // A picture opens on a single click, and a second one picks the word.
+        self.clicked_picture = None;
         self.dragging = false;
         self.selection = None;
         if self.click(spot.column, spot.row) {
@@ -2891,13 +3055,17 @@ impl State {
 
     /// The left button came up: a drag that moved copies what it selected, and a press that
     /// didn't move selects nothing.
-    fn release(&mut self) {
+    fn release(&mut self, now: Timestamp) {
         if !std::mem::take(&mut self.dragging) {
             return;
         }
         match self.selection {
             Some(selection) if selection.anchor != selection.head => self.copy_selection(),
-            _ => self.selection = None,
+            Some(selection) => {
+                self.selection = None;
+                self.click_picture_at(selection.anchor.row, now);
+            }
+            None => {}
         }
     }
 
@@ -3003,8 +3171,7 @@ impl State {
         self.naming_at = None;
         self.recall = None;
         self.chosen = 0;
-        self.writing
-            .insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
+        self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
     }
 
     /// Ctrl+C stops a running prompt, else clears the text, else asks for a second press to
@@ -3022,6 +3189,50 @@ impl State {
         }
         self.quit_armed = true;
         None
+    }
+
+    /// Takes in the screen rows of the pictures, as just drawn.
+    pub(crate) fn set_picture_rows(&mut self, picture_rows: Vec<PictureRow>) {
+        self.picture_rows = picture_rows;
+    }
+
+    /// Takes in a click at `now` on the screen's `row`. The picture that it shows opens once no
+    /// second click can follow, where there is a viewer.
+    fn click_picture_at(&mut self, row: u16, now: Timestamp) {
+        let picture = self.picture_rows.iter().find(|shown| shown.row == row);
+        self.clicked_picture = picture
+            .filter(|_| self.has_viewer)
+            .map(|shown| (shown.picture.clone(), now));
+    }
+
+    /// Takes in that it is `now`, and says whether that changes what the screen shows.
+    pub(crate) fn time_passed(&mut self, now: Timestamp) -> bool {
+        let is_over = |(_, then): &mut (SavedPicture, Timestamp)| {
+            now.duration_since(*then) > QUICK_TURN || now < *then
+        };
+        let Some((picture, _)) = self.clicked_picture.take_if(is_over) else {
+            return false;
+        };
+        self.note = Some(OPENING_PICTURE.to_owned());
+        self.asked.push_back(Action::OpenPicture(picture));
+        true
+    }
+
+    fn open_newest_picture(&mut self) -> Option<Action> {
+        let newest = self.items.iter().rev().find_map(newest_picture).cloned();
+        let said = match newest {
+            Some(_) => OPENING_PICTURE,
+            None => "There is no picture to open yet.",
+        };
+        self.note = Some(said.to_owned());
+        newest.map(Action::OpenPicture)
+    }
+
+    /// Takes in what the user is told of a picture that was not opened.
+    pub(crate) fn picture_not_opened(&mut self, why: String) {
+        self.note = None;
+        self.notice(why);
+        self.follow_the_newest();
     }
 
     /// Asks the screen to copy Halter's latest reply, when there is one.
@@ -3155,12 +3366,15 @@ impl State {
     /// that Halter reads after its current step.
     fn send(&mut self) -> Option<Action> {
         let text = self.text();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && self.waits_for_an_arrival().is_none() {
             return None;
         }
         if let Some(replaced_by) = self.gives_way_to() {
             // Sent now, it would go to the session that is about to close.
             self.note = Some(replaced_by.under_way().to_owned());
+            return None;
+        }
+        if self.may_not_be_sent() {
             return None;
         }
         if self.waits_for_files(&text) {
@@ -3486,10 +3700,10 @@ fn time_away(before: &Line, line: &Line) -> SignedDuration {
 }
 
 /// Whether a key does what it always does while a cut-off prompt waits: the keys that leave,
-/// scroll, copy, redraw, and change or open a view.
+/// scroll, copy, redraw, open a picture, and change or open a view.
 fn passes_the_cut_off_bar(code: KeyCode, control: bool) -> bool {
     match code {
-        KeyCode::Char('c' | 'd' | 'l' | 'o' | 't' | 'y') => control,
+        KeyCode::Char('c' | 'd' | 'l' | 'o' | 's' | 't' | 'y') => control,
         KeyCode::Char('?') | KeyCode::PageUp | KeyCode::PageDown | KeyCode::End => true,
         _ => false,
     }
@@ -3505,6 +3719,22 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
     match server {
         Some(server) => format!("{} {}", server.name, server.tool),
         None => name.to_owned(),
+    }
+}
+
+/// The last picture of `item`, if the model got one there.
+pub(crate) fn newest_picture(item: &Item) -> Option<&SavedPicture> {
+    match item {
+        Item::Prompt { files, .. } | Item::Message { files, .. } => {
+            files.iter().rev().find_map(|file| file.picture.as_ref())
+        }
+        Item::Command { end, .. } => end.as_ref()?.picture.as_ref(),
+        Item::Reply { .. }
+        | Item::Edit { .. }
+        | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::End { .. } => None,
     }
 }
 
@@ -4527,6 +4757,7 @@ mod tests {
                 let layout = Layout {
                     view,
                     spacing: Spacing::Compact,
+                    picture_hint: None,
                 };
                 let shown = conversation_lines(
                     &state.items,
@@ -7884,6 +8115,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_prompt_is_not_carried_on_with_a_model_that_may_not_be_used() {
+        let mut state = State::new();
+        state.show_earlier(&rewound_lines(13));
+        state.hold_prompts(Some("example-1 runs elsewhere".to_owned()));
+        state.screen_action = None;
+        state.note = None;
+        assert_eq!(state.take_key(enter()), None);
+        assert!(state.cut_off.is_some());
+        let note = state.note.clone().unwrap();
+        assert!(note.contains("example-1 runs elsewhere"), "{note}");
+
+        // The other keys of the bar need no model.
+        assert_eq!(state.take_key(press(KeyCode::Char('r'))), None);
+        assert!(state.page.is_some());
+    }
+
+    #[test]
     fn a_held_r_and_control_r_leave_the_cut_off_bar_as_it_is() {
         let mut state = State::new();
         state.show_earlier(&rewound_lines(13));
@@ -8099,6 +8347,11 @@ mod tests {
         assert_eq!(state.screen_action, None);
         assert_ne!(state.cut_off, None);
 
+        state.take_key(control('s'));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("There is no picture to open yet.")
+        );
         state.take_key(control('o'));
         assert_eq!(state.view, View::Full);
         state.take_key(control('t'));

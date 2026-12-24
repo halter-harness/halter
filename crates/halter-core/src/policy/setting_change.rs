@@ -1,6 +1,6 @@
 //! Changes one setting in the user's policy file and leaves the rest of the file as it was.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -11,7 +11,9 @@ use crate::clock::Clock;
 use crate::file_lock::FileLock;
 use crate::file_swap::{FileSwap, SwapError};
 use crate::policy::changed_text::{ProjectFolder, changed_text};
-use crate::policy::{LARGEST_FILE, Policy, PolicyError, policy_with, read_file, too_large};
+use crate::policy::{
+    LARGEST_FILE, Policy, PolicyError, ServerPlace, policy_with, read_file, too_large,
+};
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::tool_word::ToolWord;
 use crate::when_asked::WhenAsked;
@@ -35,6 +37,25 @@ pub enum PolicyChange {
     Search(bool),
     /// Whether the model may propose notes about the project.
     NoteProposals(bool),
+    /// Whether the user's file allows only models that run on this machine.
+    OnlyLocal(bool),
+    /// A new server under a name that the file doesn't use yet. No project has it on and none of its
+    /// tools is named, so it does nothing until more is said of it.
+    NewServer {
+        /// The server's name.
+        name: String,
+        /// Where it runs. The change fails for a program that gets a part of the workspace or more
+        /// files to read.
+        place: ServerPlace,
+    },
+    /// All the tools of a server that are off. Those that the file doesn't name yet are added, and
+    /// the tools with another word keep it.
+    ToolsOff {
+        /// The server's name.
+        server: String,
+        /// The tools, by the server's own names for them.
+        tools: BTreeSet<String>,
+    },
     /// Whether a server is on in this workspace. Other projects keep what they have.
     Server {
         /// The server's name.
@@ -94,6 +115,22 @@ impl PolicyChange {
                 .map(|search| PolicyChange::Search(search.enabled)),
             PolicyChange::NoteProposals(_) => {
                 Some(PolicyChange::NoteProposals(extensions.notes.propose))
+            }
+            PolicyChange::OnlyLocal(_) => Some(PolicyChange::OnlyLocal(policy.only_local.by_user)),
+            PolicyChange::NewServer { name, .. } => {
+                let server = extensions.servers.get(name)?;
+                Some(PolicyChange::NewServer {
+                    name: name.clone(),
+                    place: server.place.clone(),
+                })
+            }
+            PolicyChange::ToolsOff { server, .. } => {
+                let tools = &extensions.servers.get(server)?.tools;
+                let off = tools.iter().filter(|(_, word)| **word == ToolWord::Off);
+                (!tools.is_empty()).then(|| PolicyChange::ToolsOff {
+                    server: server.clone(),
+                    tools: off.map(|(name, _)| name.clone()).collect(),
+                })
             }
             PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
                 name: name.clone(),

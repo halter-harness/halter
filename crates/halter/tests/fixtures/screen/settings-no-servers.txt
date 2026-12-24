@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      MCP servers
+
+   ❯  Add a server
+
+
+      Takes the JSON config from a server's README, its command or its URL. You see what it is
+      before Halter starts it, and its tools before the model does.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   add a server
+      e        open policy.toml in your editor
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -6,11 +6,14 @@ use halter_core::clock::Clock;
 use halter_core::policy::{
     ChangeOutcome, Policy, PolicyChange, PolicyError, change_policy, read_policy,
 };
+use halter_core::profile::ModelSettings;
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::when_asked::WhenAsked;
 
 use crate::halter_home::{home_folder, policy_path};
 use crate::model_catalog::built_in;
+use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::reviewer_choice::reviewer;
 use crate::run::utc_day;
@@ -22,10 +25,11 @@ use crate::ui::with_home_as_tilde;
 pub(crate) struct PolicySettings {
     /// The file.
     pub(crate) file: PathBuf,
-    workspace: PathBuf,
+    /// The workspace, whose links are followed.
+    pub(crate) workspace: PathBuf,
     home: Option<PathBuf>,
     /// What holds the commands of the open session, and so of the ones after it.
-    sandbox: SandboxSetting,
+    pub(crate) sandbox: SandboxSetting,
 }
 
 impl PolicySettings {
@@ -39,6 +43,17 @@ impl PolicySettings {
             home: home_folder(),
             sandbox,
         })
+    }
+
+    /// The policy file `file` for sessions in `workspace` with the user's home folder `home`.
+    #[cfg(test)]
+    pub(crate) fn at(file: &Path, workspace: &Path, home: &Path) -> PolicySettings {
+        PolicySettings {
+            file: file.to_owned(),
+            workspace: workspace.to_owned(),
+            home: Some(home.to_owned()),
+            sandbox: SandboxSetting::Os,
+        }
     }
 
     /// The policy as a new session would read it now.
@@ -56,15 +71,64 @@ impl PolicySettings {
         clock: &impl Clock,
     ) -> Result<ChangeOutcome, String> {
         if let PolicyChange::WhenAsked(who) = change {
-            let today = utc_day(clock.now());
-            let stored = stored_keys(self.sandbox);
-            let stored = stored.as_ref();
-            reviewer(*who, shown, Fallback::Person, &today, stored, built_in)
-                .map_err(|outcome| outcome.status_and_last_line().1)?;
+            self.check_reviewer(*who, shown, clock)?;
         }
         let home = self.home.as_deref();
         let changing = change_policy(&self.file, &self.workspace, home, shown, change, clock);
         wait_here(changing)?.map_err(|error| error.to_string())
+    }
+
+    /// Does as [`PolicySettings::change`], but doesn't allow only local models while a hosted reviewer
+    /// answers in the open session, which has `reviewer`, or in new ones.
+    pub(crate) fn change_here(
+        &self,
+        shown: &Policy,
+        change: &PolicyChange,
+        reviewer: Option<&ModelSettings>,
+        clock: &impl Clock,
+    ) -> Result<ChangeOutcome, String> {
+        if *change == PolicyChange::OnlyLocal(true) {
+            self.check_reviewer_is_local(shown, reviewer, clock)?;
+        }
+        self.change(shown, change, clock)
+    }
+
+    /// Fails with the reason when a policy that allows only local models wouldn't let the reviewer
+    /// answer that answers now: `of_the_session`, which the open session keeps to its end, or the one
+    /// that the policy `shown` puts in charge of new ones.
+    fn check_reviewer_is_local(
+        &self,
+        shown: &Policy,
+        of_the_session: Option<&ModelSettings>,
+        clock: &impl Clock,
+    ) -> Result<(), String> {
+        let mut only_local = shown.clone();
+        only_local.only_local.by_user = true;
+        if let Some(who) = shown.when_asked {
+            self.check_reviewer(who, &only_local, clock)?;
+        }
+        let why = of_the_session.and_then(|model| why_prompts_wait(only_local.only_local, model));
+        why.map_or(Ok(()), |why| {
+            Err(format!(
+                "this session's reviewer is no local model: {why}. Name another under [review] in \
+                 the policy file, start a new session with /new and turn it on there"
+            ))
+        })
+    }
+
+    /// Fails with the reason when `who` can't answer in a session that goes by `policy`.
+    fn check_reviewer(
+        &self,
+        who: WhenAsked,
+        policy: &Policy,
+        clock: &impl Clock,
+    ) -> Result<(), String> {
+        let today = utc_day(clock.now());
+        let stored = stored_keys(self.sandbox);
+        let stored = stored.as_ref();
+        reviewer(who, policy, Fallback::Person, &today, stored, built_in)
+            .map(|_| ())
+            .map_err(|outcome| outcome.status_and_last_line().1)
     }
 
     /// The file that the policy file leads to, when it is a link, with the home folder written
@@ -104,9 +168,56 @@ mod tests {
     use std::fs;
 
     use halter_core::clock::SystemClock;
-    use halter_core::when_asked::WhenAsked;
 
     use super::*;
+
+    #[test]
+    fn only_local_models_are_not_asked_for_while_a_hosted_reviewer_answers() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-local-reviewer-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings {
+            file: folder.join("policy.toml"),
+            workspace: folder.join("project"),
+            home: Some(folder.clone()),
+            sandbox: SandboxSetting::Os,
+        };
+        fs::write(&settings.file, "[review]\nprofile = \"~/reviewer.toml\"\n").unwrap();
+        let mut hosted = crate::model_choices::new_profile();
+        hosted.model.id = "example-hosted".to_owned();
+        fs::write(
+            folder.join("reviewer.toml"),
+            toml::to_string(&hosted).unwrap(),
+        )
+        .unwrap();
+        let shown = settings.read().unwrap();
+        let mut by_file = shown.clone();
+        by_file.when_asked = Some(WhenAsked::Review);
+
+        let change = |shown, on, session| {
+            let change = PolicyChange::OnlyLocal(on);
+            settings.change_here(shown, &change, session, &SystemClock)
+        };
+        let answers = [
+            change(&shown, true, Some(&hosted.model)),
+            change(&by_file, true, None),
+        ];
+        let nobody = change(&shown, true, None);
+        let shown = settings.read().unwrap();
+        let off = change(&shown, false, Some(&hosted.model));
+
+        fs::remove_dir_all(&folder).unwrap();
+        for answer in answers {
+            let why = answer.unwrap_err();
+            assert!(why.contains("reviewer"), "{why}");
+            assert!(why.contains("example-hosted runs elsewhere"), "{why}");
+        }
+        assert!(
+            matches!(nobody, Ok(ChangeOutcome::Written(_))),
+            "{nobody:?}"
+        );
+        assert!(matches!(off, Ok(ChangeOutcome::Written(_))), "{off:?}");
+    }
 
     #[test]
     fn a_reviewer_that_would_stop_new_sessions_is_not_put_in_charge() {
