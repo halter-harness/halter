@@ -71,7 +71,7 @@ pin = "Every session's record holds the commit of its build"
 
 [[inputs]]
 name = "models"
-source = "deepseek-flash.toml and claude-opus-5-6.toml in this folder, both at the effort Halter sends by default"
+source = "deepseek-flash.toml and claude-opus-5-6.toml in this folder, the first with no effort named and the second at medium, which are the defaults of their hosts"
 pin = "notes.md records the model id each provider reports"
 
 [[inputs]]
