@@ -109,3 +109,30 @@ impl Connection for UnixStream {
         let _ = self.shutdown(Shutdown::Write);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_on_its_way_is_waited_for() {
+        let way_out = WayOut::default();
+        let on_its_way = way_out.one_more();
+        let ends = thread::spawn(move || drop(on_its_way));
+
+        way_out.wait_until_clear(Duration::from_secs(1000));
+
+        assert_eq!(way_out.0.load(Ordering::SeqCst), 0);
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn the_wait_ends_though_something_stays_on_its_way() {
+        let way_out = WayOut::default();
+        let _on_its_way = way_out.one_more();
+
+        way_out.wait_until_clear(Duration::ZERO);
+
+        assert!(!way_out.is_clear());
+    }
+}
