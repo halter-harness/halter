@@ -8,6 +8,7 @@ mod naming_files;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
@@ -76,7 +77,7 @@ use crate::additions::Addition;
 use crate::held_prompts::HeldPrompts;
 use crate::hub_work::{Came, DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
-use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
+use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model, server_name};
 use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::report_text::{report_text, short_form};
@@ -102,6 +103,7 @@ use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
+use crate::ui::model_wait::ModelWait;
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::report_page::{self, ReportPage};
@@ -599,6 +601,10 @@ pub(crate) struct State {
     pub(crate) writing: TextArea<'static>,
     /// What the session is doing.
     pub(crate) activity: Activity,
+    /// When the first try of the latest model call that failed ended.
+    call_failing_since: Option<Timestamp>,
+    /// The wait for a model that can't be reached, while there is one.
+    pub(crate) model_wait: Option<ModelWait>,
     /// The meter's row for the latest model call, if there was one.
     pub(crate) meter: Option<MeterRow>,
     /// The model the session was changed to while it is open, or none.
@@ -865,6 +871,8 @@ impl State {
             skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
+            call_failing_since: None,
+            model_wait: None,
             meter: None,
             changed_model: None,
             check_verdict: None,
@@ -1151,6 +1159,7 @@ impl State {
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
+            self.model_wait = None;
         }
     }
 
@@ -1321,6 +1330,7 @@ impl State {
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
         self.activity = Activity::Idle;
+        self.model_wait = None;
         self.cut_off = None;
         self.prompt_started = None;
         self.notes_proposed = 0;
@@ -1373,7 +1383,7 @@ impl State {
                 failure,
                 retry_in_ms,
                 ..
-            } => self.call_failed(*attempt, failure, *retry_in_ms),
+            } => self.call_failed(record, line.ts, *attempt, failure, *retry_in_ms),
             Entry::ModelCallStopped { .. } => self.call_stopped(),
             Entry::ToolCallStarted {
                 call_id,
@@ -1469,9 +1479,33 @@ impl State {
     }
 
     /// Says that a try of a call to the model failed, and drops what it had sent.
-    fn call_failed(&mut self, attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) {
+    fn call_failed(
+        &mut self,
+        record: &[Line],
+        at: Timestamp,
+        attempt: u32,
+        failure: &ModelFailure,
+        retry_in_ms: Option<u64>,
+    ) {
         self.drop_streamed_reply();
-        let variable = profile_now(&self.lines).and_then(|now| variable_with_key(&now.model));
+        if attempt == 1 {
+            self.call_failing_since = Some(at);
+        }
+        let model = profile_now(record).map(|now| &now.model);
+        self.model_wait = retry_in_ms
+            .filter(|_| attempt >= MAX_ATTEMPTS)
+            .map(|wait| ModelWait {
+                server: model.map_or_else(|| "the model".to_owned(), server_name),
+                since: self.call_failing_since.unwrap_or(at),
+                next_try_at: at
+                    .checked_add(Duration::from_millis(wait))
+                    .unwrap_or(Timestamp::MAX),
+            });
+        // The status line tells of each further wait, and an hour of them would fill the screen.
+        if self.model_wait.is_some() && attempt > MAX_ATTEMPTS {
+            return;
+        }
+        let variable = model.and_then(variable_with_key);
         let words = failed_call_words(attempt, failure, retry_in_ms, variable);
         self.notice(words);
     }
@@ -1479,6 +1513,7 @@ impl State {
     /// Says that a call to the model was stopped, and drops what it had sent.
     fn call_stopped(&mut self) {
         self.drop_streamed_reply();
+        self.model_wait = None;
         self.notice("The model call was stopped before the reply finished.".to_owned());
     }
 
@@ -1702,6 +1737,7 @@ impl State {
     /// Puts a whole reply in the place of the one that was streamed.
     fn reply_recorded(&mut self, blocks: &[Block]) {
         self.drop_streamed_reply();
+        self.model_wait = None;
         self.activity = Activity::Working;
         let text = reply_text(blocks);
         if !text.is_empty() {
@@ -1906,6 +1942,7 @@ impl State {
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(..) | Activity::CutOff => true,
+            Activity::Working if self.model_wait.is_some() => true,
             // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
                 self.items
@@ -1919,6 +1956,7 @@ impl State {
     /// Adds `text` to the reply that is streaming, or starts one with it.
     fn text_arrived(&mut self, text: String) {
         self.activity = Activity::Working;
+        self.model_wait = None;
         match self.items.last_mut() {
             Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
             _ => self.items.push(Item::Reply { text }),
@@ -4071,6 +4109,7 @@ impl State {
         self.place_read_messages();
         self.stop_armed = false;
         self.items.push(end);
+        self.model_wait = None;
         self.activity = Activity::Idle;
     }
 
@@ -4270,6 +4309,10 @@ fn failed_call_words(
 ) -> String {
     let why = failure.to_string();
     match retry_in_ms {
+        Some(_) if attempt >= MAX_ATTEMPTS => format!(
+            "The model call failed {MAX_ATTEMPTS} times: {why}. Halter keeps trying, with longer \
+             waits."
+        ),
         Some(wait) => format!(
             "The model call failed: {why}. Retrying in {}s (attempt {} of {MAX_ATTEMPTS}).",
             wait.div_ceil(1000),
@@ -4727,6 +4770,90 @@ mod tests {
                     .to_owned()
             }]
         );
+    }
+
+    fn failed_try(seq: u64, clock: &str, attempt: u32, wait: Option<u64>) -> Event {
+        let failed = serde_json::json!({
+            "turn": 1, "attempt": attempt, "failure": {"kind": "connection_lost"},
+            "retry_in_ms": wait, "usage": null, "cost_usd": null
+        });
+        line(seq, clock, "model_call_failed", failed)
+    }
+
+    /// A prompt whose model can't be reached, after `tries` tries that failed.
+    fn in_an_outage(tries: u32) -> State {
+        let mut state = working();
+        for attempt in 1..=tries {
+            let clock = format!("00:{attempt:02}.000");
+            state.take_event(failed_try(
+                2 + u64::from(attempt),
+                &clock,
+                attempt,
+                Some(16_000),
+            ));
+        }
+        state
+    }
+
+    fn notices(state: &State) -> usize {
+        let is_notice = |item: &&Item| matches!(item, Item::Notice { .. });
+        state.items.iter().filter(is_notice).count()
+    }
+
+    #[test]
+    fn a_wait_for_the_model_is_told_from_the_fifth_failure_on_and_fills_no_screen() {
+        assert_eq!(in_an_outage(4).model_wait, None);
+
+        let state = in_an_outage(5);
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Notice {
+                text: "The model call failed 5 times: the connection dropped. \
+                       Halter keeps trying, with longer waits."
+                    .to_owned()
+            })
+        );
+        let wait = state.model_wait.as_ref().unwrap();
+        assert_eq!(wait.server, "localhost:8080");
+        assert_eq!(wait.since, at("00:01.000"));
+        assert_eq!(wait.next_try_at, at("00:21.000"));
+
+        let later = in_an_outage(9);
+        assert_eq!(notices(&later), notices(&state));
+        let wait = later.model_wait.as_ref().unwrap();
+        assert_eq!(wait.since, at("00:01.000"));
+        assert_eq!(wait.next_try_at, at("00:25.000"));
+    }
+
+    #[test]
+    fn the_wait_is_over_once_the_model_answers_or_the_prompt_ends() {
+        let mut state = in_an_outage(6);
+        state.take_event(delta("half a repl"));
+        assert_eq!(state.model_wait, None);
+        // A try that breaks off part way leaves the wait counting on the screen.
+        state.take_event(failed_try(20, "01:00.000", 7, Some(64_000)));
+        assert!(state.model_wait.is_some());
+        assert!(state.counting());
+
+        let mut gave_up = in_an_outage(6);
+        gave_up.take_event(failed_try(20, "01:00.000", 7, None));
+        assert_eq!(gave_up.model_wait, None);
+        assert_eq!(notices(&gave_up), 6);
+
+        for event in [
+            reply(20, "01:00.000", "Done.", 0),
+            line(
+                20,
+                "01:00.000",
+                "model_call_stopped",
+                serde_json::json!({"turn": 1, "attempt": 7, "usage": null, "cost_usd": null}),
+            ),
+            prompt_ended(20, "01:00.000"),
+        ] {
+            let mut state = in_an_outage(6);
+            state.take_event(event);
+            assert_eq!(state.model_wait, None);
+        }
     }
 
     #[test]
