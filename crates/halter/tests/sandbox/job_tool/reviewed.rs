@@ -12,9 +12,8 @@ use super::killed::stopped;
 use super::pause::setup;
 use super::ports::while_halter_looks;
 use super::{Reply, call};
-use crate::host_question::{
-    Scratch, allowing_reviewer, done, port, prompt_end, resume_setup, send,
-};
+use crate::free_port::port;
+use crate::host_question::{Scratch, allowing_reviewer, done, prompt_end, resume_setup, send};
 use crate::support::within_3_seconds;
 
 /// The model's start of a job that serves `port` and that the policy of [`setup`] asks about.
