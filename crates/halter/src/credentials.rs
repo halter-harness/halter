@@ -36,6 +36,11 @@ impl Credentials {
         }
     }
 
+    /// Where credentials are stored, or none where Halter has no home folder.
+    pub(crate) fn store(&self) -> Option<&KeyStore> {
+        self.store.as_ref()
+    }
+
     /// The value of the credential `name`, or none when it is neither set nor stored. A variable
     /// that is set comes first, and an empty one counts as unset. Fails with the reason when the
     /// store can't be read.
