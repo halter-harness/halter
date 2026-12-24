@@ -48,3 +48,35 @@ pub(crate) fn compacted_view<'a>(path: &[&'a Line]) -> Option<CompactedView<'a>>
         user_words,
     })
 }
+
+/// Which lines of a path the model no longer sees, since a compaction took them out of its view.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Covered {
+    through: Option<u64>,
+    /// The user's first message, which stays where it is.
+    first_message: Option<u64>,
+}
+
+impl Covered {
+    pub(crate) fn on(path: &[&Line]) -> Covered {
+        Covered {
+            through: compacted_view(path).map(|view| view.through_seq),
+            first_message: path
+                .iter()
+                .find(|line| is_message(line))
+                .map(|line| line.seq),
+        }
+    }
+
+    pub(crate) fn covers(self, seq: u64) -> bool {
+        Some(seq) <= self.through && Some(seq) != self.first_message
+    }
+}
+
+/// Whether the user wrote what the line holds.
+pub(crate) fn is_message(line: &Line) -> bool {
+    matches!(
+        line.entry,
+        Entry::PromptStarted { .. } | Entry::UserMessage { .. }
+    )
+}

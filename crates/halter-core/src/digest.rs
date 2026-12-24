@@ -64,6 +64,13 @@ pub enum SavedResult {
     },
     /// Only the part of a long output that the model was shown, in `<number>-shown.txt`.
     Shown,
+    /// A long output of a background job. The job's own file holds the newest of all it printed.
+    OfJob {
+        /// The job's number.
+        job: u32,
+        /// Whether the part that the model was shown is in `<number>-shown.txt`.
+        has_shown: bool,
+    },
 }
 
 /// The notes that the model wrote on its work so far.
