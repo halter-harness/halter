@@ -60,22 +60,24 @@ const BROWSER_FOLDERS: [&str; 12] = [
     "Library/Keychains",
 ];
 
-/// Where Docker or a key agent listens on a Unix socket: the socket, or the folder it lies in. A
-/// socket that a command can see it can also use, and the program behind it runs outside the
-/// sandbox.
+/// Where Docker or a key agent listens on a Unix socket. A socket that a command can see it can
+/// also use, and the program behind it runs outside the sandbox. This names the folder around a
+/// socket where it can: a folder stays hidden when the program makes its socket anew.
 const SOCKET_PLACES: [&str; 8] = [
     ".colima",
     // Where Colima keeps its files when there is no `.colima`.
     ".config/colima",
-    // Not all of `.rd`, which also holds programs such as `kubectl` and `helm`.
-    ".rd/docker.sock",
+    RANCHER_FOLDER,
     // Rancher Desktop's virtual machine, with the socket of an open SSH connection into it.
     ".local/share/rancher-desktop",
     ".1password",
     ".bitwarden-ssh-agent.sock",
-    "snap/bitwarden/current/.bitwarden-ssh-agent.sock",
-    ".var/app/com.bitwarden.desktop/data/.bitwarden-ssh-agent.sock",
+    "snap/bitwarden",
+    ".var/app/com.bitwarden.desktop",
 ];
+
+/// Rancher Desktop's folder, with Docker's socket and the programs.
+const RANCHER_FOLDER: &str = ".rd";
 
 /// Whether `relative`, a path inside a folder that may be the user's home, is or lies in one
 /// of the credential folders or files of the built-in list.
@@ -105,6 +107,19 @@ pub fn built_in_hidden(home: &Path) -> Vec<PathBuf> {
         .chain(socket_places)
         .map(|path| home.join(path))
         .collect()
+}
+
+/// The folder below `home` with the programs of Rancher Desktop, such as `kubectl` and `helm`,
+/// which commands may read though it lies in a hidden folder. None when it is missing or a link: a
+/// command that can write the home folder could make it later, and a link could lead to a hidden
+/// folder.
+pub(crate) fn readable_programs(home: &Path) -> Option<PathBuf> {
+    let folder = home.join(RANCHER_FOLDER).canonicalize().ok()?;
+    let programs = folder.join("bin");
+    let is_folder = programs
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir());
+    (cfg!(target_os = "linux") && is_folder).then_some(programs)
 }
 
 #[cfg(test)]

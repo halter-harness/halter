@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
-use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::hidden_paths::built_in_hidden;
 use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
@@ -611,7 +611,7 @@ async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached(
         ("home/.local/share/rancher-desktop/lima/0", "ssh.sock"),
         ("home/.1password", "agent.sock"),
         ("home", ".bitwarden-ssh-agent.sock"),
-        ("home/snap/bitwarden/current", ".bitwarden-ssh-agent.sock"),
+        ("home/snap/bitwarden/123", ".bitwarden-ssh-agent.sock"),
         (
             "home/.var/app/com.bitwarden.desktop/data",
             ".bitwarden-ssh-agent.sock",
@@ -631,20 +631,34 @@ async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached(
 }
 
 #[tokio::test]
-async fn programs_beside_a_hidden_socket_can_be_started() {
+async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
     let scratch = Scratch::new();
     fs::create_dir_all(scratch.path("home/.rd/bin")).unwrap();
     write_program(
         &scratch.path("home/.rd/bin/helm"),
         "#!/bin/sh\necho helm ran\n",
     );
-    let mut rules = scratch.rules();
-    rules.hidden = built_in_hidden(&scratch.path("home"));
-    let helm = format!("'{}'", scratch.path("home/.rd/bin/helm").display());
+    fs::write(scratch.path("home/.rd/docker.sock"), "").unwrap();
+    let paths = SessionPaths {
+        workspace: scratch.path("work"),
+        temp: scratch.path("temp"),
+        cache: scratch.path("outside/cache"),
+        home: scratch.path("home"),
+        halter_home: scratch.path("home/.halter"),
+        sessions: scratch.path("home/.halter/sessions"),
+        outputs: scratch.path("home/.halter/sessions/s1/outputs"),
+        skills: None,
+        profile: scratch.path("home/.halter/profile.toml"),
+    };
+    fs::create_dir(&paths.cache).unwrap();
+    let rules =
+        FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable).unwrap();
+    let command =
+        "cd '{}' && bin/helm && ls".replace("{}", &scratch.path("home/.rd").display().to_string());
 
-    let started = run(&mut scratch.sandboxed_with(&rules), &helm).await;
+    let started = run(&mut scratch.sandboxed_with(&rules), &command).await;
 
-    assert!(started.output.contains("helm ran"), "{}", started.output);
+    assert_eq!(started.output, "exit code 0\nhelm ran\nbin\n");
 }
 
 #[tokio::test]
