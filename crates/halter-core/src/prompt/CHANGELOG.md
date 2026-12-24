@@ -104,6 +104,16 @@ the request. The other texts are unchanged.
 | What the user asks to keep in those notes | 51 | not measured yet | f066e1557516a510b84d7629e6cf8afda57045525f1ad25a47ee8d497b5d1d85 |
 | A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
+| Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
+| Paragraph about the job tool | 142 | not measured yet | 163528b281b8b441ebc15742dc67917526dbe028b926d60e638a19665f14b811 |
+| Line for a job that ended | 22 | not measured yet | 3064375256ead2cb4f759b1a0c77fa11b40f51b1217793f6fe07f1918ddda782 |
+| What follows when it ended by itself | 31 | not measured yet | 519df21f13ee690d872c7bd845af7aa7e8ede62f6c3169a329208bb5e59bb70f |
+| Line for the output of a job from before | 82 | not measured yet | 86a7ab52a3c7036e075d50bce732a0db051a2d9232e873553ac95e59acb393d4 |
+| Message when a job still runs | 94 | not measured yet | ee1125fbb790b2e395ec7dabfd6cc3ad05d718864c00a7331c59ae265e4ff62b |
+| Message when several jobs still run | 101 | not measured yet | b26617ea370e2e869da2ad67bf071165519abcf1c26536cd965b22677ca1fb38 |
+| That message when the session ends with the prompt | 87 | not measured yet | 64f33a3a0f6f51b63bde1c00e366966502f2e5fb236c5b655e605dfca876b51c |
+| That message for several jobs | 95 | not measured yet | bde5b423db6e0cf6f41aabc580d0556b0c38e677f974f06ca016fa1f81ae247d |
+| Line after a time limit about the job tool | 96 | not measured yet | 721c273272cc41ac9f077f7d602d97ad6b8bcc34edcd127a4579daa10c067ffb |
 
 ## 2026-12-24, notes before a compaction, system prompt version 1
 
