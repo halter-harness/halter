@@ -42,6 +42,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .collect()
     }
 
+    /// The session's hooks, each on or off as it is now.
+    pub(super) fn hooks_now(&self) -> Vec<Hook> {
+        let mut hooks = self.hooks.clone();
+        for hook in &mut hooks {
+            hook.is_on = recorded_hook_switch(&self.log.lines, &hook.set).unwrap_or(hook.is_on);
+        }
+        hooks
+    }
+
     /// Runs one hook and writes its line. A cancel stops it, and so does the end of the prompt's
     /// time. Returns what came of it, and why the prompt ends, if it does.
     pub(super) async fn run_hook(

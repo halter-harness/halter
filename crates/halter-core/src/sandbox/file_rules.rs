@@ -468,6 +468,21 @@ impl FileRules {
         rules
     }
 
+    /// These rules with a workspace that commands can only read, as for a session that began so. The
+    /// project's cache stays writable where it lies in there.
+    #[must_use]
+    pub(crate) fn read_only(&self) -> FileRules {
+        let mut rules = self.clone();
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.protected.clear();
+        // The cache is the first.
+        let cache = self.writable.first();
+        rules
+            .writable
+            .retain(|path| Some(path) == cache || !path.starts_with(&self.workspace));
+        rules
+    }
+
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
     fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
         for path in &self.protected {
@@ -676,6 +691,26 @@ mod tests {
                 .all_writable()
                 .any(|path| path == Path::new("/work/shop"))
         );
+    }
+
+    #[test]
+    fn rules_made_read_only_are_those_of_a_session_that_began_read_only() {
+        let policy = PolicyPaths {
+            writable: vec![PathBuf::from("/work/shop/build"), PathBuf::from("/data")],
+            frozen: vec![PathBuf::from("vendor/lock.json")],
+            ..PolicyPaths::default()
+        };
+        let cache_inside = SessionPaths {
+            cache: PathBuf::from("/work/shop/.halter-cache"),
+            ..session_paths()
+        };
+        for paths in [session_paths(), cache_inside] {
+            let rules = |access| FileRules::for_session(&paths, &policy, access).unwrap();
+            assert_eq!(
+                rules(WorkspaceAccess::Writable).read_only(),
+                rules(WorkspaceAccess::ReadOnly)
+            );
+        }
     }
 
     #[test]

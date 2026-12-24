@@ -171,6 +171,7 @@ mod tests {
             outcome: crate::helper_run::HelperOutcome::CutOff,
             used: crate::totals::session_totals(&[]),
             outside_text,
+            network: None,
         };
         assert_eq!(found(ToolWord::Free, vec![helper(false)]), []);
         assert_eq!(

@@ -659,6 +659,12 @@ pub enum Entry {
         // Left out of the line when false, as in `tool_call_finished`.
         #[serde(default, skip_serializing_if = "is_false")]
         outside_text: bool,
+        /// The hosts that its commands reached and were refused, or none when there was no proxy or
+        /// it was asked for no host.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "NetworkUse")]
+        network: Option<Box<NetworkUse>>,
     },
     /// An inspection of the work is over, and what it changed was put back as far as Halter can.
     /// Each inspector that ended gets one, after its `helper_ended`, however it ended.
