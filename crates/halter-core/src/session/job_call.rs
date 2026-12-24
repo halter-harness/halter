@@ -20,7 +20,7 @@ use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
     JobState, Returned, moved_reason, named, not_paused_text, on_a_new_line, output_from_before,
-    output_text, paused_line, saved_in, state_text, still_running,
+    output_text, paused_line, port_line, saved_in, state_text, still_running,
 };
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
@@ -35,6 +35,9 @@ const SHELL: &str = "shell";
 /// How long a start waits for the job's first output.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 
+/// How long the start of a job that serves ports waits until all of them answer.
+const PORTS_LOOK: Duration = Duration::from_secs(30);
+
 /// A call to the job tool whose intent line is written.
 struct JobCall {
     call_id: String,
@@ -45,6 +48,17 @@ struct JobCall {
     until: Option<String>,
 }
 
+/// What a call waits for besides the job's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitsFor<'a> {
+    /// Nothing more.
+    Nothing,
+    /// This text in the output.
+    Text(&'a str),
+    /// An answer on each port that the job serves.
+    Ports,
+}
+
 /// What ended the wait of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Followed {
@@ -52,6 +66,8 @@ enum Followed {
     ToItsEnd,
     /// The text appeared.
     ToTheText,
+    /// Each of its ports answers.
+    ToItsPorts,
     /// The call's time was up.
     ForItsTime,
     /// The prompt's time was up.
@@ -77,8 +93,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return self.run_added(call_id, JOB.to_owned(), input, false).await;
         }
         match asked {
-            Ok(JobInput::Start { command }) => {
-                self.start_job(call_id, input, command, allowed).await
+            Ok(JobInput::Start { command, ports }) => {
+                self.start_job(call_id, input, (command, ports), allowed)
+                    .await
             }
             Ok(JobInput::Wait { job, until, limit }) => {
                 let call = JobCall {
@@ -107,17 +124,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Starts a job, past the same gate, hooks and questions as a shell call with its command, and
-    /// waits for its first output.
+    /// Starts a job that runs a command and serves ports, past the same gate, hooks and questions as a
+    /// shell call with that command. Then it waits until every port answers, or for the first output
+    /// of a job without one.
     async fn start_job(
         &mut self,
         call_id: String,
         input: Value,
-        command: String,
+        (command, ports): (String, Vec<u16>),
         allowed: Option<Shown>,
     ) -> Result<Option<EndReason>, SessionError> {
-        if let Err(full) = self.inbox.jobs.check_room() {
-            let text = format!("{full}. Stop one or wait for one to end.");
+        let jobs = &self.inbox.jobs;
+        let obstacle = match (jobs.check_room(), jobs.check_ports(&ports)) {
+            (Err(full), _) => Some(format!("{full}. Stop one or wait for one to end.")),
+            (Ok(()), Err(taken)) => Some(format!("{taken}, so nothing was started.")),
+            (Ok(()), Ok(())) => None,
+        };
+        if let Some(text) = obstacle {
             self.write(finished(call_id, ToolStatus::Failed, text))
                 .await?;
             return Ok(None);
@@ -142,17 +165,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(job_call_started(&call_id, &input)).await?;
         let began = self.clock.now();
         let job = next_job_number(&self.log.lines);
-        let before = self.checkpoints.newest_before(before);
         self.write(Entry::JobStarted {
             job,
             call_id: call_id.clone(),
             command: command.clone(),
-            ports: Vec::new(),
+            ports: ports.clone(),
             output_file: job_output_file(job),
             workspace_before: before,
         })
         .await?;
-        if let Err(reason) = self.inbox.jobs.start(job, command) {
+        let (waits_for, limit) = if ports.is_empty() {
+            (WaitsFor::Nothing, FIRST_LOOK)
+        } else {
+            (WaitsFor::Ports, PORTS_LOOK)
+        };
+        if let Err(reason) = self.inbox.jobs.start(job, command, ports) {
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::FailedToStart { reason },
@@ -163,7 +190,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             })
             .await?;
         }
-        let followed = self.follow(job, None, Some(FIRST_LOOK)).await?;
+        let followed = self.follow(job, waits_for, Some(limit)).await?;
         let call = JobCall {
             call_id,
             input,
@@ -186,11 +213,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(job_call_started(&call.call_id, &call.input))
             .await?;
         let began = self.clock.now();
+        let waits_for = call
+            .until
+            .as_deref()
+            .map_or(WaitsFor::Nothing, WaitsFor::Text);
         let followed = if self.message_unseen() && self.inbox.jobs.runs(call.job) {
             Followed::ToAMessage
         } else {
-            self.follow(call.job, call.until.as_deref(), Some(limit))
-                .await?
+            self.follow(call.job, waits_for, Some(limit)).await?
         };
         self.finish_job_call(call, followed, began).await
     }
@@ -204,7 +234,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .await?;
         let began = self.clock.now();
         self.inbox.jobs.stop(call.job, JobEnding::StoppedByModel);
-        let followed = self.follow(call.job, None, None).await?;
+        let followed = self.follow(call.job, WaitsFor::Nothing, None).await?;
         self.finish_job_call(call, followed, began).await
     }
 
@@ -224,22 +254,30 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(None)
     }
 
-    /// Waits until the job with the number `job` has ended or has printed `until`, for at most
-    /// `limit`. Without a limit nothing but a cancel or the end of the prompt's time cuts it short.
+    /// Waits until the job with the number `job` has ended or what the call `waits_for` is
+    /// there, for at most `limit`. Without a limit nothing but a cancel or the end of the prompt's time cuts it short.
     /// The job is stopped when something moves in another one that is paused for its start.
     /// A line about another job, a message and a changed setting that come meanwhile are written at
     /// once.
     async fn follow(
         &mut self,
         job: u32,
-        until: Option<&str>,
+        waits_for: WaitsFor<'_>,
         limit: Option<Duration>,
     ) -> Result<Followed, SessionError> {
         let output = self.inbox.jobs.output(job);
-        let mut found = pin!(async {
-            match (&output, until) {
-                (Some(output), Some(until)) => output.printed_text(until).await,
-                (Some(_) | None, _) => pending().await,
+        let answer = self.inbox.jobs.all_ports_answer(job);
+        let mut is_there = pin!(async {
+            match (&output, waits_for) {
+                (Some(output), WaitsFor::Text(until)) => {
+                    output.printed_text(until).await;
+                    Followed::ToTheText
+                }
+                (_, WaitsFor::Ports) => {
+                    answer.await;
+                    Followed::ToItsPorts
+                }
+                (None, WaitsFor::Text(_)) | (_, WaitsFor::Nothing) => pending().await,
             }
         });
         let left = self.limits.time_left(self.prompt_time());
@@ -274,7 +312,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
-                () = &mut found, if stopped_for.is_none() => return Ok(Followed::ToTheText),
+                followed = &mut is_there, if stopped_for.is_none() => return Ok(followed),
                 () = &mut time, if stopped_for.is_none() => return Ok(out_of_time),
                 () = self.log.send_one() => {}
             }
@@ -314,6 +352,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Followed::ForThePromptsTime => (Some(EndReason::TimeCap), ToolStatus::Completed),
             Followed::ToItsEnd
             | Followed::ToTheText
+            | Followed::ToItsPorts
             | Followed::ForItsTime
             | Followed::ToAMessage => (None, ToolStatus::Completed),
         };
@@ -340,6 +379,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let shown = self.inbox.jobs.take_for_a_result(job, until.as_deref());
         let found = shown.as_ref().and_then(|shown| shown.found);
         let mut text = state_text(&name, &state, returned(followed, until.as_deref(), found));
+        for (port, answers) in self.inbox.jobs.ports(job) {
+            text.push('\n');
+            text.push_str(&port_line(port, answers));
+        }
         let mut bytes_left_out = 0;
         let mut output_file = None;
         if let (Some(output), Some(shown)) = (self.inbox.jobs.output(job), shown) {

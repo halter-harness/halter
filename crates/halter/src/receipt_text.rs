@@ -8,7 +8,6 @@ use halter_core::receipt::{
 };
 use halter_core::rewind::untouched_text;
 
-use crate::job_numbers::job_numbers;
 use crate::text_log;
 
 /// How wide the column of headings is.
@@ -31,7 +30,6 @@ struct Words {
     brought_back: &'static str,
     removed: &'static str,
     untouched: &'static str,
-    stopped: &'static str,
 }
 
 /// What a rewind did, and what it could not do.
@@ -43,7 +41,6 @@ pub(crate) fn receipt_text(receipt: &Receipt) -> String {
         brought_back: "brought back",
         removed: "removed, created since",
         untouched: "no file was touched",
-        stopped: "stopped",
     };
     text(receipt, &words)
 }
@@ -57,19 +54,12 @@ pub(crate) fn preview_text(receipt: &Receipt) -> String {
         brought_back: "deleted since, comes back",
         removed: "created since, will be removed",
         untouched: "no file would be touched",
-        stopped: "stop",
     };
     text(receipt, &words)
 }
 
 fn text(receipt: &Receipt, words: &Words) -> String {
     let mut out = String::new();
-    let jobs: Vec<String> = receipt
-        .stopped_jobs
-        .iter()
-        .map(|stopped| format!("job {}  {}", stopped.job, first_line(&stopped.command)))
-        .collect();
-    section(&mut out, words.stopped, &jobs);
     if let Some(reason) = &receipt.files_untouched {
         let why = shown(&untouched_text(reason));
         heading(&mut out, "files", &format!("{}: {why}", words.untouched));
@@ -265,9 +255,6 @@ fn outside_call_rows(receipt: &Receipt) -> Vec<String> {
 /// What is known of a command, in words that go on after a count.
 fn outside_facts(action: &OutsideAction) -> String {
     let mut facts = Vec::new();
-    if let Some(job) = action.job {
-        facts.push(format!("ran as job {job}"));
-    }
     if !action.hosts.is_empty() {
         let hosts: Vec<String> = action.hosts.iter().map(|host| shown(host)).collect();
         facts.push(format!("reached the network: {}", hosts.join(", ")));
@@ -320,15 +307,11 @@ fn files(count: u64) -> String {
     counted(count, "file")
 }
 
-fn action_words(path: &RestoredPath, words: &Words) -> String {
-    let done = match path.action {
+fn action_words(path: &RestoredPath, words: &Words) -> &'static str {
+    match path.action {
         RestoreAction::ContentsPutBack => words.contents_put_back,
         RestoreAction::BroughtBack => words.brought_back,
         RestoreAction::Removed => words.removed,
-    };
-    match path.beside_jobs.as_slice() {
-        [] => done.to_owned(),
-        jobs => format!("{done}, {} ran while it changed", job_numbers(jobs)),
     }
 }
 
@@ -357,10 +340,6 @@ fn reason_words(reason: &LeftAloneReason) -> String {
         LeftAloneReason::CutOff => {
             "changed while a command was cut off (--include-interrupted puts them back)".to_owned()
         }
-        LeftAloneReason::ChangedBesideJobs { jobs } => {
-            let jobs = job_numbers(jobs);
-            format!("changed while {jobs} ran (--with-job-changes puts them back)")
-        }
         LeftAloneReason::OtherSession { session_id } => {
             format!("changed while session {session_id} was at work")
         }
@@ -375,7 +354,7 @@ fn reason_words(reason: &LeftAloneReason) -> String {
 
 #[cfg(test)]
 mod tests {
-    use halter_core::receipt::{FilesUntouched, LeftAlonePath, StoppedJob};
+    use halter_core::receipt::{FilesUntouched, LeftAlonePath};
 
     use halter_core::event::CalledServer;
     use halter_core::receipt::OutsideCall;
@@ -413,7 +392,6 @@ mod tests {
         OutsideAction {
             call_seq: 1,
             command: command.to_owned(),
-            job: None,
             hosts: Vec::new(),
             requests_unnamed: 0,
             credentials: Vec::new(),
@@ -427,7 +405,6 @@ mod tests {
         let restored = |path: &str, action| RestoredPath {
             path: path.to_owned(),
             action,
-            beside_jobs: Vec::new(),
         };
         let left = |path: &str, reason| LeftAlonePath {
             path: path.to_owned(),
@@ -517,45 +494,6 @@ outside      2 commands reached the network: pypi.org
 checkpoints  1 call ran without one, so anything changed then stays
 "
         );
-    }
-
-    #[test]
-    fn a_receipt_names_the_jobs_that_stopped_and_what_changed_beside_them() {
-        let receipt = Receipt {
-            stopped_jobs: vec![StoppedJob {
-                job: 2,
-                command: "npm run dev\n--port 5173".to_owned(),
-            }],
-            restored: vec![RestoredPath {
-                path: "src/dates.py".to_owned(),
-                action: RestoreAction::Removed,
-                beside_jobs: vec![1, 2],
-            }],
-            left_alone: vec![LeftAlonePath {
-                path: "dev.log".to_owned(),
-                reason: LeftAloneReason::ChangedBesideJobs { jobs: vec![2] },
-            }],
-            left_beside_jobs: 1,
-            outside: vec![OutsideAction {
-                job: Some(2),
-                hosts: vec!["pypi.org".to_owned()],
-                ..command("npm run dev")
-            }],
-            ..quiet()
-        };
-        assert_eq!(
-            receipt_text(&receipt),
-            "\
-stopped      job 2  npm run dev ...
-restored     1 file
-             src/dates.py  removed, created since, jobs 1 and 2 ran while it changed
-left alone   1 file changed while job 2 ran (--with-job-changes puts them back)
-             dev.log
-outside      1 command ran as job 2; reached the network: pypi.org
-             npm run dev
-"
-        );
-        assert!(preview_text(&receipt).starts_with("stop         job 2  npm run dev ...\n"));
     }
 
     #[test]

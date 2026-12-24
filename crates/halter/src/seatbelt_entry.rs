@@ -22,9 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{
-    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_all_at_once, kill_every_other,
-};
+use crate::sandbox_pause::{Line, ListNumbers, PauseNumbers, PausePipes, Processes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -76,10 +74,10 @@ pub(crate) fn seatbelt_entry(
     // Halter falls back on this process's exit if the status never arrives.
     let _ = status.write_all(line.as_bytes());
     drop(status);
-    match line_to_halter {
-        Some(line) if line.close_since_bash_ended() => kill_the_paused(),
-        Some(_) => end_a_job(),
-        None => end_everything(),
+    if line_to_halter.is_some_and(|line| line.close_since_bash_ended()) {
+        kill_the_paused();
+    } else {
+        end_everything();
     }
     match ended {
         Ok(EntryStatus::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
@@ -190,15 +188,13 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
         kill_the_paused();
         return;
     }
-    ask_everything_to_end();
+    signal_everything(Signal::SIGTERM);
+    // A paused process cannot act on SIGTERM until it is woken.
+    signal_everything(Signal::SIGCONT);
     // This runs in its own process, outside the clock Halter passes around. Halter kills this
     // process's group after the whole grace, so the kill here comes first.
     thread::sleep(grace / 2);
-    if line.is_some() {
-        end_a_job();
-    } else {
-        end_everything();
-    }
+    end_everything();
 }
 
 /// Ends every process in the sandbox: SIGTERM and SIGCONT, then SIGKILL a moment later. On
@@ -210,25 +206,14 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
 /// starting, so the SIGKILL reaches it. This process catches SIGTERM, so it lives to send the
 /// SIGKILL.
 pub(crate) fn end_everything() {
-    ask_everything_to_end();
+    signal_everything(Signal::SIGTERM);
+    signal_everything(Signal::SIGCONT);
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
     kill_everything();
 }
 
-/// Ends every process of a job as [`end_everything`] does, and one that is just being made too.
-///
-/// The search for those takes tens of milliseconds, which a job can spend and each short command
-/// should not.
-fn end_a_job() {
-    ask_everything_to_end();
-    // This runs in its own process, outside the clock Halter passes around.
-    thread::sleep(STARTING_PAUSE);
-    kill_every_other();
-    kill_everything();
-}
-
-/// Kills every process of a paused job without having it run again. This may not return, as with
+/// Kills every process of a paused sandbox without having it run again. This may not return, as with
 /// [`end_everything`].
 ///
 /// One that moved in the pause can be in the middle of starting a program, so it is given the same
@@ -236,16 +221,7 @@ fn end_a_job() {
 fn kill_the_paused() {
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
-    kill_all_at_once();
-    kill_every_other();
     kill_everything();
-}
-
-/// Sends every process in the sandbox SIGTERM.
-fn ask_everything_to_end() {
-    signal_everything(Signal::SIGTERM);
-    // A paused process cannot act on SIGTERM until it is woken.
-    signal_everything(Signal::SIGCONT);
 }
 
 /// Kills every process in the sandbox. On macOS that is this one too, so this may not return.

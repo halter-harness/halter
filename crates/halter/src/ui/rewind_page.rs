@@ -4,13 +4,11 @@
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::receipt::{LeftAloneReason, Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo};
-use halter_core::rewind_plan::Include;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::job_numbers::job_numbers;
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::key_hints::KeyHint;
@@ -76,11 +74,7 @@ enum Known {
     /// What it would do to the files and the conversation.
     Would(Box<Receipt>),
     /// That it can't be done, and why.
-    Cannot {
-        why: RewindRefused,
-        /// The background jobs that run, which a rewind of the conversation alone stops too.
-        jobs: Vec<u32>,
-    },
+    Cannot(RewindRefused),
     /// Nothing more: the user chose it, and it is being done.
     Underway,
 }
@@ -117,7 +111,7 @@ impl RewindPage {
             && preview.differences != Differences::Reading
         {
             match preview.known {
-                Known::Would(_) | Known::Cannot { .. } => {
+                Known::Would(_) | Known::Cannot(_) => {
                     preview.shown_at.get_or_insert(now);
                 }
                 Known::Awaited | Known::Underway => {}
@@ -143,18 +137,7 @@ impl RewindPage {
                 return Asked::Nothing;
             }
             KeyCode::Char('i' | 'I') if preview.offers_the_cut_off() => {
-                let include = preview.to.include;
-                return self.ask(Include {
-                    interrupted: !include.interrupted,
-                    ..include
-                });
-            }
-            KeyCode::Char('j' | 'J') if preview.offers_the_job_changes() => {
-                let include = preview.to.include;
-                return self.ask(Include {
-                    job_changes: !include.job_changes,
-                    ..include
-                });
+                return self.ask(!preview.to.include_interrupted);
             }
             KeyCode::Char('d' | 'D') => return self.ask_for_differences(),
             KeyCode::Enter => preview.on_return(),
@@ -181,19 +164,19 @@ impl RewindPage {
         match code {
             KeyCode::Up => self.menu.up(),
             KeyCode::Down => self.menu.down(),
-            KeyCode::Enter => return self.ask(Include::default()),
+            KeyCode::Enter => return self.ask(false),
             KeyCode::Esc => return Asked::Close,
             _ => {}
         }
         Asked::Nothing
     }
 
-    /// Asks for the preview of the chosen place, with the files that `include` names.
-    fn ask(&mut self, include: Include) -> Asked {
+    /// Asks for the preview of the chosen place.
+    fn ask(&mut self, include_interrupted: bool) -> Asked {
         let to = RewindTo {
             target: self.menu.chosen().line,
             kind: RewindKind::FilesAndConversation,
-            include,
+            include_interrupted,
         };
         self.preview = Some(Preview {
             to,
@@ -249,14 +232,13 @@ impl RewindPage {
         }
     }
 
-    /// Takes why the rewind `to` can't be done, whether it was asked about or underway, while
-    /// these background `jobs` run.
-    pub(crate) fn cannot(&mut self, to: RewindTo, why: RewindRefused, jobs: Vec<u32>) {
+    /// Takes why the rewind `to` can't be done, whether it was asked about or underway.
+    pub(crate) fn cannot(&mut self, to: RewindTo, why: RewindRefused) {
         if let Some(preview) = &mut self.preview
             && preview.to == to
             && matches!(preview.known, Known::Awaited | Known::Underway)
         {
-            preview.known = Known::Cannot { why, jobs };
+            preview.known = Known::Cannot(why);
         }
     }
 
@@ -326,14 +308,7 @@ impl RewindPage {
                 lines.extend(said("Working out what this would change …", theme.quiet));
             }
             Known::Underway => lines.extend(said("Rewinding …", theme.quiet)),
-            Known::Cannot { why, jobs } => {
-                lines.extend(said(&format!("{}.", sentence(why)), theme.amber));
-                if !jobs.is_empty() && preview.can_take_back_the_conversation() {
-                    let jobs = job_numbers(jobs);
-                    let stops = format!("A rewind of the conversation stops {jobs} first.");
-                    lines.extend(said(&stops, theme.text));
-                }
-            }
+            Known::Cannot(why) => lines.extend(said(&format!("{}.", sentence(why)), theme.amber)),
             Known::Would(receipt) => {
                 if receipt.restored.is_empty() && receipt.files_untouched.is_none() {
                     lines.extend(said("There are no files to restore.", theme.text));
@@ -386,18 +361,7 @@ impl RewindPage {
             let files = "the files that changed while a command was cut off";
             keys.push(KeyHint::new(
                 "i",
-                if preview.to.include.interrupted {
-                    format!("leave alone {files}")
-                } else {
-                    format!("also restore {files}")
-                },
-            ));
-        }
-        if preview.offers_the_job_changes() {
-            let files = "the files that changed while a job ran";
-            keys.push(KeyHint::new(
-                "j",
-                if preview.to.include.job_changes {
+                if preview.to.include_interrupted {
                     format!("leave alone {files}")
                 } else {
                     format!("also restore {files}")
@@ -439,20 +403,10 @@ impl RewindPage {
         if preview.offers_the_cut_off() {
             keys.push(KeyHint::new(
                 "i",
-                if preview.to.include.interrupted {
+                if preview.to.include_interrupted {
                     "leave the cut-off files"
                 } else {
                     "also the cut-off files"
-                },
-            ));
-        }
-        if preview.offers_the_job_changes() {
-            keys.push(KeyHint::new(
-                "j",
-                if preview.to.include.job_changes {
-                    "leave the job files"
-                } else {
-                    "also the job files"
                 },
             ));
         }
@@ -492,15 +446,8 @@ impl Preview {
 
     fn can_take_back_the_conversation(&self) -> bool {
         match &self.known {
-            Known::Would(_)
-            | Known::Cannot {
-                why: RewindRefused::Files(_),
-                ..
-            } => true,
-            Known::Cannot {
-                why: RewindRefused::NotATarget(_) | RewindRefused::OlderRecord,
-                ..
-            }
+            Known::Would(_) | Known::Cannot(RewindRefused::Files(_)) => true,
+            Known::Cannot(RewindRefused::NotATarget(_) | RewindRefused::OlderRecord)
             | Known::Awaited
             | Known::Underway => false,
         }
@@ -512,18 +459,12 @@ impl Preview {
         let Known::Would(receipt) = &self.known else {
             return false;
         };
-        self.to.include.interrupted
+        self.to.include_interrupted
             || receipt.more_left_alone > 0
             || receipt
                 .left_alone
                 .iter()
                 .any(|left| left.reason == LeftAloneReason::CutOff)
-    }
-
-    /// Whether there are files that changed while a background job ran to choose about.
-    fn offers_the_job_changes(&self) -> bool {
-        matches!(&self.known, Known::Would(receipt)
-            if self.to.include.job_changes || receipt.left_beside_jobs > 0)
     }
 }
 
@@ -587,7 +528,6 @@ mod tests {
         let file = RestoredPath {
             path: "src/dates.py".to_owned(),
             action: RestoreAction::ContentsPutBack,
-            beside_jobs: Vec::new(),
         };
         let receipt = Receipt {
             restored: vec![file],
@@ -724,10 +664,7 @@ mod tests {
         let files = "the files that changed while a command was cut off";
         assert_eq!(on(&page, "i"), Some(format!("also restore {files}")));
         let with_them = RewindTo {
-            include: Include {
-                interrupted: true,
-                ..Include::default()
-            },
+            include_interrupted: true,
             ..to
         };
         assert_eq!(page.take_key(KeyCode::Char('i')), Asked::Preview(with_them));
@@ -735,44 +672,6 @@ mod tests {
         assert_eq!(on(&page, "i"), Some(format!("leave alone {files}")));
         let briefly = "leave the cut-off files".to_owned();
         assert_eq!(briefly_on(&page, "i"), Some(briefly));
-    }
-
-    #[test]
-    fn files_that_changed_beside_a_job_can_be_included_and_left_again() {
-        let mut page = page();
-        let to = asked(&mut page);
-        page.would(to, Box::default());
-        assert_eq!(on(&page, "j"), None);
-        assert_eq!(page.take_key(KeyCode::Char('j')), Asked::Nothing);
-
-        page.take_key(KeyCode::Esc);
-        asked(&mut page);
-        let receipt = Receipt {
-            left_beside_jobs: 2,
-            ..Receipt::default()
-        };
-        page.would(to, Box::new(receipt));
-        let files = "the files that changed while a job ran";
-        assert_eq!(on(&page, "j"), Some(format!("also restore {files}")));
-        assert_eq!(
-            briefly_on(&page, "j"),
-            Some("also the job files".to_owned())
-        );
-        let with_them = RewindTo {
-            include: Include {
-                job_changes: true,
-                ..to.include
-            },
-            ..to
-        };
-        assert_eq!(page.take_key(KeyCode::Char('j')), Asked::Preview(with_them));
-        page.would(with_them, Box::default());
-        assert_eq!(on(&page, "j"), Some(format!("leave alone {files}")));
-        assert_eq!(
-            briefly_on(&page, "j"),
-            Some("leave the job files".to_owned())
-        );
-        assert_eq!(page.take_key(KeyCode::Char('J')), Asked::Preview(to));
     }
 
     #[test]
@@ -795,23 +694,10 @@ mod tests {
     fn why_the_files_stay_is_said_and_the_conversation_can_still_go_back() {
         let mut page = page();
         let to = asked(&mut page);
-        page.cannot(
-            to,
-            RewindRefused::Files(FilesUntouched::SnapshotGone),
-            Vec::new(),
-        );
+        page.cannot(to, RewindRefused::Files(FilesUntouched::SnapshotGone));
         assert_eq!(
             said(&page),
             "The files can't be restored: the checkpoint store no longer has the snapshots."
-        );
-        // The conversation alone stops the running jobs too.
-        page.preview.as_mut().unwrap().known = Known::Awaited;
-        let gone = RewindRefused::Files(FilesUntouched::SnapshotGone);
-        page.cannot(to, gone, vec![1, 3]);
-        assert!(
-            said(&page).ends_with("\nA rewind of the conversation stops jobs 1 and 3 first."),
-            "{}",
-            said(&page)
         );
         assert_eq!(
             page.keys(&MAC),
@@ -837,7 +723,7 @@ mod tests {
     fn a_place_that_is_gone_offers_nothing_but_the_way_back() {
         let mut page = page();
         let to = asked(&mut page);
-        page.cannot(to, RewindRefused::NotATarget(to.target), vec![1]);
+        page.cannot(to, RewindRefused::NotATarget(to.target));
         assert_eq!(page.keys(&MAC), []);
         assert_eq!(page.short_keys(&MAC), []);
         for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('i')] {

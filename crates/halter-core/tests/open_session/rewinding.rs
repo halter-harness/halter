@@ -2,7 +2,6 @@
 
 use halter_core::receipt::{FilesUntouched, Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo};
-use halter_core::rewind_plan::Include;
 use halter_core::rewind_targets::{TargetPlace, rewind_targets};
 
 use super::*;
@@ -11,7 +10,7 @@ fn conversation(target: u64) -> RewindTo {
     RewindTo {
         target,
         kind: RewindKind::Conversation,
-        include: Include::default(),
+        include_interrupted: false,
     }
 }
 

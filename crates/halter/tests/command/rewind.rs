@@ -8,7 +8,6 @@ use std::process::{Command, Output};
 
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::receipt::{FilesUntouched, RewindKind};
-use halter_core::record::Record;
 use serde_json::json;
 
 use crate::checkpoints_off::{resume, run};
@@ -537,49 +536,6 @@ fn a_preview_leaves_alone_what_a_command_changed_before_it_was_cut_off_unless_as
         said.contains("kept.txt          contents will be put back"),
         "{said}"
     );
-}
-
-#[test]
-fn a_preview_leaves_alone_what_changed_while_a_job_ran_unless_asked() {
-    let server = ModelServer::start(two_prompts());
-    let scratch = worked(&server, &[]);
-    let after_the_commands = scratch
-        .lines()
-        .into_iter()
-        .rev()
-        .find_map(|line| match line.entry {
-            Entry::ToolCallFinished {
-                workspace_after, ..
-            } => workspace_after,
-            _ => None,
-        });
-    let job = Entry::JobStarted {
-        job: 1,
-        call_id: "call_3".to_owned(),
-        command: "npm run dev".to_owned(),
-        ports: Vec::new(),
-        output_file: "outputs/job-1.txt".to_owned(),
-        workspace_before: after_the_commands,
-    };
-    let opened = Record::open(&scratch.sessions(), &scratch.session_id());
-    let mut record = opened.expect("the record reads").record;
-    let at = scratch.lines().last().expect("the record has lines").ts;
-    record.append(at, job).expect("the record is written");
-    drop(record);
-    let target = before_prompt(&scratch, 2);
-
-    let beside = "changed while job 1 ran (--with-job-changes puts them back)";
-    let said = rewound(&scratch, &["--to", &target, "--preview"]);
-    assert!(said.contains(&format!("1 file {beside}")), "{said}");
-    let flags = ["--to", &target, "--preview", "--with-job-changes"];
-    let said = rewound(&scratch, &flags);
-    assert!(!said.contains(beside), "{said}");
-    assert!(
-        said.contains("contents will be put back, job 1 ran while it changed"),
-        "{said}"
-    );
-    let flags = ["--to", &target, "--conversation", "--with-job-changes"];
-    assert_eq!(rewind(&scratch, &flags).status.code(), Some(2));
 }
 
 #[test]

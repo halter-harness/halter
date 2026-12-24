@@ -17,7 +17,6 @@ use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::receipt::RewindKind;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
-use halter_core::rewind_plan::Include;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, open};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
@@ -178,7 +177,7 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
     let to = RewindTo {
         target: 0,
         kind: RewindKind::Files,
-        include: Include::default(),
+        include_interrupted: false,
     };
     send(&session, Command::PreviewRewind(to)).await;
     send(&session, Command::ReadDifferences(to)).await;

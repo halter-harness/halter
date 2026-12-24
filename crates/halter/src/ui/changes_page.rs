@@ -339,10 +339,6 @@ fn no_difference_groups(
             &left_for(NoDifference::CutOff),
         ),
         group(
-            "Changed while a background job ran, maybe not by the job",
-            &left_for(NoDifference::BesideJobs),
-        ),
-        group(
             "Not in every checkpoint, so there is no diff",
             &left_for(NoDifference::NotCovered),
         ),
@@ -377,8 +373,6 @@ enum NoDifference {
     ChangedByOthers,
     /// It changed while a command was cut off, before the session was opened again.
     CutOff,
-    /// It changed while no call but a background job ran.
-    BesideJobs,
     /// One of the two checkpoints doesn't hold it.
     NotCovered,
 }
@@ -387,7 +381,6 @@ fn why_none(reason: &LeftAloneReason) -> NoDifference {
     match reason {
         LeftAloneReason::CoverageChanged => NoDifference::NotCovered,
         LeftAloneReason::CutOff => NoDifference::CutOff,
-        LeftAloneReason::ChangedBesideJobs { .. } => NoDifference::BesideJobs,
         LeftAloneReason::ChangedOutsideHalter
         | LeftAloneReason::OtherSession { .. }
         | LeftAloneReason::Blocked { .. }
@@ -540,10 +533,6 @@ pub(crate) mod tests {
             no_difference: vec![
                 left("big.csv", LeftAloneReason::CoverageChanged),
                 left("half.txt", LeftAloneReason::CutOff),
-                left(
-                    "log.txt",
-                    LeftAloneReason::ChangedBesideJobs { jobs: vec![1] },
-                ),
                 left("notes.md", LeftAloneReason::ChangedOutsideHalter),
                 left(
                     "todo\n.md",
@@ -570,11 +559,6 @@ pub(crate) mod tests {
                 "Changed while a command was cut off, maybe not by Halter alone",
                 "",
                 "half.txt",
-                "",
-                "",
-                "Changed while a background job ran, maybe not by the job",
-                "",
-                "log.txt",
                 "",
                 "",
                 "Not in every checkpoint, so there is no diff",
