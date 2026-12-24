@@ -106,7 +106,7 @@ pub fn is_same_model(one: &Profile, other: &Profile) -> bool {
 /// How the replies of a record stand to the profile in force after it.
 #[derive(Debug, Default)]
 pub(crate) struct RepliesNow {
-    /// The `seq` of each reply that another model gave.
+    /// The `seq` of each reply that another model gave, and of each of its calls that brought none.
     pub(crate) of_other_models: HashSet<u64>,
     /// The `seq` of each reply whose request showed pictures where one of now leaves them out, or
     /// left them out where one of now shows them.
@@ -135,6 +135,9 @@ impl RepliesNow {
                         is_other = !is_same_model(&change.settings, now);
                         left_out = leaves_pictures_out(change);
                     }
+                }
+                Entry::ModelCallFailed { .. } | Entry::ModelCallStopped { .. } if is_other => {
+                    replies.of_other_models.insert(line.seq);
                 }
                 Entry::AssistantMessage { .. } => {
                     if is_other {
