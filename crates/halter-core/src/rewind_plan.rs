@@ -1171,9 +1171,9 @@ mod tests {
         assert_eq!(cut_off, [left("x", whole.clone()), left("y", whole)]);
         // So does one that a later process closed.
         story.did.push(Did::JobWasCutOff(2, None));
-        story.did.push(Did::CallEnds(Some("after the job")));
-        let closed = story.plan("now");
-        assert_eq!(restored(&closed), [put_back("x", "3", "1")]);
+        story.did.push(Did::CallEnds(Some("now")));
+        let closed = restored(&story.plan("now"));
+        assert_eq!(closed, [put_back("x", "3", "1"), put_back("y", "2", "1")]);
     }
 
     #[test]
@@ -1221,6 +1221,24 @@ mod tests {
         story.target = 2;
         let plan = story.plan("d");
         assert_eq!(left_alone(&plan), [left("y", beside(&[1]))]);
+
+        // Someone changed the file after the target and before its first call, which has the first
+        // snapshot that counts.
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("x", "1")]),
+            ("c", &[("x", "2")]),
+            ("d", &[("x", "3")]),
+        ];
+        let mut story = Story::new(
+            disk,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::JobEnds(1, Some("a")),
+                Did::Call("c", "d"),
+            ],
+        );
+        story.target = 4;
+        assert_eq!(restored(&story.plan("d")), [put_back("x", "3", "2")]);
     }
 
     #[test]
