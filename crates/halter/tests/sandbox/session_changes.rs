@@ -367,7 +367,7 @@ async fn a_file_that_was_ignored_until_the_session_took_the_rule_away_is_only_na
         fs::write(work.join(name), contents).expect("the workspace is writable");
     }
     let store = real_store(&scratch, &clock()).await;
-    let command = "mv app backend; echo plums >> list.txt";
+    let command = "mv app backend; echo plums > list.txt";
     let (mut session, advisor) =
         with_an_advisor(&scratch, store, vec![runs(command), asks(), done()]);
     prompt(&mut session).await;
