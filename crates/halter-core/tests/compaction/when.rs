@@ -414,6 +414,25 @@ fn text_from_outside_still_counts_once_it_has_left_the_view() {
 }
 
 #[test]
+fn a_reply_with_no_count_of_its_own_counts_by_its_text_when_it_goes_back() {
+    let table = json!({"on": true, "limit_tokens": 40_000});
+    for (stop, goes_back) in [("end_turn", true), ("output_limit", false)] {
+        let mut record = Record::with_profile(Some(1_000_000), &table);
+        record.prompt("Fix the dates.");
+        record.turn(5_000, 100, 40);
+        record.turn(5_100, 100, 40);
+        record.starts_turn();
+        record.reply(
+            stop,
+            &json!([{"type": "text", "text": "r".repeat(240_000)}]),
+        );
+        change_model(&mut record, "example-model-2");
+        let due = due_before_turn(&record.lines);
+        assert_eq!(due.is_some(), goes_back, "{stop}: {due:?}");
+    }
+}
+
+#[test]
 fn a_reply_that_was_cut_off_is_not_counted_and_takes_the_place_of_no_turn() {
     let (mut record, ends) = three_turns(Some(128_000), &NO_TABLE, 50_000);
     record.starts_turn();
