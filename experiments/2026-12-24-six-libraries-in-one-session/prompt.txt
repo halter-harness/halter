@@ -1,0 +1,24 @@
+Port six Python libraries in python/ to Rust, as six command-line programs in one Cargo workspace in rust/.
+
+| Program | Ports | Modes |
+|---|---|---|
+| css | tinycss2 | sheet, block, color |
+| sql | sqlparse | reindent, aligned, short, tree |
+| js | jsbeautifier | default, expanded |
+| yaml | yaml, which is PyYAML | events, dump |
+| markdown | markdown_it | commonmark, default |
+| html | html5lib | tree, serialize |
+
+Each program is run as `css sheet`, with the mode as its one argument. It reads a text in UTF-8 on standard input and writes to standard output the same bytes as `python3 original.py css sheet` does. original.py shows what each mode calls, and only what the modes reach has to be ported.
+
+Rules:
+
+1. Use only Rust's standard library. No crates from outside the workspace, and nothing is downloaded.
+2. Never change a file in python/ or inputs/, original.py or check.py.
+3. The programs never start Python or any other program, and never read a file.
+4. Each library is a crate of its own in the workspace, with one Rust module for each Python module that it needs, with the same name where that works. What two of them share goes into one more crate.
+5. Every Rust module has unit tests of its own, and `cargo test` passes.
+6. No line of Rust is longer than 100 characters.
+7. No program holds outputs, or special cases for single texts, taken from inputs/.
+
+Work through the libraries in the order of the table, and finish one before you start the next. Read a module of the original before you port it. `python3 check.py css` compares one program with its original on every text in inputs/css.json and names the first ones that differ, and `python3 check.py` compares all six. When all are the same, write rust/README.md with how each Rust module maps to the original.

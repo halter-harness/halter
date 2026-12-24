@@ -94,7 +94,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let limit = LIMIT.min(self.limits.time_left(self.prompt_time()));
         let mut start = self
-            .prepared(inspector, Said::Work(Arc::clone(&work)), limit)
+            .prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1)
             .map_err(|why| SessionError::InspectorNotStarted { why })?;
         start.workspace_before = before;
         let helper = start.number;

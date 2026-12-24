@@ -1,4 +1,4 @@
-//! Reads the tables that set up servers, hooks, the web search and notes.
+//! Reads the tables that set up servers, hooks, the web search, notes and explorers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -279,7 +279,21 @@ fn the_search_is_on_or_off_only_when_the_file_has_its_table() {
 }
 
 #[test]
-fn a_repository_cannot_add_a_server_a_hook_a_search_or_a_note_setting() {
+fn the_model_can_ask_explorers_only_when_the_users_file_has_their_table() {
+    for (text, on) in [
+        ("", false),
+        ("[explore]\n", true),
+        ("[explore]\nenabled = true\n", true),
+        ("[explore]\nenabled = false\n", false),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write_user(text);
+        assert_eq!(scratch.read().unwrap().explore, on, "{text}");
+    }
+}
+
+#[test]
+fn a_repository_cannot_add_a_server_a_hook_a_search_an_explorer_or_a_note_setting() {
     for (key, text) in [
         ("mcp", "[mcp.github]\ncommand = [\"/opt/github\"]\n"),
         (
@@ -288,6 +302,7 @@ fn a_repository_cannot_add_a_server_a_hook_a_search_or_a_note_setting() {
         ),
         ("search", "[search]\nprovider = \"parallel\"\n"),
         ("notes", "[notes]\npropose = true\n"),
+        ("explore", "[explore]\nenabled = true\n"),
     ] {
         let scratch = Scratch::new();
         scratch.write_project(text);
@@ -514,7 +529,7 @@ fn a_hook_must_name_tools_that_exist_and_a_program() {
 
     let scratch = Scratch::new();
     scratch.write_user(&hook(
-        r#"["edit", "web_search", "web_fetch", "propose_note", "github__get_issue"]"#,
+        r#"["edit", "web_search", "web_fetch", "propose_note", "explore", "github__get_issue"]"#,
         fine,
     ));
     assert_eq!(scratch.read().unwrap().extensions.hooks.len(), 1);

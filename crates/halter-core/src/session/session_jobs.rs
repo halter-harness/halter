@@ -7,8 +7,6 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tokio::sync::watch;
-
 use super::masked_line::masked_line;
 use super::millis;
 use crate::clock::Clock;
@@ -18,8 +16,9 @@ use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
-use crate::sandbox::job_ports::check_is_free;
-use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::sandbox::job_ports::{AnsweringPorts, check_is_free};
+use crate::sandbox::own_ports::ports_in_use;
+use crate::sandbox::session_sandbox::{JobShellPorts, SessionSandbox};
 use crate::session_checkpoints::Snapshots;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
@@ -31,6 +30,7 @@ pub(super) struct SessionJobs<C> {
     sandbox: Option<SessionSandbox>,
     workspace: PathBuf,
     outputs: OutputFolder,
+    clock: C,
     /// Hides the credentials the session was granted.
     mask: Mask,
     told: BTreeMap<u32, Told>,
@@ -55,8 +55,27 @@ struct Told {
     network: Option<NetworkUse>,
     /// The ports that it serves.
     ports: Vec<u16>,
-    /// Those that answer, or none when it serves none.
-    answering: Option<watch::Receiver<BTreeSet<u16>>>,
+    /// Those that answer, or none when it serves none or has ended.
+    answering: Option<AnsweringPorts>,
+}
+
+/// What is about to start in a sandbox of its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Starts<'a> {
+    /// A command that the call or the check waits for.
+    Command,
+    /// A job that serves these ports.
+    Job { serves: &'a [u16] },
+}
+
+/// The ports of running jobs for what starts now. It has to be told of them only on macOS, so there
+/// are none on Linux.
+#[derive(Debug, Default)]
+pub(super) struct OthersPorts {
+    /// Those that it reaches.
+    pub(super) answering: Vec<u16>,
+    /// Those that Halter could not find out about. It doesn't reach them.
+    pub(super) unknown: Vec<u16>,
 }
 
 /// The output for the next result about a job.
@@ -80,7 +99,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         clock: C,
     ) -> SessionJobs<C> {
         SessionJobs {
-            jobs: Jobs::new(outputs.clone(), clock).followed_by(snapshots.clone()),
+            jobs: Jobs::new(outputs.clone(), clock.clone()).followed_by(snapshots.clone()),
+            clock,
             mask: sandbox
                 .as_ref()
                 .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
@@ -105,9 +125,32 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.sandbox.is_some()
     }
 
-    /// Whether a job that serves `ports` could have them now. Fails, in words for the model, when a
-    /// job or another program has one.
-    pub(super) fn check_ports(&self, ports: &[u16]) -> Result<(), String> {
+    /// Finds out whether a job that serves `ports` could have them now. Fails, in words for the model,
+    /// when a job or another program has one.
+    pub(super) fn check_ports(
+        &self,
+        ports: &[u16],
+    ) -> impl Future<Output = Result<(), String>> + Send + use<C> {
+        let is_free = self.check_free(ports);
+        let ports = ports.to_vec();
+        let clock = self.clock.clone();
+        async move {
+            is_free?;
+            if ports.is_empty() || cfg!(not(target_os = "macos")) {
+                return Ok(());
+            }
+            let Some(in_use) = ports_in_use(&clock).await else {
+                return Err("Halter couldn't find out which ports are free".to_owned());
+            };
+            match ports.iter().find(|port| in_use.contains(port)) {
+                Some(port) => Err(has_another_program(*port)),
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// Whether no job serves one of `ports`, and Halter itself could listen on each.
+    fn check_free(&self, ports: &[u16]) -> Result<(), String> {
         for port in ports {
             let serves = |job: &u32| {
                 self.told
@@ -118,9 +161,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                 return Err(format!("job {job} serves port {port} already"));
             }
             check_is_free(*port).map_err(|error| match error.kind() {
-                ErrorKind::AddrInUse => {
-                    format!("another program on this computer uses port {port} already")
-                }
+                ErrorKind::AddrInUse => has_another_program(*port),
                 _ => format!("port {port} can't be used: {error}"),
             })?;
         }
@@ -128,19 +169,25 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     }
 
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
-    /// line is in the record. Fails with why it can't start, and then no line about its end follows
-    /// by itself.
+    /// line is in the record. It also reaches the ports in `reaches`, which
+    /// [`SessionJobs::look_at_ports`] found. Fails with why it can't start, and then no line about its
+    /// end follows by itself.
     pub(super) fn start(
         &mut self,
         job: u32,
         command: String,
         ports: Vec<u16>,
+        reaches: &[u16],
     ) -> Result<(), String> {
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
         };
+        let wanted = JobShellPorts {
+            serves: &ports,
+            reaches,
+        };
         let shell = sandbox
-            .job_shell(job, &ports, self.workspace.clone(), self.outputs.clone())
+            .job_shell(job, wanted, self.workspace.clone(), self.outputs.clone())
             .map_err(|error| error.to_string())?;
         let answering = shell.answering_ports();
         let started = self.jobs.start(job, command, shell);
@@ -156,34 +203,69 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         Ok(())
     }
 
-    /// The ports that the job with the number `job` serves, each with whether it answers now. There
-    /// are none when it doesn't run.
-    pub(super) fn ports(&self, job: u32) -> Vec<(u16, bool)> {
+    /// The ports that the job with the number `job` serves, each with whether it answers now, or none
+    /// when that can't be found out. There are no ports when it doesn't run.
+    pub(super) async fn ports(&self, job: u32) -> Vec<(u16, Option<bool>)> {
         let told = self.told.get(&job).filter(|_| self.runs(job));
         let Some((told, answering)) = told.and_then(|told| Some((told, told.answering.as_ref()?)))
         else {
             return Vec::new();
         };
-        let answering = answering.borrow();
+        let answering = answering.now(&self.clock).await;
         let ports = told.ports.iter();
         ports
-            .map(|port| (*port, answering.contains(port)))
+            .map(|port| {
+                let answers = answering.as_ref().map(|found| found.contains(port));
+                (*port, answers)
+            })
             .collect()
     }
 
     /// Waits until each port that the job with the number `job` serves answers at the same time. It
     /// never resolves for a job that serves none or that ends before.
     pub(super) fn all_ports_answer(&self, job: u32) -> impl Future<Output = ()> + Send + use<C> {
+        let clock = self.clock.clone();
         let told = self.told.get(&job);
         let answering = told.and_then(|told| Some((told.ports.len(), told.answering.clone()?)));
         async move {
-            if let Some((ports, mut answering)) = answering {
-                let all_do = answering.wait_for(|answering| answering.len() == ports);
-                if all_do.await.is_ok() {
-                    return;
+            match answering {
+                Some((count, answering)) => answering.all(count, &clock).await,
+                None => pending().await,
+            }
+        }
+    }
+
+    /// Finds out what has to be known of ports before `starts` does. Fails, in words for the model, as
+    /// [`SessionJobs::check_ports`] does for a job.
+    pub(super) fn look_at_ports(
+        &self,
+        starts: Starts<'_>,
+    ) -> impl Future<Output = Result<OthersPorts, String>> + Send + use<C> {
+        let (serves, waits_for_a_pause): (&[u16], bool) = match starts {
+            Starts::Command => (&[], false),
+            // It runs on after the pause and gains no port later.
+            Starts::Job { serves } => (serves, true),
+        };
+        let are_free = self.check_ports(serves);
+        // A paused job can't answer.
+        let may_ask = waits_for_a_pause || self.jobs.paused().next().is_none();
+        let looks = self.running().filter(|_| may_ask).filter_map(|job| {
+            let told = self.told.get(&job)?;
+            let answering = told.answering.clone()?;
+            matches!(answering, AnsweringPorts::Looked(_)).then(|| (told.ports.clone(), answering))
+        });
+        let looks: Vec<(Vec<u16>, AnsweringPorts)> = looks.collect();
+        let clock = self.clock.clone();
+        async move {
+            are_free.await?;
+            let mut found = OthersPorts::default();
+            for (ports, answering) in looks {
+                match answering.now(&clock).await {
+                    Some(answer) => found.answering.extend(answer),
+                    None => found.unknown.extend(ports),
                 }
             }
-            pending::<()>().await;
+            Ok(found)
         }
     }
 
@@ -398,6 +480,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     fn line_with(&mut self, ended: EndedJob, workspace_after: Option<String>) -> Entry {
         if let Some(told) = self.told.get_mut(&ended.job) {
             told.network.clone_from(&ended.network);
+            // It may hold files open.
+            told.answering = None;
         }
         if let Some(Err(failure)) = ended.snapshot {
             self.failed_snapshots.push_back(Entry::CheckpointFailed {
@@ -415,6 +499,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         };
         masked_line(line, &self.mask)
     }
+}
+
+/// Why no job can serve `port`, when a program that is no job listens there.
+fn has_another_program(port: u16) -> String {
+    format!("another program on this computer uses port {port} already")
 }
 
 /// What the record says of a job.
@@ -521,11 +610,14 @@ pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use jiff::Timestamp;
 
     use super::*;
     use crate::clock::ManualClock;
+    use crate::sandbox::own_ports::OwnPorts;
+    use crate::tool::job_output::JobPrinter;
     use crate::tool::output_file::OutputLimits;
 
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
@@ -580,6 +672,37 @@ mod tests {
         exit_code: Some(0),
         signal: None,
     };
+
+    #[tokio::test]
+    async fn a_job_that_has_ended_holds_no_files_open_for_its_ports() {
+        let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let printer = JobPrinter::new(1, outputs.clone(), Mask::default(), clock.clone());
+        let mut jobs = SessionJobs::new(None, None, PathBuf::from("/work"), outputs, clock);
+        let (ports, _inside) = OwnPorts::new(&[5173]).unwrap();
+        let ports = Arc::new(ports);
+        let told = Told {
+            output: printer.output(),
+            last_shown: None,
+            hosts: Vec::new(),
+            network: None,
+            ports: vec![5173],
+            answering: Some(AnsweringPorts::Looked(Arc::clone(&ports))),
+        };
+        jobs.told.insert(1, told);
+
+        jobs.line_of(EndedJob {
+            job: 1,
+            command: "npm run dev".to_owned(),
+            ending: EXITED,
+            ran: None,
+            output: printer.output(),
+            network: None,
+            snapshot: None,
+        });
+
+        assert_eq!(Arc::strong_count(&ports), 1);
+    }
 
     #[test]
     fn each_job_has_its_own_command_and_its_own_end() {

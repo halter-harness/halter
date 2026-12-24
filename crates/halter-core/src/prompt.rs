@@ -25,6 +25,9 @@ pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 /// The paragraph the prompt gains when the session has the job tool.
 const JOBS_TEXT: &str = include_str!("prompt/jobs.md");
 
+/// The lines that paragraph gains on macOS, where a command is told of the ports as it starts.
+const JOBS_MACOS_TEXT: &str = include_str!("prompt/jobs-macos.md");
+
 /// The paragraph the prompt gains when the session has tools beyond those the texts before it name.
 pub(crate) const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
 
@@ -32,11 +35,30 @@ pub(crate) const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
 /// changed. It says so first and leaves out the project's folder from where commands write.
 pub(crate) const SANDBOX_READ_ONLY_TEXT: &str = include_str!("prompt/sandbox-read-only.md");
 
-/// The line for the platform this build runs on.
-const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
-    SANDBOX_MACOS_TEXT
+/// What the prompt gains on one platform.
+#[derive(Debug, Clone, Copy)]
+struct PlatformLines {
+    /// After the sandbox paragraph.
+    sandbox: &'static str,
+    /// After the paragraph about the job tool.
+    jobs: &'static str,
+}
+
+const MACOS_LINES: PlatformLines = PlatformLines {
+    sandbox: SANDBOX_MACOS_TEXT,
+    jobs: JOBS_MACOS_TEXT,
+};
+
+const LINUX_LINES: PlatformLines = PlatformLines {
+    sandbox: "",
+    jobs: "",
+};
+
+/// The lines for the platform this build runs on.
+const PLATFORM_LINES: PlatformLines = if cfg!(target_os = "macos") {
+    MACOS_LINES
 } else {
-    ""
+    LINUX_LINES
 };
 
 /// Raised with every change to the base text. A test pins the hash of each version, so the base
@@ -50,7 +72,7 @@ const VERSION: u32 = 1;
 /// the hash tells the settings apart.
 pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> PromptCopy {
     let text = match sandbox {
-        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE, facts),
+        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINES, facts),
         SandboxSetting::Outside => TEXT.to_owned(),
     };
     PromptCopy {
@@ -68,7 +90,7 @@ pub(crate) fn helper_prompt(
     facts: &PromptFacts,
 ) -> PromptCopy {
     let about_sandbox = match sandbox {
-        SandboxSetting::Os => format!("\n{}", sandbox_words(PLATFORM_LINE, facts)),
+        SandboxSetting::Os => format!("\n{}", sandbox_words(PLATFORM_LINES, facts)),
         SandboxSetting::Outside => String::new(),
     };
     let text = format!("{}\n{about_sandbox}", instructions.trim_end());
@@ -80,15 +102,15 @@ pub(crate) fn helper_prompt(
 }
 
 /// The prompt in the `os` setting: the base text and what it says of the sandbox.
-fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
-    format!("{TEXT}{}", sandbox_words(platform_line, facts))
+fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
+    format!("{TEXT}{}", sandbox_words(platform, facts))
 }
 
-/// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a writable or a read-only
-/// workspace, the line for the platform it runs on, the line that names the grants when there
-/// are any, the paragraph about the job tool when the session has it, and the paragraph about
-/// added tools when there are any.
-fn sandbox_words(platform_line: &str, facts: &PromptFacts) -> String {
+/// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a
+/// writable or a read-only workspace, the `platform`'s line, the line that names the grants when
+/// there are any, the paragraph about the job tool with the platform's lines when the session has
+/// it, and the paragraph about added tools when there are any.
+fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
         WorkspaceAccess::ReadOnly => SANDBOX_READ_ONLY_TEXT,
@@ -103,8 +125,13 @@ fn sandbox_words(platform_line: &str, facts: &PromptFacts) -> String {
     } else {
         ""
     };
-    let jobs = if facts.has_job_tool { JOBS_TEXT } else { "" };
-    format!("{paragraph}{platform_line}{grants_line}{jobs}{added_tools}")
+    let (jobs, platform_jobs) = if facts.has_job_tool {
+        (JOBS_TEXT, platform.jobs)
+    } else {
+        ("", "")
+    };
+    let platform_line = platform.sandbox;
+    format!("{paragraph}{platform_line}{grants_line}{jobs}{platform_jobs}{added_tools}")
 }
 
 #[cfg(test)]
@@ -137,7 +164,7 @@ mod tests {
         CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE,
         MOVED_REASON, NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
         SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
-        STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
+        STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT, UNKNOWN_PORTS_LINE,
     };
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
@@ -304,6 +331,7 @@ mod tests {
         let specs = serde_json::to_vec(&tool_specs_with_jobs()).expect("the specs convert to JSON");
         let texts = [
             ("Paragraph about the job tool", JOBS_TEXT),
+            ("Its lines on macOS", JOBS_MACOS_TEXT),
             ("Line for a job that ended", ENDED_LINE),
             ("What follows when it ended by itself", ENDED_OUTPUT_TEXT),
             ("What follows when it was cut off", ENDED_CUT_OFF_TEXT),
@@ -333,6 +361,10 @@ mod tests {
             ),
             ("Reason when a paused job moved", MOVED_REASON),
             ("Line when a paused job moved too late", MOVED_LINE),
+            (
+                "Line about ports that nobody could look at",
+                UNKNOWN_PORTS_LINE,
+            ),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()));
         [("Tool specs with the job tool", specs)]
@@ -523,6 +555,7 @@ mod tests {
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
             ("Paragraph about added tools", ADDED_TOOLS_TEXT),
+            ("Instructions of an explorer", crate::explorer::INSTRUCTIONS),
         ];
         texts
             .map(|(name, text)| (name, text.as_bytes().to_vec()))
@@ -544,6 +577,10 @@ mod tests {
             (
                 "Spec of the tool that shows a file",
                 bytes(vec![crate::view_tool::spec()]),
+            ),
+            (
+                "Spec of the tool that asks an explorer",
+                bytes(vec![crate::explorer::spec()]),
             ),
         ]
     }
@@ -718,7 +755,7 @@ mod tests {
             has_job_tool: true,
             ..PromptFacts::default()
         };
-        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only);
+        let longest = sandbox_prompt(MACOS_LINES, &read_only);
         assert!(
             longest.len() <= 2 * 1024,
             "system prompt in the sandbox is {} bytes",
@@ -750,11 +787,11 @@ mod tests {
     #[test]
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
-            sha256_hex(sandbox_prompt("", &PromptFacts::default()).as_bytes()),
+            sha256_hex(sandbox_prompt(LINUX_LINES, &PromptFacts::default()).as_bytes()),
             "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         );
         assert_eq!(
-            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &PromptFacts::default()).as_bytes()),
+            sha256_hex(sandbox_prompt(MACOS_LINES, &PromptFacts::default()).as_bytes()),
             "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
         );
     }
@@ -813,16 +850,18 @@ mod tests {
             has_added_tools: true,
             ..jobs.clone()
         };
-        let without = system_prompt(SandboxSetting::Os, &PromptFacts::default()).text;
-        assert!(!without.contains("`job`"));
-        assert_eq!(
-            system_prompt(SandboxSetting::Os, &jobs).text,
-            format!("{without}{JOBS_TEXT}")
-        );
-        assert_eq!(
-            system_prompt(SandboxSetting::Os, &both).text,
-            format!("{without}{JOBS_TEXT}{ADDED_TOOLS_TEXT}")
-        );
+        for (platform, lines) in [(LINUX_LINES, ""), (MACOS_LINES, JOBS_MACOS_TEXT)] {
+            let without = sandbox_prompt(platform, &PromptFacts::default());
+            assert!(!without.contains("job"));
+            assert_eq!(
+                sandbox_prompt(platform, &jobs),
+                format!("{without}{JOBS_TEXT}{lines}")
+            );
+            assert_eq!(
+                sandbox_prompt(platform, &both),
+                format!("{without}{JOBS_TEXT}{lines}{ADDED_TOOLS_TEXT}")
+            );
+        }
     }
 
     #[test]
@@ -832,11 +871,11 @@ mod tests {
             ..PromptFacts::default()
         };
         assert_eq!(
-            sha256_hex(sandbox_prompt("", &read_only).as_bytes()),
+            sha256_hex(sandbox_prompt(LINUX_LINES, &read_only).as_bytes()),
             "5096a60064e3f2e618e09222ebbe66996f7762ff0888853e31390ca4cf93e0d5"
         );
         assert_eq!(
-            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only).as_bytes()),
+            sha256_hex(sandbox_prompt(MACOS_LINES, &read_only).as_bytes()),
             "1d7bffb4041eb1dee1d02d7380d6ae921e2a12ba1538d4494a4abad37287a246"
         );
         let text = system_prompt(SandboxSetting::Os, &read_only).text;
