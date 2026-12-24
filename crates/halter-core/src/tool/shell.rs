@@ -1413,6 +1413,14 @@ async fn read_into(pipe: &mut Receiver, output: &mut impl OutputSink) -> io::Res
     }
 }
 
+/// Reads what is in the pipe now, and fails when that is nothing.
+///
+/// The pipe's own `try_read` is not enough: it says that there is nothing until the runtime has heard
+/// from the system that there is something, and on a busy computer that comes later.
+fn read_now(pipe: &Receiver, buffer: &mut [u8]) -> io::Result<usize> {
+    Ok(rustix::io::read(pipe, buffer)?)
+}
+
 /// Takes what is in the pipe now, once the wait for its end is over. A process that the command left
 /// may still write, so it takes no more than a pipe holds.
 fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
@@ -1420,7 +1428,7 @@ fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
     let mut taken = 0;
     // An error means that the pipe is empty for now or can't be read.
     while taken < MOST_IN_A_PIPE
-        && let Ok(count @ 1..) = pipe.try_read(&mut buffer[taken..])
+        && let Ok(count @ 1..) = read_now(pipe, &mut buffer[taken..])
     {
         taken += count;
     }
@@ -2024,6 +2032,16 @@ mod tests {
         }
         assert!(saved.contains("middle [CI_TOKEN]"));
         assert!(watched.contains("middle [CI_TOKEN]"));
+    }
+
+    #[tokio::test]
+    async fn bytes_that_the_runtime_has_not_heard_of_yet_are_still_read() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let pipe = Receiver::from_owned_fd(OwnedFd::from(reader)).unwrap();
+        writer.write_all(b"late").unwrap();
+        let mut output = unwatched();
+        take_last(&pipe, &mut output);
+        assert_eq!(output.cap.finish().text, "late");
     }
 
     #[test]

@@ -18,8 +18,8 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
 use super::{
-    DRAIN, Ending, ForAJob, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
-    take_last,
+    DRAIN, Ending, ForAJob, GRACE, OutputSink, Reading, drain, first_opened, read_into, read_now,
+    stopped_by, take_last,
 };
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
@@ -306,7 +306,10 @@ impl Sandbox {
 
     /// How the command ended, when the sandbox has said that by now.
     fn reported_end(&mut self) -> Option<Ending> {
-        while matches!(self.status.try_read_buf(&mut self.reported), Ok(1..)) {}
+        let mut buffer = [0; 1024];
+        while let Ok(count @ 1..) = read_now(&self.status, &mut buffer) {
+            self.reported.extend_from_slice(&buffer[..count]);
+        }
         match EntryReport::read(&String::from_utf8_lossy(&self.reported)) {
             EntryReport::Ended(status) => Some(ended_with(status)),
             EntryReport::NotStarted | EntryReport::Started | EntryReport::Failed(_) => None,
