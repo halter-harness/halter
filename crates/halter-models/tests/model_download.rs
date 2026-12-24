@@ -684,7 +684,15 @@ fn only_files_in_the_folder_of_models_are_deleted() {
     let inside = scratch.place("a.gguf");
     let outside = scratch.path.join("mine.gguf");
     fs::write(&outside, "mine").unwrap();
-    for other in [outside.clone(), scratch.path.join("models/../mine.gguf")] {
+    // One that the user put there is not Halter's either.
+    let beside = scratch.path.join("models/mine.gguf");
+    let others = [
+        beside,
+        outside.clone(),
+        scratch.path.join("models/../mine.gguf"),
+        scratch.place("../../../../mine.gguf"),
+    ];
+    for other in others {
         assert!(!scratch.folder.holds(std::slice::from_ref(&other)));
         let refused = scratch.folder.delete(&[inside.clone(), other]);
         assert!(matches!(refused, Err(ModelDownloadError::Disk(_))));

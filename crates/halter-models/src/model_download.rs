@@ -1,5 +1,6 @@
 //! Downloads the files of an open model, and goes on where an earlier download stopped.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -128,13 +129,24 @@ impl ModelFolder {
         ModelFolder { path, free_space }
     }
 
-    /// Whether every one of `files` is one that Halter downloaded to this folder.
+    /// Whether every one of `files` is one that Halter downloaded to this folder. A file that the user
+    /// put here lies in no folder of a repository's version.
     pub fn holds(&self, files: &[PathBuf]) -> bool {
-        files.iter().all(|file| {
-            let steps = file.strip_prefix(&self.path).ok();
-            let mut steps = steps.into_iter().flat_map(Path::components);
-            steps.all(|step| matches!(step, Component::Normal(_))) && file.starts_with(&self.path)
-        })
+        files.iter().all(|file| self.is_downloaded(file))
+    }
+
+    fn is_downloaded(&self, file: &Path) -> bool {
+        let Ok(inside) = file.strip_prefix(&self.path) else {
+            return false;
+        };
+        let mut steps = inside.components();
+        let commit = steps.clone().nth(2).map(Component::as_os_str);
+        let is_commit = commit.and_then(OsStr::to_str).is_some_and(|commit| {
+            commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        is_commit
+            && steps.clone().count() > 3
+            && steps.all(|step| matches!(step, Component::Normal(_)))
     }
 
     /// Deletes `files`, finished or not, with the folders that are empty after it, and gives how many

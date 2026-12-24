@@ -45,7 +45,7 @@ pub use hugging_face::{
 };
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
 pub use known_publishers::KnownPublisher;
-pub use llama_model::{LlamaModel, LlamaSetup, NO_TOOL_CALLS, while_no_model_runs};
+pub use llama_model::{LlamaModel, LlamaSetup, NO_TOOL_CALLS, NotTested, while_no_model_runs};
 pub use llama_program::{ProgramArchive, ProgramError, ProgramSource};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,

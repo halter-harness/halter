@@ -13,6 +13,12 @@ use crate::scratch::{Scratch, last_error_line, output};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
+/// Whether llama.cpp has a program for this machine, so that a model from a file is ready.
+const RUNS_MODELS: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64")
+));
+
 /// A home folder with one model that Halter downloaded, one in another tool's folder and one
 /// whose download has not ended.
 struct Known {
@@ -100,6 +106,12 @@ impl Known {
 fn the_list_says_where_each_model_runs_and_which_one_new_sessions_use() {
     let known = Known::new();
     let ended = known.models(&[]);
+    if !RUNS_MODELS {
+        let none = "No model was used yet. Start one with halter, or get one with halter models \
+                    get.\n\n";
+        assert_eq!(String::from_utf8(ended.stdout).unwrap(), none);
+        return;
+    }
     let machine = if cfg!(target_os = "macos") {
         "this Mac"
     } else {
@@ -130,11 +142,13 @@ fn the_list_says_where_each_model_runs_and_which_one_new_sessions_use() {
 #[test]
 fn a_name_that_picks_no_model_changes_nothing() {
     let known = Known::new();
-    let both = known.refused(&["use", "o"]);
-    assert_eq!(
-        both,
-        "halter: o is in the names of several models: downloaded, other"
-    );
+    if RUNS_MODELS {
+        let both = known.refused(&["use", "o"]);
+        assert_eq!(
+            both,
+            "halter: o is in the names of several models: downloaded, other"
+        );
+    }
     let none = known.refused(&["use", "missing"]);
     assert_eq!(
         none,
@@ -152,7 +166,13 @@ fn a_name_that_picks_no_model_changes_nothing() {
 #[test]
 fn a_removed_model_is_deleted_and_the_one_used_before_takes_its_place() {
     let known = Known::new();
-    known.went_well(&["use", "other"]);
+    if !RUNS_MODELS {
+        assert_eq!(
+            known.went_well(&["remove", "downloaded"]),
+            "halter: deleted 10 bytes"
+        );
+        return;
+    }
     let used = "\n[[used]]\nid = \"other\"\nprovider = \"local\"\nfile_sha256 = \"CHECKSUM\"\n\
                 last_used = \"2026-12-20T10:00:00Z\"\n";
     let file = known.home().join("models.toml");
@@ -182,6 +202,9 @@ fn a_removed_model_is_deleted_and_the_one_used_before_takes_its_place() {
         )
     );
     assert!(known.of_another_tool.exists());
+    let gone = "halter: new sessions have no model, since other is no longer here";
+    assert_eq!(known.went_well(&[]), gone);
+    known.refused(&["use", "other"]);
 
     let says = known.went_well(&["remove", "begun"]);
     assert_eq!(says, "halter: deleted 3 bytes");
@@ -219,5 +242,10 @@ fn a_model_is_got_only_after_a_yes_from_someone_who_saw_it() {
     );
     let file = known.of_another_tool.display().to_string();
     let why = known.refused(&["get", &file]);
-    assert!(why.starts_with(&format!("halter: {file}: ")), "{why}");
+    let start = if RUNS_MODELS {
+        format!("halter: {file}: ")
+    } else {
+        "halter: Halter runs no models here: ".to_owned()
+    };
+    assert!(why.starts_with(&start), "{why}");
 }

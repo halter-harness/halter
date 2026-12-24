@@ -26,7 +26,14 @@ struct Known {
 pub(super) fn remove(name: &str) -> Result<Outcome, Outcome> {
     let home = halter_home().map_err(Outcome::CannotRun)?;
     let known = known(&home, name)?;
-    let is_default = is_of_new_sessions(&known.file_sha256);
+    // What comes next is looked for first, since nothing may fail unseen once the files are gone.
+    let next = if is_of_new_sessions(&known.file_sha256) {
+        let around = Around::look()?;
+        let before = around.used_before(&known.file_sha256);
+        Some((around, before))
+    } else {
+        None
+    };
     // A session that runs a model would go on with a file that is gone.
     let deleted = while_no_model_runs(&home, || take_away(&home, &known));
     let deleted = deleted.map_err(|error| cannot(name, &error.to_string()))?;
@@ -34,12 +41,25 @@ pub(super) fn remove(name: &str) -> Result<Outcome, Outcome> {
         let why = format!("session {session} runs a model, so close that first");
         cannot(name, &why)
     })?;
-    let mut says = deleted.map_err(|why| cannot(name, &why))?;
-    if is_default {
-        says.push_str("; ");
-        says.push_str(&next_default()?);
-    }
-    Ok(Outcome::Shown(says))
+    let says = deleted.map_err(|why| cannot(name, &why))?;
+    Ok(match next {
+        None => Outcome::Shown(says),
+        Some((_, None)) => Outcome::Shown(format!(
+            "{says}; Halter asks for a model when you open the next session"
+        )),
+        Some((around, Some(before))) => {
+            let id = safe(&before.profile.model.id);
+            match around.save(before) {
+                Ok(()) => Outcome::Shown(format!(
+                    "{says}; new sessions use {id}, the model used before it"
+                )),
+                Err(why) => {
+                    let (_, why) = why.status_and_last_line();
+                    Outcome::CannotRun(format!("{says}, but new sessions have no model: {why}"))
+                }
+            }
+        }
+    })
 }
 
 fn cannot(name: &str, why: &str) -> Outcome {
@@ -108,18 +128,4 @@ fn is_of_new_sessions(file_sha256: &str) -> bool {
         .ok()
         .and_then(|text| Profile::from_toml(&text).ok());
     profile.is_some_and(|it| it.model.file_sha256.as_deref() == Some(file_sha256))
-}
-
-/// Makes the model used before the one of new sessions, and says so.
-fn next_default() -> Result<String, Outcome> {
-    let around = Around::look()?;
-    let Some(before) = around.used_before() else {
-        return Ok("Halter asks for a model when you open the next session".to_owned());
-    };
-    let says = format!(
-        "new sessions use {}, the model used before it",
-        before.profile.model.id
-    );
-    around.save(before)?;
-    Ok(safe(&says))
 }

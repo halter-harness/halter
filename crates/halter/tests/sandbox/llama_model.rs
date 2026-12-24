@@ -17,7 +17,9 @@ use halter_core::model_list::{LocalFile, LocalModel, ModelList, ModelSpeed, Mode
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::server_url::ServerUrl;
 use halter_core::sha256::sha256_hex;
-use halter_models::{LlamaModel, LlamaSetup, ProgramArchive, ProgramSource};
+use halter_models::{
+    LlamaModel, LlamaSetup, NotTested, ProgramArchive, ProgramSource, while_no_model_runs,
+};
 
 use crate::support::{Scratch, clock, within_3_seconds, write_program};
 
@@ -607,7 +609,7 @@ async fn test(
     model: &LlamaModel<ManualClock>,
     clock: &ManualClock,
     scratch: &Scratch,
-) -> Result<ModelTest, ModelFailure> {
+) -> Result<ModelTest, NotTested> {
     let time_goes_on = async {
         loop {
             listens(scratch).await;
@@ -696,22 +698,38 @@ async fn a_request_without_tools_needs_no_test() {
 }
 
 #[tokio::test]
-async fn a_call_waits_for_the_test_of_another_model() {
+async fn a_call_waits_for_the_end_of_a_test_and_of_a_removal() {
+    for holder in [LlamaSetup::TESTER, "that removes a model"] {
+        let scratch = Scratch::new();
+        let clock = clock();
+        let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
+        let programs = home(&scratch).join("llama.cpp");
+        fs::write(programs.join("run.session"), holder).unwrap();
+        let lock = FileLock::try_take(&programs.join("run.lock")).unwrap();
+        let it_ends = async {
+            clock.advance_through_sleep(Duration::from_secs(1)).await;
+            // Before the start of the model looks again.
+            drop(lock);
+        };
+        let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), it_ends);
+        reply.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_removed_and_no_model_tested_while_a_session_runs_one() {
     let scratch = Scratch::new();
     let clock = clock();
-    let setup = set_up(&scratch, "serve");
-    let mut for_its_test = setup.clone();
-    for_its_test.session = LlamaSetup::TESTER.to_owned();
-    let tested = LlamaModel::new(for_its_test, clock.clone());
-    ask(&tested, &clock, &scratch).await.unwrap();
-    let model = LlamaModel::new(setup, clock.clone());
-    let test_ends = async {
-        clock.advance_through_sleep(Duration::from_secs(1)).await;
-        // Before the start of the other model looks again.
-        drop(tested);
-    };
-    let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), test_ends);
-    reply.unwrap();
+    let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
+    ask(&model, &clock, &scratch).await.unwrap();
+    let untested = LlamaModel::new(set_up_untested(&scratch, "serve").await, clock.clone());
+    let told = "session made-up-session runs a model, and one runs at a time";
+    let tested = untested.test().await;
+    assert_eq!(tested, Err(NotTested::NotNow(told.to_owned())));
+    let removes = || while_no_model_runs(&home(&scratch), || "removed").unwrap();
+    assert_eq!(removes(), Err("made-up-session".to_owned()));
+    drop(model);
+    assert_eq!(removes(), Ok("removed"));
 }
 
 #[tokio::test]
@@ -720,8 +738,8 @@ async fn a_model_that_cannot_run_has_no_test() {
     let clock = clock();
     let setup = set_up_untested(&scratch, "crash").await;
     let model = LlamaModel::new(setup, clock.clone());
-    let told = stopped("it ended twice, the last time with: it is out of memory");
+    let told = "it ended twice, the last time with: it is out of memory";
     let tested = test(&model, &clock, &scratch).await;
-    assert_eq!(tested.map(|_| String::new()), told);
+    assert_eq!(tested, Err(NotTested::DoesNotRun(told.to_owned())));
     assert_eq!(noted_test(&scratch), None);
 }

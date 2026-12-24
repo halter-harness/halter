@@ -5,7 +5,7 @@ mod from_disk;
 mod get;
 mod remove;
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use clap::Subcommand;
 use halter_core::clock::{Clock, SystemClock};
@@ -22,6 +22,7 @@ use crate::model_choices::{
     ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor, is_one_model,
 };
 use crate::models_here::models_here;
+use crate::open_models::model_folder;
 use crate::own_runtime::{aside, wait_here};
 use crate::page_lines::{safe, size_words};
 use crate::policy_file::check_policy;
@@ -86,12 +87,13 @@ impl Around {
             let now = SystemClock.now();
             aside(move || models_here(&runtime, &[], setting, Some(&at), only_local, now)).await
         });
-        let (choices, problem) = looked.flatten().map_err(Outcome::CannotRun)?;
+        let (mut choices, problem) = looked.flatten().map_err(Outcome::CannotRun)?;
         if let Some(problem) = problem {
             print(&format!("{}\n\n", safe(&problem)))?;
         }
         let home = halter_home().map_err(Outcome::CannotRun)?;
         let list = ModelList::read(&home).map_err(|why| Outcome::CannotRun(why.to_string()))?;
+        choices.used.retain(|it| is_ready(it, &list.local));
         Ok(Around {
             place,
             choices,
@@ -101,7 +103,7 @@ impl Around {
 
     fn list(&self) -> Result<Outcome, Outcome> {
         print(&table(&self.choices, &self.local))?;
-        Ok(Outcome::Shown(new_sessions_use(&self.choices)))
+        Ok(Outcome::Shown(self.new_sessions_use()))
     }
 
     fn use_it(self, name: &str) -> Result<Outcome, Outcome> {
@@ -124,13 +126,29 @@ impl Around {
         safe(&format!("new sessions use {}{runs_on}", model.id))
     }
 
-    /// The last model used before that can be the one of new sessions now.
-    fn used_before(&self) -> Option<Picked> {
+    fn new_sessions_use(&self) -> String {
+        let OfNewSessions::Saved(Some(model)) = &self.choices.of_new_sessions else {
+            return "no model is chosen for new sessions yet".to_owned();
+        };
+        let file = model.file_sha256.as_deref();
+        let is_here = |file| self.local.iter().any(|it| it.file_sha256() == Some(file));
+        if model.provider == Provider::Local && !file.is_some_and(is_here) {
+            return safe(&format!(
+                "new sessions have no model, since {} is no longer here",
+                model.id
+            ));
+        }
+        safe(&format!("new sessions use {}", model.id))
+    }
+
+    /// The last model used before the one whose first file is `file_sha256`, when it can be the one of
+    /// new sessions now.
+    fn used_before(&self, file_sha256: &str) -> Option<Picked> {
         let mut used = self.choices.used.iter();
         let before = used.find(|it| {
             let asks = it.on_this_machine.as_ref().map(|here| &here.asks);
             it.last_used.is_some()
-                && is_ready(it, &self.local)
+                && it.profile.model.file_sha256.as_deref() != Some(file_sha256)
                 && matches!(asks, None | Some(Asks::No))
         });
         before.map(|it| it.picked(PickedFor::NewSessionsToo))
@@ -153,7 +171,7 @@ fn rules_here() -> Result<(Policy, SandboxSetting), Outcome> {
 
 /// A row for each model that is ready.
 fn table(choices: &ModelChoices, local: &[LocalModel]) -> String {
-    let ready = choices.used.iter().filter(|it| is_ready(it, local));
+    let ready = choices.used.iter();
     let rows: Vec<_> = ready
         .map(|it| {
             [
@@ -202,25 +220,18 @@ fn size(choice: &ModelChoice, local: &[LocalModel]) -> String {
         return String::new();
     };
     let bytes = size_words(model.files.iter().map(|file| file.bytes).sum());
-    let folder = model.files.first().and_then(|file| file.path.parent());
-    let not_ours = folder.filter(|folder| !is_downloaded(folder));
-    not_ours.map_or(bytes.clone(), |folder| {
-        safe(&format!("{bytes}, in {}", folder.display()))
-    })
-}
-
-/// Whether Halter downloaded what is in `folder`.
-fn is_downloaded(folder: &Path) -> bool {
-    halter_home().is_ok_and(|home| crate::open_models::model_folder(&home).holds(&[folder.into()]))
-}
-
-fn new_sessions_use(choices: &ModelChoices) -> String {
-    match &choices.of_new_sessions {
-        OfNewSessions::Saved(Some(model)) => safe(&format!("new sessions use {}", model.id)),
-        OfNewSessions::Saved(None) | OfNewSessions::FromFlag(_) => {
-            "no model is chosen for new sessions yet".to_owned()
+    let paths: Vec<_> = model.files.iter().map(|file| file.path.clone()).collect();
+    match paths.first().and_then(|file| file.parent()) {
+        Some(folder) if !are_downloaded(&paths) => {
+            safe(&format!("{bytes}, in {}", folder.display()))
         }
+        _ => bytes,
     }
+}
+
+/// Whether Halter downloaded `files`.
+fn are_downloaded(files: &[PathBuf]) -> bool {
+    halter_home().is_ok_and(|home| model_folder(&home).holds(files))
 }
 
 /// Why `name` picks no model, where `page` is what the terminal UI would show.

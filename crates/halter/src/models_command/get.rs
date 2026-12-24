@@ -7,7 +7,7 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::duration_words::duration;
 use halter_core::model_list::{ModelList, ToolCalls};
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{Machine, ModelLink, SearchText, TemplateRule};
+use halter_models::{Machine, ModelLink, NotTested, SearchText, TemplateRule};
 use tokio::runtime::Handle;
 
 use super::{from_disk, rules_here};
@@ -152,12 +152,11 @@ fn in_place(words: &str) -> String {
 /// What is said once a model is here.
 pub(super) fn ending(came: &Came) -> Ending {
     let id = safe(&came.id);
+    let cannot = (String::new(), Outcome::CannotRun(safe(&came.in_short())));
     let told = match &came.test {
         Ok(test) => {
             let calls = match test.tool_calls {
-                ToolCalls::Fail => {
-                    return (String::new(), Outcome::CannotRun(safe(&came.in_short())));
-                }
+                ToolCalls::Fail => return cannot,
                 ToolCalls::Work => "The tool call test passed.",
                 ToolCalls::Unclear => "The tool call test did not show whether it can call tools.",
             };
@@ -166,10 +165,11 @@ pub(super) fn ending(came: &Came) -> Ending {
             });
             format!("{calls}{speed}")
         }
-        Err(why) => format!(
+        Err(NotTested::NotNow(why)) => format!(
             "Halter tests it before its first use, since now {}.",
             safe(why)
         ),
+        Err(NotTested::DoesNotRun(_)) => return cannot,
     };
     let next = format!("{id} is ready; halter models use {id} starts new sessions with it");
     (format!("{told}\n\n"), Outcome::Shown(next))
@@ -227,12 +227,17 @@ mod tests {
             shown("The tool call test did not show whether it can call tools.")
         );
         assert_eq!(
-            of(Err("session 1 runs a model".to_owned())),
+            of(Err(NotTested::NotNow("session 1 runs a model".to_owned()))),
             shown("Halter tests it before its first use, since now session 1 runs a model.")
         );
         let why = "Example-Coder-30B can't be used: it made no correct tool call in Halter's test.";
         assert_eq!(
             tested(ToolCalls::Fail, speed),
+            (String::new(), Outcome::CannotRun(why.to_owned()))
+        );
+        let why = "Example-Coder-30B is here but does not run: it is out of memory.";
+        assert_eq!(
+            of(Err(NotTested::DoesNotRun("it is out of memory".to_owned()))),
             (String::new(), Outcome::CannotRun(why.to_owned()))
         );
     }

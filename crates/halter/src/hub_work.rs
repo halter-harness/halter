@@ -3,12 +3,11 @@
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::model::ModelFailure;
 use halter_core::model_list::{ModelList, ModelTest, ToolCalls, UnfinishedModel};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{
     DownloadProgress, DownloadStage, FoundModels, HubError, KNOWN_PROVIDERS, Machine, ModelLink,
-    ModelPage, NO_TOOL_CALLS,
+    ModelPage, NO_TOOL_CALLS, NotTested,
 };
 use jiff::Timestamp;
 use tokio::runtime::Handle;
@@ -97,8 +96,8 @@ pub(crate) enum Step {
 pub(crate) struct Came {
     /// What Halter calls it.
     pub(crate) id: String,
-    /// What its test told, or why there was none, as the end of a sentence.
-    pub(crate) test: Result<ModelTest, String>,
+    /// What its test told, or why there was none.
+    pub(crate) test: Result<ModelTest, NotTested>,
 }
 
 impl Came {
@@ -111,7 +110,8 @@ impl Came {
                 ..
             }) => format!("{id} can't be used: {NO_TOOL_CALLS}."),
             Ok(_) => format!("{id} is ready."),
-            Err(why) => format!("{id} is here and not tested yet: {why}."),
+            Err(NotTested::NotNow(why)) => format!("{id} is here and not tested yet: {why}."),
+            Err(NotTested::DoesNotRun(why)) => format!("{id} is here but does not run: {why}."),
         }
     }
 
@@ -122,7 +122,8 @@ impl Came {
             Ok(ModelTest {
                 tool_calls: ToolCalls::Fail,
                 ..
-            }) => return short,
+            })
+            | Err(NotTested::DoesNotRun(_)) => return short,
             Ok(ModelTest {
                 speed: Some(speed), ..
             }) => format!(
@@ -132,7 +133,7 @@ impl Came {
             Ok(ModelTest { speed: None, .. }) => {
                 "Its test did not show whether it can call tools.".to_owned()
             }
-            Err(_) => "Halter tests it before its first use.".to_owned(),
+            Err(NotTested::NotNow(_)) => "Halter tests it before its first use.".to_owned(),
         };
         format!("{short} {test} /model changes to it.")
     }
@@ -316,7 +317,7 @@ impl Download {
         }
         let came = Came {
             id: self.model.id.clone(),
-            test: Err("you stopped the test".to_owned()),
+            test: Err(NotTested::NotNow("you stopped the test".to_owned())),
         };
         Some(Download {
             task: Running(runtime.spawn(async { Ok(came) })),
@@ -341,14 +342,14 @@ impl Download {
     }
 }
 
-/// Runs the model whose first file is `file_sha256`, which has come, for its test. It fails while another session runs a model, and then the
-/// test waits until the model is first used.
-pub(crate) async fn tested(file_sha256: &str) -> Result<ModelTest, String> {
-    let runs = model_to_test(file_sha256)?;
+/// Runs the model whose first file is `file_sha256`, which has come, for its test. It fails while
+/// another session runs a model, and then the test waits until the model is first used.
+pub(crate) async fn tested(file_sha256: &str) -> Result<ModelTest, NotTested> {
+    let runs = model_to_test(file_sha256).map_err(NotTested::DoesNotRun)?;
     let test = runs.test().await;
     test.map_err(|why| match why {
-        ModelFailure::LocalModelStopped { message } => plain(&message),
-        why => why.to_string(),
+        NotTested::NotNow(why) => NotTested::NotNow(plain(&why)),
+        NotTested::DoesNotRun(why) => NotTested::DoesNotRun(plain(&why)),
     })
 }
 
@@ -534,9 +535,15 @@ pub(crate) mod tests {
                      test.";
         assert_eq!(says(ToolCalls::Fail, speed), fails);
         let untested = Came {
-            test: Err("session 1 runs a model".to_owned()),
+            test: Err(NotTested::NotNow("session 1 runs a model".to_owned())),
             ..made_up_came()
         };
+        let broken = Came {
+            test: Err(NotTested::DoesNotRun("it is out of memory".to_owned())),
+            ..made_up_came()
+        };
+        let does_not_run = "Example-Coder-30B is here but does not run: it is out of memory.";
+        assert_eq!(broken.in_full(), does_not_run);
         assert_eq!(
             untested.in_full(),
             "Example-Coder-30B is here and not tested yet: session 1 runs a model. Halter tests it \
@@ -558,7 +565,8 @@ pub(crate) mod tests {
         };
         assert_eq!(stopped(false), None);
         let came = stopped(true).unwrap().unwrap();
-        assert_eq!(came.test, Err("you stopped the test".to_owned()));
+        let by_the_user = NotTested::NotNow("you stopped the test".to_owned());
+        assert_eq!(came.test, Err(by_the_user));
     }
 
     #[test]

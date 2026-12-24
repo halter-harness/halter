@@ -39,8 +39,14 @@ const END_LIMIT: Duration = Duration::from_secs(1);
 /// The folder of the running program, among those of llama.cpp.
 const RUN: &str = "run";
 
-/// How often a start looks whether the test of another model has ended.
-const TEST_ENDED_EVERY: Duration = Duration::from_secs(1);
+/// What stands in the place of a session's id while a model is removed.
+const REMOVER: &str = "that removes a model";
+
+/// Why a session can't start a model while another one runs one.
+const ONE_AT_A_TIME: &str = "runs a model, and one runs at a time";
+
+/// How often a start looks whether a test or a removal has ended.
+const LOCK_FREE_EVERY: Duration = Duration::from_secs(1);
 
 /// What a failure says of a model whose test found no working tool calls.
 pub const NO_TOOL_CALLS: &str = "it made no correct tool call in Halter's test";
@@ -70,6 +76,7 @@ pub struct LlamaSetup {
 impl LlamaSetup {
     /// The `session` of a model that runs for its test alone. Any other start waits for the end of it.
     pub const TESTER: &str = "that tests a new model";
+
     /// The folder with llama.cpp and all that belongs to it.
     fn programs(&self) -> PathBuf {
         programs_in(&self.home)
@@ -93,7 +100,7 @@ impl LlamaSetup {
     }
 
     /// Starts the program in an empty folder of its own, once no other session runs a model. It waits
-    /// for the end of a test, and fails while a session runs one.
+    /// for the end of a test or a removal, and fails while a session runs a model.
     async fn start(&self, clock: &impl Clock) -> Result<Running, ModelFailure> {
         let folder = &self.folder();
         let failed = |error: io::Error| stopped(error.to_string());
@@ -105,12 +112,10 @@ impl LlamaSetup {
                 Ok(lock) => break lock,
                 Err(session) => session,
             };
-            if session != LlamaSetup::TESTER {
-                return Err(stopped(format!(
-                    "session {session} runs a model, and one runs at a time"
-                )));
+            if session != LlamaSetup::TESTER && session != REMOVER {
+                return Err(stopped(format!("session {session} {ONE_AT_A_TIME}")));
             }
-            clock.sleep(TEST_ENDED_EVERY).await;
+            clock.sleep(LOCK_FREE_EVERY).await;
         };
         fs::write(holder(folder), &self.session).map_err(failed)?;
         let program = self.program.get(&self.programs(), clock).await;
@@ -229,8 +234,8 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
     }
 
     /// Runs the test of the model where it had none, and tells what it told. It is noted in the list of
-    /// models. It fails as a call does, and dropping the future stops it as it does a call.
-    pub async fn test(&self) -> Result<ModelTest, ModelFailure> {
+    /// models. Dropping the future stops it as it does a call.
+    pub async fn test(&self) -> Result<ModelTest, NotTested> {
         let _turn = self.turns.acquire().await;
         if let Some(test) = self.known_test() {
             return Ok(test);
@@ -244,8 +249,15 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
         match (self.known_test(), made) {
             // For a model that can't call tools it fails, and the test is there all the same.
             (Some(test), _) => Ok(test),
-            (None, Err(failure)) => Err(failure),
-            (None, Ok(_)) => Err(stopped("its test told nothing".to_owned())),
+            (None, Err(ModelFailure::LocalModelStopped { message })) => {
+                Err(if message.ends_with(ONE_AT_A_TIME) {
+                    NotTested::NotNow(message)
+                } else {
+                    NotTested::DoesNotRun(message)
+                })
+            }
+            (None, Err(failure)) => Err(NotTested::DoesNotRun(failure.to_string())),
+            (None, Ok(_)) => Err(NotTested::DoesNotRun("its test told nothing".to_owned())),
         }
     }
 
@@ -458,6 +470,15 @@ fn stopped(message: String) -> ModelFailure {
     ModelFailure::LocalModelStopped { message }
 }
 
+/// Why a model has no test, as the end of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTested {
+    /// It could not run now, as while a session runs another model.
+    NotNow(String),
+    /// Its program could not start or ended.
+    DoesNotRun(String),
+}
+
 /// Where a session that runs a model in `folder` says who it is.
 fn holder(folder: &Path) -> PathBuf {
     folder.with_added_extension("session")
@@ -470,15 +491,23 @@ fn take_turn(folder: &Path) -> io::Result<Result<FileLock, String>> {
     Ok(lock.ok_or_else(|| fs::read_to_string(holder(folder)).unwrap_or_default()))
 }
 
-/// Runs `work` while no session of the Halter whose home folder is `home` runs a model, and none can
-/// start one. Fails with the id of the session that does.
+/// Runs `work`, which removes a model, while no session of the Halter whose home folder is `home` runs a
+/// model. One that would start a model waits for the end. Fails with the id of the session that runs one.
 pub fn while_no_model_runs<T>(
     home: &Path,
     work: impl FnOnce() -> T,
 ) -> io::Result<Result<T, String>> {
     let programs = programs_in(home);
     make_folder(&programs)?;
-    Ok(take_turn(&programs.join(RUN))?.map(|_lock| work()))
+    let folder = programs.join(RUN);
+    let lock = match take_turn(&folder)? {
+        Ok(lock) => lock,
+        Err(session) => return Ok(Err(session)),
+    };
+    fs::write(holder(&folder), REMOVER)?;
+    let done = work();
+    drop(lock);
+    Ok(Ok(done))
 }
 
 fn programs_in(home: &Path) -> PathBuf {

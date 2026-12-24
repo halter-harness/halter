@@ -1,5 +1,6 @@
 //! Adds a model that is on this machine already, after the checks that a download gets.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
@@ -9,7 +10,7 @@ use halter_models::{ModelOnDisk, checksum, model_at, model_fit, template_in};
 use super::get::{agreed, ending};
 use crate::exit::Outcome;
 use crate::hub_work::{Came, tested};
-use crate::open_models::{DownloadsHere, free_name};
+use crate::open_models::{DownloadsHere, file_places, free_name, model_folder};
 use crate::page_command::{Ending, width};
 use crate::page_lines::safe;
 use crate::typed_answer::print;
@@ -24,13 +25,18 @@ pub(super) async fn add(
     yes: bool,
 ) -> Result<Ending, Outcome> {
     let cannot = |why: String| Outcome::CannotRun(safe(&format!("{}: {why}", path.display())));
-    let path = path.canonicalize();
+    // A link keeps its name, which tells the model and its parts where the file it leads to doesn't.
+    let path = std::path::absolute(path);
     let path = path.map_err(|error| cannot(error.to_string()))?;
-    let ModelOnDisk {
-        files,
-        bytes,
-        headers,
-    } = model_at(&path);
+    let as_it_is = |files: Vec<PathBuf>| {
+        let files = files.into_iter();
+        let files = files.map(|file| LocalFile::at(file, String::new()));
+        files.collect::<Result<Vec<_>, _>>()
+    };
+    // Their dates come before all else, so that a change after the user looked is noticed.
+    let ModelOnDisk { files, .. } = model_at(&path);
+    let files = as_it_is(files).map_err(|error| cannot(error.to_string()))?;
+    let ModelOnDisk { bytes, headers, .. } = model_at(&path);
     let headers = headers.map_err(|why| cannot(why.to_string()))?;
     let fit = model_fit(&headers, &here.machine);
     let (Some(first), Some(fit)) = (headers.first(), fit) else {
@@ -55,34 +61,69 @@ pub(super) async fn add(
         template: template.map(str::to_owned),
         test: None,
     };
-    let model = noted(home, begun, files).await.map_err(cannot)?;
+    let model = match noted(home, begun, files).await.map_err(cannot)? {
+        Noted::New(model) => model,
+        Noted::Known(id) => {
+            let says = safe(&format!("Halter has this model already, as {id}"));
+            return Ok((String::new(), Outcome::Shown(says)));
+        }
+    };
     let file_sha256 = model.file_sha256().unwrap_or_default();
     print("The file checks passed.\n")?;
     let test = tested(file_sha256).await;
     Ok(ending(&Came { id: model.id, test }))
 }
 
+/// What became of a model that the user agreed to.
+#[derive(Debug, PartialEq)]
+enum Noted {
+    /// It is on the list like this.
+    New(LocalModel),
+    /// It was on the list with other files, under this name, and stays so.
+    Known(String),
+}
+
 /// Reads `files` to their end and puts `model` with them on the list in `home`, under another name where
-/// its own is taken. Gives the model as it is there.
-async fn noted(home: &Path, model: LocalModel, files: Vec<PathBuf>) -> Result<LocalModel, String> {
+/// its own is taken. Fails when one of them is not as it was.
+async fn noted(home: &Path, model: LocalModel, files: Vec<LocalFile>) -> Result<Noted, String> {
     let mut read = Vec::new();
     for file in files {
-        // Its size and date come first, so that a change during the reading shows at the next start.
-        let before = LocalFile::at(file, String::new()).map_err(|error| error.to_string())?;
-        let sha256 = checksum(&before.path).await;
-        let sha256 = sha256.map_err(|error| error.to_string())?;
-        read.push(LocalFile { sha256, ..before });
+        let failed = |error: io::Error| error.to_string();
+        let sha256 = checksum(&file.path).await.map_err(failed)?;
+        let now = LocalFile::at(file.path.clone(), String::new()).map_err(failed)?;
+        if now != file {
+            return Err("it changed while Halter looked at it".to_owned());
+        }
+        read.push(LocalFile { sha256, ..file });
     }
     let list = ModelList::read(home).map_err(|why| why.to_string())?;
     let sums: Vec<_> = read.iter().map(|file| file.sha256.as_str()).collect();
+    let first = sums.first().copied().unwrap_or_default();
+    if let Some(known) = list.local_model(first).filter(|it| is_here(&it.files)) {
+        return Ok(Noted::Known(known.id.clone()));
+    }
     let model = LocalModel {
         id: free_name(&list, &sums, &[model.id]),
-        files: read,
+        files: read.clone(),
         ..model
     };
+    let mut unfinished = list.unfinished.iter();
+    if let Some(begun) = unfinished.find(|it| it.file_sha256() == Some(first)) {
+        // The whole model is here, so what came of it is of no use, and the list forgets it below.
+        let deleted = model_folder(home).delete(&file_places(home, begun));
+        deleted.map_err(|why| format!("its download can't be ended: {why}"))?;
+    }
     let added = ModelList::add_local_model(home, model.clone(), &SystemClock).await;
     added.map_err(|why| why.to_string())?;
-    Ok(model)
+    Ok(Noted::New(model))
+}
+
+/// Whether all of `files` are as they were.
+fn is_here(files: &[LocalFile]) -> bool {
+    let as_now = |file: &LocalFile| LocalFile::at(file.path.clone(), file.sha256.clone());
+    files
+        .iter()
+        .all(|file| as_now(file).is_ok_and(|now| now == *file))
 }
 
 /// What a model is called after its file `name`: without the ending, and without the number of its part.
@@ -120,18 +161,42 @@ mod tests {
             test: None,
         };
         let home = folder.join("home");
-        let first = noted(&home, begun.clone(), vec![one.clone()])
-            .await
-            .unwrap();
+        let at = |file: &PathBuf| LocalFile::at(file.clone(), String::new()).unwrap();
+        let first = noted(&home, begun.clone(), vec![at(&one)]).await.unwrap();
+        let Noted::New(first) = first else {
+            panic!("{first:?}");
+        };
         assert_eq!(first.id, "example");
         assert_eq!(first.file_sha256(), Some(sha256_hex(b"one").as_str()));
         assert_eq!(first.template, begun.template);
-        // The same file keeps its name, and another one gets a name that is free.
-        let again = noted(&home, begun.clone(), vec![one]).await.unwrap();
-        let second = noted(&home, begun, vec![other]).await.unwrap();
+        // The same model from elsewhere changes nothing while its first files are here.
+        let copy = keep("copy");
+        std::fs::write(&copy, "one").unwrap();
+        let known = noted(&home, begun.clone(), vec![at(&copy)]).await.unwrap();
+        assert_eq!(known, Noted::Known("example".to_owned()));
+        let second = noted(&home, begun.clone(), vec![at(&other)]).await.unwrap();
+        let Noted::New(second) = second else {
+            panic!("{second:?}");
+        };
         let start = &sha256_hex(b"other")[..8];
         assert_eq!(second.id, format!("example-{start}"));
-        assert_eq!(ModelList::read(&home).unwrap().local, [again, second]);
+        let local = || ModelList::read(&home).unwrap().local;
+        assert_eq!(local(), [first, second]);
+        std::fs::remove_file(&one).unwrap();
+        let moved = noted(&home, begun.clone(), vec![at(&copy)]).await.unwrap();
+        let Noted::New(moved) = moved else {
+            panic!("{moved:?}");
+        };
+        assert_eq!(
+            (moved.id.as_str(), &moved.files[0].path),
+            ("example", &copy)
+        );
+
+        let looked_at = at(&other);
+        std::fs::write(&other, "something else").unwrap();
+        let changed = noted(&home, begun, vec![looked_at]).await;
+        assert_eq!(changed.unwrap_err(), "it changed while Halter looked at it");
+        assert_eq!(local().len(), 2);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

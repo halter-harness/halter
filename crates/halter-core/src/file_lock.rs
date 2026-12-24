@@ -1,8 +1,8 @@
 //! A lock that one process at a time holds on a file, taken with a wait on the clock.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,17 +45,22 @@ impl FileLock {
     }
 
     /// Takes the lock on the file at `path`, which is made when missing, or returns none while
-    /// another process holds it.
+    /// another process holds it. A holder may delete the file.
     pub fn try_take(path: &Path) -> io::Result<Option<FileLock>> {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(FileLock { file })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+        loop {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(path)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+            if leads_to(path, &file)? {
+                return Ok(Some(FileLock { file }));
+            }
         }
     }
 
@@ -65,10 +70,40 @@ impl FileLock {
     }
 }
 
+/// Whether `path` still leads to `file`. The holder before can have deleted it after it was opened here,
+/// and then the next process would lock another file.
+fn leads_to(path: &Path, file: &File) -> io::Result<bool> {
+    let locked = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(there) => Ok((there.dev(), there.ino()) == (locked.dev(), locked.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
         // Closing the file is not enough. A process that another thread is just starting has a
         // copy of every open file until its program runs. When this fails, closing still counts.
         let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_on_a_file_that_was_deleted_in_the_meantime_counts_for_nothing() {
+        let path = std::env::temp_dir().join(format!("halter-file-lock-{}", std::process::id()));
+        let opened = File::create(&path).unwrap();
+        assert!(leads_to(&path, &opened).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(!leads_to(&path, &opened).unwrap());
+        let lock = FileLock::try_take(&path).unwrap().unwrap();
+        assert!(!leads_to(&path, &opened).unwrap());
+        assert!(leads_to(&path, lock.file()).unwrap());
+        assert!(FileLock::try_take(&path).unwrap().is_none());
+        fs::remove_file(&path).unwrap();
     }
 }
