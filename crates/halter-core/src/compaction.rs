@@ -157,11 +157,8 @@ fn limit(profile: &Profile, refused: Option<u64>) -> Option<u64> {
     let of_profile = given.or(window.map(own)).into_iter().chain(room).min();
     let refused = refused.map(own);
     let limit = match of_profile {
-        Some(limit) if limit >= LEAST_LIMIT => {
-            // The size that was refused is an estimate, and text that is dense in tokens has more.
-            refused.map_or(limit, |refused| limit.min(refused.max(LEAST_LIMIT)))
-        }
-        Some(_) => return None,
+        // The size that was refused is an estimate, and text that is dense in tokens has more.
+        Some(limit) => refused.map_or(limit, |refused| limit.min(refused.max(LEAST_LIMIT))),
         None => refused?,
     };
     (limit >= LEAST_LIMIT).then_some(limit)

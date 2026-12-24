@@ -168,6 +168,18 @@ fn a_refusal_says_nothing_about_the_window_of_another_model() {
 }
 
 #[test]
+fn the_size_that_a_new_model_refused_is_counted_from_the_text() {
+    let (mut record, _) = three_turns(None, &NO_TABLE, 200_000);
+    change_model(&mut record, "example-model-2");
+    record.prompt(&"p".repeat(60_000));
+    record.refused_as_too_long(true);
+    // The texts come to about 60,000 tokens, and the count of the model before to 215,000.
+    let due = compaction(&record);
+    assert!((55_000..65_000).contains(&due.tokens_before), "{due:?}");
+    assert_eq!(due.limit, due.tokens_before * 80 / 100);
+}
+
+#[test]
 fn the_newest_turns_stay_up_to_a_quarter_of_the_limit_and_20_000_tokens() {
     // Each turn is a reply of 1,000 tokens and about 1,000 more of output, and what the lines
     // around them hold is a few bytes.
@@ -295,6 +307,22 @@ fn a_request_as_large_as_one_that_was_refused_does_not_go_after_a_compaction() {
     };
     assert_eq!(after_a_refusal_of(90_000), None);
     assert!(matches!(after_a_refusal_of(80_000), Some(Due::TooLarge(_))));
+}
+
+#[test]
+fn a_first_message_that_reaches_the_limit_by_itself_is_too_large_after_a_compaction() {
+    for (bytes, is_too_large) in [(420_000, true), (400_000, false)] {
+        let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
+        record.prompt(&"p".repeat(bytes));
+        let end = record.turn(110_000, 100, 90_000);
+        record.compact(end, "Digest 1.", "");
+        let due = due_before_turn(&record.lines);
+        assert_eq!(
+            matches!(due, Some(Due::TooLarge(_))),
+            is_too_large,
+            "{due:?}"
+        );
+    }
 }
 
 #[test]
