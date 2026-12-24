@@ -188,7 +188,7 @@ async fn a_local_model_is_found_by_its_first_file_and_added_once() {
     let models = [
         local(&home, "first", &["a", "b"]),
         local(&home, "second", &["b"]),
-        local(&home, "again", &["a"]),
+        local(&home, "again", &["a", "b"]),
     ];
     for model in models.clone() {
         ModelList::add_local_model(home.path(), model, &clock())
@@ -218,7 +218,7 @@ fn unfinished(id: &str, digit: &str) -> UnfinishedModel {
 }
 
 #[tokio::test]
-async fn a_download_is_on_the_list_until_its_model_is_or_it_is_forgotten() {
+async fn a_download_is_on_the_list_until_its_model_is() {
     let home = Home::new();
     let mut again = unfinished("first", "a");
     again.window_tokens = 32_768;
@@ -502,4 +502,51 @@ fn an_added_server_uses_https_unless_it_runs_on_this_machine() {
     ] {
         assert_eq!(ServerUrl::parse(bad), Err(why), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn a_model_that_shares_only_its_first_file_with_another_is_not_added() {
+    let home = Home::new();
+    let read = || ModelList::read(home.path()).unwrap();
+    let whole = local(&home, "whole", &["a", "b"]);
+    ModelList::add_local_model(home.path(), whole.clone(), &clock())
+        .await
+        .unwrap();
+    let begun = |id, digits: &[&str]| {
+        let mut model = unfinished(id, digits[0]);
+        let others = digits[1..].iter();
+        let files = others.map(|digit| unfinished(&format!("{id}-{digit}"), digit).files.remove(0));
+        model.files.extend(files);
+        model
+    };
+    let refused = |added: Result<(), ModelListError>, of: &str| {
+        assert!(matches!(added, Err(ModelListError::OtherParts(id)) if id == of));
+    };
+    let other = local(&home, "other", &["a", "c"]);
+    refused(
+        ModelList::add_local_model(home.path(), other, &clock()).await,
+        "whole",
+    );
+    refused(
+        ModelList::add_unfinished(home.path(), begun("other", &["a"]), &clock()).await,
+        "whole",
+    );
+    assert_eq!(read().local, [whole]);
+    assert_eq!(read().unfinished, []);
+
+    let first = begun("first", &["d", "e"]);
+    for model in [first.clone(), begun("same", &["a", "b"])] {
+        ModelList::add_unfinished(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    refused(
+        ModelList::add_unfinished(home.path(), begun("other", &["d", "f"]), &clock()).await,
+        "first",
+    );
+    refused(
+        ModelList::add_local_model(home.path(), local(&home, "x", &["d"]), &clock()).await,
+        "first",
+    );
+    assert_eq!(read().unfinished[0], first);
 }

@@ -181,6 +181,12 @@ pub enum ModelListError {
     /// its file. Nothing was written.
     #[error("the chat template of the model {0} is empty")]
     EmptyTemplate(String),
+    /// The first file is that of this model in the list, and another file is not. Nothing was
+    /// written.
+    #[error(
+        "its first file is that of the model {0}, which Halter has, and its other files differ"
+    )]
+    OtherParts(String),
     /// The file could not be read.
     #[error("cannot read {}: {source}", .path.display())]
     Unreadable {
@@ -270,6 +276,24 @@ impl ModelList {
         Ok(())
     }
 
+    /// Fails when a model in the list has the first of `files` and differs in another. Profiles name a
+    /// model by its first file alone, so one of the two would run in the place of the other.
+    fn refuse_other_parts(&self, files: &[&str]) -> Result<(), ModelListError> {
+        let local = self.local.iter();
+        let local = local.map(|it| (&it.id, checksums(&it.files)));
+        let unfinished = self.unfinished.iter().map(|it| {
+            let files = it.files.iter().map(|file| file.sha256.as_str());
+            (&it.id, files.collect())
+        });
+        let mut same_first = local
+            .chain(unfinished)
+            .filter(|(_, has)| has.first() == files.first());
+        match same_first.find(|(_, has)| has != files) {
+            Some((id, _)) => Err(ModelListError::OtherParts(id.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// The model on this machine whose first file has the checksum `file_sha256`.
     pub fn local_model(&self, file_sha256: &str) -> Option<&LocalModel> {
         self.local
@@ -277,8 +301,9 @@ impl ModelList {
             .find(|model| model.file_sha256() == Some(file_sha256))
     }
 
-    /// Adds `model` to the list in `home`, in the place of one with the same file, whose download
-    /// has ended with it. Call it once Halter has read all of the files and refused none.
+    /// Adds `model` to the list in `home`, in the place of one with the same files, whose download
+    /// has ended with it. Call it once Halter has read all of the files and refused none. Fails when
+    /// a model in the list shares only its first file.
     ///
     /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
     /// without it.
@@ -288,6 +313,7 @@ impl ModelList {
         clock: &impl Clock,
     ) -> Result<(), ModelListError> {
         change(home, clock, |list| {
+            list.refuse_other_parts(&checksums(&model.files))?;
             let file = model.file_sha256();
             list.unfinished.retain(|it| it.file_sha256() != file);
             match list
@@ -298,12 +324,14 @@ impl ModelList {
                 Some(old) => *old = model,
                 None => list.local.push(model),
             }
+            Ok(())
         })
         .await
     }
 
-    /// Adds the download of `model` to the list in `home`, in the place of one with the same first
-    /// file. Call it once the user has agreed, before the first byte.
+    /// Adds the download of `model` to the list in `home`, in the place of one with the same
+    /// files. Call it once the user has agreed, before the first byte. Fails when a model in the list
+    /// shares only its first file.
     ///
     /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
     /// without it.
@@ -313,6 +341,8 @@ impl ModelList {
         clock: &impl Clock,
     ) -> Result<(), ModelListError> {
         change(home, clock, |list| {
+            let files: Vec<_> = model.files.iter().map(|it| it.sha256.as_str()).collect();
+            list.refuse_other_parts(&files)?;
             match list
                 .unfinished
                 .iter_mut()
@@ -321,6 +351,7 @@ impl ModelList {
                 Some(old) => *old = model,
                 None => list.unfinished.push(model),
             }
+            Ok(())
         })
         .await
     }
@@ -343,6 +374,7 @@ impl ModelList {
                     model.files = files.to_vec();
                 }
             }
+            Ok(())
         })
         .await
     }
@@ -366,6 +398,7 @@ impl ModelList {
                 Some(old) => *old = server,
                 None => list.servers.push(server),
             }
+            Ok(())
         })
         .await
     }
@@ -384,6 +417,7 @@ impl ModelList {
         change(home, clock, |list| {
             list.used.retain(|old| !old.is_same_model(&model));
             list.used.insert(0, model);
+            Ok(())
         })
         .await
     }
@@ -465,11 +499,16 @@ fn one_spelling(url: &str) -> String {
     url.trim_end_matches('/').to_owned()
 }
 
-/// Reads the list, lets `make` change it, and writes it, while no other Halter does so.
+fn checksums(files: &[LocalFile]) -> Vec<&str> {
+    files.iter().map(|file| file.sha256.as_str()).collect()
+}
+
+/// Reads the list, lets `make` change it, and writes it, while no other Halter does so. When `make`
+/// fails, nothing is written.
 async fn change(
     home: &Path,
     clock: &impl Clock,
-    make: impl FnOnce(&mut ModelList),
+    make: impl FnOnce(&mut ModelList) -> Result<(), ModelListError>,
 ) -> Result<(), ModelListError> {
     let path = ModelList::file_in(home);
     let not_written = |source| ModelListError::NotWritten {
@@ -482,7 +521,7 @@ async fn change(
         .map_err(not_written)?
         .ok_or_else(|| ModelListError::InUse(path.clone()))?;
     let mut list = ModelList::read(home)?;
-    make(&mut list);
+    make(&mut list)?;
     list.check()?;
     let text = toml::to_string(&list).map_err(|error| not_written(io::Error::other(error)))?;
     replace_private_file(&path, &home.join("models.toml.new"), text.as_bytes()).map_err(not_written)

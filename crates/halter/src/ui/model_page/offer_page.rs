@@ -1,6 +1,7 @@
 //! The part of the model page that says all there is to know of an open model before it is
 //! downloaded, or why Halter doesn't download it.
 
+use halter_core::unseen_characters::with_unseen_written_out;
 use halter_models::{
     Fit, HubError, KEPT_FREE, KnownPublisher, MakerTemplate, ModelFileError, ModelPage,
     TemplateRule, WhyReading,
@@ -16,7 +17,7 @@ use crate::ui::columns::Value;
 use crate::ui::download_words::whole_size;
 use crate::ui::edit_diff::{RowKind, whole_file_diff};
 use crate::ui::gate_question::{SETTLE, settled};
-use crate::ui::item_lines::{TEXT_START, plain, wrap};
+use crate::ui::item_lines::{TEXT_START, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::model_page::get_model::Around;
 use crate::ui::model_page::looked::Place;
@@ -486,10 +487,11 @@ impl Reviewed {
     }
 }
 
-/// Adds a line of a template with the `mark` before it. Nothing in it can move the cursor.
+/// Adds a line of a template with the `mark` before it. A character that shows
+/// nothing is written out, since the user agrees to all of it.
 fn template_lines(mark: &'static str, line: &str, colour: ratatui::style::Color, page: &mut Drawn) {
     let style = Style::new().fg(colour);
-    let line = plain(&line.replace('\t', "    "));
+    let line = with_unseen_written_out(&line.replace('\t', "    "));
     let rows = wrap(&line, page.room().saturating_sub(3).max(1));
     let rows = if rows.is_empty() {
         vec![String::new()]
@@ -536,7 +538,7 @@ fn licence(page: &ModelPage) -> String {
     let Some(named) = &page.license else {
         return "its page names none".to_owned();
     };
-    let named = plain(named);
+    let named = with_unseen_written_out(&named.replace('\n', " "));
     if named.chars().count() <= LONGEST_LICENCE {
         return named;
     }
@@ -599,5 +601,39 @@ fn refusal(why: &NoOffer) -> Vec<String> {
             );
             says
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::open_models::tests::made_up_page;
+    use crate::ui::theme::DARK;
+
+    #[test]
+    fn nothing_in_a_template_is_hidden_from_who_reads_it() {
+        let mut page = Drawn {
+            lines: Vec::new(),
+            chosen: 0..0,
+            width: 100,
+            theme: &DARK,
+        };
+        let line = "be\u{200b}\u{202e}\u{e0041}\u{3164}\u{1b}[2J\tkind";
+        template_lines(" ", line, DARK.text, &mut page);
+        let shown = page.lines[0].to_string();
+        let whole = "be\\u{200b}\\u{202e}\\u{e0041}\\u{3164}\\u{1b}[2J    kind";
+        assert!(shown.ends_with(whole), "{shown}");
+    }
+
+    #[test]
+    fn a_licence_is_one_short_row_that_hides_nothing() {
+        let named = |words: &str| {
+            let mut page = made_up_page("someone/example-GGUF");
+            page.license = Some(words.to_owned());
+            licence(&page)
+        };
+        assert_eq!(named("mit\nfree\u{202e}"), "mit free\\u{202e}");
+        assert_eq!(named(&"a".repeat(60)), "a".repeat(60));
+        assert_eq!(named(&"a".repeat(61)), format!("{}…", "a".repeat(60)));
     }
 }

@@ -344,8 +344,8 @@ impl Offer {
         &self.page.versions[self.version]
     }
 
-    /// The model as Halter downloads it. A file that is in `list` already keeps its name there, which
-    /// profiles go by. Any other gets the name of the repository, and its quantization or its
+    /// The model as Halter downloads it. A model whose files are all in `list` already keeps its name
+    /// there, which profiles go by. Any other gets the name of the repository, and its quantization or its
     /// checksum added where that is taken.
     pub(crate) fn to_get(&self, list: &ModelList) -> UnfinishedModel {
         let version = self.files();
@@ -356,11 +356,19 @@ impl Offer {
         });
         let files: Vec<_> = files.collect();
         let checksum = files.first().map_or("", |file| file.sha256.as_str());
-        let local = list.local.iter().map(|it| (&it.id, it.file_sha256()));
-        let unfinished = list.unfinished.iter();
-        let unfinished = unfinished.map(|it| (&it.id, it.file_sha256()));
+        let sums = files.iter().map(|file| file.sha256.as_str());
+        let local = list.local.iter().map(|it| {
+            let files = it.files.iter().map(|file| file.sha256.as_str());
+            (&it.id, files.collect::<Vec<_>>())
+        });
+        let unfinished = list.unfinished.iter().map(|it| {
+            let files = it.files.iter().map(|file| file.sha256.as_str());
+            (&it.id, files.collect())
+        });
         let known: Vec<_> = local.chain(unfinished).collect();
-        let mut same = known.iter().filter(|(_, file)| *file == Some(checksum));
+        let mut same = known
+            .iter()
+            .filter(|(_, files)| files.iter().copied().eq(sums.clone()));
         let has_already = same.next().map(|(id, _)| (*id).clone());
         let is_free = |name: &String| known.iter().all(|(id, _)| *id != name);
         let name = short_name(&self.page.id);
@@ -712,6 +720,11 @@ pub(crate) mod tests {
         assert_eq!(add(same("other/Copy-GGUF", "aa")), "Example");
         assert_eq!(add(same("other/Example-GGUF", "bb")), "Example-Q5_K_M");
         assert_eq!(add(same("third/Example-GGUF", "cc")), "Example-cccccccc");
+        // The first part alone doesn't make it the same model.
+        let mut other_parts = same("other/Copy-GGUF", "aa");
+        let second = same("", "dd").page.versions[1].files.remove(0);
+        other_parts.page.versions[1].files.push(second);
+        assert_eq!(add(other_parts), "Copy");
     }
 
     #[test]
