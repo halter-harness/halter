@@ -973,6 +973,8 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    // A helper that only reads could change files through a server that a job runs.
+    let sandbox_of_helpers = parts.sandbox.clone();
     let sandbox = if parts.offers_jobs {
         parts.sandbox.map(SessionSandbox::with_jobs)
     } else {
@@ -1004,7 +1006,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             ),
         },
         hidden_env: parts.hidden_env,
-        sandbox: parts.sandbox.clone(),
+        sandbox: sandbox_of_helpers,
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
@@ -1184,8 +1186,8 @@ pub(crate) struct Session<C, M> {
     log: Log,
     id: String,
     shell: Shell,
-    /// The sandbox the shell was made from, which a helper's is made from too, or none in the
-    /// `outside` setting.
+    /// The sandbox that a helper's is made from, or none in the `outside` setting. The shell's reaches
+    /// the ports of background jobs besides, in a session that has them.
     sandbox: Option<SessionSandbox>,
     /// Variables taken out of every command's environment.
     hidden_env: Vec<String>,
