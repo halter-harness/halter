@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::active_path::active_path;
 use crate::changed_profile::{leaves_pictures_out_now, profile_now};
+use crate::compacted_view::Covered;
 use crate::event::{Entry, Line};
 use crate::message_file::sent_as_pictures;
 use crate::model::Provider;
@@ -177,7 +178,9 @@ fn held_by_line(path: &[&Line], provider: Provider) -> Vec<(u64, Held)> {
             missing.extend(files.iter().map(|file| (file.as_str(), line.seq)));
         }
     }
+    let covered = Covered::on(path);
     path.iter()
+        .filter(|line| !covered.covers(line.seq))
         .filter(|line| cleared.is_none_or(|through| line.seq > through))
         .filter(|line| {
             !matches!(line.entry, Entry::ToolCallFinished { .. })
@@ -562,5 +565,26 @@ mod tests {
         record.message(&[1]);
         // The two that are left are one byte over the half, and the newest was not seen.
         assert_eq!(record.due(), Some((first + 1, 2)));
+    }
+
+    #[test]
+    fn pictures_that_a_compaction_took_are_not_counted_but_those_of_the_first_message_are() {
+        let mut record = Record::new();
+        record.message(&[1]);
+        let results: Vec<u64> = (0..20).map(|_| record.result(&[1])).collect();
+        record.seen();
+        record.push(&json!({
+            "type": "compacted", "because": "limit", "through_seq": results[4], "digest": "",
+            "user_words": "", "shortened": [], "calls": 5, "user_messages": 1, "tokens_before": 9,
+            "bytes_removed": 9,
+        }));
+        for _ in 0..4 {
+            record.result(&[1]);
+        }
+        record.seen();
+        assert_eq!(record.due(), None);
+
+        record.message(&[1]);
+        assert_eq!(record.due(), Some((results[14], 11)));
     }
 }

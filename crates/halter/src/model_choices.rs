@@ -371,6 +371,7 @@ fn provider_choice(
             price_usd_per_million_tokens: None,
             // Only a model with a known window can have old output cleared.
             context: first.context.filter(|_| model.window_tokens.is_some()),
+            compaction: first.compaction,
             guards: first.guards,
             schema_version: first.schema_version,
         },

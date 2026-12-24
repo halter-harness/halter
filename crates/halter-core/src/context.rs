@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::active_path::active_path;
 use crate::changed_profile::{RepliesNow, profile_now};
-use crate::compacted_view::{CompactedView, compacted_view};
+use crate::compacted_view::{CompactedView, compacted_view, is_message};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::message_file::{MessageFile, sent_as_pictures};
@@ -318,13 +318,7 @@ impl Messages<'_> {
         covered: &[&Line],
         view: &CompactedView<'_>,
     ) -> Result<(), ContextError> {
-        let first = covered.iter().find(|line| {
-            matches!(
-                line.entry,
-                Entry::PromptStarted { .. } | Entry::UserMessage { .. }
-            )
-        });
-        if let Some(first) = first {
+        if let Some(first) = covered.iter().find(|line| is_message(line)) {
             self.add(first)?;
         }
         for digest in &view.digests {

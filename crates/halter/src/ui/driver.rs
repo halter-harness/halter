@@ -14,7 +14,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
-use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
@@ -26,6 +25,7 @@ use halter_core::policy::{
 };
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
