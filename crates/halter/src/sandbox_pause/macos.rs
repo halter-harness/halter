@@ -1,5 +1,6 @@
 //! The processes of a macOS sandbox, found among all of the computer's, which Halter lists.
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
@@ -14,7 +15,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use proc_pidinfo::{ProcBSDInfo, ProcBSDShortInfo, ProcTaskInfo, proc_pidinfo};
+use proc_pidinfo::{ProcBSDShortInfo, ProcTaskInfo, proc_pidinfo};
 
 use super::{Kept, Line, Other, State, signal};
 use crate::inherited_files::take_pipe;
@@ -176,43 +177,31 @@ impl Processes {
                 return;
             }
             // Half of the time is left for a search without a list.
-            let listed = self.others(line, began + (end - began) / 2);
-            let all = listed.unwrap_or_else(|_| {
-                self.last_reader = None;
-                look_for_every_other(end).collect()
-            });
-            // What starts from now on gets the numbers after the reader's, or after the newest one's.
-            let newest = all.iter().max_by_key(|other| started_at(other.pid));
-            let newest = newest.map(|other| (other.pid.as_raw().unsigned_abs(), began));
-            let mut newest = self.last_reader.or(newest);
+            let all = self.others(line, began + (end - began) / 2);
+            let all = all.unwrap_or_else(|_| look_for_every_other(end).collect());
+            // Each with a moment since which it was there.
+            let mut left: Vec<(Pid, Instant)> =
+                all.iter().map(|other| (other.pid, began)).collect();
             // All get it at one moment, since a stopped one can run again when another ends, and one
             // that can't end yet may wait for another.
-            for other in &all {
+            for other in all {
                 signal(other.pid, Signal::SIGKILL);
             }
             // A search can miss a process that is still being made.
-            if all.is_empty() && found_none {
+            if left.is_empty() && found_none {
                 return;
             }
-            found_none = all.is_empty();
-            let mut left: Vec<Pid> = all.iter().map(|other| other.pid).collect();
+            found_none = left.is_empty();
             let mut last_change = Instant::now();
             while !left.is_empty()
                 && last_change.elapsed() < NOTHING_CHANGES
                 && Instant::now() < end
             {
-                let before = left.len();
-                // What one that is gone was starting is there by now, so this comes first.
-                left.retain(|pid| look_inside(*pid).is_some());
-                let is_one_gone = left.len() < before;
-                let successors = newest.as_mut().map(|newest| kill_successors(newest, end));
-                let successors = successors.unwrap_or_default();
-                if is_one_gone || !successors.is_empty() {
+                if kill_successors(&mut left, end) {
                     last_change = Instant::now();
                 } else {
                     thread::yield_now();
                 }
-                left.extend(successors);
             }
         }
     }
@@ -257,35 +246,45 @@ impl ListPipes {
     }
 }
 
-/// Kills each process that started since the one with the number in `newest`, which was there at the
-/// moment in it, and gives them back. Puts the last of them in `newest`. It looks for none after `end`.
+/// Kills what the killed processes in `left` were starting, and puts it in. Takes those out that are
+/// gone. Returns whether it did any of that. It looks for none after `end`.
 ///
 /// A killed process first finishes the system call that it is in. So one that was starting another
-/// dies only once the other runs, which can do the same again. That one has to be killed before it
-/// gets to it, so this goes on from each one that it finds at once.
-fn kill_successors(newest: &mut (u32, Instant), end: Instant) -> Vec<Pid> {
+/// dies only once the other runs, which has one of the next numbers. The other can be killed before it
+/// does the same only for a moment, so this doesn't wait until the first one is gone.
+///
+/// All are looked at before the first number is asked for, so what those that are gone have started is
+/// there by then. Each number is asked for once, since hundreds of processes that end together have the
+/// same next numbers.
+fn kill_successors(left: &mut Vec<(Pid, Instant)>, end: Instant) -> bool {
     let mut killed = Vec::new();
-    loop {
+    left.retain_mut(|(pid, was_there)| {
         // This runs in its own process, outside the clock Halter passes around.
-        let next = numbers_since(*newest).take_while(|_| Instant::now() < end);
-        let mut others = next.filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())));
-        let Some(other) = others.next() else {
-            return killed;
-        };
-        signal(other.pid, Signal::SIGKILL);
-        *newest = (other.pid.as_raw().unsigned_abs(), Instant::now());
-        killed.push(other.pid);
+        let now = Instant::now();
+        let is_there = look_inside(*pid).is_some();
+        if is_there {
+            *was_there = now;
+        }
+        killed.push((pid.as_raw().unsigned_abs(), *was_there));
+        is_there
+    });
+    let one_is_gone = left.len() < killed.len();
+    let mut asked: HashSet<u32> = killed.iter().map(|&(number, _)| number).collect();
+    let mut successors = Vec::new();
+    for known in killed {
+        for number in numbers_since(known).take_while(|_| Instant::now() < end) {
+            if !asked.insert(number) {
+                continue;
+            }
+            if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
+                signal(other.pid, Signal::SIGKILL);
+                successors.push((other.pid, Instant::now()));
+            }
+        }
     }
-}
-
-/// When the process `pid` started, in seconds and millionths. One that is gone counts as the newest,
-/// since a program that starts its successor and ends is gone the soonest.
-fn started_at(pid: Pid) -> (u64, u64) {
-    let number = proc_pidinfo::Pid(pid.as_raw().unsigned_abs());
-    match proc_pidinfo::<ProcBSDInfo>(number) {
-        Ok(Some(info)) => (info.pbi_start_tvsec, info.pbi_start_tvusec),
-        Ok(None) | Err(_) => (u64::MAX, u64::MAX),
-    }
+    let found_one = !successors.is_empty();
+    left.append(&mut successors);
+    one_is_gone || found_one
 }
 
 /// Every other process in the sandbox, found by asking for each number there is until `end`.
