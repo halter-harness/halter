@@ -212,10 +212,14 @@ impl ModelProcess {
         self.errors.end(clock).await.text
     }
 
-    /// Stops the program. It has ended when this returns.
+    /// Stops the program. When this returns, it has ended and its memory is free again, unless the
+    /// system takes more than a moment to end it.
     pub async fn stop(mut self, clock: &impl Clock) {
         // It has nothing to save, so it gets no time to end by itself.
         self.mode.end_now(Duration::ZERO, clock).await;
+        // On Linux only the sandbox around it has been waited for. What the program writes to closes
+        // with its own end.
+        self.errors.end(clock).await;
     }
 }
 

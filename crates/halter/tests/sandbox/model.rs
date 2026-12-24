@@ -87,6 +87,19 @@ async fn answer(process: &mut ModelProcess, socket: PathBuf) -> String {
     answer
 }
 
+/// Whether a program that was started with this path still runs. One that has ended and only waits
+/// to be counted has no arguments left.
+fn runs_with(path: &Path) -> bool {
+    let listed = Command::new("ps")
+        .args(["-A", "-ww", "-o", "args="])
+        .output();
+    let listed = listed.expect("ps starts").stdout;
+    let path = path.to_str().expect("the path is text");
+    String::from_utf8_lossy(&listed)
+        .lines()
+        .any(|line| line.contains(path) && line.contains("perl"))
+}
+
 /// Makes the socket, answers the first who connects with `$said`, and waits for the end.
 const SERVE: &str = r#"
 use Socket;
@@ -153,8 +166,9 @@ async fn a_model_program_reaches_its_model_its_folder_and_its_socket_and_nothing
     let said = answer(&mut process, run.socket()).await;
     assert_eq!(said, "model folder null HOME,TMPDIR");
 
+    assert!(runs_with(&run.socket()));
     process.stop(&clock()).await;
-    assert!(UnixStream::connect(run.socket()).is_err());
+    assert!(!runs_with(&run.socket()));
 }
 
 #[tokio::test]
