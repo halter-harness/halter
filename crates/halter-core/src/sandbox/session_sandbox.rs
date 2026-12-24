@@ -948,6 +948,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_session_that_is_given_a_folder_for_skills_has_a_place_for_them() {
+        for skills in [None, Some(PathBuf::from("/no-such-root/skills"))] {
+            let paths = SessionPaths { skills, ..paths() };
+            let program = SandboxProgram::Seatbelt {
+                entry: PathBuf::from("/usr/bin/halter"),
+            };
+            let access = WorkspaceAccess::Writable;
+            let policy = Policy::default();
+            let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+            assert_eq!(sandbox.has_a_place_for_skills(), paths.skills.is_some());
+        }
+    }
+
+    #[test]
     fn halter_s_home_is_hidden_from_commands_and_the_workspace_is_not() {
         let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),
