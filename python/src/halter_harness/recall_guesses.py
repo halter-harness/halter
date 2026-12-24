@@ -7,6 +7,7 @@ recall test reads. A second run with the same file goes on where the first one s
 """
 
 import argparse
+import http.client
 import json
 import os
 import random
@@ -28,6 +29,8 @@ from halter_harness.recall_answers import (
     MeasureFailed,
     grade,
     groups,
+    json_lines,
+    sha256_of,
 )
 
 ROUNDS = 3
@@ -42,48 +45,76 @@ with its number and one letter, as in `1: B`, and write nothing else.
 
 type Written = dict[str, list[dict[str, Any]]]
 
+# A group of questions put to a model: its id, the round, the session and the group's number.
+type Key = tuple[str, int, str, int]
+
+
+class CallFailed(Exception):
+    """A model gave no reply."""
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect, since the key would go to the host it names."""
+
+    def redirect_request(self, *args: Any) -> None:
+        """Nothing to follow, which leaves the redirect as a failed call."""
+
 
 class Guesses:
     """The file of all guesses. Several threads may add to it."""
 
-    def __init__(self, path: Path, cap_usd: float) -> None:
+    def __init__(self, path: Path, made_under: dict[str, str], cap_usd: float) -> None:
         self._path = path
+        self._made_under = made_under
         self._cap_usd = cap_usd
         self._lock = threading.Lock()
         self.failed: list[str] = []
-        self.lines: list[dict[str, Any]] = []
-        if path.exists():
-            self.lines = [json.loads(line) for line in path.read_text().splitlines()]
+        self.unpriced: str | None = None
+        self.lines = json_lines(path) if path.exists() else []
+        if any({key: line.get(key) for key in made_under} != made_under for line in self.lines):
+            raise MeasureFailed(f"{path}: earlier guesses were at other questions or by others")
 
     def spent(self) -> float:
         """What all runs so far cost."""
         return sum(line["cost_usd"] for line in self.lines)
 
-    def may_ask(self, key: dict[str, Any]) -> bool:
-        """Whether `key` has no whole answer yet, may be asked again, and the cap is not reached."""
+    def may_ask(self, key: Key) -> bool:
+        """Whether nothing stands for `key` yet, and the cap is not reached and can be kept."""
         with self._lock:
-            earlier = [line for line in self.lines if key.items() <= line.items()]
-            answered = any(None not in line["right"] for line in earlier)
-            return not answered and len(earlier) < MOST_TRIES and self.spent() < self._cap_usd
+            under_cap = self.unpriced is None and self.spent() < self._cap_usd
+            return under_cap and key not in standing(self.lines)
 
     def add(self, line: dict[str, Any]) -> None:
         """Keep one reply, whatever it holds."""
         with self._lock, self._path.open("a") as file:
-            file.write(json.dumps(line) + "\n")
+            file.write(json.dumps({**line, **self._made_under}) + "\n")
             self.lines.append(line)
 
 
-def guess(written: Written, profiles: Sequence[Path], path: Path, cap_usd: float) -> Guesses:
+def standing(lines: Sequence[dict[str, Any]]) -> dict[Key, dict[str, Any]]:
+    """The reply that counts for each group: the first that answers every question, or the last of
+    `MOST_TRIES` that don't."""
+    stands: dict[Key, dict[str, Any]] = {}
+    tries: Counter[Key] = Counter()
+    for line in lines:
+        key = (line["model"], line["round"], line["session"], line["group"])
+        tries[key] += 1
+        if key not in stands and (None not in line["right"] or tries[key] == MOST_TRIES):
+            stands[key] = line
+    return stands
+
+
+def guess(written: Written, profiles: Sequence[Path], held: Guesses) -> int:
     """Put every question to every model `ROUNDS` times, its options in another order each time.
 
-    A failed call is left for a later run, and `Guesses.failed` says how many there were.
+    Returns how many groups of questions there are to ask about. A failed call is left for a later
+    run, and `held.failed` names it. Raises MeasureFailed when a reply has no cost, since the cap
+    could not be kept.
     """
-    held = Guesses(path, cap_usd)
 
-    def one(asked: tuple[Path, int, str, int]) -> None:
-        profile, turn, session, group = asked
-        model = tomllib.loads(profile.read_text())
-        key = {"model": model["model"]["id"], "round": turn, "session": session, "group": group}
+    def one(asked: tuple[dict[str, Any], Key]) -> None:
+        profile, key = asked
+        model, turn, session, group = key
         places = groups(list(range(len(written[session]))))[group]
         questions = [
             shuffled(written[session][place], random.Random(f"{turn}:{session}:{place}"))
@@ -91,24 +122,31 @@ def guess(written: Written, profiles: Sequence[Path], path: Path, cap_usd: float
         ]
         while held.may_ask(key):
             try:
-                text, cost = reply_of(model, message(questions))
-            except MeasureFailed as error:
+                text, cost = reply_of(profile, message(questions))
+            except CallFailed as error:
                 held.failed.append(str(error))
                 return
+            except MeasureFailed as error:
+                held.unpriced = str(error)
+                return
             grades = [grade(question, at, text) for at, question in enumerate(questions, start=1)]
+            line = {"model": model, "round": turn, "session": session, "group": group}
             right = [None if one == "no_answer" else one == "right" for one in grades]
-            held.add({**key, "places": places, "right": right, "text": text, "cost_usd": cost})
+            held.add({**line, "places": places, "right": right, "text": text, "cost_usd": cost})
 
+    models = [tomllib.loads(profile.read_text()) for profile in profiles]
     asked = [
-        (profile, turn, session, group)
+        (profile, (profile["model"]["id"], turn, session, group))
         for turn in range(ROUNDS)
-        for profile in profiles
+        for profile in models
         for session, questions in written.items()
         for group in range(len(groups(questions)))
     ]
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         list(pool.map(one, asked))
-    return held
+    if held.unpriced:
+        raise MeasureFailed(held.unpriced)
+    return len(asked)
 
 
 def shuffled(question: dict[str, Any], draw: random.Random) -> dict[str, Any]:
@@ -131,11 +169,14 @@ def message(questions: Sequence[dict[str, Any]]) -> str:
 
 
 def reply_of(profile: dict[str, Any], text: str) -> tuple[str, float]:
-    """A model's reply and its cost with no cache counted. A failure never names the key."""
+    """A model's reply and its cost with no cache counted.
+
+    Raises CallFailed when none came, without naming the key, and MeasureFailed when it has no cost.
+    """
     model, price = profile["model"], profile["price_usd_per_million_tokens"]
     key = os.environ.get(model["api_key_env"])
     if not key:
-        raise MeasureFailed(f"{model['api_key_env']} is not set")
+        raise CallFailed(f"{model['api_key_env']} is not set")
     request = urllib.request.Request(
         f"{model['base_url']}/chat/completions",
         json.dumps(
@@ -144,26 +185,37 @@ def reply_of(profile: dict[str, Any], text: str) -> tuple[str, float]:
         {"authorization": f"Bearer {key}", "content-type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        opener = urllib.request.build_opener(NoRedirect)
+        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             answer = json.load(response)
-        used = answer["usage"]
-        cost = used["prompt_tokens"] * price["input"] + used["completion_tokens"] * price["output"]
-        return answer["choices"][0]["message"]["content"] or "", cost / 1e6
     except urllib.error.HTTPError as error:
-        raise MeasureFailed(f"{model['id']}: status {error.code}") from None
-    except (OSError, ValueError, LookupError) as error:
-        raise MeasureFailed(f"{model['id']}: {type(error).__name__}") from None
+        raise CallFailed(f"{model['id']}: status {error.code}") from None
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise CallFailed(f"{model['id']}: {type(error).__name__}") from None
+    match answer:
+        case {"usage": {"prompt_tokens": int(sent), "completion_tokens": int(got)}}:
+            cost = (sent * price["input"] + got * price["output"]) / 1e6
+        case _:
+            raise MeasureFailed(f"{model['id']}: a reply with no usage, so the cap can't be kept")
+    match answer:
+        case {"choices": [{"message": {"content": str(said)}}, *_]}:
+            return said, cost
+        case _:
+            return "", cost
 
 
 def chosen(written: Written, lines: Sequence[dict[str, Any]]) -> dict[str, list[int]]:
     """The places of each session's five questions that are guessed right least often, with the last
     round left out. Of equals, the one whose right option is least long for its question wins."""
     counted = rates([line for line in lines if line["round"] < ROUNDS - 1])
+    unknown = sum(len(questions) for questions in written.values()) - len(counted)
+    if unknown:
+        raise MeasureFailed(f"{unknown} questions have no guess to choose by")
     return {
         session: sorted(
             sorted(
                 range(len(questions)),
-                key=lambda place: (counted.get((session, place), 0.0), lead(questions[place])),
+                key=lambda place: (counted[(session, place)], lead(questions[place])),
             )[:DECISIONS_PER_SESSION]
         )
         for session, questions in written.items()
@@ -212,34 +264,53 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cap-usd", type=float, required=True)
     parser.add_argument("--seed", required=True)
     given = parser.parse_args(argv)
+    try:
+        return _guess_and_choose(given)
+    except MeasureFailed as error:
+        print(f"halter-recall-guesses: {error}")
+        return 1
+
+
+def _guess_and_choose(given: argparse.Namespace) -> int:
+    if given.chosen.exists():
+        raise MeasureFailed(f"{given.chosen} is there already, and nothing is written over it")
     written: Written = defaultdict(list)
-    for line in given.written.read_text().splitlines():
-        written[json.loads(line)["session"]].extend(json.loads(line)["written"])
-    held = guess(written, given.profile, given.guesses, given.cap_usd)
-    expected = ROUNDS * len(given.profile) * sum(len(groups(one)) for one in written.values())
-    asked = {(one["model"], one["round"], one["session"], one["group"]) for one in held.lines}
-    if len(asked) < expected:
+    for line in json_lines(given.written):
+        written[line["session"]].extend(line["written"])
+    few = [session for session, one in written.items() if len(one) < DECISIONS_PER_SESSION]
+    if few:
+        raise MeasureFailed(
+            f"{len(few)} sessions have fewer than {DECISIONS_PER_SESSION} questions"
+        )
+    under = {
+        "written_sha256": sha256_of(given.written.read_bytes()),
+        "profiles_sha256": sha256_of(b"".join(profile.read_bytes() for profile in given.profile)),
+        "guess_sha256": sha256_of(GUESS.encode()),
+    }
+    held = Guesses(given.guesses, under, given.cap_usd)
+    expected = guess(written, given.profile, held)
+    stands = list(standing(held.lines).values())
+    if len(stands) < expected:
         why = f"the cap of ${given.cap_usd:g} is spent"
         if held.failed:
             why = f"{len(held.failed)} calls failed, the last one with {held.failed[-1]}"
-        print(f"halter-recall-guesses: {len(asked)} of {expected} asked, {why}")
-        return 1
-    places = chosen(written, held.lines)
-    with given.chosen.open("w") as file:
-        for session, kept in places.items():
-            questions = [
-                {
-                    "id": f"decision-{number}",
-                    "kind": "decision",
-                    **shuffled(
-                        written[session][place], random.Random(f"{given.seed}:{session}:{place}")
-                    ),
-                }
-                for number, place in enumerate(kept, start=1)
-            ]
-            line = {"session": session, "places": kept, "questions": questions}
-            file.write(json.dumps(line) + "\n")
-    print(json.dumps({**floors(written, held.lines, places), "cost_usd": held.spent()}, indent=2))
+        raise MeasureFailed(f"{len(stands)} of {expected} groups are guessed, {why}")
+    places = chosen(written, stands)
+    lines = []
+    for session, kept in places.items():
+        questions = [
+            {
+                "id": f"decision-{number}",
+                "kind": "decision",
+                **shuffled(
+                    written[session][place], random.Random(f"{given.seed}:{session}:{place}")
+                ),
+            }
+            for number, place in enumerate(kept, start=1)
+        ]
+        lines.append(json.dumps({"session": session, "places": kept, "questions": questions}))
+    given.chosen.write_text("".join(f"{line}\n" for line in lines))
+    print(json.dumps({**floors(written, stands, places), "cost_usd": held.spent()}, indent=2))
     return 0
 
 

@@ -118,7 +118,7 @@ class Answers:
         self._failures: list[Any] = []
         self._unanswered = 0
         self._stopped: str | None = None
-        self._lines = _json_lines(path) if path.exists() else []
+        self._lines = json_lines(path) if path.exists() else []
         for line in self._lines:
             if {key: line.get(key) for key in asked_under} != asked_under:
                 raise MeasureFailed(f"{path}: earlier answers came from other questions or models")
@@ -233,7 +233,7 @@ def run(
         "profile_sha256": _sha256(profile),
         "questions_sha256": _sha256(folder / "questions.jsonl"),
         "decisions_sha256": _sha256(folder / "decisions.jsonl"),
-        "summary_sha256": _text_sha256(texts["prompt"] + texts["prefix"]),
+        "summary_sha256": sha256_of((texts["prompt"] + texts["prefix"]).encode()),
     }
     held = Answers(answers, under, cap_usd)
 
@@ -326,7 +326,7 @@ def grade(question: dict[str, Any], number: int, text: str | None) -> str:
 def count(folder: Path, answers: Path) -> dict[str, Any]:
     """One model's grades by view and kind of question, what it did where the notes contradict the
     list, whether it opened saved files, its cost and what is missing."""
-    lines = _json_lines(answers)
+    lines = json_lines(answers)
     replies = settled(lines)
     grades: dict[str, dict[str, Counter[str]]] = {
         view: {"happened": Counter(), "decided": Counter()} for view in VIEWS
@@ -424,11 +424,11 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
     the binary fails or the file holds questions of another model or prompt.
     """
     path = folder / "decisions.jsonl"
-    under = {"profile_sha256": _sha256(profile), "decide_sha256": _text_sha256(DECIDE)}
-    earlier = _json_lines(path) if path.exists() else []
+    under = {"profile_sha256": _sha256(profile), "decide_sha256": sha256_of(DECIDE.encode())}
+    earlier = json_lines(path) if path.exists() else []
     if any({key: line.get(key) for key in under} != under for line in earlier):
         raise MeasureFailed(f"{path}: earlier questions came from another model or prompt")
-    names = [session["session"] for session in _json_lines(folder / "questions.jsonl")]
+    names = [session["session"] for session in json_lines(folder / "questions.jsonl")]
     good = {name: [] for name in names} | _written(earlier)
     tried = {line["session"] for line in earlier}
     spent = sum(line["cost_usd"] for line in earlier)
@@ -539,28 +539,30 @@ def _questions(folder: Path) -> list[dict[str, Any]]:
     """Each session's questions, with those on decisions after those on what happened."""
     decided = {
         line["session"]: line["questions"]
-        for line in _json_lines(folder / "decisions.jsonl")
+        for line in json_lines(folder / "decisions.jsonl")
         if line["questions"]
     }
-    sessions = _json_lines(folder / "questions.jsonl")
+    sessions = json_lines(folder / "questions.jsonl")
     without = [one["session"] for one in sessions if one["session"] not in decided]
     if without:
         raise MeasureFailed(f"no questions on decisions for {len(without)} sessions")
     return [{**one, "questions": [*one["questions"], *decided[one["session"]]]} for one in sessions]
 
 
-def _text_sha256(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+def sha256_of(content: bytes) -> str:
+    """The sha256 of a file or a prompt."""
+    return hashlib.sha256(content).hexdigest()
 
 
 def _sha256(path: Path) -> str:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return sha256_of(path.read_bytes())
     except OSError as error:
         raise MeasureFailed(f"{path}: can't be read: {error}") from error
 
 
-def _json_lines(path: Path) -> list[Any]:
+def json_lines(path: Path) -> list[Any]:
+    """The lines of a file, split at line feeds alone, since a text may hold other line ends."""
     try:
         return [json.loads(line) for line in path.read_text().split("\n") if line.strip()]
     except (OSError, json.JSONDecodeError) as error:
