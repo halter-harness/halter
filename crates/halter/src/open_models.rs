@@ -428,9 +428,11 @@ pub(crate) fn uploader(id: &str) -> &str {
 pub(crate) mod tests {
     use halter_core::clock::ManualClock;
     use halter_models::{DownloadStage, FoundModels, MakerTemplate, ModelChip};
+    use tokio::runtime::Handle;
 
     use super::made_up_site::{KEY, MadeUpSite, Repository, model_file};
     use super::*;
+    use crate::hub_work::Download;
 
     pub(super) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -627,6 +629,27 @@ pub(crate) mod tests {
     }
 
     const KNOWN: &str = "Qwen/Example-8B-GGUF";
+
+    /// Whether this process keeps the machine awake.
+    fn is_kept_awake() -> bool {
+        let mut looking = std::process::Command::new("pgrep");
+        let pid = std::process::id().to_string();
+        looking.args(["-P", &pid, "-x", "caffeinate"]);
+        looking.output().unwrap().status.success()
+    }
+
+    #[tokio::test]
+    async fn a_download_keeps_the_mac_awake() {
+        let scratch = Scratch::new("awake", &[repository(KNOWN)]).await;
+        let offer = scratch.look(KNOWN, None).await.unwrap();
+        let model = offer.to_get(&ModelList::default());
+        let download = Download::begin(&Handle::current(), scratch.models(None), model);
+        tokio::task::yield_now().await;
+        assert_eq!(is_kept_awake(), cfg!(target_os = "macos"));
+        drop(download);
+        tokio::task::yield_now().await;
+        assert!(!is_kept_awake());
+    }
 
     #[tokio::test]
     async fn a_model_is_looked_at_downloaded_and_ready_to_run() {

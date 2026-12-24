@@ -51,6 +51,7 @@ use crate::halter_home::home_folder;
 use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
 use crate::hub_work::DownloadAsk;
+use crate::keep_awake::KeepAwake;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
@@ -204,6 +205,7 @@ pub(crate) fn run_screen(
 ) -> io::Result<()> {
     let mut changed = true;
     let mut last_frame = None;
+    let mut awake = None;
     loop {
         loop {
             match events.try_recv() {
@@ -239,6 +241,11 @@ pub(crate) fn run_screen(
         }
         changed |= take_tested_key(state, facts, handover, clock.now());
         changed |= take_hub_news(state, facts, handover, clock.now());
+        if state.works() {
+            awake.get_or_insert_with(KeepAwake::begin);
+        } else {
+            awake = None;
+        }
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
         let ticking = state.counting() && since_frame >= TICK;

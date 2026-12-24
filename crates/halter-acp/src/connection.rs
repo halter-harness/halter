@@ -1,5 +1,6 @@
 //! One editor's connection: what it asks, the sessions it opened and what each one answers.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::future::{Future, pending, poll_fn};
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -30,7 +31,7 @@ use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::picture::SavedPicture;
 use halter_core::rewind_targets::unfinished_rewind;
-use halter_core::session::{Command, Event, KeptMessage, OpenSessionHandle};
+use halter_core::session::{Command, Event, KeptMessage, OpenSessionHandle, SessionError};
 use halter_core::session_list::cut_off;
 use halter_core::when_asked::WhenAsked;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -100,7 +101,13 @@ pub struct OpenedSession {
     pub questions: Questions,
     /// Clears away what the session leaves behind. Awaited once it has ended, however it ended.
     pub tidy: BoxFuture<'static, ()>,
+    /// Told as Halter begins to work on a prompt.
+    pub at_work: AtWork,
 }
+
+/// Called as a session begins to work on a prompt. What it gives back is dropped while a question
+/// waits for the user, after which it is called again, and once the prompt or the session ends.
+pub type AtWork = Box<dyn Fn() -> Box<dyn Any + Send> + Send + Sync>;
 
 /// A skill that the user calls by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,6 +514,7 @@ impl Sessions {
             id,
             editor,
             questions: opened.questions,
+            at_work: opened.at_work,
             prompts,
             folder: opened.folder,
             reads_picture: opened.reads_picture,
@@ -736,6 +744,7 @@ struct Telling {
     id: SessionId,
     editor: ConnectionTo<Client>,
     questions: Questions,
+    at_work: AtWork,
     /// The prompts whose pictures are to be read.
     prompts: Receiver<UnreadPrompt>,
     folder: PathBuf,
@@ -788,6 +797,7 @@ impl Telling {
         // Whether the prompt the editor sent has begun. Before it does, the end of a prompt is
         // that of one an earlier process had all but ended.
         let mut begun = false;
+        let mut working = None;
         loop {
             let event = tokio::select! {
                 event = handle.events.recv() => event,
@@ -841,10 +851,13 @@ impl Telling {
                     }
                 }
             }
+            working = (begun && open.is_none())
+                .then(|| working.take().unwrap_or_else(|| (self.at_work)()));
             if let Some(end) = end {
                 self.answer(&end).await;
             }
         }
+        drop(working);
         // From here on a prompt is refused as it comes.
         self.prompts.close();
         let was_waiting = reading.take().is_some() || self.prompts.try_recv().is_ok();
@@ -854,11 +867,7 @@ impl Telling {
         // The prompt is answered before a panic carries on, or the editor would show it as
         // running for good.
         let ended = AssertUnwindSafe(handle.finish()).catch_unwind().await;
-        let problem = match &ended {
-            Ok(Ok(())) => SESSION_ENDED.to_owned(),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "a bug in Halter ended the session".to_owned(),
-        };
+        let problem = why_ended(&ended);
         // Sending fails once the editor has gone, and then nobody waits for an answer.
         let _ = self
             .session
@@ -1003,6 +1012,15 @@ impl Telling {
         let _ = self
             .editor
             .send_notification(SessionNotification::new(self.id.clone(), update));
+    }
+}
+
+/// What a prompt is answered with once its session has `ended`.
+fn why_ended<P>(ended: &Result<Result<(), SessionError>, P>) -> String {
+    match ended {
+        Ok(Ok(())) => SESSION_ENDED.to_owned(),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "a bug in Halter ended the session".to_owned(),
     }
 }
 

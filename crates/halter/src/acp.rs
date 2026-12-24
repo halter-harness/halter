@@ -28,6 +28,7 @@ use crate::editor_questions::questions;
 use crate::exit::Outcome;
 use crate::file_picker::file_picker;
 use crate::halter_home::sessions_dir;
+use crate::keep_awake::KeepAwake;
 use crate::new_session::{ReadyToStart, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
@@ -195,6 +196,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
             ready.person.is_certain(),
         ),
         tidy,
+        at_work: Box::new(|| Box::new(KeepAwake::begin())),
     })
 }
 

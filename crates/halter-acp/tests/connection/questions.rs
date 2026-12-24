@@ -140,6 +140,49 @@ async fn the_editor_asks_its_user_and_the_record_names_it_with_each_answer() {
     );
 }
 
+/// Writes down when it begins and, once it is dropped, when it ends.
+struct Noted(Arc<Mutex<Vec<&'static str>>>);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push("ends");
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_at_work_but_for_the_time_a_question_waits() {
+    let scratch = Arc::new(Scratch::new());
+    let noted = Arc::new(Mutex::new(Vec::new()));
+    let folder = Arc::clone(&scratch);
+    let kept = Arc::clone(&noted);
+    let open = move |opening: Opening| {
+        let mut setup = setup(&folder, "s1", opening.workspace);
+        setup.when_asked = WhenAsked::Ask;
+        setup.person = PersonAt::PerhapsEditor(opening.editor.unwrap());
+        setup.policy.rules = vec![ask_before_deploys()];
+        let handle = open(setup, deploying(1), None).unwrap();
+        let log = Arc::clone(&kept);
+        std::future::ready(Ok(OpenedSession {
+            questions: put_in_words(),
+            at_work: Box::new(move || {
+                log.lock().unwrap().push("begins");
+                Box::new(Noted(Arc::clone(&log)))
+            }),
+            ..new_session("s1", handle)
+        }))
+    };
+    let mut editor = Editor::new(open, pending());
+    editor.open(&scratch).await;
+    assert!(noted.lock().unwrap().is_empty());
+    let asked = editor.send("session/prompt", prompt("s1", "Deploy.")).await;
+    let question = editor.question().await;
+    editor.choose(&question, "allow").await;
+    editor.answer(asked).await;
+    let expected = ["begins", "ends", "begins", "ends"];
+    assert_eq!(*noted.lock().unwrap(), expected);
+    editor.leave().await;
+}
+
 #[tokio::test]
 async fn anything_but_the_answer_that_allows_is_a_no() {
     let scratch = Arc::new(Scratch::new());
