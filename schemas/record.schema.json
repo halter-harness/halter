@@ -1655,7 +1655,7 @@
           "minimum": 0
         },
         "not_put_back": {
-          "description": "The files that it changed and Halter could not put back.",
+          "description": "The files that it changed and that may not be as they were. For those that no snapshot\ncovers, such as in an ignored folder, the folder stands in their place.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1676,7 +1676,7 @@
           }
         },
         "repository_moved": {
-          "description": "Whether the project's repository stands somewhere else than before it, such as on\nanother commit.",
+          "description": "Whether the project's repository is not as it was before it: its commit, a branch,\na tag, a stash or what is staged.",
           "type": "boolean"
         },
         "type": {
