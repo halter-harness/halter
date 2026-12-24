@@ -712,7 +712,8 @@ async fn a_call_waits_for_the_test_of_another_model() {
         // Before the start of the other model looks again.
         drop(tested);
     };
-    let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), test_ends);
+    let both = async { tokio::join!(ask(&model, &clock, &scratch), test_ends) };
+    let (reply, ()) = within_3_seconds(both).await;
     reply.unwrap();
 }
 
