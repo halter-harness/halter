@@ -3,6 +3,7 @@
 
 mod arriving_files;
 mod background_jobs;
+mod helpers;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -27,6 +28,7 @@ use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
     SwitchedSkill, ToolStatus, Totals,
 };
+use halter_core::explorer::EXPLORE;
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
@@ -96,6 +98,7 @@ use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
+use crate::ui::helpers_page::HelpersPage;
 use crate::ui::item_lines::{plain, token_count};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
@@ -388,6 +391,8 @@ pub(crate) enum ScreenAction {
         /// The files.
         differences: Box<FileDifferences>,
     },
+    /// Show the conversation of the helper with this number, in the user's pager.
+    ReadHelper(u32),
     /// Put this text on the system clipboard.
     Copy(String),
     /// Put the command that prints the session's meter on the system clipboard.
@@ -490,8 +495,8 @@ pub(crate) enum SettingsAsk {
     SetToolHere(String, ToolWord),
     /// Turn the web search on or off in the open session, and leave the file as it is.
     SwitchSearch(bool),
-    /// Lets the model propose notes or not in the open session alone, as the policy file has it.
-    SwitchProposals(bool),
+    /// Make this change in the open session alone, since the policy file has it that way already.
+    SwitchHere(PolicyChange),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -551,6 +556,8 @@ pub(crate) enum Page {
     Changes(Box<ChangesPage>),
     /// The session's background jobs, or what one of them printed.
     Jobs(Box<JobsPage>),
+    /// The helpers that the session has asked.
+    Helpers(Box<HelpersPage>),
     /// Whether the session may close, though jobs run.
     Closing(Box<ClosingPage>),
     /// What happened in the session.
@@ -1066,6 +1073,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -1088,6 +1096,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -1314,6 +1323,7 @@ impl State {
         lines.push(line);
         self.lines = lines;
         self.job_recorded();
+        self.helper_recorded();
         if changes_model {
             self.changed_model = profile_now(&self.lines).map(ModelFacts::of);
         }
@@ -1810,6 +1820,7 @@ impl State {
                         job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
                     }
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    EXPLORE => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
                 },
@@ -2012,6 +2023,7 @@ impl State {
             | Page::Switch(_)
             | Page::Settings(_)
             | Page::Jobs(_)
+            | Page::Helpers(_)
             | Page::Closing(_)
             | Page::Report(_),
         ) = &self.page
@@ -2113,6 +2125,10 @@ impl State {
             Some(Page::Switch(_)) => self.key_in_switch(code),
             Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Jobs(_)) => self.key_in_jobs(code),
+            Some(Page::Helpers(_)) => {
+                self.key_in_helpers(code);
+                None
+            }
             Some(Page::Closing(_)) => self.key_in_closing(code),
             Some(Page::Report(_)) => {
                 self.key_in_report(code);
@@ -2207,6 +2223,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -2554,7 +2571,7 @@ impl State {
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
-            settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
+            settings_page::Asked::SwitchHere(change) => SettingsAsk::SwitchHere(change),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -3253,6 +3270,7 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Jobs => self.open_jobs(),
+            SlashCommand::Helpers => self.open_helpers(),
             SlashCommand::Rewind => self.open_rewind(),
             SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
