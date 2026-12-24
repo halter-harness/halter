@@ -146,15 +146,40 @@ def test_a_run_stops_at_its_cap_and_goes_on_with_a_higher_one(setup: Setup) -> N
     assert len(setup.asked()) == 2 * 17
 
 
-def test_a_failed_call_is_paid_for_and_asked_again(setup: Setup) -> None:
-    failure = {"failure": {"kind": "timed_out"}, "text": None}
-    setup.script({'"asked": "notes"': failure})
+FAILED = {"failure": {"kind": "timed_out"}, "text": None}
+
+
+@pytest.mark.parametrize(("call", "asked_before"), [("notes", 1), ("made up prompt.md", 2)])
+def test_nothing_is_asked_on_top_of_notes_or_a_summary_that_failed(
+    setup: Setup, call: str, asked_before: int
+) -> None:
+    setup.script({f'"{call}"': FAILED})
+    assert setup.main("run") == 1
+    assert len(setup.asked()) == 2 * asked_before
+    setup.script({'"notes"': {"text": "the notes"}})
     assert setup.main("run") == 0
-    setup.script({'"asked": "notes"': {"text": "the notes"}})
+    digests = [one["view"] for one in setup.asked() if one["session"] == "s0"][-9:-6]
+    assert digests == [{"digest": {"notes": None}}] * 3
+    assert count(setup.folder, setup.answers)["missing_replies"] == 0
+
+
+@pytest.mark.parametrize("failed", ["s0 passed", "goes on 4?", '"digest": {"notes": null}'])
+def test_a_failed_call_is_paid_for_and_asked_again(setup: Setup, failed: str) -> None:
+    setup.script({failed: FAILED})
+    assert setup.main("run") == 1
+    again = count(setup.folder, setup.answers)["missing_replies"]
+    assert again > 0
+    setup.script({})
     assert setup.main("run") == 0
-    asked = [one for one in setup.asked() if one["asked"] == "notes"]
-    assert len(asked) == 4
-    assert count(setup.folder, setup.answers)["cost_usd"] == 2 * 17 + 2
+    counted = count(setup.folder, setup.answers)
+    assert (counted["missing_replies"], counted["cost_usd"]) == (0, 2 * 17 + again)
+
+
+def test_a_text_with_another_line_end_in_it_stays_one_line(setup: Setup) -> None:
+    lines = [session(0), {**session(1), "questions": [question("rule", 1, "one\u2028two")] * 10}]
+    text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+    (setup.folder / "questions.jsonl").write_text(text)
+    assert setup.main("run") == 0
 
 
 def test_answers_to_other_questions_or_of_another_model_are_not_mixed(

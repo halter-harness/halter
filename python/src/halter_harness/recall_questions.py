@@ -11,6 +11,7 @@ import json
 import random
 import re
 import shutil
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,7 +111,8 @@ def _drawn(seed: str, name: str) -> str:
 
 
 def _lines(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    # A text in a line may hold other characters that end a line for `splitlines`.
+    return [json.loads(line) for line in path.read_text().split("\n") if line]
 
 
 def _shown_commands(path: Path) -> list[str]:
@@ -223,15 +225,17 @@ def with_reasons(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def commands(lines: Sequence[dict[str, Any]], last: int) -> list[Command]:
     """The commands that ended by themselves up to the line `last`, each beginning like no other."""
-    started = {line["call_id"]: line for line in lines if _started_shell(line)}
-    counts: dict[str, int] = {}
-    for line in started.values():
-        name = shown(line["input"]["command"])
-        counts[name] = counts.get(name, 0) + 1
+    counts = Counter(shown(line["input"]["command"]) for line in lines if _started_shell(line))
+    # A provider can use an id again in a later reply, so a result belongs to the newest start.
+    started: dict[str, dict[str, Any]] = {}
     found = []
     for line in lines:
-        start = started.get(line.get("call_id", ""))
-        if line["type"] != "tool_call_finished" or start is None or line["seq"] > last:
+        if line["type"] == "tool_call_started":
+            started[line["call_id"]] = line
+        if line["type"] != "tool_call_finished" or line["seq"] > last:
+            continue
+        start = started.pop(line["call_id"], None)
+        if start is None or not _is_shell(start):
             continue
         name = shown(start["input"]["command"])
         if line["exit_code"] is not None and counts[name] == 1:

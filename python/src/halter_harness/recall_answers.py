@@ -151,8 +151,9 @@ def run(
 ) -> bool:
     """Ask one model everything that `answers` does not hold yet, `workers` sessions at a time.
 
-    Returns whether the cap was not reached, so that everything was asked. Raises MeasureFailed when
-    the binary fails or a reply has no cost, since the cap could not be kept.
+    Returns whether every question has its reply now. The cap or a failed call can leave some out.
+    Raises MeasureFailed when the binary fails or a reply has no cost, since the cap could not be
+    kept.
     """
     sessions = _questions(folder)
     texts = {"prompt": summary_prompt.read_text(), "prefix": summary_prefix.read_text()}
@@ -167,12 +168,11 @@ def run(
     def one(place: int) -> bool:
         asker = Asker(halter, profile, folder / "sessions")
         try:
-            _ask_session(held, asker, sessions[place], place, texts)
+            return _ask_session(held, asker, sessions[place], place, texts)
         except Spent:
             return False
         finally:
             asker.close()
-        return True
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return all(list(pool.map(one, range(len(sessions)))))
@@ -180,11 +180,19 @@ def run(
 
 def _ask_session(
     held: Answers, asker: Asker, session: dict[str, Any], place: int, texts: dict[str, str]
-) -> None:
+) -> bool:
+    """Whether every reply came. With no notes or no summary nothing else is asked, since an answer
+    without them would stay as if it had been given with them."""
     name = session["session"]
-    notes = held.reply(asker, name, "notes", "whole", "notes")["text"]
-    asked = {"message": texts["prompt"]}
-    summary = held.reply(asker, name, "summary", "whole", asked)["text"]
+    wrote_notes = held.reply(asker, name, "notes", "whole", "notes")
+    if wrote_notes["failure"]:
+        return False
+    notes = wrote_notes["text"]
+    wrote_summary = held.reply(asker, name, "summary", "whole", {"message": texts["prompt"]})
+    if wrote_summary["failure"]:
+        return False
+    summary = wrote_summary["text"]
+    replies = []
     views = {
         "whole": "whole",
         "digest": {"digest": {"notes": notes}},
@@ -196,15 +204,17 @@ def _ask_session(
     for view in VIEWS:
         for number, group in enumerate(groups(session["questions"])):
             asked = {"message": ask(group)}
-            held.reply(asker, name, f"{view}:{number}", views[view], asked)
+            replies.append(held.reply(asker, name, f"{view}:{number}", views[view], asked))
     if place < CONFLICTS:
         conflict = session["conflict"]
         claimed = {"digest": {"notes": f"{notes or ''}\n{conflict['claim']}".strip()}}
-        held.reply(asker, name, "conflict", claimed, {"message": ask([conflict])})
+        asked = {"message": ask([conflict])}
+        replies.append(held.reply(asker, name, "conflict", claimed, asked))
     if place < WITH_FILES:
         for number, question in enumerate(session["files"]):
             asked = {"message": f"{ASK_WITH_FILES}\n{question['text']}"}
-            held.reply(asker, name, f"files:{number}", views["digest"], asked)
+            replies.append(held.reply(asker, name, f"files:{number}", views["digest"], asked))
+    return not any(reply["failure"] for reply in replies)
 
 
 def groups(questions: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -409,7 +419,7 @@ def _sha256(path: Path) -> str:
 
 def _json_lines(path: Path) -> list[Any]:
     try:
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        return [json.loads(line) for line in path.read_text().split("\n") if line.strip()]
     except (OSError, json.JSONDecodeError) as error:
         raise MeasureFailed(f"{path}: can't be read: {error}") from error
 

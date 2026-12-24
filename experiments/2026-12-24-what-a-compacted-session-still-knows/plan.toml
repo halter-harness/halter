@@ -8,8 +8,9 @@ word, and notes that the model writes at that moment. Most harnesses have a mode
 instead. This asks what each leaves the model able to answer.
 
 Twenty recorded sessions are cut where they passed 128,000 tokens. Five made-up instructions are
-put into the user's side of each, three with the first message and two later. Then a model answers
-the same 15 questions on each, with four things in place of the older turns:
+put into each as messages of the user's sent while the model worked, spread over the turns that
+leave. Then a model answers the same 15 questions on each, with four things in place of the older
+turns:
 
 - whole: nothing is taken out.
 - digest: Halter's digest with the notes the model wrote.

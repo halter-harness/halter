@@ -63,6 +63,9 @@ def usable(name: str) -> Record:
     record = Record()
     for number in range(24):
         exit_code = 1 if number in (3, 5) else 0
+        if number == 7:
+            # Python's `splitlines` ends a line here, and a record does not.
+            record.lines[-1]["output"] += "\u2028"
         record.turn(f"make {name} {number}", 4_000 * (number + 1), exit_code, telling(number))
     record.turn("make late", 120_000)
     record.turn("make last", 130_000)
@@ -73,7 +76,8 @@ def usable(name: str) -> Record:
 def written(root: Path, trial: str, record: Record, session: str = SESSION) -> Path:
     path = root / "job" / trial / "agent" / "halter" / session / "record.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text("".join(json.dumps(line) + "\n" for line in record.lines))
+    text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in record.lines)
+    path.write_text(text)
     return path
 
 
@@ -118,6 +122,17 @@ def test_a_command_that_begins_like_another_is_not_asked_about() -> None:
     assert (only.number, only.shown, only.exit_code) == (kept, "echo three", 2)
 
 
+def test_a_call_id_that_is_used_again_belongs_to_the_newest_call_before_the_result() -> None:
+    record = Record()
+    record.turn("make a", 1_000, 1)
+    record.turn("make b", 2_000)
+    for line in record.lines:
+        if "call_id" in line:
+            line["call_id"] = "call_0"
+    found = commands(record.lines, last=len(record.lines))
+    assert [(one.shown, one.exit_code) for one in found] == [("make a", 1), ("make b", 0)]
+
+
 def test_reasoning_goes_in_front_of_a_reply_as_text() -> None:
     record = Record()
     record.turn("ls", 1_000)
@@ -143,7 +158,7 @@ def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_p
     ran = {line["input"]["command"]: line for line in record.lines if "input" in line}
     order = [command.replace(" a ", f" {letter} ") for command in ran]
     failed = {f"make {letter} 3", f"make {letter} 5"}
-    lines = [json.loads(line) for line in _session(out, "sessions", asked).splitlines()]
+    lines = [json.loads(line) for line in _session(out, "sessions", asked).split("\n")[:-1]]
     given = {line["text"] for line in lines if line["type"] == "user_message"}
     assert len(given) == 5
     kinds = [question["kind"] for question in asked["questions"]]
