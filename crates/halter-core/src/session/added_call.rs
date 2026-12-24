@@ -13,8 +13,8 @@ use super::{
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
-    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
-    tool_switched_off,
+    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, ToolRunner, listed_names,
+    switched_off, tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
@@ -28,6 +28,7 @@ use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
+use crate::tool::ToolSpec;
 use crate::tool::shell::KeptAnswer;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
@@ -144,7 +145,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         let seq = self.last_seq();
         let began = self.clock.now();
-        let (answer, asked_to_stop) = self.answer_of(&tool, &name, &input).await?;
+        let (answer, asked_to_stop) = self.answer_of(&tool, &call_id, &input).await?;
         let lasted = self.since(began);
         let answered = matches!(
             answer.ending,
@@ -208,7 +209,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
-            Some(OwnTool::ProposeNote | OwnTool::View) | None => {
+            Some(OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper) | None => {
                 tool_findings(word, &tool.spec.name, input, lines)
             }
         }
@@ -363,6 +364,25 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// The tools that the model is offered now.
+    fn offered(&self) -> Cow<'_, [ToolSpec]> {
+        match self.log.lines.first().map(|line| &line.entry) {
+            Some(Entry::SessionStarted(manifest)) => offered_tools(manifest, &self.log.lines),
+            Some(_) | None => Cow::default(),
+        }
+    }
+
+    /// Whether the model is offered a tool by this name. A helper is not offered every one.
+    pub(super) fn offers(&self, name: &str) -> bool {
+        self.offered().iter().any(|spec| spec.name == name)
+    }
+
+    /// The result of a call to the tool `name`, which the model is not offered.
+    pub(super) fn no_such_tool(&self, name: &str) -> String {
+        let tools = listed_names(&self.offered());
+        format!("there is no tool named {name:?}; the tools are {tools}")
+    }
+
     /// The tool beyond the two that a call to `name` with `input` runs, or the status and the
     /// text of its result when it can't run.
     fn tool_to_run(
@@ -370,14 +390,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         name: &str,
         input: &serde_json::Value,
     ) -> Result<AddedTool, (ToolStatus, String)> {
-        let offered = match self.log.lines.first().map(|line| &line.entry) {
-            Some(Entry::SessionStarted(manifest)) => offered_tools(manifest, &self.log.lines),
-            Some(_) | None => Cow::default(),
-        };
-        if !offered.iter().any(|spec| spec.name == name) {
-            let tools = listed_names(&offered);
-            let text = format!("there is no tool named {name:?}; the tools are {tools}");
-            return Err((ToolStatus::Rejected, text));
+        if !self.offers(name) {
+            return Err((ToolStatus::Rejected, self.no_such_tool(name)));
         }
         if !input.is_object() {
             let text = format!("the input does not fit the {name} tool: it is not a JSON object");
@@ -396,7 +410,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            Some(OwnTool::View) | None => None,
+            Some(OwnTool::View | OwnTool::Helper) | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -409,14 +423,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn answer_of(
         &mut self,
         tool: &AddedTool,
-        name: &str,
+        call_id: &str,
         input: &serde_json::Value,
     ) -> Result<(ToolAnswer, bool), SessionError> {
         let limit = tool.limit.min(self.limits.time_left(self.prompt_time()));
+        let runner = match &tool.runner {
+            ToolRunner::Tool(runner) => runner,
+            ToolRunner::Helper(helper) => {
+                return self.answer_of_helper(helper, call_id, input, limit).await;
+            }
+        };
         let (stop, stopped) = oneshot::channel::<()>();
-        let running = tool
-            .runner
-            .run(name, input, limit, Box::pin(only_when_sent(stopped)));
+        let running = runner.run(
+            &tool.spec.name,
+            input,
+            limit,
+            Box::pin(only_when_sent(stopped)),
+        );
         until_done(
             running,
             stop,

@@ -150,6 +150,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<Result<Line, RewindRefused>, SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             self.stop_at(step).await?;

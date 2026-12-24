@@ -241,6 +241,16 @@ impl Bubblewrap {
         bubblewrap
     }
 
+    /// The same sandbox for the commands of a helper of the session, which keep `rules`, with a way
+    /// out through the proxy's socket at `socket`.
+    #[must_use]
+    pub(crate) fn for_helper(&self, rules: FileRules, socket: PathBuf) -> Bubblewrap {
+        let mut bubblewrap = self.clone();
+        bubblewrap.rules = Box::new(rules);
+        bubblewrap.proxy_socket = Some(socket);
+        bubblewrap
+    }
+
     /// The rules its sandboxes keep.
     pub(crate) fn rules(&self) -> &FileRules {
         &self.rules

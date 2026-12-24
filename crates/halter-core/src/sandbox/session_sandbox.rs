@@ -19,6 +19,7 @@ use crate::extensions::HookTime;
 use crate::file_reader::FileReader;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
+use crate::helper_run::helper_folder;
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::PromptFacts;
@@ -38,7 +39,7 @@ use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::sha256::sha256_hex;
 use crate::skills::SKILLS_VARIABLE;
-use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
+use crate::tool::output_file::{OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
 
@@ -460,6 +461,49 @@ impl SessionSandbox {
             .masking(self.mask().clone())
             .writing_only_in(rules.all_writable().map(Path::to_path_buf).collect())
             .watching(&rules))
+    }
+
+    /// The sandbox for the commands of the session's helper number `helper`, when the session's
+    /// folder is `session`. It differs from this one in four ways:
+    ///
+    /// - All of the workspace's `.git` is read-only, so the helper can't move the repository.
+    /// - No credential is granted. The values of the session's are hidden in what it prints.
+    /// - Its commands can read the outputs that were saved for the helper, and not the session's own.
+    /// - It has a proxy of its own, so what the helper reaches is told apart from what the session's
+    ///   commands reach. A host that the user allows for the session is open to it at once.
+    ///
+    /// The proxy runs until the last clone, and the last shell made from it, is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the proxy cannot start.
+    pub(crate) fn for_helper(&self, helper: u32, session: &Path) -> io::Result<SessionSandbox> {
+        let session = resolved(session);
+        let own = session.join(helper_folder(helper));
+        let mut sandbox = self.clone();
+        sandbox.grants = Grants::default();
+        sandbox.rules = self.rules.for_job();
+        let readable = &mut sandbox.rules.readable;
+        readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
+        readable.push(own.join(OUTPUTS_FOLDER));
+        sandbox.launcher = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                let socket = beside(&self.rules.temp, &format!(".helper-{helper}.proxy"));
+                sandbox.proxy = Arc::new(self.proxy.another_at_socket(&socket)?);
+                Launcher::Bubblewrap(bubblewrap.for_helper(sandbox.rules.clone(), socket))
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                let (proxy, port) = self.proxy.another_on_port()?;
+                sandbox.proxy = Arc::new(proxy);
+                sandbox.environment = self.environment.clone().through_proxy(port);
+                let network = Network {
+                    proxy_port: Some(port),
+                    loopback: self.loopback == LoopbackPorts::Open,
+                };
+                Launcher::Seatbelt(seatbelt.for_job(&sandbox.rules, network))
+            }
+        };
+        Ok(sandbox)
     }
 
     /// The rules on which files a command can reach.

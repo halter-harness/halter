@@ -40,8 +40,8 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     added_tools_in, boundary_with_sandbox, checks_finish, end_after, gate_environment,
-    granted_uses, hidden_keys, hooks_in, os_sandbox, review_setup, session_and_client, spawn,
-    spawn_open, workspace_folder,
+    granted_uses, hidden_keys, hooks_in, os_sandbox, recorded_allowed_hosts, review_setup,
+    session_and_client, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -462,7 +462,9 @@ fn take_over<C: Clock, M, T>(
             return Err(refused);
         }
     };
-    let hidden_env = hidden_keys(key_variables(&reopened.lines), review.as_ref());
+    let added_tools = added_tools_in(setting, std::mem::take(&mut setup.added_tools));
+    let keys = key_variables(&reopened.lines);
+    let hidden_env = hidden_keys(keys, review.as_ref(), &added_tools);
     let boundary = changed_boundary(
         &manifest,
         &setup,
@@ -483,7 +485,6 @@ fn take_over<C: Clock, M, T>(
     let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
     let recorded_checkpoints =
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
-    let added_tools = added_tools_in(setting, setup.added_tools);
     let resumed = Entry::SessionResumed {
         halter: Box::new(setup.halter),
         bytes_cut: reopened.bytes_cut,
@@ -498,6 +499,7 @@ fn take_over<C: Clock, M, T>(
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
+    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines));
     let parts = Parts {
         started,
         checkpoints,
@@ -520,6 +522,7 @@ fn take_over<C: Clock, M, T>(
         person: PersonAt::Nowhere,
         added_tools,
         hooks: hooks_in(setting, setup.hooks),
+        allowed_hosts,
     };
     Ok((parts, resumed, planned))
 }

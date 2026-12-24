@@ -1,9 +1,12 @@
 //! What the session's record says about a helper: a second conversation inside the session.
 
+use std::path::{Path, PathBuf};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::event::EndReason;
+use crate::event::{EndReason, ToolStatus};
+use crate::record::RECORD_FILE;
 
 /// What a helper is there for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -30,4 +33,28 @@ pub enum HelperOutcome {
     /// Halter stopped while it ran. A later process wrote its end, and added up what it used from
     /// its own record.
     CutOff,
+}
+
+impl HelperOutcome {
+    /// The status of a command that ended so, for a reader that takes a helper for one command.
+    pub(crate) fn status(&self) -> ToolStatus {
+        match self {
+            HelperOutcome::Ended { .. } => ToolStatus::Completed,
+            HelperOutcome::CutOff => ToolStatus::Unknown,
+        }
+    }
+}
+
+/// The folder inside a session's folder that holds one folder for each of its helpers.
+pub(crate) const HELPERS_FOLDER: &str = "helpers";
+
+/// The folder of the helper number `helper`, as a path inside its session's folder. It is made as a
+/// session's own is, so whatever reads a session reads a helper too.
+pub(crate) fn helper_folder(helper: u32) -> PathBuf {
+    Path::new(HELPERS_FOLDER).join(helper.to_string())
+}
+
+/// The record of the helper number `helper`, as a path inside its session's folder.
+pub(crate) fn helper_record(helper: u32) -> String {
+    format!("{HELPERS_FOLDER}/{helper}/{RECORD_FILE}")
 }
