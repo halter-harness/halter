@@ -1250,6 +1250,7 @@ dependencies = [
  "nix",
  "rustix",
  "schemars 1.2.3",
+ "security-framework",
  "serde",
  "serde-saphyr",
  "serde_json",

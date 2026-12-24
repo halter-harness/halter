@@ -10,15 +10,21 @@ use std::path::Path;
 use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain, Store};
 use keyring_core::api::CredentialStoreApi;
 use keyring_core::{Entry, Error};
+use security_framework::base::Error as SystemError;
 
 /// The name the Keychain Access app shows for the entry.
 const SERVICE: &str = "Halter API keys";
 
-/// What the entry of the Halter whose home folder is `home` holds, or none when it has none.
+/// What macOS answers when the user has no Keychain at all, its `errSecNoDefaultKeychain`.
+const NO_KEYCHAIN: i32 = -25307;
+
+/// What the entry of the Halter whose home folder is `home` holds, or none when it has none. A
+/// user without a Keychain has none either.
 pub(super) fn read(home: &Path) -> Result<Option<Vec<u8>>, String> {
     match entry(home).and_then(|entry| entry.get_secret()) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(Error::NoEntry) => Ok(None),
+        Err(Error::PlatformFailure(cause)) if is_no_keychain(&*cause) => Ok(None),
         Err(error) => Err(problem(&error)),
     }
 }
@@ -47,10 +53,30 @@ fn entry(home: &Path) -> Result<Entry, Error> {
     Cred::build(MacKeychainDomain::User, SERVICE, &home.to_string_lossy())
 }
 
-/// What went wrong, in words that hold nothing of the entry.
+fn is_no_keychain(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let answer = cause.downcast_ref::<SystemError>();
+    answer.is_some_and(|answer| answer.code() == NO_KEYCHAIN)
+}
+
+/// What went wrong, in words that hold nothing of the entry and end without a full stop.
 fn problem(error: &Error) -> String {
     match error {
-        Error::PlatformFailure(cause) | Error::NoStorageAccess(cause) => cause.to_string(),
+        Error::PlatformFailure(cause) | Error::NoStorageAccess(cause) => {
+            cause.to_string().trim_end_matches('.').to_owned()
+        }
         _ => "the Keychain gave an answer Halter does not know".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_answer_that_there_is_no_keychain_counts_as_no_entry() {
+        let denied = -128;
+        assert!(is_no_keychain(&SystemError::from_code(NO_KEYCHAIN)));
+        assert!(!is_no_keychain(&SystemError::from_code(denied)));
+        assert!(!is_no_keychain(&std::io::Error::other("something else")));
     }
 }
