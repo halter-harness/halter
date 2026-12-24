@@ -17,7 +17,6 @@ command-fds.workspace = true
 httparse.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["dir", "fs", "process", "signal", "user"] }
-rustix.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -28,6 +27,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 toml.workspace = true
 toml_edit.workspace = true
 url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store.workspace = true
