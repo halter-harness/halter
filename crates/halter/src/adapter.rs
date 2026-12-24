@@ -212,6 +212,7 @@ mod tests {
                 }],
                 window_tokens: 65_536,
                 template: None,
+                test: None,
             },
             program: ProgramSource::new(archive).unwrap(),
             window_tokens: 65_536,

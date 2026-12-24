@@ -6,6 +6,7 @@ use std::ops::Range;
 use halter_core::active_path::active_path;
 use halter_core::changed_profile::profile_now;
 use halter_core::clearing::{batch_after_too_long, conversation_tokens};
+use halter_core::duration_words::duration;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
@@ -311,8 +312,18 @@ impl SwitchPage {
             );
         }
         let next = match (self.price(), self.tokens) {
-            (Some(price), _) if price <= 0.0 => {
-                ", so the next request takes longer. It costs nothing".to_owned()
+            (Some(price), tokens) if price <= 0.0 => {
+                let reads = self
+                    .picked
+                    .speed
+                    .map(|speed| speed.prompt_processing.max(1));
+                match tokens.zip(reads) {
+                    Some((tokens, reads)) => format!(
+                        ", so the next request takes about {} longer. It costs nothing",
+                        duration(tokens.div_ceil(reads))
+                    ),
+                    None => ", so the next request takes longer. It costs nothing".to_owned(),
+                }
             }
             (Some(price), Some(tokens)) => format!(
                 ", so the next request costs about {}",

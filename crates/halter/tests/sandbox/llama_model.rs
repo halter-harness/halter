@@ -112,6 +112,10 @@ fn set_up(scratch: &Scratch, does: &str) -> LlamaSetup {
             files: vec![file],
             window_tokens: 65_536,
             template: None,
+            test: Some(ModelTest {
+                tool_calls: ToolCalls::Work,
+                speed: None,
+            }),
         },
         program: ProgramSource::at(&nowhere, archive).expect("it is a site"),
         window_tokens: 65_536,
@@ -459,6 +463,10 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
         files: vec![known],
         window_tokens: 65_536,
         template: Some("of the maker".to_owned()),
+        test: Some(ModelTest {
+            tool_calls: ToolCalls::Work,
+            speed: None,
+        }),
     });
     let list = toml::to_string(&list).expect("it is written as Halter writes it");
     fs::write(home(scratch).join("models.toml"), list).expect("the home folder is writable");

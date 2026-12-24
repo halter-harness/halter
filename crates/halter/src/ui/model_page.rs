@@ -10,7 +10,10 @@ pub(crate) mod switch;
 
 use std::ops::Range;
 
+use halter_core::model::Provider;
+use halter_core::model_list::ToolCalls;
 use halter_core::profile::{ModelSettings, Prices, Profile};
+use halter_models::NO_TOOL_CALLS;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::crossterm::event::KeyCode;
@@ -333,6 +336,16 @@ impl ModelPage {
     /// Takes in what is known of downloads now.
     pub(crate) fn set_downloads(&mut self, downloads: DownloadsHere) {
         self.choices.downloads = Some(downloads);
+    }
+
+    /// Puts the user on the model `id` that Halter runs itself, when it is listed.
+    pub(crate) fn go_to_local(&mut self, id: &str) {
+        let is_it = |choice: &ModelChoice| {
+            choice.profile.model.provider == Provider::Local && choice.profile.model.id == id
+        };
+        if let Some(at) = self.choices.used.iter().position(is_it) {
+            self.chosen = at;
+        }
     }
 
     /// Notes that a model came which the lists lack. Returns whether the page can be made anew at
@@ -770,6 +783,10 @@ impl ModelPage {
             page.gap(1);
             page.sentence(&local_list::says(choice, here)[0]);
         }
+        if let Some(says) = on.and_then(tested_words) {
+            page.gap(1);
+            page.sentence(&says);
+        }
         let rows: Vec<Vec<Value>> = self
             .choices
             .used
@@ -1027,6 +1044,28 @@ fn price_words(price: f64) -> String {
     let cents = exact.len() - 2;
     let rest = exact[cents..].trim_end_matches('0');
     format!("${}{rest}", &exact[..cents])
+}
+
+/// What the test of a model told that Halter runs itself, or none for any other model.
+fn tested_words(choice: &ModelChoice) -> Option<String> {
+    if choice.profile.model.provider != Provider::Local {
+        return None;
+    }
+    let id = plain(&choice.profile.model.id);
+    let Some(test) = choice.test else {
+        return Some(format!(
+            "Halter makes a test tool call with {id} before its first use."
+        ));
+    };
+    if test.tool_calls == ToolCalls::Fail {
+        return Some(format!("{id} can't be used: {NO_TOOL_CALLS}."));
+    }
+    test.speed.map(|speed| {
+        format!(
+            "{id} processes {} tokens/s of a prompt here and generates {} tokens/s.",
+            speed.prompt_processing, speed.generation
+        )
+    })
 }
 
 fn last_used(

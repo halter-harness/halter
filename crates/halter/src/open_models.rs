@@ -226,6 +226,7 @@ impl OpenModels {
             files,
             window_tokens: model.window_tokens,
             template: model.template.clone(),
+            test: None,
         };
         let added = ModelList::add_local_model(&self.home, ready, clock).await;
         added.map_err(|why| format!("{id} is here, but Halter can't note that: {why}."))

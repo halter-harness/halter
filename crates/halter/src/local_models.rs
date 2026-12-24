@@ -126,6 +126,7 @@ pub(crate) fn provider_on_this_machine(
             window_tokens,
             efforts: Vec::new(),
             last_used: None,
+            test: None,
             on_this_machine: Some(OnThisMachine {
                 size_bytes: model.size_bytes,
                 leaves: model.leaves_this_machine,
