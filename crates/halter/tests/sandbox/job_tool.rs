@@ -932,14 +932,15 @@ async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the
     );
 }
 
-/// Resumes the session with a prompt in which the model starts a job, and returns the result.
-async fn job_after_a_resume(scratch: &Scratch) -> (ToolStatus, String) {
+/// Resumes the session with a prompt in which the model makes the call `about_a_job`, and returns
+/// the result.
+async fn after_a_resume(scratch: &Scratch, about_a_job: Reply) -> (ToolStatus, String) {
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
     let session = resume(
         stopped,
         resume_setup(scratch, Policy::default(), WhenAsked::Wait),
-        Some("start it again".to_owned()),
-        ScriptedModel::new(vec![start_job("echo hi"), done()]),
+        Some("go on".to_owned()),
+        ScriptedModel::new(vec![about_a_job, done()]),
         None,
     );
     let session = session.expect("the session resumes");
@@ -954,7 +955,7 @@ async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
     let mut with = Open::new(&scratch, vec![start_job("echo hi"), done()]);
     assert_eq!(with.prompt(0).await, EndReason::Completed);
     with.close().await;
-    let (status, text) = job_after_a_resume(&scratch).await;
+    let (status, text) = after_a_resume(&scratch, start_job("echo hi")).await;
     assert_eq!(status, ToolStatus::Completed);
     assert!(text.starts_with("Job 2 (echo hi) ended"), "{text}");
 
@@ -962,9 +963,33 @@ async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
     let mut without = Open::with(scratch.setup(Policy::default()), vec![done()]);
     assert_eq!(without.prompt(0).await, EndReason::Completed);
     without.close().await;
-    let (status, text) = job_after_a_resume(&scratch).await;
+    let (status, text) = after_a_resume(&scratch, start_job("echo hi")).await;
     assert_eq!(status, ToolStatus::Rejected);
     assert!(text.starts_with("there is no tool named"), "{text}");
+}
+
+#[tokio::test]
+async fn nobody_knows_how_a_job_ended_that_halter_was_killed_with() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+    // A kill leaves the record without the lines that closing the session wrote.
+    let record = scratch.sessions().join(SESSION).join("record.jsonl");
+    let text = fs::read_to_string(&record).unwrap();
+    let end = text.find(r#""type":"job_ended""#).unwrap();
+    let whole_lines = text[..end].rfind('\n').unwrap() + 1;
+    fs::write(&record, &text[..whole_lines]).unwrap();
+
+    let (status, text) = after_a_resume(&scratch, wait(1)).await;
+    assert_eq!(status, ToolStatus::Completed);
+    assert_eq!(
+        text,
+        format!(
+            "Job 1 ({LASTING}) ended, and its exit code is not known.\nIt ran before this session \
+             was opened again. What it printed was saved in $HALTER_OUTPUTS/job-1.txt."
+        )
+    );
 }
 
 #[cfg(target_os = "linux")]
