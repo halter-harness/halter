@@ -357,6 +357,36 @@ fn a_skill_that_changed_while_the_page_was_open_stays_off_and_the_page_says_why(
 }
 
 #[test]
+fn a_skill_past_the_most_that_a_session_gets_stays_off_and_the_page_says_why() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    let skills = scratch.workspace().join(".agents/skills");
+    let names = (1..=20).map(|number| format!("made-up-{number}"));
+    for name in names.chain(["first".to_owned()]) {
+        fs::create_dir_all(skills.join(&name)).unwrap();
+        let text = PDF.replace("name: pdf", &format!("name: {name}"));
+        fs::write(skills.join(name).join("SKILL.md"), text).unwrap();
+    }
+    approve_all(&scratch);
+    let off = format!(
+        "[[project]]\npath = {:?}\nskills_off = [\"first\"]",
+        scratch.workspace()
+    );
+    set_policy(&scratch, &off);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    open_the_skills_at(&mut halter, "turn first on");
+
+    halter.press("\r");
+
+    halter
+        .written
+        .wait_for_a_row("first stays off in this session: a session gets at");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(switches(&scratch.lines()).is_empty());
+}
+
+#[test]
 fn a_copy_that_a_killed_halter_left_out_of_the_record_is_out_of_reach_in_a_resume() {
     let still_has_pdf = |stays: bool| {
         let server = ModelServer::start(vec![text("Hello."), reads("c1"), text("I see.")]);
