@@ -258,7 +258,7 @@ impl Job {
         thread::sleep(STARTING_PAUSE);
         // It begins when half of the grace is over at most, and ends before Halter's own kill.
         let end = Instant::now() + grace * 3 / 8;
-        self.processes.kill_all(&self.line, end);
+        self.processes.kill_all(end);
         kill_everything();
     }
 }

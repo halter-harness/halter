@@ -5,11 +5,15 @@ ATIF refuses any field it doesn't define, so everything that is Halter's own tra
 trace, and each question about a call, its review and its decision go on that call. The totals
 come from the record's last `prompt_ended` line, so they hold the failed model calls too.
 
+A helper is a second conversation inside the session, with a record of its own. Its trace is nested
+in the session's, and the step it ran after or the call that asked for it points at it.
+
 The steps are the conversation the session ended on. After a rewind the lines it left behind go
 in the trace's `extra` as they are, tokens included, so the totals can still be added up.
 """
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +25,7 @@ from harbor.models.trajectories import (
     Observation,
     ObservationResult,
     Step,
+    SubagentTrajectoryRef,
     ToolCall,
     Trajectory,
 )
@@ -36,8 +41,13 @@ class RecordNotTraceable(Exception):
     """The record breaks a rule every Halter record keeps, so no trace can be made from it."""
 
 
-def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
+def trace_from_record(
+    lines: list[dict[str, Any]], helpers: Mapping[int, dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Build the ATIF document for a session record's lines, checked by Harbor's own model.
+
+    `helpers` are the documents made from the helpers' own records, by the helpers' numbers. Where
+    one isn't given, the lines about that helper still say what it used.
 
     Raises RecordNotTraceable when the first line is not the session's start, when a tool's
     result names a call no reply made, or when the lines are no tree, as `active_path` says.
@@ -57,6 +67,7 @@ def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
         tools=[*lines[0]["tools"], *(tool for specs in more for tool in specs)],
         left=left,
         totals=totals[-1] if totals else None,
+        helpers=helpers or {},
     )
     for line in path[1:]:
         builder.add(line)
@@ -98,7 +109,8 @@ def read_record(path: Path) -> list[dict[str, Any]]:
     for number, text in enumerate(texts, start=1):
         try:
             line = json.loads(text.decode())
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        # Too deep a line or too long a number raises neither of JSON's own errors.
+        except (ValueError, RecursionError):
             # Only the last line can be torn: Halter writes each line whole before the next.
             if number == len(texts):
                 break
@@ -126,10 +138,13 @@ class _TraceBuilder:
     # The lines of the branches that rewinds left, and the session's totals over every branch.
     left: list[dict[str, Any]]
     totals: dict[str, Any] | None
+    # The document of each helper's own record, by its number.
+    helpers: Mapping[int, dict[str, Any]]
+    helper_traces: list[Trajectory] = field(default_factory=list[Trajectory])
     steps: list[Step] = field(default_factory=list[Step])
     # Halter's own lines waiting for the next step: clears, the model's notes, runs of the check,
-    # jobs, resumes, failed checkpoints and lines a later Halter adds. Failed and stopped model
-    # calls wait for the next reply instead.
+    # jobs, helpers, resumes, failed checkpoints and lines a later Halter adds. Failed and stopped
+    # model calls wait for the next reply instead.
     waiting: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     waiting_for_reply: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     request_sha256: str | None = None
@@ -176,9 +191,11 @@ class _TraceBuilder:
         elif kind == "prompt_ended":
             self._add_ending(line)
         else:
-            # context_cleared, notes_written, the check's runs, the start and end of a job,
-            # session_resumed, checkpoint_failed and any line a later Halter adds go on the next
-            # step as they are.
+            if kind == "helper_started":
+                self._add_helper(line)
+            # context_cleared, notes_written, the check's runs, the start and end of a job or a
+            # helper, what an inspection showed, session_resumed, checkpoint_failed and any line a
+            # later Halter adds go on the next step as they are.
             self.waiting.append(_without_position(line))
 
     def finish(self) -> Trajectory:
@@ -209,6 +226,31 @@ class _TraceBuilder:
             steps=self.steps,
             final_metrics=_final_metrics(self.totals, len(self.steps)),
             extra=extra,
+            subagent_trajectories=self.helper_traces or None,
+        )
+
+    def _add_helper(self, line: dict[str, Any]) -> None:
+        # An explorer or an advisor runs inside the call that asked for it. An inspector runs after
+        # the model's last reply, so its result has no call.
+        document = self.helpers.get(line["helper"])
+        if document is None:
+            return
+        trace_id = f"helper-{line['helper']}"
+        trace = Trajectory.model_validate({**document, "trajectory_id": trace_id})
+        self.helper_traces.append(trace)
+        call = line.get("call_id")
+        replies = (step for step in reversed(self.steps) if step.source == "agent")
+        step = next(replies, None) if call is None else self.step_of_call.get(call)
+        if step is None:
+            raise RecordNotTraceable(f"line {line['seq']}: a helper with no reply before it")
+        if step.observation is None:
+            step.observation = Observation(results=[])
+        step.observation.results.append(
+            ObservationResult(
+                source_call_id=call,
+                subagent_trajectory_ref=[SubagentTrajectoryRef(trajectory_id=trace_id)],
+                extra={"helper": line["helper"], "role": line["role"]},
+            )
         )
 
     def _add_ending(self, line: dict[str, Any]) -> None:

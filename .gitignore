@@ -7,6 +7,8 @@ __pycache__/
 /mutants.out*/
 # Harbor's job results, which hold real traces.
 /jobs/
+# Tries prepared to be graded a second time, copied out of the job results.
+/second-grades/
 # Job files written from a plan and its split, which can be written again at any time.
 /job-files/
 # Static Halter builds and benchmark task folders a batch server fetched for a comparison.

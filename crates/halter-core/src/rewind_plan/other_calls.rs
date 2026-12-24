@@ -98,6 +98,10 @@ fn calls_of(
         return Vec::from_iter(ended_after.then(|| as_call(OtherChanges::NotKnown, span)));
     };
     let history = DiskHistory::since(&lines, 0, now);
+    let inspections = history
+        .inspections
+        .iter()
+        .map(|span| as_call(OtherChanges::NotKnown, *span));
     // When the lock can't be looked at, the session may well run.
     let in_use = in_use(sessions_dir, id).unwrap_or(true);
     let running = history.unfinished.filter(|_| in_use);
@@ -136,6 +140,7 @@ fn calls_of(
     known
         .chain(not_known)
         .chain(jobs)
+        .chain(inspections)
         .filter(|call| call.span.ended >= since)
         .collect()
 }

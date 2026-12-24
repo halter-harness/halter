@@ -77,7 +77,7 @@ use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step, last_prompt_number};
-use crate::retry::{retry_wait, spread_permille};
+use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
@@ -101,7 +101,7 @@ use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
-use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
@@ -3218,14 +3218,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Calls the model until it replies, the failure is not worth another try, the attempts run
-    /// out, the prompt's time would run out during the wait, or the prompt is cancelled.
+    /// Calls the model until it replies, the failure is not worth another try, the attempts and the
+    /// time to wait for the model run out, the prompt's time would run out during the wait, or the prompt is cancelled.
     async fn call_with_retries(
         &mut self,
         request: &ModelRequest,
         turn: u32,
     ) -> Result<CallOutcome, SessionError> {
         let mut attempt = 1;
+        // When the first attempts were used up, by the clock that stands still while the machine
+        // sleeps.
+        let mut used_up_at = None;
         loop {
             let Attempt { ended, usage } = self.call_once(request, turn, attempt).await?;
             let failure = match ended {
@@ -3244,7 +3247,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let time_left = self.limits.time_left(self.prompt_time());
             let shorten_first =
                 failure == ModelFailure::ContextTooLong && can_shorten(&self.log.lines);
-            let (wait, ends) = match retry_wait(&failure, attempt, spread) {
+            let mut patience = self.limits.wait_for_model();
+            if attempt >= MAX_ATTEMPTS {
+                let now = self.clock.awake();
+                let waited = now.saturating_sub(*used_up_at.get_or_insert(now));
+                patience = patience.saturating_sub(waited);
+            }
+            let (wait, ends) = match retry_wait(&failure, attempt, spread, patience) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
@@ -3398,6 +3407,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             end: end.clone(),
             prompt_totals,
             session_totals,
+            helper_totals: helper_totals(&self.log.lines).map(Box::new),
+            open_findings: Vec::new(),
         })
         .await?;
         Ok(end)
@@ -3494,6 +3505,9 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. }
+            | Entry::Inspected { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }

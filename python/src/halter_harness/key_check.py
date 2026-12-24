@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from harbor.agents.agent_auth_resolution import PROVIDERS, ModelApiFormat, provider_aliases
 
 from halter_harness.batch_inputs import (
+    ARMS_OF_KIND,
     PLAN_FILE,
     Refused,
     profile_key_variable,
@@ -121,10 +122,11 @@ def key_hosts(experiment: Path) -> list[KeyHost]:
         plan = tomllib.loads((experiment / PLAN_FILE).read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"{experiment / PLAN_FILE}: can't be read: {error}") from None
-    if plan.get("kind") != "comparison":
+    arms = ARMS_OF_KIND.get(str(plan.get("kind")))
+    if arms is None:
         return []
     hosts: list[KeyHost] = []
-    for name in ("baseline", "candidate"):
+    for name in arms:
         arm = plan.get(name, {})
         if arm.get("kind") == "reference":
             hosts.append(_reference_host(str(arm.get("model")), name))

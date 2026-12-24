@@ -105,9 +105,14 @@ impl Processes {
         }
     }
 
-    /// Every process in the sandbox that has not ended, but this one. Fails when Halter gives no
-    /// list before `end` or asks for something else over `line` before that.
+    /// Every process in the sandbox that has not ended, but this one. Fails when Halter asks for
+    /// something else over `line` first, or when the list or the look at each process takes until `end`.
     pub(super) fn others(&mut self, line: &Line, end: Instant) -> io::Result<Vec<Other>> {
+        self.others_unless_asked(Some(line), end)
+    }
+
+    /// The same, but without a `line` nothing that Halter asks for ends it.
+    fn others_unless_asked(&mut self, line: Option<&Line>, end: Instant) -> io::Result<Vec<Other>> {
         // This runs in its own process, outside the clock Halter passes around.
         let asked = Instant::now();
         let ProcessList { reader, numbers } = self.lists_before(end)?.every_process(line, end)?;
@@ -125,10 +130,13 @@ impl Processes {
         // this goes back to the list before, and a pause takes two looks.
         let last_reader = self.last_reader.replace((reader, asked));
         let last_reader = last_reader.unwrap_or((reader, asked));
-        for other in started_since(last_reader) {
+        for other in started_since(last_reader, end) {
             if !others.iter().any(|seen| seen.pid == other.pid) {
                 others.push(other);
             }
+        }
+        if Instant::now() >= end {
+            return Err(ErrorKind::TimedOut.into());
         }
         others.sort_unstable_by_key(|other| other.pid);
         Ok(others)
@@ -162,12 +170,11 @@ impl Processes {
 
     /// Kills every other process in the sandbox until two searches in a row find none, or until `end`.
     /// The caller has made sure that this process's signals can't leave the sandbox. Halter still gives
-    /// lists while it waits for the end of a job. Without them, or when it asks for something else over
-    /// `line`, a search takes longer.
+    /// lists while it waits for the end of a job. Without them, this takes until `end`.
     ///
     /// One signal to all of them would end this process too, and it misses a process that is just being
     /// made. A program that starts its successor and ends, again and again, could so outlive it.
-    pub(crate) fn kill_all(mut self, line: &Line, end: Instant) {
+    pub(crate) fn kill_all(mut self, end: Instant) {
         let mut found_none = false;
         loop {
             // This runs in its own process, outside the clock Halter passes around.
@@ -176,38 +183,18 @@ impl Processes {
                 return;
             }
             // Half of the time is left for a search without a list.
-            let listed = self.others(line, began + (end - began) / 2);
-            // What starts from now on gets the numbers after the reader's.
-            let reader = self.last_reader.filter(|_| listed.is_ok());
-            let mut newest = reader.map_or_else(Newest::unknown, Newest::known);
-            let all = listed.unwrap_or_else(|_| look_for_every_other(end).collect());
-            // All get it at one moment, since a stopped one can run again when another ends, and one
-            // that can't end yet may wait for another.
-            for other in &all {
-                signal(other.pid, Signal::SIGKILL);
-            }
+            let Ok(all) = self.others_unless_asked(None, began + (end - began) / 2) else {
+                return kill_without_a_list(end);
+            };
+            let mut left = kill_each(&all);
             // A search can miss a process that is still being made.
-            if all.is_empty() && found_none {
+            if left.is_empty() && found_none {
                 return;
             }
-            found_none = all.is_empty();
-            let mut left: Vec<Pid> = all.iter().map(|other| other.pid).collect();
-            let mut last_change = Instant::now();
-            while !left.is_empty()
-                && last_change.elapsed() < NOTHING_CHANGES
-                && Instant::now() < end
-            {
-                let before = left.len();
-                // What one that is gone was starting is there by now, so this comes first.
-                left.retain(|pid| look_inside(*pid).is_some());
-                let is_one_gone = left.len() < before;
-                let successors = newest.kill_successors(end);
-                if is_one_gone || !successors.is_empty() {
-                    last_change = Instant::now();
-                } else {
-                    thread::yield_now();
-                }
-                left.extend(successors);
+            found_none = left.is_empty();
+            // What starts from now on gets the numbers after the reader's.
+            if let Some(reader) = self.last_reader.filter(|_| !found_none) {
+                follow_the_killed(&mut left, reader, end);
             }
         }
     }
@@ -224,8 +211,9 @@ impl Processes {
 }
 
 impl ListPipes {
-    /// The processes of this computer, read after this was called.
-    fn every_process(&mut self, line: &Line, end: Instant) -> io::Result<ProcessList> {
+    /// The processes of this computer, read after this was called. Fails when none came until `end`, or
+    /// when Halter asks for something over `line` first.
+    fn every_process(&mut self, line: Option<&Line>, end: Instant) -> io::Result<ProcessList> {
         self.ask = self.ask.wrapping_add(1);
         self.asks.write_all(&[self.ask])?;
         loop {
@@ -233,14 +221,15 @@ impl ListPipes {
             let left = end.saturating_duration_since(Instant::now());
             let left = PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX);
             let list = PollFd::new(self.lists.as_fd(), PollFlags::POLLIN);
-            let mut waits = [list, line.request_to_poll()];
+            let mut waits = vec![list];
+            waits.extend(line.map(Line::request_to_poll));
             match poll(&mut waits, left) {
                 Ok(0) => return Err(ErrorKind::TimedOut.into()),
                 Err(Errno::EINTR) => continue,
                 Err(error) => return Err(error.into()),
                 Ok(_) => {}
             }
-            if waits[1].any() != Some(false) {
+            if waits[1..].iter().any(|line| line.any() != Some(false)) {
                 return Err(ErrorKind::Interrupted.into());
             }
             // Halter writes a list without a break once it has begun.
@@ -258,31 +247,16 @@ struct Newest {
     number: u32,
     /// A moment at which it was there.
     then: Instant,
-    /// Whether a newer one can be anywhere, so that all numbers are asked for each time.
-    is_a_guess: bool,
 }
 
 impl Newest {
     fn known((number, then): (u32, Instant)) -> Newest {
-        Newest {
-            number,
-            then,
-            is_a_guess: false,
-        }
-    }
-
-    fn unknown() -> Newest {
-        Newest {
-            number: Pid::this().as_raw().unsigned_abs(),
-            // This runs in its own process, outside the clock Halter passes around.
-            then: Instant::now(),
-            is_a_guess: true,
-        }
+        Newest { number, then }
     }
 
     /// Whether macOS can have given out `count` numbers since this one was there.
     fn has_up_to(self, count: u128) -> bool {
-        self.is_a_guess || count <= given_out_since(self.then)
+        count <= given_out_since(self.then)
     }
 
     /// Kills each process that started since this one, and gives them back. The last of them is the
@@ -305,15 +279,66 @@ impl Newest {
             if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
                 signal(other.pid, Signal::SIGKILL);
                 killed.push(other.pid);
-                *self = Newest {
-                    number,
-                    then: Instant::now(),
-                    ..first
-                };
+                *self = Newest::known((number, Instant::now()));
                 before_this = count;
             }
         }
         killed
+    }
+}
+
+/// Sends each of `seen` SIGKILL, and gives their numbers. All get it at one moment, since a stopped one
+/// can run again when another ends, and one that can't end yet may wait for another.
+fn kill_each(seen: &[Other]) -> Vec<Pid> {
+    for other in seen {
+        signal(other.pid, Signal::SIGKILL);
+    }
+    seen.iter().map(|other| other.pid).collect()
+}
+
+/// Kills what the killed processes in `left` were starting, until nothing has changed for a while or
+/// until `end`. What starts from now on has a number after that of `newest`.
+fn follow_the_killed(left: &mut Vec<Pid>, newest: (u32, Instant), end: Instant) {
+    let mut newest = Newest::known(newest);
+    // This runs in its own process, outside the clock Halter passes around.
+    let mut last_change = Instant::now();
+    while Instant::now() < end {
+        // A busy computer can keep this process waiting for longer than that between two looks. So only
+        // a look that began after it shows that nothing changed.
+        let is_last_look = last_change.elapsed() >= NOTHING_CHANGES;
+        let before = left.len();
+        // What one that is gone was starting is there by now, so this comes first.
+        left.retain(|pid| look_inside(*pid).is_some());
+        let is_one_gone = left.len() < before;
+        let successors = newest.kill_successors(end);
+        if is_one_gone || !successors.is_empty() {
+            last_change = Instant::now();
+        } else if is_last_look {
+            return;
+        } else {
+            thread::yield_now();
+        }
+        left.extend(successors);
+    }
+}
+
+/// Kills every other process in the sandbox that asking for each number finds until `end`.
+///
+/// The first time, which takes half of the time at most, they all get it at one moment. After that, each
+/// new one is killed as soon as it is found and followed from there. A program that always starts its
+/// successor would be gone from its number once all the others were asked for.
+fn kill_without_a_list(end: Instant) {
+    // This runs in its own process, outside the clock Halter passes around.
+    let now = Instant::now();
+    let halfway = now + end.saturating_duration_since(now) / 2;
+    let killed = kill_each(&look_for_every_other(halfway).collect::<Vec<_>>());
+    while Instant::now() < end {
+        // One that got the signal before may still be ending. What it was starting has its own number.
+        for new in look_for_every_other(end).filter(|other| !killed.contains(&other.pid)) {
+            signal(new.pid, Signal::SIGKILL);
+            let newest = (new.pid.as_raw().unsigned_abs(), Instant::now());
+            follow_the_killed(&mut vec![new.pid], newest, end);
+        }
     }
 }
 
@@ -350,16 +375,18 @@ fn look_inside(pid: Pid) -> Option<Other> {
     Some(Other { state, ..seen })
 }
 
-/// Those in the sandbox that started since the process `known` did, which was there at `then`.
+/// Those in the sandbox that started since the process `known` did, which was there at `then`. It asks
+/// for none after `end`.
 ///
 /// A program that starts its successor and ends, again and again, has a new number each time this
 /// process can look. But each successor gets the next free one, so to ask for the numbers after
 /// `known` one by one overtakes it. This asks for more of them than can have been given out by the time
 /// it ends.
-fn started_since((known, then): (u32, Instant)) -> impl Iterator<Item = Other> {
+fn started_since((known, then): (u32, Instant), end: Instant) -> impl Iterator<Item = Other> {
     numbers_after(known)
         .zip(1..)
-        .take_while(move |&(_, count)| count <= given_out_since(then))
+        // This runs in its own process, outside the clock Halter passes around.
+        .take_while(move |&(_, count)| count <= given_out_since(then) && Instant::now() < end)
         .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
 }
 
@@ -617,5 +644,16 @@ mod tests {
 
         let end = Instant::now() + Duration::from_secs(1000);
         assert!(processes.others(&line, end).is_err());
+    }
+
+    #[test]
+    fn a_search_at_the_end_of_a_job_gets_its_list_whatever_halter_asked_for() {
+        let (mut processes, _asks, mut lists) = processes();
+        let me = std::process::id();
+        lists.write_all(&list(1, me, &[me])).unwrap();
+
+        // Halter has often closed the line by then, after a pause that it got no answer to.
+        let end = Instant::now() + Duration::from_secs(1000);
+        assert!(processes.others_unless_asked(None, end).is_ok());
     }
 }

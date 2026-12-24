@@ -462,12 +462,24 @@ async fn a_wait_ends_when_its_text_appears() {
     open.ask("do it").await;
     open.let_start(1).await;
     open.result().await;
+    let time = open.clock.advance_through_sleep(Duration::from_secs(1));
+    within_3_seconds(time).await;
+    // The machine sleeps during the wait, and the job with it.
+    open.clock.advance_asleep(Duration::from_hours(8));
     fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
 
+    let took = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { duration_ms, .. } => duration_ms,
+            _ => None,
+        });
+    assert_eq!(took.collect::<Vec<_>>()[1], 1_000);
     let waited = &completed(&scratch)[1];
-    let expected = "is running, 5s so far.\n\"ready\" appeared.\nOutput since the last result, all \
+    let expected = "is running, 6s so far.\n\"ready\" appeared.\nOutput since the last result, all \
         of it in $HALTER_OUTPUTS/job-1.txt:\nready\n";
     assert!(waited.ends_with(expected), "{waited}");
 }
