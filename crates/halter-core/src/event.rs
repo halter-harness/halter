@@ -4,6 +4,7 @@
 //! JSON Schema, `schemas/record.schema.json`, is generated from these types.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use jiff::Timestamp;
 use schemars::JsonSchema;
@@ -752,8 +753,14 @@ pub enum EndReason {
     Refused,
     /// The model's reply was cut off at its output limit.
     OutputLimit,
-    /// The conversation outgrew the model's context window.
-    ContextFull,
+    /// The conversation outgrew the model's context window, or the limit it is kept under.
+    ContextFull {
+        /// The part of the next request that takes the most room, when a compaction could not bring
+        /// that request under the limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "LargestPart")]
+        largest: Option<LargestPart>,
+    },
     /// The model said it was done, and the user's check still failed after the last try.
     CheckFailed,
     /// The model said it was done, and the user's check could not be run to its end.
@@ -763,6 +770,56 @@ pub enum EndReason {
         /// The last failure.
         failure: ModelFailure,
     },
+}
+
+/// The part of a request that takes the most room in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LargestPart {
+    /// What it is.
+    pub part: RequestPart,
+    /// The `seq` of the line that holds it, or none when it isn't one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub seq: Option<u64>,
+    /// Its size in tokens, estimated from its text.
+    pub tokens: u64,
+}
+
+impl fmt::Display for LargestPart {
+    /// Names the part for the user, such as `one of your messages, about 350K tokens`.
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let part = match self.part {
+            RequestPart::Fixed => "the system prompt with the tools, skills and notes",
+            RequestPart::UserMessage => "one of your messages",
+            RequestPart::HalterMessage => "a message from Halter to the model",
+            RequestPart::Reply => "one reply of the model",
+            RequestPart::ToolResult => "the result of one tool call",
+            RequestPart::Digests => "the digests of the older turns",
+            RequestPart::UserWords => "the block of your earlier messages",
+        };
+        write!(to, "{part}, about {}K tokens", self.tokens.div_ceil(1000))
+    }
+}
+
+/// A kind of thing that a request holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestPart {
+    /// What every request starts with: the system prompt, the tool specs, the list of skills and the
+    /// user's notes.
+    Fixed,
+    /// A message of the user's.
+    UserMessage,
+    /// A message that Halter wrote.
+    HalterMessage,
+    /// A reply of the model's.
+    Reply,
+    /// The result of a tool call.
+    ToolResult,
+    /// The digests of the turns that left the model's view, together.
+    Digests,
+    /// The block of the user's words that a compaction makes.
+    UserWords,
 }
 
 /// What a prompt or a session has used.

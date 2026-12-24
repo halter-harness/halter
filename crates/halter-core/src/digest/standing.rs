@@ -44,8 +44,17 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                     }
                 }
             }
+            Entry::JobStarted { job, .. } => {
+                stood.jobs.insert(*job);
+                stood.changed_since_check = true;
+            }
+            Entry::JobEnded { job, .. } => {
+                if stood.jobs.remove(job) {
+                    stood.files.add(line.seq, What::ByJob(*job));
+                }
+            }
             Entry::CheckStarted { command, .. } => {
-                stood.changed_since_check = false;
+                stood.changed_since_check = !stood.jobs.is_empty();
                 stood.last_check = Some(LastCheck {
                     command,
                     seq: line.seq,
@@ -61,6 +70,9 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
             }
             _ => {}
         }
+    }
+    for job in std::mem::take(&mut stood.jobs) {
+        stood.files.add(of.through_seq, What::ByJob(job));
     }
     let lines = stood.lines(of);
     (!lines.is_empty()).then(|| {
@@ -82,6 +94,8 @@ struct Stood<'a> {
     last_check: Option<LastCheck<'a>>,
     /// Whether a file may have changed since that run.
     changed_since_check: bool,
+    /// The background jobs that are running.
+    jobs: BTreeSet<u32>,
 }
 
 /// How a command that did not work ended.
@@ -133,6 +147,8 @@ enum What {
     File(String),
     /// Files that nothing names, since the call had no snapshot. No rewind can put them back.
     Unwatched,
+    /// Files that nothing names, since this background job ran beside the calls.
+    ByJob(u32),
     /// The files of turns that the user took back, which stayed as they were.
     ByTurnsTakenBack,
     /// This many files that a rewind left as they were and did not name.
@@ -171,7 +187,7 @@ impl ChangedFiles {
         }
         let mut changes = self.at(target);
         let now = self.at(seq).into_iter();
-        changes.extend(now.filter(|(_, what)| *what == What::Unwatched));
+        changes.extend(now.filter(|(_, what)| matches!(what, What::Unwatched | What::ByJob(_))));
         let left = receipt.left_alone.iter();
         changes.extend(left.map(|LeftAlonePath { path, .. }| (seq, What::File(path.clone()))));
         if receipt.more_left_alone > 0 {
@@ -185,6 +201,7 @@ impl ChangedFiles {
         let before = self.at(after);
         let mut files = BTreeSet::new();
         let mut unwatched = 0_usize;
+        let mut jobs = BTreeSet::new();
         let mut lines = Vec::new();
         for (seq, what) in self.at(through).difference(&before) {
             match what {
@@ -192,6 +209,9 @@ impl ChangedFiles {
                     files.insert(file_name(file, NAME_CHARACTERS));
                 }
                 What::Unwatched => unwatched += 1,
+                What::ByJob(job) => {
+                    jobs.insert(*job);
+                }
                 What::ByTurnsTakenBack => lines.push(format!(
                     "Not known: what the turns that the user took back at #{seq} had changed"
                 )),
@@ -200,6 +220,13 @@ impl ChangedFiles {
                      left alone"
                 )),
             }
+        }
+        if !jobs.is_empty() {
+            let jobs = named(jobs.iter().map(|job| format!("job {job}")), MOST_NAMED);
+            lines.insert(
+                0,
+                format!("Not known: what background jobs changed while they ran: {jobs}"),
+            );
         }
         if unwatched > 0 {
             let calls = if unwatched == 1 { "call" } else { "calls" };
