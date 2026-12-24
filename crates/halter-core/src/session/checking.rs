@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use super::session_jobs::Starts;
 use super::{
     Before, EndReason, Entry, Guard, LEFT_COMMAND_ENDS_WITHIN, Session, SessionError, changed,
     millis,
@@ -146,13 +147,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return Ok(Some(end)),
         };
+        let look = self.inbox.jobs.look_at_ports(Starts::Command);
+        // Only a job's own ports can be refused, and a check has none.
+        let Some(reaches) = self.unless_stopped(look).await? else {
+            return Ok(Some(EndReason::Cancelled));
+        };
         self.write(Entry::CheckStarted {
             command: command.to_owned(),
             workspace_before,
         })
         .await?;
         let limit = self.limit_within(CHECK_TIME);
-        let run = self.run_command(command, limit).await?;
+        let run = self
+            .run_command(command, limit, reaches.unwrap_or_default())
+            .await?;
         let after = self.checkpoint_after(None).await?;
         self.write(Entry::CheckFinished {
             status: run.status(),

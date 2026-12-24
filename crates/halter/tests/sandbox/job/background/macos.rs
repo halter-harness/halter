@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use halter_core::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
+use halter_core::sandbox::seatbelt::{Network, PassedPipes, SANDBOX_EXEC, Seatbelt};
 
 use super::{STARTS_SUCCESSORS, Started, lines_of_pipe, nothing_holds_it};
 use crate::job::ENDLESS_STARTS;
@@ -34,7 +34,15 @@ fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
     let lines = lines_of_pipe(&place.path("work/held"));
     let entry = Path::new(env!("CARGO_BIN_EXE_halter"));
     let seatbelt = Seatbelt::new(&place.scratch.rules(), entry, Network::NONE);
-    let mut arguments = seatbelt.arguments(GRACE_MS, 5, None, None);
+    let mut arguments = seatbelt.arguments(
+        GRACE_MS,
+        PassedPipes {
+            status: 5,
+            pause: None,
+            lists: None,
+            members: None,
+        },
+    );
     let before_bash = arguments.len() - 1;
     arguments.splice(before_bash..before_bash, PIPES.map(Into::into));
 
