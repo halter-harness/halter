@@ -9,6 +9,7 @@
 use halter_core::added_tool::AddedTool;
 use halter_core::helper::{Helper, HelperTool, SharedModel};
 use halter_core::helper_run::{HelperOutcome, HelperRole};
+use halter_core::manifest::Manifest;
 use halter_core::policy::{PolicyRule, SourcedRule};
 use halter_core::record::read_lines;
 
@@ -41,7 +42,6 @@ fn explore(helper: Helper) -> AddedTool {
         name: "explore".to_owned(),
         description: "Ask about the code.".to_owned(),
         limit: Duration::from_mins(1),
-        writes_workspace: false,
     };
     tool.asking(helper)
 }
@@ -168,6 +168,17 @@ async fn a_helpers_lines_stand_inside_its_call_and_its_cost_but_not_its_turns_is
         "tool_call_finished",
     ];
     assert_eq!(lines, expected);
+    // Nothing keeps a helper from writing where there is no sandbox, whatever its role.
+    let may_write = |line: &Line| {
+        matches!(
+            line.entry,
+            Entry::ToolCallStarted {
+                cannot_write_workspace: false,
+                ..
+            }
+        )
+    };
+    assert!(session.lines.iter().any(may_write));
     let started = session.lines.iter().find_map(|line| match &line.entry {
         Entry::HelperStarted {
             helper,
@@ -253,6 +264,53 @@ async fn a_helpers_command_that_needs_a_yes_is_refused_and_nobody_is_asked() {
         results[0].output.contains("nobody to approve it"),
         "{results:?}"
     );
+}
+
+/// The status of the first command of a helper that runs `command` in the session of `setup`.
+async fn status_of(
+    scratch: &Scratch,
+    setup: SessionSetup<ManualClock>,
+    command: &str,
+) -> ToolStatus {
+    let model = ScriptedModel::new(vec![runs("h1", command), done("tried it")]);
+    let session = start_with(setup, helper(model), asks_once()).end().await;
+    assert_eq!(session.end, EndReason::Completed);
+    results_in(&own_record(scratch, 1))[0].0
+}
+
+#[tokio::test]
+async fn with_no_sandbox_a_helper_runs_an_unreadable_command_only_where_the_session_would_not_ask()
+{
+    for (when_asked, expected) in [
+        (WhenAsked::Ask, ToolStatus::RefusedByBoundary),
+        (WhenAsked::Allow, ToolStatus::RefusedByBoundary),
+        (WhenAsked::Refuse, ToolStatus::Completed),
+    ] {
+        let scratch = Scratch::new();
+        let mut setup = setup(&scratch, limits(), &clock());
+        setup.when_asked = when_asked;
+        let status = status_of(&scratch, setup, "eval \"$(echo true)\"").await;
+        assert_eq!(status, expected, "{when_asked:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_helper_deletes_no_file_that_the_session_would_ask_about() {
+    for (off, expected, is_left) in [
+        (
+            CheckpointsOff::GitMissing,
+            ToolStatus::RefusedByBoundary,
+            true,
+        ),
+        (CheckpointsOff::Flag, ToolStatus::Completed, false),
+    ] {
+        let scratch = Scratch::new();
+        let mut setup = setup(&scratch, limits(), &clock());
+        setup.checkpoints = CheckpointSetup::Off(off);
+        let status = status_of(&scratch, setup, "rm -rf src").await;
+        assert_eq!(status, expected);
+        assert_eq!(scratch.workspace().join("src").exists(), is_left);
+    }
 }
 
 #[tokio::test]
@@ -440,12 +498,23 @@ async fn no_command_gets_the_key_of_a_helpers_model() {
 
 /// Resumes the session of `scratch`, whose model asks a helper with `script` once more.
 async fn resumed(scratch: &Scratch, script: Vec<Reply>) -> Ended {
+    resumed_with(scratch, resume_setup(limits()), None, script).await
+}
+
+/// Resumes it with `setup` and the prompt `again`.
+async fn resumed_with(
+    scratch: &Scratch,
+    setup: ResumeSetup<ManualClock>,
+    again: Option<&str>,
+    script: Vec<Reply>,
+) -> Ended {
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
     let setup = ResumeSetup {
         added_tools: vec![explore(helper(ScriptedModel::new(script)))],
-        ..resume_setup(limits())
+        ..setup
     };
-    let handle = resume(stopped, setup, None, asks_once(), None).unwrap();
+    let again = again.map(str::to_owned);
+    let handle = resume(stopped, setup, again, asks_once(), None).unwrap();
     let running = Running {
         handle,
         events: Vec::new(),
@@ -509,7 +578,7 @@ async fn a_helper_that_was_cut_off_before_its_first_line_used_nothing() {
 }
 
 #[tokio::test]
-async fn a_helper_that_was_cut_off_with_a_damaged_record_counts_as_having_read_outside_text() {
+async fn a_helper_that_was_cut_off_with_a_damaged_record_may_have_read_and_spent_anything() {
     let (_, _, scratch) = asked(vec![done("nothing")], limits()).await;
     cut_after_the_helper_started(&scratch);
     let own = scratch
@@ -518,12 +587,60 @@ async fn a_helper_that_was_cut_off_with_a_damaged_record_counts_as_having_read_o
         .join("helpers/1/record.jsonl");
     fs::write(own, "{}\n{}\n").unwrap();
 
-    let session = resumed(&scratch, vec![done("found it")]).await;
+    let capped = Limits {
+        max_cost_usd: Some(1.0),
+        ..limits()
+    };
+    let script = vec![done("never sent")];
+    let session = resumed_with(&scratch, resume_setup(capped), None, script).await;
 
-    assert_eq!(session.end, EndReason::Completed);
+    assert_eq!(session.end, EndReason::CostUnknown);
     let ended = session.entries()[1].clone();
     let Entry::HelperEnded { outside_text, .. } = ended else {
         panic!("the second line ends the helper");
     };
     assert!(outside_text);
+}
+
+/// Line 0 of a helper's own record.
+fn own_manifest(scratch: &Scratch, number: u32) -> Manifest {
+    let Entry::SessionStarted(manifest) = own_record(scratch, number)[0].entry.clone() else {
+        panic!("line 0 starts the helper's record");
+    };
+    *manifest
+}
+
+/// The rules it names, as text.
+fn own_rules(scratch: &Scratch, number: u32) -> String {
+    let boundary = own_manifest(scratch, number).boundary;
+    format!("{:?}", boundary.expect("it names a boundary").rules)
+}
+
+#[tokio::test]
+async fn after_a_resume_a_helpers_record_names_the_rules_and_the_build_of_now() {
+    let ask_first = |words: &str| SourcedRule {
+        rule: PolicyRule::Ask(vec![words.to_owned()]),
+        from: "/home/example/.halter/policy.toml".into(),
+    };
+    let scratch = Scratch::new();
+    let mut first = setup(&scratch, limits(), &clock());
+    first.policy.rules.push(ask_first("touch"));
+    let model = ScriptedModel::new(vec![done("nothing")]);
+    start_with(first, helper(model), asks_once()).end().await;
+    assert!(own_rules(&scratch, 1).contains("touch"));
+    for (words, number) in [("chmod", 2), ("touch", 3)] {
+        let mut setup = resume_setup(limits());
+        setup.policy.rules.push(ask_first(words));
+        setup.environment_names = vec!["HOME".to_owned(), "PATH".to_owned()];
+        setup.halter.version = format!("0.0.{number}");
+        let script = vec![done("nothing")];
+        let session = resumed_with(&scratch, setup, Some("again"), script).await;
+        // The earlier ones have ended, so the resume ends none of them again.
+        assert_eq!(helper_ends(&session.lines).len(), 1);
+
+        let rules = own_rules(&scratch, number);
+        assert!(rules.contains(words), "{number}: {rules}");
+        let version = own_manifest(&scratch, number).halter.version;
+        assert_eq!(version, format!("0.0.{number}"));
+    }
 }

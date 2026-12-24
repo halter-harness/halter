@@ -22,8 +22,11 @@ use crate::tool_word::ToolWord;
 /// - The conversation has a record of its own inside the session's folder.
 /// - Its commands run where the session's do and under the same rules, with no credential and with
 ///   the repository read-only in the sandbox. One that would need a yes is refused, and nobody is
-///   asked.
-/// - The user's hooks see its commands as they see the session's.
+///   asked. So is one that would delete files of the workspace in a way that needs a snapshot.
+/// - An explorer can't change the workspace in the sandbox. Without one, the session takes a
+///   snapshot before and after it, as it does for every other helper.
+/// - The user's hooks see its commands as they see the session's, and one that is switched on or off
+///   meanwhile is so for the helper too.
 /// - It has the shell, and can't start a helper itself.
 /// - What it spends counts toward the session's limit while it runs, and stops it there.
 /// - No command, the session's own included, gets the variable that holds its model's API key.
@@ -50,8 +53,6 @@ pub struct HelperTool {
     pub description: String,
     /// How long the helper may take for one question. The prompt's time can cut it shorter.
     pub limit: Duration,
-    /// Whether the helper can change the workspace, so that a snapshot is taken before and after.
-    pub writes_workspace: bool,
 }
 
 impl HelperTool {
@@ -81,7 +82,7 @@ impl HelperTool {
             own: Some(OwnTool::Helper),
             // What the helper runs meets the gate itself.
             word: ToolWord::Read,
-            writes_workspace: self.writes_workspace,
+            writes_workspace: helper.role.writes_workspace(),
             limit: self.limit,
             runner: ToolRunner::Helper(Arc::new(helper)),
         }

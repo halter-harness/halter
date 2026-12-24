@@ -19,7 +19,7 @@ use crate::extensions::HookTime;
 use crate::file_reader::FileReader;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
-use crate::helper_run::helper_folder;
+use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::PromptFacts;
@@ -334,6 +334,16 @@ impl SessionSandbox {
         }
     }
 
+    /// This sandbox with the variables in `names` held back from every command, also those that the
+    /// policy passes on and those that were granted.
+    #[must_use]
+    pub(crate) fn holding_back(mut self, names: &[String]) -> SessionSandbox {
+        let is_hidden = |name: &OsStr| names.iter().any(|hidden| name == hidden.as_str());
+        self.environment.passed.retain(|(name, _)| !is_hidden(name));
+        self.grants = self.grants.without(names);
+        self
+    }
+
     /// The public hosts that commands may reach, to change while the session runs.
     pub fn public_hosts(&self) -> PublicHosts {
         self.proxy.public_hosts()
@@ -466,7 +476,8 @@ impl SessionSandbox {
     /// The sandbox for the commands of the session's helper number `helper`, when the session's
     /// folder is `session`. It differs from this one in four ways:
     ///
-    /// - All of the workspace's `.git` is read-only, so the helper can't move the repository.
+    /// - All of the workspace's `.git` is read-only, so the helper can't move the repository. With a
+    ///   `role` that only reads, so is the whole workspace.
     /// - No credential is granted. The values of the session's are hidden in what it prints.
     /// - Its commands can read the outputs that were saved for the helper, and not the session's own.
     /// - It has a proxy of its own, so what the helper reaches is told apart from what the session's
@@ -477,12 +488,21 @@ impl SessionSandbox {
     /// # Errors
     ///
     /// Fails when the proxy cannot start.
-    pub(crate) fn for_helper(&self, helper: u32, session: &Path) -> io::Result<SessionSandbox> {
+    pub(crate) fn for_helper(
+        &self,
+        helper: u32,
+        role: HelperRole,
+        session: &Path,
+    ) -> io::Result<SessionSandbox> {
         let session = resolved(session);
         let own = session.join(helper_folder(helper));
         let mut sandbox = self.clone();
         sandbox.grants = Grants::default();
-        sandbox.rules = self.rules.for_job();
+        sandbox.rules = if role.writes_workspace() {
+            self.rules.for_job()
+        } else {
+            self.rules.read_only()
+        };
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
         readable.push(own.join(OUTPUTS_FOLDER));

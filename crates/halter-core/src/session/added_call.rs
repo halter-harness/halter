@@ -106,7 +106,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
         }
-        let can_write = tool.writes_workspace || self.has_hook_after(&name);
+        let can_write = self.can_write(&tool);
         let before = loop {
             if let ControlFlow::Break(ends) =
                 self.ask_once(&call_id, &tool, &input, &mut allowed).await?
@@ -175,6 +175,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         self.write(answer.line(call_id, lasted, after)).await?;
         Ok(ends)
+    }
+
+    /// Whether a call to `tool` may change the workspace, by itself or by a hook after it. A helper
+    /// may where no sandbox holds its commands, and by a hook after one of them.
+    fn can_write(&self, tool: &AddedTool) -> bool {
+        let by_helper = tool.own == Some(OwnTool::Helper)
+            && (self.sandbox.is_none() || self.has_hook_after("shell"));
+        tool.writes_workspace || by_helper || self.has_hook_after(&tool.spec.name)
     }
 
     /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which

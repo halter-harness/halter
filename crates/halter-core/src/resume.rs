@@ -465,6 +465,7 @@ fn take_over<C: Clock, M, T>(
     let added_tools = added_tools_in(setting, std::mem::take(&mut setup.added_tools));
     let keys = key_variables(&reopened.lines);
     let hidden_env = hidden_keys(keys, review.as_ref(), &added_tools);
+    let sandbox = sandbox.map(|sandbox| sandbox.holding_back(&hidden_env));
     let boundary = changed_boundary(
         &manifest,
         &setup,
@@ -475,6 +476,7 @@ fn take_over<C: Clock, M, T>(
     let gate = CallGate {
         sandbox: setting,
         when_asked: setup.when_asked,
+        refuses_unreadable: false,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(
             std::mem::take(&mut setup.gate_environment),

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -593,18 +593,14 @@ fn create<C: Clock, M>(
         public_hosts,
         reviewer,
     )?;
-    let workspace_text = workspace.to_str().map(str::to_owned);
-    let workspace_text = workspace_text.ok_or_else(|| SessionError::Workspace {
+    let workspace_text = workspace.to_str().ok_or_else(|| SessionError::Workspace {
         path: setup.workspace,
         problem: "its path is not valid UTF-8".to_owned(),
     })?;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
-    let hidden_env = hidden_keys(
-        setup.profile.model.api_key_env.iter().cloned().collect(),
-        review.as_ref(),
-        &added_tools,
-    );
+    let own_key = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(own_key, review.as_ref(), &added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
@@ -617,7 +613,7 @@ fn create<C: Clock, M>(
         setup.halter,
         setup.profile,
         setup.limits,
-        workspace_text,
+        workspace_text.to_owned(),
         setup.sandbox,
         &facts,
     )?;
@@ -625,10 +621,12 @@ fn create<C: Clock, M>(
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
     manifest.checkpoints = Some(setup.checkpoints.recorded());
-    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
+    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?
+        .map(|sandbox| sandbox.holding_back(&hidden_env));
     let gate = CallGate {
         sandbox: setup.sandbox,
         when_asked: setup.when_asked,
+        refuses_unreadable: false,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
         grants: granted_uses(sandbox.as_ref()),
@@ -984,6 +982,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             lines: parts.lines,
             events,
             unsent: VecDeque::new(),
+            hook_changes: None,
         },
         id: parts.id,
         grants: parts
@@ -1225,6 +1224,8 @@ struct Log {
     /// Events not yet passed to the client, oldest first. A step that runs while the client
     /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
     unsent: VecDeque<Event>,
+    /// Where to tell of each hook the user switches while a helper runs, which has them too.
+    hook_changes: Option<UnboundedSender<Vec<SwitchedHook>>>,
 }
 
 impl Log {
@@ -1238,6 +1239,12 @@ impl Log {
     /// Writes a line to the record and queues its event, without waiting for the client.
     fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
         let line = self.record.append(clock.now(), entry)?;
+        if let (Some(helper), Entry::SessionChanged(change)) = (&self.hook_changes, &line.entry)
+            && !change.hooks.is_empty()
+        {
+            // It fails only once the helper has ended.
+            let _ = helper.send(change.hooks.clone());
+        }
         self.lines.push(line.clone());
         self.unsent.push_back(Event::Recorded(line));
         Ok(())

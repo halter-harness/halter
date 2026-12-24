@@ -23,6 +23,7 @@ pub(crate) struct OutsideReach {
     /// the line counts as one more.
     pub(crate) calls: u32,
     /// How many of them were commands, the check's runs and the calls that started a job among them.
+    /// A helper counts as one more, however many it ran.
     pub(crate) commands: u32,
     /// The commands that reached a host, held a credential, ran after a question or were cut
     /// off, in the record's order.
@@ -255,7 +256,8 @@ fn read_check_or_helper(
             status, network, ..
         } => end(reach, running, None, *status, network.as_deref()),
         Entry::HelperStarted { helper, .. } => {
-            add_reach(reach, boundary, workspace, session);
+            // How many commands it ran is not known here, so it counts as one.
+            add_command(reach, boundary, workspace, session);
             // Its commands stand in its own record, so it is named in their place.
             let action = started(seq, format!("helper {helper}"), Vec::new(), false);
             begin(reach, running, None, action);
@@ -1011,7 +1013,7 @@ mod tests {
             ..action(5, "helper 3")
         };
         assert_eq!(reach.actions, [first, cut_off]);
-        assert_eq!((reach.calls, reach.commands), (0, 0));
+        assert_eq!((reach.calls, reach.commands), (0, 3));
         assert_eq!(reach.folders.len(), 3);
         assert!(reach.network_known);
 

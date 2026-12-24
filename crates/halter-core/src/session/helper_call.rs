@@ -5,6 +5,7 @@ use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::oneshot;
 
 use super::{
@@ -16,12 +17,12 @@ use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::checkpoints::CheckpointsOff;
 use crate::clock::Clock;
-use crate::event::{EndReason, Entry, Line, SCHEMA_VERSION, Totals};
+use crate::event::{EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, SwitchedHook, Totals};
 use crate::helper::{Helper, SharedModel, question_in};
 use crate::helper_run::{HELPERS_FOLDER, HelperOutcome, helper_record};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
-use crate::model::{Block, ModelClient};
+use crate::model::{Block, ModelClient, Usage};
 use crate::network_use::NetworkUse;
 use crate::person_at::PersonAt;
 use crate::prompt::helper_prompt;
@@ -75,11 +76,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Err(why) => return Ok((answer(CallEnding::NotSent { why }), false)),
         };
         let (run, asked_to_stop) = self.run_helper(helper, Some(call_id), start).await?;
-        let answer = ToolAnswer {
-            outside_text: has_outside_text(&run.lines),
-            ..answer(ending_of(&run))
-        };
-        Ok((answer, asked_to_stop))
+        // Whether the helper read a stranger's text stands on the line that ends it.
+        Ok((answer(ending_of(&run)), asked_to_stop))
     }
 
     /// What `helper` needs to start on `question` with `limit`, or why it can't, as a sentence.
@@ -97,7 +95,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let sandbox = self
             .sandbox
             .as_ref()
-            .map(|sandbox| sandbox.for_helper(number, self.log.record.folder()))
+            .map(|sandbox| sandbox.for_helper(number, helper.role, self.log.record.folder()))
             .transpose()
             .map_err(|error| {
                 format!("No helper was started, since the proxy for its commands did not: {error}.")
@@ -147,8 +145,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         let handle = self.start_helper(helper, start)?;
         let (stop, stopped) = oneshot::channel::<()>();
+        let (hook_changes, hooks_changed) = mpsc::unbounded_channel();
+        self.log.hook_changes = Some(hook_changes);
         let (run, asked_to_stop) = until_done(
-            followed(handle, only_when_sent(stopped)),
+            followed(handle, only_when_sent(stopped), hooks_changed),
             stop,
             Watched::nothing(),
             &mut self.inbox,
@@ -157,6 +157,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await?;
+        self.log.hook_changes = None;
         let run = run?;
         let outcome = HelperOutcome::Ended {
             end: run.end.clone(),
@@ -194,6 +195,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let folder = self.log.record.folder();
         let gate = CallGate {
             when_asked: WhenAsked::Refuse,
+            refuses_unreadable: self.gate.asks_about_unreadable(),
             grants: granted_uses(sandbox.as_ref()),
             ..self.gate.clone()
         };
@@ -241,12 +243,24 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             offers_jobs: false,
             stays_open: false,
             person: PersonAt::Nowhere,
-            // The session takes one before the helper and one after it.
-            checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+            checkpoints: self.no_snapshots_of_its_own(),
             added_tools: Vec::new(),
             hooks: self.hooks_now(),
         };
         Ok((parts, first_line))
+    }
+
+    /// A helper takes no snapshots, since the session takes one before it and one after it. Where the
+    /// session looks out for files that no snapshot holds, so does the helper, and it is refused
+    /// what would delete them.
+    fn no_snapshots_of_its_own(&self) -> CheckpointSetup {
+        CheckpointSetup::Off(if self.checkpoints.asks_before_loss {
+            CheckpointsOff::StoreFailed {
+                problem: "a helper takes no snapshots of its own".to_owned(),
+            }
+        } else {
+            CheckpointsOff::Flag
+        })
     }
 
     /// Writes that each helper was cut off that ran when an earlier process was killed, with what
@@ -279,10 +293,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 }
 
 /// Reads what a helper's session does until it has ended. Once `stop` resolves, the session is told
-/// to end.
+/// to end. Each change to the user's hooks that comes from `hooks_changed` is one for the helper's
+/// session too.
 async fn followed(
     mut handle: SessionHandle,
     stop: impl Future<Output = ()>,
+    mut hooks_changed: UnboundedReceiver<Vec<SwitchedHook>>,
 ) -> Result<HelperRun, SessionError> {
     let mut lines = Vec::new();
     let mut stop = pin!(stop);
@@ -294,6 +310,11 @@ async fn followed(
                 is_stopped = true;
                 // It fails only once the session has ended by itself.
                 let _ = handle.commands.send(Command::Close).await;
+            }
+            Some(hooks) = hooks_changed.recv() => {
+                let change = SessionChange { hooks, ..SessionChange::default() };
+                // It fails only once the session has ended by itself.
+                let _ = handle.commands.send(Command::Change(change)).await;
             }
             event = handle.events.recv() => match event {
                 Some(Event::Recorded(line)) => lines.push(line),
@@ -389,16 +410,20 @@ fn reckoning(lines: &[Line]) -> Reckoning {
 
 /// The same for a helper that was cut off, from what it left in `folder`. A helper that never got to
 /// its first line did nothing. What another one did whose record can't be read is not known, so it
-/// counts as having read outside text.
+/// counts as having read outside text and as one call whose cost nobody told, so that a cap
+/// on the cost holds.
 fn left_by(folder: &Path, number: u32) -> Reckoning {
     match read_lines(folder, &number.to_string()) {
         Ok(lines) => reckoning(&lines),
-        Err(error) => Reckoning {
-            outside_text: !matches!(
-                error,
-                RecordError::NotFound { .. } | RecordError::NotStarted { .. }
-            ),
-            ..reckoning(&[])
+        Err(RecordError::NotFound { .. } | RecordError::NotStarted { .. }) => reckoning(&[]),
+        Err(_) => Reckoning {
+            used: Totals {
+                turns: 1,
+                usage: Usage::default(),
+                cost_usd: None,
+            },
+            outside_text: true,
+            network: None,
         },
     }
 }
@@ -437,11 +462,16 @@ fn build_now(lines: &[Line]) -> BuildInfo {
 
 /// The boundary of the session of `lines` as it holds for a helper in `sandbox`.
 fn helper_boundary(lines: &[Line], sandbox: Option<&SessionSandbox>) -> Option<Boundary> {
-    let mut boundary = lines.iter().rev().find_map(|line| match &line.entry {
-        Entry::SessionResumed { boundary, .. } => boundary.as_deref().cloned(),
-        Entry::SessionStarted(manifest) => manifest.boundary.clone(),
+    let first = lines.first().and_then(|line| match &line.entry {
+        Entry::SessionStarted(manifest) => manifest.boundary.as_ref(),
         _ => None,
-    })?;
+    });
+    let resumed = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::SessionResumed { boundary, .. } => Some(boundary.as_deref()),
+        _ => None,
+    });
+    // A resume names its boundary only when that is not line 0's.
+    let mut boundary = resumed.flatten().or(first)?.clone();
     boundary.when_asked = Some(WhenAsked::Refuse);
     boundary.reviewer = None;
     if let Some(sandbox) = sandbox {

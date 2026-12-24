@@ -20,6 +20,16 @@ pub enum HelperRole {
     Advisor,
 }
 
+impl HelperRole {
+    /// Whether a helper of this role may change files in the workspace.
+    pub(crate) fn writes_workspace(self) -> bool {
+        match self {
+            HelperRole::Inspector | HelperRole::Advisor => true,
+            HelperRole::Explorer => false,
+        }
+    }
+}
+
 /// How a helper ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
