@@ -57,6 +57,16 @@ pub struct ListNumbers {
     lists: RawFd,
 }
 
+/// The processes of this computer at one moment. It is empty when they could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessList {
+    /// The number of the process that read them. The system counts up, so each process that started
+    /// after that moment has a higher one, or a low one once it has begun again.
+    pub reader: u32,
+    /// The numbers of all of them, `reader` too.
+    pub numbers: Vec<u32>,
+}
+
 /// Makes the pipes for one job. The caller holds the lock on starting processes.
 pub(crate) fn list_pipes() -> io::Result<(ProcessLister, ListPipes)> {
     let (asks, asks_inside) = io::pipe()?;
@@ -103,12 +113,17 @@ impl ProcessLister {
     /// nothing left to do.
     pub(crate) async fn serve(mut self, clock: &impl Clock) -> Infallible {
         while let Ok(ask) = self.asks.read_u8().await {
-            let numbers = tokio::select! {
+            let processes = tokio::select! {
                 biased;
-                numbers = every_process() => numbers.unwrap_or_default(),
-                () = clock.sleep(LIST_TIME) => Vec::new(),
+                processes = every_process() => processes.unwrap_or_default(),
+                () = clock.sleep(LIST_TIME) => ProcessList::default(),
             };
-            if self.lists.write_all(&list(ask, &numbers)).await.is_err() {
+            if self
+                .lists
+                .write_all(&answer(ask, &processes))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -116,8 +131,8 @@ impl ProcessLister {
     }
 }
 
-/// The numbers of all processes on this computer.
-async fn every_process() -> io::Result<Vec<u32>> {
+/// Reads the system's list.
+async fn every_process() -> io::Result<ProcessList> {
     let mut ps = Command::new(PS);
     ps.args(["-A", "-o", "pid="])
         .env_clear()
@@ -130,8 +145,10 @@ async fn every_process() -> io::Result<Vec<u32>> {
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         ps.spawn()?
     };
+    let reader = child.id().ok_or(ErrorKind::NotFound)?;
     let output = child.wait_with_output().await?;
-    Ok(read_numbers(&String::from_utf8_lossy(&output.stdout)))
+    let numbers = read_numbers(&String::from_utf8_lossy(&output.stdout));
+    Ok(ProcessList { reader, numbers })
 }
 
 /// Reads what the program prints, a number on each line. Any other line makes the list one that
@@ -141,10 +158,12 @@ fn read_numbers(output: &str) -> Vec<u32> {
     numbers.unwrap_or_default()
 }
 
-/// The bytes that give the program inside these numbers for its `ask`.
-fn list(ask: u8, numbers: &[u32]) -> Vec<u8> {
+/// The bytes that give the program inside these processes for its `ask`.
+fn answer(ask: u8, processes: &ProcessList) -> Vec<u8> {
+    let ProcessList { reader, numbers } = processes;
     let count = u32::try_from(numbers.len()).expect("a system has fewer processes than that");
     let mut bytes = vec![ask];
+    bytes.extend(reader.to_ne_bytes());
     bytes.extend(count.to_ne_bytes());
     bytes.extend(numbers.iter().flat_map(|number| number.to_ne_bytes()));
     bytes
@@ -155,9 +174,11 @@ fn list(ask: u8, numbers: &[u32]) -> Vec<u8> {
 /// # Errors
 ///
 /// Fails when Halter has closed the pipe before the end of the list.
-pub fn read_list(mut lists: impl Read) -> io::Result<(u8, Vec<u32>)> {
+pub fn read_list(mut lists: impl Read) -> io::Result<(u8, ProcessList)> {
     let mut ask = [0];
     lists.read_exact(&mut ask)?;
+    let mut reader = [0; NUMBER_BYTES];
+    lists.read_exact(&mut reader)?;
     let mut count = [0; NUMBER_BYTES];
     lists.read_exact(&mut count)?;
     let most = u64::from(u32::from_ne_bytes(count)) * NUMBER_BYTES as u64;
@@ -167,7 +188,11 @@ pub fn read_list(mut lists: impl Read) -> io::Result<(u8, Vec<u32>)> {
     }
     let (numbers, _) = bytes.as_chunks();
     let numbers = numbers.iter().map(|number| u32::from_ne_bytes(*number));
-    Ok((ask[0], numbers.collect()))
+    let processes = ProcessList {
+        reader: u32::from_ne_bytes(reader),
+        numbers: numbers.collect(),
+    };
+    Ok((ask[0], processes))
 }
 
 #[cfg(test)]
@@ -176,14 +201,18 @@ mod tests {
 
     #[test]
     fn a_list_is_read_as_it_was_written_and_the_next_one_after_it() {
-        let mut bytes = list(7, &[1, 99_999, 256]);
-        bytes.extend(list(8, &[]));
+        let processes = ProcessList {
+            reader: 256,
+            numbers: vec![1, 99_999, 256],
+        };
+        let mut bytes = answer(7, &processes);
+        bytes.extend(answer(8, &ProcessList::default()));
         let mut lists = bytes.as_slice();
 
-        assert_eq!(read_list(&mut lists).unwrap(), (7, vec![1, 99_999, 256]));
-        assert_eq!(read_list(&mut lists).unwrap(), (8, Vec::new()));
+        assert_eq!(read_list(&mut lists).unwrap(), (7, processes));
+        assert_eq!(read_list(&mut lists).unwrap(), (8, ProcessList::default()));
         assert!(read_list(&mut lists).is_err());
-        assert!(read_list(&bytes[..9]).is_err());
+        assert!(read_list(&bytes[..13]).is_err());
     }
 
     #[test]
@@ -216,8 +245,9 @@ mod tests {
         };
 
         for (list, ask) in lists.into_iter().zip([3, 4]) {
-            let (answered, numbers) = list.unwrap();
+            let (answered, ProcessList { reader, numbers }) = list.unwrap();
             assert_eq!(answered, ask);
+            assert!(numbers.contains(&reader));
             assert!(numbers.contains(&1));
             assert!(numbers.contains(&std::process::id()));
         }
