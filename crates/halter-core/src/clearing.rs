@@ -151,6 +151,9 @@ pub(crate) fn retry_promised(path: &[&Line]) -> bool {
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. }
+            | Entry::Inspected { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }

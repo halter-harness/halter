@@ -20,7 +20,7 @@ mod edit_diff;
 mod editor;
 mod exit_print;
 mod file_answers;
-mod file_differences;
+pub(crate) mod file_differences;
 mod file_list;
 mod first_start;
 mod foreground;
@@ -39,6 +39,7 @@ mod layout;
 mod listed_jobs;
 mod model_facts;
 pub(crate) mod model_page;
+mod model_wait;
 mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
@@ -48,6 +49,7 @@ mod pager;
 mod picture_viewer;
 mod reply_table;
 mod reply_text;
+mod report_page;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
@@ -67,7 +69,7 @@ mod state;
 mod status_page;
 pub(crate) mod step_lines;
 mod terminal;
-mod theme;
+pub(crate) mod theme;
 mod tool_question;
 mod web_question;
 mod wrapped_runs;
@@ -160,7 +162,7 @@ use crate::ui::glyphs::Glyphs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
-use crate::ui::settings_page::InForce;
+use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
@@ -961,6 +963,13 @@ fn in_force(
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
         keep_days: policy.checkpoints.keep_days,
+        wait_for_model: WaitForModel {
+            minutes: args
+                .session
+                .caps
+                .wait_for_model(policy, &PersonAt::Terminal),
+            is_a_flag: args.session.caps.wait_for_model_minutes.is_some(),
+        },
         only_local: policy.only_local,
     }
 }
