@@ -34,7 +34,7 @@ pub mod event;
 pub mod extension_install;
 pub mod extensions;
 mod file_decoder;
-mod file_lock;
+pub mod file_lock;
 pub mod file_reader;
 mod file_swap;
 mod finish_check;
