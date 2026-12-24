@@ -14,8 +14,9 @@ impl Running {
     /// Kills the process whose number the job wrote to the file `number`. On macOS a process has the
     /// same number inside its sandbox and outside.
     fn kill_the_one_in(&self, number: &str) {
-        let number = fs::read_to_string(self.file(number)).unwrap();
-        kill(Pid::from_raw(number.parse().unwrap()), Signal::SIGKILL).unwrap();
+        let number = fs::read_to_string(self.file(number)).expect("the job wrote it");
+        let process = Pid::from_raw(number.parse().expect("the job wrote a number"));
+        kill(process, Signal::SIGKILL).expect("the process is there");
     }
 }
 
