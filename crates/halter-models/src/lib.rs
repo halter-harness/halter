@@ -8,6 +8,7 @@ mod client;
 mod download;
 mod error_response;
 mod file_check;
+mod files_on_disk;
 mod hugging_face;
 mod key_check;
 mod known_publishers;
@@ -17,6 +18,7 @@ mod llama_program;
 mod local_servers;
 mod model_download;
 mod model_file;
+mod model_fit;
 mod openai_compatible;
 mod openai_responses;
 mod picture_data;
@@ -26,12 +28,14 @@ mod request_text;
 mod setup_error;
 mod sse;
 mod template_rule;
+mod this_machine;
 mod tool_call_ids;
 #[cfg(test)]
 mod turn_requests;
 
 pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
 pub use download::{DownloadError, download_text};
+pub use files_on_disk::{FileProblem, ModelOnDisk, folders_of_models, header_of, models_on_disk};
 pub use hugging_face::{
     FoundModels, HeaderError, HubError, HubFiles, HuggingFace, ModelLink, ModelPage, ModelVersion,
     RepositoryFile, SearchText,
@@ -49,8 +53,10 @@ pub use model_download::{
     free_space,
 };
 pub use model_file::{
-    ChatTemplate, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file,
+    ChatTemplate, ConversationMemory, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart,
+    read_model_file,
 };
+pub use model_fit::{Fit, Machine, ModelChip, ModelFit, model_fit};
 pub use openai_compatible::{OpenaiCompatibleModel, PicturePlace};
 pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
 pub use providers::{KNOWN_PROVIDERS, KnownProvider};

@@ -6,12 +6,14 @@
 )]
 
 use halter_models::{
-    ChatTemplate, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file,
+    ChatTemplate, ConversationMemory, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart,
+    read_model_file,
 };
 
 const U16: u32 = 2;
 const U32: u32 = 4;
 const I32: u32 = 5;
+const BOOL: u32 = 7;
 const TEXT: u32 = 8;
 const LIST: u32 = 9;
 const U64: u32 = 10;
@@ -121,6 +123,7 @@ fn an_honest_file_tells_its_window_its_template_and_its_memory() {
         }],
         memory_bytes: 40 + 288,
         left_on_disk_bytes: 0,
+        conversation: ConversationMemory::default(),
         part: None,
     };
     let mut file = MadeUpFile::new();
@@ -584,4 +587,135 @@ fn no_changed_byte_makes_the_reader_panic() {
             let _ = read_whole(&changed);
         }
     }
+}
+
+fn number_fact(name: &str, value: u64) -> Vec<u8> {
+    fact(name, U64, &value.to_le_bytes())
+}
+
+/// A list of one-byte values.
+fn list_of_yes(name: &str, values: &[u8]) -> Vec<u8> {
+    let count = (values.len() as u64).to_le_bytes();
+    fact(
+        name,
+        LIST,
+        &[&BOOL.to_le_bytes(), &count[..], values].concat(),
+    )
+}
+
+fn list_of_numbers(name: &str, values: &[u64]) -> Vec<u8> {
+    let count = (values.len() as u64).to_le_bytes();
+    let values: Vec<u8> = values.iter().flat_map(|it| it.to_le_bytes()).collect();
+    fact(
+        name,
+        LIST,
+        &[&U64.to_le_bytes(), &count[..], &values].concat(),
+    )
+}
+
+/// The bytes that a conversation of `window` tokens takes in a model of the kind `architecture`
+/// with 4 layers and 8 heads of 8 numbers, so 256 bytes for a token in each layer. One of
+/// `facts` takes the place of such a number.
+fn conversation(architecture: &str, facts: &[Vec<u8>], window: u64) -> u64 {
+    let mut file = MadeUpFile::new();
+    let usual = [
+        ("block_count", 4),
+        ("embedding_length", 64),
+        ("attention.head_count", 8),
+    ];
+    file.facts = vec![text_fact("general.architecture", architecture)];
+    let is_given = |name: &str| facts.iter().any(|fact| fact.starts_with(&text(name)));
+    for (name, value) in usual {
+        let name = format!("{architecture}.{name}");
+        if !is_given(&name) {
+            file.facts.push(number_fact(&name, value));
+        }
+    }
+    file.facts.extend_from_slice(facts);
+    file.read().unwrap().conversation.bytes(window)
+}
+
+#[test]
+fn the_memory_for_a_conversation_grows_with_every_layer_and_head() {
+    assert_eq!(conversation("x", &[], 1_000), 4 * 256 * 1_000);
+    let fewer = [number_fact("x.attention.head_count_kv", 2)];
+    assert_eq!(conversation("x", &fewer, 1_000), 4 * 64 * 1_000);
+    let lengths = [
+        number_fact("x.attention.key_length", 16),
+        number_fact("x.attention.value_length", 32),
+    ];
+    assert_eq!(conversation("x", &lengths, 1), 4 * 8 * (16 + 32) * 2);
+    let of_each = [list_of_numbers("x.attention.head_count_kv", &[8, 0, 4, 0])];
+    assert_eq!(conversation("x", &of_each, 1), 256 + 128);
+    let shared = [number_fact("x.attention.shared_kv_layers", 3)];
+    assert_eq!(conversation("x", &shared, 1), 256);
+}
+
+#[test]
+fn a_layer_with_a_sliding_window_holds_no_more_than_that() {
+    let window = || number_fact("x.attention.sliding_window", 100);
+    let pattern = || list_of_yes("x.attention.sliding_window_pattern", &[1, 1, 1, 0]);
+    let bytes = |facts: &[Vec<u8>], tokens| conversation("x", facts, tokens);
+    // 512 tokens more are held while they are read.
+    let expected = 256 * 10_000 + 3 * 256 * 612;
+    assert_eq!(bytes(&[window(), pattern()], 10_000), expected);
+    assert_eq!(bytes(&[window(), pattern()], 32), 4 * 256 * 32);
+    assert_eq!(bytes(&[pattern()], 10_000), 4 * 256 * 10_000);
+    assert_eq!(bytes(&[window()], 10_000), 4 * 256 * 10_000);
+    let shorter = [
+        window(),
+        pattern(),
+        number_fact("x.attention.key_length_swa", 4),
+        number_fact("x.attention.value_length_swa", 4),
+    ];
+    assert_eq!(bytes(&shorter, 10_000), 256 * 10_000 + 3 * 128 * 612);
+    let every_second = [
+        window(),
+        number_fact("x.attention.sliding_window_pattern", 2),
+    ];
+    assert_eq!(
+        bytes(&every_second, 10_000),
+        2 * 256 * 10_000 + 2 * 256 * 612
+    );
+    let all = [
+        window(),
+        number_fact("x.attention.sliding_window_pattern", 0),
+    ];
+    assert_eq!(bytes(&all, 10_000), 4 * 256 * 612);
+}
+
+#[test]
+fn a_kind_of_model_that_names_no_pattern_has_the_one_of_llama_cpp() {
+    let window = [number_fact("gemma2.attention.sliding_window", 100)];
+    let expected = 2 * 256 * 10_000 + 2 * 256 * 612;
+    assert_eq!(conversation("gemma2", &window, 10_000), expected);
+    // Only the fourth layer keeps the conversation itself.
+    assert_eq!(conversation("qwen35moe", &[], 10_000), 256 * 10_000);
+    let every_second = [number_fact("qwen35moe.full_attention_interval", 2)];
+    let two = 2 * 256 * 10_000;
+    assert_eq!(conversation("qwen35moe", &every_second, 10_000), two);
+    let listed = [list_of_yes(
+        "qwen35moe.attention.recurrent_layers",
+        &[1, 0, 0, 1],
+    )];
+    assert_eq!(conversation("qwen35moe", &listed, 10_000), two);
+}
+
+#[test]
+fn made_up_numbers_give_no_wrong_sum_and_no_panic() {
+    let none = [number_fact("x.attention.head_count", 0)];
+    assert_eq!(conversation("x", &none, 1_000), 0);
+    let most = u64::MAX;
+    for facts in [
+        vec![number_fact("x.attention.key_length", most)],
+        vec![number_fact("x.attention.shared_kv_layers", most)],
+        vec![number_fact("x.attention.head_count_kv", most)],
+    ] {
+        assert_eq!(conversation("x", &facts, 1_000), 0);
+    }
+    // No more layers count than llama.cpp gives a model.
+    let layers = [number_fact("x.block_count", most)];
+    assert_eq!(conversation("x", &layers, 1), 512 * 256);
+    let large = [number_fact("x.attention.head_count_kv", most / 64)];
+    assert_eq!(conversation("x", &large, most), most);
 }
