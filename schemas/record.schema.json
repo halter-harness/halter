@@ -896,6 +896,10 @@
       "description": "The model was asked for notes on the work so far, before older turns leave its view. It is\nwritten however the call ended, since the provider bills a failed or stopped one too.",
       "type": "object",
       "properties": {
+        "asked_to_keep": {
+          "description": "What the user asked the model to keep in them, or none when they did not say.",
+          "type": "string"
+        },
         "cost_usd": {
           "description": "What the call cost in US dollars, or none without prices or without usage.",
           "type": [

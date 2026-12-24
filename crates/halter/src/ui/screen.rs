@@ -1427,6 +1427,13 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     let scroll = || KeyHint::new(keys.page, "scroll");
     let all_keys = || KeyHint::new("?", "all keys");
     let send = |does: &str| KeyHint::new(keys.send, does);
+    let or_read = |does| {
+        if state.offers_the_digest() {
+            "read the digest"
+        } else {
+            does
+        }
+    };
     let escape = |does: &str| KeyHint::new(keys.escape, does);
     if state.quit_armed {
         return StatusWords::Said(format!("Press {} again to quit.", keys.stop));
@@ -1488,13 +1495,13 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         match state.activity {
             Activity::CutOff => vec![scroll(), all_keys()],
             Activity::Idle => vec![
-                send("send"),
+                send(or_read("send")),
                 all_keys(),
                 KeyHint::new("/", "commands"),
                 KeyHint::new(keys.new_line, "new line"),
             ],
             Activity::Waiting(..) | Activity::Working => {
-                vec![stop(), send("add a message"), all_keys()]
+                vec![stop(), send(or_read("add a message")), all_keys()]
             }
         }
     })
@@ -1616,7 +1623,7 @@ fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'
             ),
             Span::styled(
                 if cold.after_clear {
-                    " after clearing old output".to_owned()
+                    " after shortening the context".to_owned()
                 } else {
                     format!(" after a {} pause", duration(cold.pause.as_secs()))
                 },
@@ -1993,7 +2000,7 @@ mod tests {
             .expect("the screen has rows")
             .to_owned();
         assert!(
-            last.contains("cache 2% cold after clearing old output"),
+            last.contains("cache 2% cold after shortening the context"),
             "{last:?}"
         );
     }
@@ -5189,6 +5196,32 @@ mod tests {
                 "   esc go back   ↑ ↓ scroll                          cache 97%   cost $0.0031",
             ]
         );
+    }
+
+    #[test]
+    fn a_compacted_session_offers_its_digest_and_a_rewind_that_undoes_the_compaction() {
+        let record: Vec<halter_core::event::Line> =
+            include_str!("../../../halter-core/tests/fixtures/long_run_record.jsonl")
+                .lines()
+                .take(40)
+                .map(|line| serde_json::from_str(line).expect("the fixture's lines are lines"))
+                .collect();
+        let mut state = State::new();
+        state.show_earlier(&record);
+        assert_fixture("compacted", &drawn(&mut state, 100, 30, "02:00.000"));
+        for (width, height) in [(80, 24), (40, 12)] {
+            let screen = text(&drawn(&mut state, width, height, "02:00.000"));
+            let last = screen.lines().last().expect("the screen has rows");
+            assert!(last.contains("return read the digest"), "{last:?}");
+        }
+
+        let mut state = choosing_a_rewind(&record);
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        let receipt = Box::default();
+        state.take_event(Event::RewindPreview { to, receipt });
+        assert_fixture("rewind-uncompacts", &drawn(&mut state, 80, 24, "02:01.000"));
     }
 
     #[test]

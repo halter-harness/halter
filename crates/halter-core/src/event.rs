@@ -502,6 +502,11 @@ pub enum Entry {
         cost_usd: Option<f64>,
         /// Why there are no notes, or none when there are.
         failure: Option<NotesFailure>,
+        /// What the user asked the model to keep in them, or none when they did not say.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        asked_to_keep: Option<String>,
     },
     /// The older turns left the model's view to keep the requests inside its window. From here on,
     /// each request has the texts of this line in place of the lines up to `through_seq`. Those

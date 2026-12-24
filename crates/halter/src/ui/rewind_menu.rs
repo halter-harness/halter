@@ -1,5 +1,6 @@
 //! The list of places a session can be rewound to, one of which the user picks.
 
+use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::RewindKind;
 use halter_core::rewind_targets::{RewindTarget, TargetPlace};
@@ -32,6 +33,18 @@ pub(crate) struct Place {
     pub(crate) at: Timestamp,
     /// What going back to it takes back.
     pub(crate) since: Since,
+    /// What of the conversation the model gets to read in full again, or none when no compaction came
+    /// after it.
+    pub(crate) uncompacted: Option<Uncompacted>,
+}
+
+/// What the model reads in full again once a rewind has undone a compaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Uncompacted {
+    /// Everything, since no other compaction came before the place.
+    Everything,
+    /// The turns after an earlier compaction, which stays.
+    NewerTurns,
 }
 
 /// What going back to a place takes back.
@@ -78,12 +91,51 @@ impl Place {
                 Since::Rewind,
             ),
         };
+        let uncompacted = match target.place {
+            TargetPlace::BeforePrompt { .. } => Uncompacted::before(record, target.seq),
+            TargetPlace::BeforeRewind { .. } => None,
+        };
         Place {
             line: target.seq,
             name,
             about,
             at,
             since,
+            uncompacted,
+        }
+    }
+}
+
+impl Uncompacted {
+    /// What a rewind of the conversation to the line `target` of the session `record` brings back.
+    fn before(record: &[RecordLine], target: u64) -> Option<Uncompacted> {
+        let path = active_path(record);
+        let mut compactions = path
+            .iter()
+            .filter(|line| matches!(line.entry, Entry::Compacted { .. }))
+            .map(|line| line.seq);
+        let oldest = compactions.next()?;
+        let newest = compactions.next_back().unwrap_or(oldest);
+        if oldest > target {
+            Some(Uncompacted::Everything)
+        } else if newest > target {
+            Some(Uncompacted::NewerTurns)
+        } else {
+            None
+        }
+    }
+
+    /// What a rewind's preview says of it.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Uncompacted::Everything => {
+                "The conversation was compacted after this prompt. Rewinding it brings the full \
+                 conversation back."
+            }
+            Uncompacted::NewerTurns => {
+                "The conversation was compacted again after this prompt. Rewinding it brings back in \
+                 full what that compaction took out."
+            }
         }
     }
 }
@@ -368,6 +420,34 @@ mod tests {
                 text.trim_end().to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_prompt_before_a_compaction_says_what_comes_back_in_full() {
+        let long_run = |lines: usize| -> Vec<RecordLine> {
+            include_str!("../../../halter-core/tests/fixtures/long_run_record.jsonl")
+                .lines()
+                .take(lines)
+                .map(|line| serde_json::from_str(line).expect("the fixture's lines are lines"))
+                .collect()
+        };
+        let uncompacted = |record: &[RecordLine]| -> Vec<Option<Uncompacted>> {
+            let targets = rewind_targets(record).expect("the record is a new one");
+            let menu = RewindMenu::new(&targets, record).expect("there are places");
+            menu.places.iter().map(|place| place.uncompacted).collect()
+        };
+        assert_eq!(
+            uncompacted(&long_run(40)),
+            [Some(Uncompacted::NewerTurns), Some(Uncompacted::Everything)]
+        );
+        // The newest prompt has no compaction yet, and the one before it has two.
+        assert_eq!(
+            uncompacted(&long_run(32)),
+            [None, Some(Uncompacted::Everything)]
+        );
+        // One compaction, so it is the oldest and the newest.
+        assert_eq!(uncompacted(&long_run(15)), [Some(Uncompacted::Everything)]);
+        assert!(uncompacted(&record()).iter().all(Option::is_none));
     }
 
     #[test]

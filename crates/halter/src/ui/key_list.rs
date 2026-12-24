@@ -72,6 +72,7 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.page.to_owned(), "scroll by a page"),
                 (keys.newest.to_owned(), "go to the newest line"),
                 (keys.pager.to_owned(), "open the conversation in your pager"),
+                (keys.send.to_owned(), "read the digest, if nothing is typed"),
                 (keys.copy.to_owned(), "copy the latest reply"),
                 (keys.open_picture.to_owned(), "open the newest picture"),
                 ("drag".to_owned(), "select and copy text"),
