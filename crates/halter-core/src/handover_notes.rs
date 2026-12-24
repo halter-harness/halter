@@ -62,6 +62,23 @@ pub(crate) fn notes_in(reply: &ModelReply, limit: u64) -> Result<String, NotesFa
     Ok(both_ends(&text, most, ""))
 }
 
+/// Whether the session of `lines` has notes that the next compaction can use. When the user said what
+/// to `keep`, only notes that were written with those words do.
+pub(crate) fn has_waiting_notes(lines: &[Line], keep: Option<&str>) -> bool {
+    let asked = active_path(lines)
+        .iter()
+        .rev()
+        .find_map(|line| match &line.entry {
+            Entry::NotesWritten {
+                text,
+                asked_to_keep,
+                ..
+            } if !text.is_empty() => Some(asked_to_keep.as_deref()),
+            _ => None,
+        });
+    waiting_notes(lines).is_some() && (keep.is_none() || asked == Some(keep))
+}
+
 /// The notes that no compaction of the session of `lines` holds yet, or none. Notes that the model
 /// has replied after are out of date and don't count.
 pub(crate) fn waiting_notes(lines: &[Line]) -> Option<DigestNotes<'_>> {
@@ -140,6 +157,24 @@ mod tests {
         let fields = json!({"model": "example-model-1", "text": text, "usage": null,
             "cost_usd": null, "failure": null});
         ("notes_written", fields)
+    }
+
+    #[test]
+    fn waiting_notes_serve_only_the_words_that_they_were_written_with() {
+        let mut asked = notes("Next: docs.");
+        asked.1["asked_to_keep"] = json!("the parser");
+        let has = |last: &[(&'static str, Value)], keep: Option<&str>| {
+            let lines = [&[reply(), result(false)], last].concat();
+            has_waiting_notes(&record(&lines), keep)
+        };
+        for keep in [None, Some("the parser"), Some("the lexer")] {
+            assert!(!has(&[], keep));
+            assert_eq!(has(&[notes("Next: docs.")], keep), keep.is_none());
+            let fits = keep != Some("the lexer");
+            assert_eq!(has(&[asked.clone()], keep), fits);
+            assert_eq!(has(&[asked.clone(), notes("")], keep), fits);
+            assert!(!has(&[asked.clone(), reply()], keep));
+        }
     }
 
     #[test]

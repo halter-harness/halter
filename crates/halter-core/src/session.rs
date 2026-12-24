@@ -285,7 +285,7 @@ pub enum Command {
     /// Take the older turns out of the model's view before its next turn, however far under its limit
     /// the session is. A `compacted` line answers it. With no older turn to take out by then, nothing
     /// happens. One that comes while a prompt runs acts in that prompt, and else in the next one of
-    /// this process.
+    /// this process. When a cancel or a cap stops it, it acts in the prompt after that.
     Compact {
         /// What the model is asked to keep in its notes, in the user's words.
         keep: Option<String>,

@@ -1185,8 +1185,10 @@ impl State {
         );
         match line.entry {
             Entry::Compacted { .. } => self.just_sent = false,
-            // The session compacts before a turn, so by now it has.
-            Entry::TurnStarted { .. } => self.to_compact = None,
+            // The session compacts before a turn, so by now it has, unless it was not told yet.
+            Entry::TurnStarted { .. } => {
+                self.to_compact = self.to_compact.take().filter(|asked| !asked.is_told);
+            }
             _ => {}
         }
         let changes_model =
@@ -5692,6 +5694,13 @@ mod tests {
             next.show_again(&record);
             assert_eq!(next.due(), action.filter(|_| stays), "{replaced_by:?}");
         }
+
+        // A turn that started before the session heard of it leaves it to be asked.
+        let mut state = at_rest_after(&record);
+        typed(&mut state, "/compact");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(turn_started(13, "00:05.000"));
+        assert_eq!(state.due(), Some(Action::Compact(None)));
 
         // By the next turn it is done.
         let (mut state, _) = asked();

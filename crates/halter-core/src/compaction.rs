@@ -113,12 +113,19 @@ pub fn due_before_turn(lines: &[Line]) -> Option<Due> {
 /// is. None when the newest turns, which stay, are all there is.
 ///
 /// It goes by the same limit as `due_before_turn`. Where nothing is ever due, since the table has it
-/// off or the window is small or not known, the sizes of a limit of 40,000 tokens hold.
+/// off or the window is small or not known, the sizes of a limit of 40,000 tokens hold. Right after a
+/// request that was refused as too long, that stays the reason.
 pub fn due_when_asked(lines: &[Line]) -> Option<Compaction> {
     let path = active_path(lines);
     let limit = own_limit(profile_now(lines)?, smallest_refused(lines, &path));
     let limit = limit.unwrap_or(LEAST_LIMIT).max(LEAST_LIMIT);
-    compaction(lines, &path, CompactionCause::Asked, limit)
+    // What a refusal says of the request holds for one with a question about it too.
+    let because = if retry_promised(&path) {
+        CompactionCause::TooLong
+    } else {
+        CompactionCause::Asked
+    };
+    compaction(lines, &path, because, limit)
 }
 
 /// The compaction of a session that is kept under `limit` tokens, or none when no older turn is left

@@ -416,6 +416,8 @@ async fn a_message_mid_run_is_recorded_at_once_and_read_after_the_running_call()
 struct HeldModel {
     script: ScriptedModel,
     permits: Arc<Semaphore>,
+    /// Has one permit more with each call that came.
+    called: Arc<Semaphore>,
 }
 
 impl ModelClient for HeldModel {
@@ -424,6 +426,7 @@ impl ModelClient for HeldModel {
         request: &ModelRequest,
         deltas: &DeltaSink,
     ) -> Result<ModelReply, ModelFailure> {
+        self.called.add_permits(1);
         self.permits
             .acquire()
             .await
@@ -439,6 +442,7 @@ async fn a_message_during_the_last_model_call_keeps_the_prompt_from_ending_unrea
     let model = HeldModel {
         script: ScriptedModel::new(vec![done("first"), done("leap years too")]),
         permits: Arc::new(Semaphore::new(0)),
+        called: Arc::new(Semaphore::new(0)),
     };
     let mut session = Opened::new(&scratch, model.clone());
 
@@ -470,6 +474,7 @@ async fn a_one_prompt_session_also_reads_a_message_before_it_ends() {
     let model = HeldModel {
         script: ScriptedModel::new(vec![done("first"), done("leap years too")]),
         permits: Arc::new(Semaphore::new(0)),
+        called: Arc::new(Semaphore::new(0)),
     };
     let mut handle = start(
         setup(&scratch),
@@ -1753,4 +1758,52 @@ async fn a_compaction_asked_for_with_no_older_turn_does_nothing() {
     }
     let lines = session.close().await;
     assert!(!lines.iter().any(|line| is_compacted(&line.entry)));
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_and_then_cancelled_comes_in_the_next_prompt() {
+    let scratch = Scratch::new();
+    let model = HeldModel {
+        script: ScriptedModel::new(vec![
+            done("first answer"),
+            done("second answer"),
+            done("Whole days."),
+            done("fourth answer"),
+        ]),
+        permits: Arc::new(Semaphore::new(2)),
+        called: Arc::new(Semaphore::new(0)),
+    };
+    let mut session = Opened::new(&scratch, model.clone());
+    for prompt in [Command::Message("first prompt".to_owned()), long_message()] {
+        session.send(prompt).await;
+        session.prompt_end().await;
+    }
+    let keep = Some("the parser".to_owned());
+    session.send(Command::Compact { keep }).await;
+    session.send(Command::Message("third".to_owned())).await;
+    // The third call is the one for the notes.
+    let called = within_patience(model.called.acquire_many(3)).await;
+    called.expect("the semaphore is never closed").forget();
+    session.send(Command::Cancel).await;
+    assert_eq!(session.prompt_end().await, EndReason::Cancelled);
+    assert!(!session.lines.iter().any(|line| is_compacted(&line.entry)));
+
+    model.permits.add_permits(2);
+    session.send(Command::Message("fourth".to_owned())).await;
+    session.until(is_compacted).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+    let asked = lines.iter().filter_map(|line| match &line.entry {
+        Entry::NotesWritten {
+            text,
+            asked_to_keep,
+            ..
+        } => Some((text.as_str(), asked_to_keep.as_deref())),
+        _ => None,
+    });
+    let expected = [
+        ("", Some("the parser")),
+        ("Whole days.", Some("the parser")),
+    ];
+    assert_eq!(asked.collect::<Vec<_>>(), expected);
 }

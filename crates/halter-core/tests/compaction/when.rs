@@ -733,6 +733,19 @@ fn a_user_can_ask_for_a_compaction_under_any_limit_and_in_any_window() {
 }
 
 #[test]
+fn a_refusal_as_too_long_stays_the_reason_when_the_user_asks_too() {
+    for (tries_again, because) in [
+        (true, CompactionCause::TooLong),
+        (false, CompactionCause::Asked),
+    ] {
+        let (mut record, _) = three_turns(None, &NO_TABLE, 100_000);
+        record.refused_as_too_long(tries_again);
+        let due = due_when_asked(&record.lines).expect("an older turn can leave");
+        assert_eq!(due.because, because);
+    }
+}
+
+#[test]
 fn nothing_is_compacted_on_request_twice_with_no_turn_between() {
     let (mut record, ends) = three_turns(Some(1_000_000), &NO_TABLE, 9_000);
     record.change(ends[2], |line| line["output"] = json!("x".repeat(90_000)));
