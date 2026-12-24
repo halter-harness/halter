@@ -512,6 +512,14 @@ fn the_oldest_turn_leaves_alone_when_only_reasoning_that_goes_with_it_takes_the_
     let (one, _) = after(1);
     assert_eq!(due_before_turn(&one.lines), None);
 
+    // A turn that left before is not one of those that fit, also when a reply was its last line.
+    let mut again = Record::with_profile(Some(200_000), &table);
+    again.prompt("Fix the dates.");
+    let left = again.says("Done.");
+    again.compact(left, "Digest 1.", "");
+    let ends = [5_000, 41_000, 77_000].map(|request| think(&mut again, request));
+    assert_eq!(compaction(&again).through_seq, ends[0]);
+
     // Here the room is taken by what no compaction takes out.
     let mut full = Record::with_profile(Some(200_000), &table);
     full.prompt(&"p".repeat(200_000));
