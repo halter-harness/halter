@@ -33,6 +33,7 @@ halter-rewind-harnesses = "halter_harness.rewind_harnesses:main"
 halter-rewind-table = "halter_harness.rewind_table:main"
 halter-rule-test = "halter_harness.rule_counts:main"
 halter-sandbox-run = "halter_harness.sandbox_run:main"
+halter-second-grades = "halter_harness.second_grades:main"
 halter-split-tasks = "halter_harness.split_tasks:main"
 
 [dependency-groups]

@@ -334,7 +334,8 @@ class HalterAgent(BaseInstalledAgent):
         """
         try:
             trace = trace_from_record(read_record(record), self.helper_traces(record.parent))
-            write_new_file(self.logs_dir / TRACE_FILENAME, json.dumps(trace, indent=2) + "\n")
+            text = json.dumps(trace, indent=2) + "\n"
+            write_new_file(self.logs_dir / TRACE_FILENAME, text.encode())
         # The trial's tokens and cost must still reach Harbor.
         except NOT_TRACED as error:
             self.logger.warning("no trace for Halter's record %s: %s", record, error)

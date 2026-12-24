@@ -17,9 +17,11 @@ The plan merges before the run, so GitHub's merge time shows it came first. `res
 
 ## Schemas
 
-`schema/plan.schema.json` and `schema/result.schema.json` describe the two machine-read files. Each file carries a `schema_version`. A plan is checked against the schema of its own version, so plans written at version 1 stay valid against `schema/plan-v1.schema.json`. A version 2 plan is a comparison of two arms, a set of task checks or a measurement, and only a comparison has a result.
+`schema/plan.schema.json` and `schema/result.schema.json` describe the two machine-read files. Each file carries a `schema_version`. A plan is checked against the schema of its own version, so plans written at version 1 stay valid against `schema/plan-v1.schema.json`. A version 2 plan is a comparison of two arms, a set of task checks, a run graded twice or a measurement, and only a comparison has a `result.json`.
 
 A measurement compares no two versions of Halter. It counts something over inputs it pins, such as the gate's verdicts on a set of commands. Its plan names each count, what it is counted over and the question it answers, each input with what fixes it, any stop rule and the cost cap. Its outcome goes in `notes.md`, with the counts.
+
+A run graded twice (`kind = "graded-twice"`) asks what an addition gains that works after the model first says it is done, such as a second look at the work. Each try saves its work at the first "done" and goes on. Both states of the same try are graded, so the luck between two tries drops out. The plan's `[addition]` is the build and profile with the addition. What it has to beat is either a second arm, `[alternative]`, or an earlier run graded twice, named in `alternative_result`.
 
 `splits/` holds the split files, one per task pool, each described by `schema/split.schema.json`. A split file is written once and never edited: a comparison plan names one, its result stores the file's hash, and CI fails if the file changes after that. CI checks every experiment folder and split file:
 
@@ -35,12 +37,13 @@ A split file divides a task pool into a development split and a held-out split, 
 
 Changes are screened on the development split as often as needed. A held-out run is a confirm: it runs every held-out task, never a sample, and only a `keep` there lets a change merge. A plan may limit the tasks per benchmark only on the development split, for a pilot.
 
-## The three commands
+## The commands
 
 | Command | Reads | Writes |
 |---|---|---|
 | `halter-split-tasks` | The task checks' job folders, the datasets and the family map | A new split file in `splits/`, never over an old one |
 | `halter-plan-jobs` | A merged plan and its split file | Harbor job files in `job-files/`, which git ignores, and the commands that run them |
+| `halter-second-grades` | A finished job of a run graded twice and the tasks folder | Two more jobs, `<job>-end` and `<job>-first`, with the grades at the end and at the first "done" |
 | `halter-result` | The experiment's folder and its finished job folders | The experiment's `result.json`, never over an old one |
 
 `halter-result` refuses to count until every check passes. The plan, its split file and its profiles must be the copies on `origin/main`, so fetch first. Every trial must be a planned task with the split file's digest, run by one of the two arms, with the planned number of tries. A Halter trial's session record must name the plan's commit, a clean build and the plan's profile. A run is void when more than 1 in 20 of an arm's planned tries were lost, and then nothing is written. A grader that runs out of time counts as a failed try, not a lost one, and is not run again: on the task checks no grader came near its limit on the reference solution, so a timeout means the agent's code hangs.
