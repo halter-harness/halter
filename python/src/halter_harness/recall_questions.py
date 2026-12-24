@@ -327,13 +327,15 @@ def _file_questions(ran: Sequence[Command], draw: random.Random) -> list[dict[st
 
 
 def _telling_line(command: Command) -> str | None:
-    """A line of the output whose second half can't be told from its first or from the command."""
+    """A line of the output whose second half can't be told from its first or from the command, and
+    that Halter did not add."""
     for line in command.output.splitlines()[1:]:
         line = line.strip()
         half = line[: len(line) // 2]
         if (
             40 <= len(line) <= 120
             and re.search(r"\d{2}", line[len(line) // 2 :])
+            and "HALTER_OUTPUTS" not in line
             and command.output.count(half) == 1
         ):
             return line

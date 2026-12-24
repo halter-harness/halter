@@ -234,3 +234,18 @@ def test_with_one_failed_command_the_third_question_on_outcomes_asks_of_one_that
 def test_a_long_command_is_shown_by_its_start_on_one_line() -> None:
     assert shown("cat <<'E'\n\tone\nE") == "cat <<'E' one E"
     assert shown("é" * 101) == "é" * 100
+
+
+def test_the_line_that_halter_adds_to_a_long_output_is_not_asked_about(tmp_path: Path) -> None:
+    left_out = "[1422 bytes left out. The full output is in $HALTER_OUTPUTS/30.txt]"
+    records = [usable("a"), usable("b")]
+    for record in records:
+        for line in record.lines:
+            if line["type"] == "tool_call_finished":
+                line["output"] = line["output"].replace("\n", f"\n{left_out}\n")
+    paths = [
+        written(tmp_path, f"dates__{at}", record, SESSION[:-1] + str(at))
+        for at, record in enumerate(records)
+    ]
+    (asked,) = prepare(paths, tmp_path / "out", 1, "seed")
+    assert all("the build of part" in question["text"] for question in asked["files"])
