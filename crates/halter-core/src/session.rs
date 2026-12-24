@@ -1933,6 +1933,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(Answer::Allowed(shown)) => Some(shown),
             Some(Answer::Refused(ends)) => return Ok(ends),
         };
+        if let Some(reason) = call.checked.has_no_names(&call.name) {
+            self.write(finished(call.id, ToolStatus::Rejected, reason))
+                .await?;
+            return Ok(None);
+        }
         if let HookVerdict::Over(ends) = self.run_hooks_for(&call).await? {
             return Ok(ends);
         }
