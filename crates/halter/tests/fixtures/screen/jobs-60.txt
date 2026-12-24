@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main
+
+
+      Jobs
+
+      Job   Command           State                  Port
+   ❯  1     npm run dev       running                5173
+      2     make test         exit code 1
+      3     cargo watch -x…   stopped by the model
+      4     cd api …          running                8000
+
+
+      The page runs in your browser, which can reach any
+      site.
+      Job 1 is at http://localhost:5173
+      Job 4 is at http://localhost:8000
+
+
+      return   open the job's output
+      s        stop the job
+      esc      back to the conversation
+
+   esc go back                      2 jobs   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

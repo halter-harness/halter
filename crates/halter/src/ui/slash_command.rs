@@ -25,6 +25,8 @@ pub(crate) enum SlashCommand {
     Help,
     /// Shows the meter's row for every model call.
     Status,
+    /// Shows the session's background jobs.
+    Jobs,
     /// Shows the places the session can be rewound to.
     Rewind,
     /// Compacts the older turns before the next turn, and has the model keep what this names in its
@@ -81,7 +83,7 @@ const MODEL: &str = "/model";
 const COMPACT: &str = "/compact";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 12] = [
+static COMMANDS: [Choice; 13] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -111,6 +113,11 @@ static COMMANDS: [Choice; 12] = [
         label: Cow::Borrowed("/status"),
         about: Cow::Borrowed("see tokens, cache hits, cost and context for every turn"),
         then: Then::Run(SlashCommand::Status),
+    },
+    Choice {
+        label: Cow::Borrowed("/jobs"),
+        about: Cow::Borrowed("see background jobs and their output, or stop one"),
+        then: Then::Run(SlashCommand::Jobs),
     },
     Choice {
         label: Cow::Borrowed(MODEL),
@@ -406,6 +413,7 @@ mod tests {
                 "/compact",
                 "/diff",
                 "/status",
+                "/jobs",
                 "/model",
                 "/settings",
                 "/remember",
@@ -557,8 +565,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[11..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[12].about, "skill: Fills in forms.");
+        assert_eq!(last[12..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[13].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

@@ -404,6 +404,7 @@ mod tests {
         printer.finish().await;
 
         assert_eq!(output.incomplete(), None);
+        assert_eq!(session.file("job-1.not-saved.txt"), None);
         assert_eq!(output.saved(), holds(true, true));
         assert_eq!(session.file("job-1.old.txt").unwrap(), "KLMNOPQRST");
         assert_eq!(session.file("job-1.txt").unwrap(), "u");
@@ -457,6 +458,7 @@ mod tests {
             incomplete.why,
             "the session's limit for saved output is reached"
         );
+        assert_eq!(session.file("job-1.not-saved.txt").unwrap(), incomplete.why);
     }
 
     #[tokio::test]

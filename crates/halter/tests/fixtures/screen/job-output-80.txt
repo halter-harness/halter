@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      GET /page/87 200
+      GET /page/88 200
+      GET /page/89 200
+      GET /page/90 200
+      GET /page/91 200
+      GET /page/92 200
+      GET /page/93 200
+      GET /page/94 200
+      GET /page/95 200
+      GET /page/96 200
+      GET /page/97 200
+      GET /page/98 200
+      GET /page/99 200
+
+      ↑ ↓   scroll
+      fn→   go to the newest line
+      s     stop the job
+      esc   back to the jobs
+
+   esc go back        2 jobs   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
