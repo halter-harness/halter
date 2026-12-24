@@ -1,12 +1,12 @@
 """Say what a batch server must fetch or build before it can plan an experiment's jobs.
 
-A comparison needs the key each arm reads, a static Linux build of each Halter commit its arms
-name, and the task folders of each dataset its split file was drawn from. A Halter arm reads the
-key its profile names. A reference harness reads the one Harbor names for its model's provider. A
-task-check plan needs none of these, since Harbor reads its datasets by name and calls no model.
-A comparison on the held-out split is a confirm, and a confirm also needs the judge, which reads
-every passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the
-plan's hash like every other draw of a result. Each need is printed as one line for the batch
+A comparison, or a run graded twice, needs the key each arm reads, a static Linux build of each
+Halter commit its arms name, and the task folders of each dataset its split file was drawn from. A
+Halter arm reads the key its profile names. A reference harness reads the one Harbor names for its
+model's provider. A task-check plan needs none of these, since Harbor reads its datasets by name and
+calls no model. A run on the held-out split is a confirm, and a confirm also needs the judge, which
+reads every passing try once the jobs end. Its line gives the seed of the judge's draw, taken from
+the plan's hash like every other draw of a result. Each need is printed as one line for the batch
 script to act on, keys and the judge first, so the script asks for their keys before the builds
 take their minutes:
 
@@ -32,6 +32,12 @@ from halter_harness.result_settings import bootstrap_seed
 
 PLAN_FILE = "plan.toml"
 
+# The tables that hold the arms of each kind of plan that calls a model.
+ARMS_OF_KIND = {
+    "comparison": ("baseline", "candidate"),
+    "graded-twice": ("addition", "alternative"),
+}
+
 # The batch script makes folder names and command words from these, so each is held to a shape
 # that is safe as both.
 COMMIT_SHAPE = re.compile(r"[0-9a-f]{40}")
@@ -55,11 +61,12 @@ def batch_inputs(experiment: Path) -> list[str]:
         plan = tomllib.loads(plan_bytes.decode())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"{experiment / PLAN_FILE}: can't be read: {error}") from None
-    if plan.get("kind") != "comparison":
+    arms = ARMS_OF_KIND.get(str(plan.get("kind")))
+    if arms is None:
         return []
     builds: list[str] = []
     keys: list[str] = []
-    for name in ("baseline", "candidate"):
+    for name in arms:
         arm = plan.get(name, {})
         if arm.get("kind") == "reference":
             variable = reference_key_variable(str(arm.get("model")), name)

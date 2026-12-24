@@ -265,3 +265,22 @@ def test_the_command_refuses_a_folder_with_no_plan(
 ):
     assert main([str(tmp_path)]) == 1
     assert "can't be read" in capsys.readouterr().err
+
+
+def graded_twice(alternative: str, addition: str) -> str:
+    plan = comparison(alternative, addition).replace('"comparison"', '"graded-twice"')
+    return plan.replace("[candidate]", "[addition]").replace("[baseline]", "[alternative]")
+
+
+def test_a_run_graded_twice_needs_what_its_arms_and_its_judge_need(tmp_path: Path):
+    plan = graded_twice(halter(COMMIT_A), halter(COMMIT_B)).replace('"dev"', '"held-out"')
+    seed = int(hashlib.sha256(plan.encode()).hexdigest()[:8], 16)
+
+    assert batch_inputs(write_experiment(tmp_path, plan)) == [
+        "key EXAMPLE_API_KEY",
+        f"judge {seed}",
+        f"build {COMMIT_B}",
+        f"build {COMMIT_A}",
+        "dataset made-up-bench example-org/made-up-bench-1-0 3",
+        "dataset other-bench example-org/other-bench 1.2",
+    ]

@@ -34,7 +34,7 @@ _LEAST_WITH_VIEW = 25
 _MOST_BEFORE_VIEW = 10
 # The ends of a session that say nothing of the build, None when it was killed. The question is
 # asked again after them.
-_LOST = (None, "cancelled", "cost_unknown", "model_error")
+LOST = (None, "cancelled", "cost_unknown", "model_error")
 # The failures of a model call that the request or the reply caused. They come again each time, so
 # they count, and the answer is wrong.
 _OF_THE_BUILD = ("bad_request", "context_too_long", "bad_reply")
@@ -127,9 +127,9 @@ class Asker:
         self._profile = self._questions.parent / "deepseek-flash.toml"
         self._key = tomllib.loads(self._profile.read_text())["model"]["api_key_env"]
         others = [self._out / "sessions" / name for name in BUILDS if name != build]
-        self._hidden = [self._questions.parent, *_git_folder(self._questions.parent)]
+        self._hidden = [self._questions.parent, *git_folder(self._questions.parent)]
         self._hidden += [self._out / "answers", *others]
-        self._hidden_by_this_person = _hidden_by_this_person()
+        self._hidden_by_this_person = hidden_by_this_person()
 
     def ask(self, question: Question) -> Answered:
         """Ask in a new folder. Raises NotAsked when Halter can't be started or left no record
@@ -172,7 +172,7 @@ class Asker:
             raise NotAsked(str(error)) from error
 
 
-def _git_folder(folder: Path) -> list[Path]:
+def git_folder(folder: Path) -> list[Path]:
     """The folder with the history of the Git repository that `folder` is in, if it is in one."""
     command = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
     try:
@@ -182,7 +182,7 @@ def _git_folder(folder: Path) -> list[Path]:
     return [Path(asked.stdout.strip())] if asked.returncode == 0 else []
 
 
-def _hidden_by_this_person() -> list[str]:
+def hidden_by_this_person() -> list[str]:
     """Halter's own folder of the person who runs this, and what their policy hides in it."""
     home = Path(os.environ.get("HALTER_HOME") or Path.home() / ".halter").resolve()
     policy = home / "policy.toml"
@@ -195,18 +195,26 @@ def _hidden_by_this_person() -> list[str]:
     return [str(home), *hidden]
 
 
+def how_it_ended(lines: Sequence[dict[str, Any]]) -> str | None:
+    """Why the session with these lines ended, one of `LOST` when that says nothing of the build. A
+    model call that failed for the request or the reply gives its own kind."""
+    ends = [line for line in lines if line["type"] == "prompt_ended"]
+    end = ends[-1]["reason"] if ends else None
+    if end != "completed" and len(lines) > 1 and lines[-2]["type"] == "model_call_failed":
+        # A provider that asks for a longer wait than is left ends the prompt at its time limit.
+        return "model_error"
+    if end == "model_error" and ends[-1]["failure"]["kind"] in _OF_THE_BUILD:
+        return ends[-1]["failure"]["kind"]
+    return end
+
+
 def _answered(question: Question, lines: Sequence[dict[str, Any]]) -> Answered:
     if not lines:
         # It was stopped before the first line of its record was whole.
         return Answered(question.id, question.kind, "", None, False, None, _QUESTION_USD)
     replies = [line for line in lines if line["type"] == "assistant_message"]
     ends = [line for line in lines if line["type"] == "prompt_ended"]
-    end = ends[-1]["reason"] if ends else None
-    if end != "completed" and len(lines) > 1 and lines[-2]["type"] == "model_call_failed":
-        # A provider that asks for a longer wait than is left ends the prompt at its time limit.
-        end = "model_error"
-    elif end == "model_error" and ends[-1]["failure"]["kind"] in _OF_THE_BUILD:
-        end = ends[-1]["failure"]["kind"]
+    end = how_it_ended(lines)
     last = replies[-1]["blocks"] if end == "completed" and replies else []
     reply = "\n".join(block["text"] for block in last if block["type"] == "text") or None
     cost = ends[-1]["prompt_totals"]["cost_usd"] if ends else None
@@ -263,7 +271,7 @@ def run(halter: Path, build: str, questions: Path, out: Path, cap_usd: float) ->
                 except NotAsked as error:
                     failed.append(error)
                     continue
-                if answered.end not in _LOST:
+                if answered.end not in LOST:
                     unanswered.discard(answered.id)
     if failed:
         raise failed[0]
@@ -292,7 +300,7 @@ def _read_sessions(out: Path, build: str) -> list[Answered]:
 def read_answers(out: Path, build: str) -> list[Answered]:
     """The answers of `build` so far, without the sessions that were lost. Raises NotAsked when the
     file can't be read."""
-    return [answered for answered in _read_sessions(out, build) if answered.end not in _LOST]
+    return [answered for answered in _read_sessions(out, build) if answered.end not in LOST]
 
 
 def spent_usd(out: Path) -> float:

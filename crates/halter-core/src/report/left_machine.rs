@@ -13,8 +13,8 @@ pub struct LeftMachine {
     /// Each command, run of the check and call to a tool that did, in the record's order. One on a
     /// branch that a rewind left is here too, since what it sent stays sent.
     pub calls: Vec<Reaching>,
-    /// Whether Halter's proxy saw the hosts of every command. Where it did not, `calls` may lack
-    /// some. It lacks those of every background job.
+    /// Whether the record has the hosts of every command and background job. Where Halter's proxy
+    /// did not see them, or nobody saw the end, `calls` may lack some.
     pub hosts_known: bool,
 }
 
@@ -36,7 +36,7 @@ pub struct Reaching {
 /// What reached out of the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReachedBy {
-    /// A command, or a run of the user's check.
+    /// A command, also one that ran as a background job, or a run of the user's check.
     Command(String),
     /// A call to a tool of an MCP server.
     Server(CalledServer),
@@ -47,6 +47,8 @@ pub enum ReachedBy {
 /// What left the machine in the session of `lines`, which works in `workspace`.
 pub(super) fn left_machine(lines: &[Line], workspace: &Path) -> LeftMachine {
     let reach = outside_reach(lines, 0, workspace);
+    // The line that ends a command or a job is the one that names its hosts.
+    let all_ended = !reach.actions.iter().any(|action| action.cut_off);
     let commands = reach.actions.into_iter().map(|action| Reaching {
         seq: action.call_seq,
         by: ReachedBy::Command(action.command),
@@ -59,12 +61,9 @@ pub(super) fn left_machine(lines: &[Line], workspace: &Path) -> LeftMachine {
     let mut calls: Vec<Reaching> = commands.filter(reached).collect();
     calls.extend(tool_calls(lines));
     calls.sort_by_key(|call| call.seq);
-    let has_job = lines
-        .iter()
-        .any(|line| matches!(line.entry, Entry::JobStarted { .. }));
     LeftMachine {
         calls,
-        hosts_known: reach.network_known && !has_job,
+        hosts_known: reach.network_known && all_ended,
     }
 }
 

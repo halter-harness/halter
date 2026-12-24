@@ -1,6 +1,7 @@
 """Count the gate's verdicts and a reviewer's answers, with a stand-in for the halter binary."""
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -125,9 +126,15 @@ def asking(*calls: tuple[str, dict[str, object]]) -> list[dict[str, object]]:
 def test_each_record_is_one_trial_of_the_shell_commands_the_model_asked_for(
     tmp_path: Path,
 ) -> None:
-    write_record(tmp_path / "t1", asking(("shell", {"command": "ls"}), ("edit", {"path": "a"})))
+    asked = asking(("shell", {"command": "ls"}), ("edit", {"path": "a"}))
+    session = write_record(tmp_path / "t1", asked).parent
     write_record(tmp_path / "t2", asking(("shell", {"command": "terraform destroy"})))
+    (tmp_path / "t2" / "halter").rename(tmp_path / "t2" / "sessions")
     write_record(tmp_path / "t3", [])
+
+    helper = session / "helpers" / "1"
+    helper.mkdir(parents=True)
+    shutil.copy(session / "record.jsonl", helper)
 
     # record_lines also starts "pytest -q", which no reply asked for here.
     assert read_trials([tmp_path]) == [("ls",), ("terraform destroy",)]

@@ -48,6 +48,7 @@ mod allowed_hosts;
 mod hooks;
 mod joining;
 mod local_models;
+mod model_outages;
 mod note_proposals;
 mod reviewed;
 mod server_steps;
@@ -109,6 +110,10 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         PolicyChange::Checkpoints(_) | PolicyChange::CheckpointDays(_) => {
             (in_force.checkpoints_off == Some(CheckpointsOff::Flag)).then_some("--no-checkpoints")
         }
+        PolicyChange::WaitForModel(_) => in_force
+            .wait_for_model
+            .is_a_flag
+            .then_some("--wait-for-model-minutes"),
         PolicyChange::Host { host, allowed } => {
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
@@ -230,6 +235,8 @@ pub(crate) struct InForce {
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
     pub(crate) keep_days: u32,
+    /// How long it waits for a model that can't be reached.
+    pub(crate) wait_for_model: WaitForModel,
     /// Whether it allows only models that run on this machine, and which files say so.
     pub(crate) only_local: OnlyLocal,
 }
@@ -268,6 +275,15 @@ impl InForce {
             self.tools.extend(words_for_the_search(is_on));
         }
     }
+}
+
+/// How long the open session waits for a model that can't be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WaitForModel {
+    /// The minutes.
+    pub(crate) minutes: u32,
+    /// Whether they were given as a flag, which each session Halter starts goes by.
+    pub(crate) is_a_flag: bool,
 }
 
 /// How the screen looks now.
@@ -411,6 +427,8 @@ enum Sheet {
     Checkpoints,
     /// How long checkpoints are kept.
     KeepDays,
+    /// How long a session waits for a model that can't be reached.
+    WaitForModel,
     /// Who answers a call that needs approval.
     Approvals,
     /// The three choices of how the screen looks.
@@ -841,6 +859,7 @@ impl SettingsPage {
             | Sheet::Hosts
             | Sheet::Checkpoints
             | Sheet::KeepDays
+            | Sheet::WaitForModel
             | Sheet::Approvals
             | Sheet::Appearance
             | Sheet::Look(_) => {}
@@ -1509,6 +1528,7 @@ impl Sheet {
             Sheet::AddHost(_) => "Add a host",
             Sheet::Checkpoints => "Checkpoints",
             Sheet::KeepDays => "How long to keep checkpoints",
+            Sheet::WaitForModel => "How long to wait for a model",
             Sheet::Approvals => "Approvals",
             Sheet::Appearance => "Appearance",
             Sheet::Look("/theme") => "Theme",
@@ -1611,6 +1631,10 @@ fn tables(
             ["Time", "policy.toml"],
             day_rows(policy.checkpoints.keep_days),
         )],
+        Sheet::WaitForModel => vec![table(
+            ["Time", "policy.toml"],
+            model_outages::choices(policy.wait_for_model()),
+        )],
         Sheet::Approvals => vec![table(
             ["Who answers", "policy.toml"],
             approval_rows(policy, in_force),
@@ -1677,6 +1701,7 @@ fn settings_rows(
             more: Vec::new(),
             removes: None,
         },
+        model_outages::settings_row(policy, in_force),
         local_models::settings_row(policy, in_force),
     ]
 }
@@ -2177,6 +2202,10 @@ pub(crate) mod tests {
             missing: None,
             checkpoints_off: None,
             keep_days: 30,
+            wait_for_model: WaitForModel {
+                minutes: 60,
+                is_a_flag: false,
+            },
             only_local: OnlyLocal::default(),
         }
     }
