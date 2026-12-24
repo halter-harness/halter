@@ -26,9 +26,15 @@ mod linux;
 /// A job that writes to the file `log` without end.
 const WRITES: &str = "echo up; while :; do echo x >> log; done";
 
-/// A command that says whether the job wrote while it ran.
-const LOOKS: &str = "before=$(wc -c < log); for i in $(seq 50); do /bin/sh -c :; done; \
-    [ \"$before\" = \"$(wc -c < log)\" ] && echo still || echo written";
+/// A command that says whether the job wrote while it looked. A job that runs writes many times
+/// during it.
+const LOOKS: &str = "before=$(wc -c < log); for i in $(seq 20); do \
+    [ \"$before\" = \"$(wc -c < log)\" ] || { echo written; break; }; done; \
+    [ \"$before\" = \"$(wc -c < log)\" ] && echo still";
+
+/// A command that ends once the job has written.
+const WAITS: &str = "before=$(wc -c < log); while [ \"$before\" = \"$(wc -c < log)\" ]; do :; done; \
+    echo written";
 
 /// The session's setup, whose rule asks before an `echo deploy`.
 pub(super) fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
@@ -79,7 +85,7 @@ async fn jobs_stand_still_under_a_command_that_the_user_allowed_and_under_no_oth
     let replies = vec![
         start_job(WRITES),
         shell(&format!("echo deploy; {LOOKS}")),
-        shell(LOOKS),
+        shell(WAITS),
         done(),
         done(),
     ];
@@ -127,7 +133,7 @@ async fn a_command_that_the_setting_allows_pauses_nothing() {
     let scratch = Scratch::new();
     let mut setup = setup(&scratch);
     setup.when_asked = WhenAsked::Allow;
-    let command = format!("echo deploy; {LOOKS}");
+    let command = format!("echo deploy; {WAITS}");
     let replies = vec![start_job(WRITES), shell(&command), done(), done()];
     let mut open = Open::with(setup, replies);
     assert_eq!(open.prompt(1).await, EndReason::Completed);
@@ -143,7 +149,7 @@ async fn an_allowed_start_pauses_the_other_jobs_until_it_returns() {
     let replies = vec![
         start_job(WRITES),
         start_job(&second),
-        shell(LOOKS),
+        shell(WAITS),
         done(),
         done(),
     ];
@@ -170,7 +176,7 @@ async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
     let replies = vec![
         start_job(WRITES),
         shell("echo deploy; bash deploy.sh"),
-        shell(LOOKS),
+        shell(WAITS),
         done(),
         done(),
     ];
