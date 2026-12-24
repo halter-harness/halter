@@ -104,12 +104,6 @@ impl JobsPage {
         self.read_at = None;
     }
 
-    /// The start of each job, as [`ListedJob`] has it.
-    #[cfg(test)]
-    pub(crate) fn started(&self) -> Vec<Timestamp> {
-        self.jobs.iter().map(|job| job.started).collect()
-    }
-
     /// Whether something on the page tells the time that has passed.
     pub(crate) fn counting(&self) -> bool {
         self.jobs.iter().any(|job| job.end.is_none())

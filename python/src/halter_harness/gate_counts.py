@@ -64,16 +64,13 @@ def read_trials(folders: Sequence[Path]) -> list[tuple[str, ...]]:
     Each record is one trial and gives one tuple, in the order the calls were asked. A call the
     boundary refused is never started, so the commands come from the model's replies, not from
     the calls that ran. A record with no complete line, which a kill right after it was created
-    leaves, is left out, and so is the record of a session's helper, which is no trial of its own.
-    Raises CountFailed for a record that can't be read.
+    leaves, is left out. Raises CountFailed for a record that can't be read.
     """
     trials: list[tuple[str, ...]] = []
     for folder in folders:
         if not folder.is_dir():
             raise CountFailed(f"{folder}: not a folder")
         for path in sorted(folder.rglob("record.jsonl")):
-            if path.parent.parent.name == "helpers":
-                continue
             try:
                 lines = read_record(path)
             except (OSError, RecordNotTraceable) as error:
