@@ -1,0 +1,514 @@
+//! Takes a snapshot by storing only what is at a few paths, on top of an earlier snapshot.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::iter::successors;
+use std::path::Path;
+
+use jiff::Timestamp;
+
+use crate::checkpoint_store::below_paths::{BelowPaths, lies_in, list_below};
+use crate::checkpoint_store::fast_import::{
+    FastImport, NewSnapshot, OBJECTS_FOR_A_PACK, StoredAs, StoredFile, import,
+};
+use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::letter_case::same_file;
+use crate::checkpoint_store::listing::Listing;
+use crate::checkpoint_store::names_alike::loose_spelling;
+use crate::checkpoint_store::object_reader::ObjectReader;
+use crate::checkpoint_store::repository_state::repository_state;
+use crate::checkpoint_store::snapshot::{
+    REUSED_FOR, StoredSnapshot, failure, last_id, name_left_out, session_reference,
+};
+use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason, SnapshotNote};
+use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, ToStore, sort_paths};
+use crate::checkpoint_store::store_folder::remove_leftovers;
+use crate::checkpoint_store::store_git::output_of;
+use crate::checkpoint_store::stored_tree::StoredTree;
+use crate::checkpoint_store::tidying::{cannot_pack, note_packing, remove_half_packs};
+use crate::checkpoint_store::user_repository::repository_top;
+use crate::checkpoint_store::workspace_files::{Found, WorkspaceFiles};
+use crate::checkpoint_store::workspace_git::WorkspaceGit;
+use crate::checkpoints::CheckpointFailure;
+use crate::workspace_path::WorkspacePath;
+
+/// Takes a snapshot for the session `session` that holds what `base` holds, except at `paths` and
+/// below them, where it holds what the workspace holds now. Returns its id. Returns none when only a
+/// snapshot of the whole workspace will do: no session of the store holds the snapshot `base` any
+/// more, or a change at one of `paths` can change what is ignored in the whole workspace.
+///
+/// It costs time for what is at `paths` and not for the rest of the workspace, which it does not
+/// look at. So a change at a path that is not among them is missed. An ignore file among them
+/// stands for the folder it lies in. `base` has to be taken with the same limits, and while the
+/// same rules outside the workspace held.
+///
+/// What is covered and what is left out is decided as for
+/// [`take_snapshot`](super::snapshot::take_snapshot) in an empty store, except that there is no
+/// limit on the number of files or on their bytes together. The session's last snapshot is
+/// returned again on the same terms.
+///
+/// The caller holds the store's lock. Killed or failed at any point, it leaves the earlier
+/// snapshots whole and the session with its last one, and can be called again with the same
+/// paths.
+pub fn take_snapshot_of_changes(
+    git: &WorkspaceGit,
+    session: &str,
+    base: &str,
+    paths: &[WorkspacePath],
+    coverage: &Coverage,
+    now: Timestamp,
+) -> Result<Option<String>, CheckpointFailure> {
+    let reference = session_reference(session)?;
+    let store = git.store_git().store();
+    remove_leftovers(store)?;
+    remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
+    let mut reader = ObjectReader::start(git.store_git())?;
+    let last = last_snapshot(store, &reference, &mut reader)?;
+    let is_last = last.as_ref().is_some_and(|last| last.id == base);
+    let Some(base) = reader.read_snapshot(base)? else {
+        return Ok(None);
+    };
+    if !is_last && !is_held(git, &base.id) {
+        return Ok(None);
+    }
+    let note = base.note()?;
+    let mut paths_changed = BTreeSet::new();
+    for path in paths {
+        let Some(path) = what_it_changes(git, path, &note) else {
+            return Ok(None);
+        };
+        paths_changed.insert(path);
+    }
+    let mut stored = StoredTree::new(&mut reader, &base.tree);
+    let hidden = &coverage.hidden;
+    let ToLookAt { paths, noted_as } =
+        paths_to_look_at(git, &paths_changed, &note, hidden, &mut stored)?;
+    let BelowPaths { roots, listing } = list_below(git, &paths, &mut stored)?;
+    // The whole workspace is never counted here, so these two limits cannot be held to.
+    let limits = SnapshotLimits {
+        files: u64::MAX,
+        bytes: u64::MAX,
+        ..coverage.limits
+    };
+    let hidden = if git.ignores_letter_case() {
+        hidden_as_listed(git.workspace(), hidden, &listing)
+    } else {
+        hidden.clone()
+    };
+    let everything = Coverage { limits, hidden };
+    let nothing_stored = IndexFile::default();
+    let sorted = sort_paths(git.workspace(), listing, &nothing_stored, &everything)?;
+    if objects_at_most(&roots, &sorted.store) > OBJECTS_FOR_A_PACK {
+        note_packing(store).map_err(|error| cannot_pack(&error))?;
+    }
+    import(git.store_git(), |import| {
+        let stored = store_files(import, git, &sorted.store, limits.file_bytes)?;
+        let left_out = [sorted.left_out, stored.left_out].concat();
+        let is_looked_at = |path: &WorkspacePath| {
+            roots.contains(path) || lies_in(path, &roots) || noted_as.contains(path)
+        };
+        let note = changed_note(note, is_looked_at, left_out, &stored.modes, git.workspace());
+        let message = serde_json::to_string(&note)?;
+        let written = import.write(&NewSnapshot {
+            reference: &reference,
+            parent: last.as_ref().map(|last| last.id.as_str()),
+            tree: &base.tree,
+            removed: &roots,
+            files: &stored.files,
+            message: &message,
+            taken: now,
+        })?;
+        if let Some(last) = last
+            && last.tree == written.tree
+            && last.message == message
+            && now.duration_since(last.taken) < REUSED_FOR
+        {
+            import.go_back(&reference, &last.id)?;
+            return Ok(Some(last.id));
+        }
+        Ok(Some(written.id))
+    })
+}
+
+/// The session's last snapshot, or none when it has none. A reference to one that the store lost is
+/// taken away, since git moves no reference on from it.
+fn last_snapshot(
+    store: &Path,
+    reference: &str,
+    reader: &mut ObjectReader<'_>,
+) -> Result<Option<StoredSnapshot>, CheckpointFailure> {
+    let Some(id) = last_id(store, reference)? else {
+        return Ok(None);
+    };
+    let last = reader.read_snapshot(&id)?;
+    if last.is_none() {
+        fs::remove_file(store.join(reference)).map_err(|error| {
+            failure(&format!(
+                "forgetting a snapshot that is gone failed: {error}"
+            ))
+        })?;
+    }
+    Ok(last)
+}
+
+/// Whether a session's reference leads to the snapshot `id`. Of any other the tidying may have
+/// removed a part, also when the snapshot itself can still be read. False when git cannot tell,
+/// and then a snapshot of the whole workspace is right too.
+fn is_held(git: &WorkspaceGit, id: &str) -> bool {
+    let listed = git.store_git().command().map(|mut command| {
+        command.args(["for-each-ref", "--count=1", "--contains", id]);
+        command
+    });
+    output_of("looking for a snapshot's session", listed).is_ok_and(|listed| !listed.is_empty())
+}
+
+/// The path at and below which a change at `path` can change what a snapshot holds: the folder of
+/// an ignore file, and any other path itself. None when that is the whole workspace.
+fn what_it_changes(
+    git: &WorkspaceGit,
+    path: &WorkspacePath,
+    note: &SnapshotNote,
+) -> Option<WorkspacePath> {
+    /// The files that say which ignore rules hold in the workspace, and the folders on the way.
+    const TOP_RULES: [&str; 4] = [".git", ".git/info", ".git/info/exclude", ".git/commondir"];
+    let is = |name: &[u8], other: &str| {
+        name == other.as_bytes()
+            || (git.ignores_letter_case() && name.eq_ignore_ascii_case(other.as_bytes()))
+    };
+    if TOP_RULES.iter().any(|rules| is(path.as_bytes(), rules)) {
+        return None;
+    }
+    if is(path.as_bytes(), ".git/HEAD") && !is_as_much_a_repository(git.workspace(), note) {
+        return None;
+    }
+    if is(path.name().as_encoded_bytes(), ".gitignore") {
+        return path.folder();
+    }
+    Some(path.clone())
+}
+
+/// Whether the workspace is the top of a repository and was so at the snapshot with this `note`. False
+/// also when that is not known, since the note can be about a repository further up.
+fn is_as_much_a_repository(workspace: &Path, note: &SnapshotNote) -> bool {
+    let is_one_above = workspace.parent().and_then(repository_top).is_some();
+    note.repository.is_some() && !is_one_above && repository_top(workspace).is_some()
+}
+
+/// The paths a snapshot has to look at.
+#[derive(Default)]
+struct ToLookAt {
+    /// Each spelled as the store spells it.
+    paths: BTreeSet<WorkspacePath>,
+    /// The spellings of some of them in the earlier snapshot's note, when the disk ignores letter
+    /// case.
+    noted_as: BTreeSet<WorkspacePath>,
+}
+
+/// The paths that `changed` and those whose cover can have changed without a change of theirs.
+fn paths_to_look_at(
+    git: &WorkspaceGit,
+    changed: &BTreeSet<WorkspacePath>,
+    note: &SnapshotNote,
+    hidden: &[WorkspacePath],
+    stored: &mut StoredTree<'_, '_>,
+) -> Result<ToLookAt, CheckpointFailure> {
+    // Another session can hide other paths than this one.
+    let was_hidden = note.left_out.iter();
+    let was_hidden = was_hidden.filter(|entry| entry.reason == LeftOutReason::Hidden);
+    let was_hidden = was_hidden.map(|entry| &entry.path);
+    let paths = changed.iter().chain(hidden).chain(was_hidden.clone());
+    if !git.ignores_letter_case() {
+        return Ok(ToLookAt {
+            paths: paths.cloned().collect(),
+            noted_as: BTreeSet::new(),
+        });
+    }
+    let noted_as: BTreeSet<_> = was_hidden
+        .chain(left_out_like(note, changed))
+        .cloned()
+        .collect();
+    let mut spelled = BTreeSet::new();
+    for path in paths.chain(&noted_as) {
+        spelled.extend(stored.spelled_as_stored(path, git.workspace())?);
+    }
+    Ok(ToLookAt {
+        paths: spelled,
+        noted_as,
+    })
+}
+
+/// The paths left out of an earlier snapshot that may lie at, above or below one of the `changed`
+/// on a disk that ignores letter case. The disk cannot tell it of one that is gone.
+fn left_out_like<'a>(
+    note: &'a SnapshotNote,
+    changed: &BTreeSet<WorkspacePath>,
+) -> impl Iterator<Item = &'a WorkspacePath> {
+    let loose = |path: &WorkspacePath| loose_spelling(path.as_bytes());
+    let with_those_above = move |path: &WorkspacePath| {
+        successors(Some(path.clone()), WorkspacePath::folder)
+            .map(move |path| loose(&path))
+            .collect::<Vec<_>>()
+    };
+    let told: BTreeSet<Vec<u8>> = changed.iter().map(loose).collect();
+    let above: BTreeSet<Vec<u8>> = changed.iter().flat_map(with_those_above).collect();
+    let paths = note.left_out.iter().map(|entry| &entry.path);
+    paths.filter(move |path| {
+        above.contains(&loose(path)) || with_those_above(path).iter().any(|it| told.contains(it))
+    })
+}
+
+/// The `hidden` paths, each under every name that it has in `listing`, which can be another one on
+/// a disk that ignores letter case.
+fn hidden_as_listed(
+    workspace: &Path,
+    hidden: &[WorkspacePath],
+    listing: &Listing,
+) -> Vec<WorkspacePath> {
+    let mut left: Vec<_> = hidden
+        .iter()
+        .map(|path| (loose_spelling(path.as_bytes()), path, false))
+        .collect();
+    let place = |path: &WorkspacePath| workspace.join(path.as_path());
+    let mut looked_at = BTreeSet::new();
+    let mut found = Vec::new();
+    let listed = [
+        &listing.changed,
+        &listing.ignored_files,
+        &listing.ignored_folders,
+        &listing.nested,
+        &listing.unreadable,
+    ];
+    for path in listed.into_iter().flatten() {
+        for path in successors(Some(path.clone()), WorkspacePath::folder) {
+            // Those above a known path are known too.
+            if !looked_at.insert(path.clone()) {
+                break;
+            }
+            let loose = loose_spelling(path.as_bytes());
+            for (spelling, hidden, is_listed) in &mut left {
+                if *spelling == loose && same_file(&place(&path), &place(hidden)) == Some(true) {
+                    *is_listed = true;
+                    found.push(path.clone());
+                }
+            }
+        }
+    }
+    let unlisted = left.into_iter().filter(|(_, _, is_listed)| !is_listed);
+    found.extend(unlisted.map(|(_, path, _)| path.clone()));
+    found
+}
+
+/// The most objects git gets for a snapshot: each file, each folder with a change below it, and the
+/// snapshot itself.
+fn objects_at_most(roots: &BTreeSet<WorkspacePath>, files: &[ToStore]) -> usize {
+    let mut folders = BTreeSet::new();
+    for path in files.iter().map(|file| &file.path).chain(roots) {
+        let above = successors(path.folder(), WorkspacePath::folder);
+        // Those above a known folder are known too.
+        for folder in above {
+            if !folders.insert(folder) {
+                break;
+            }
+        }
+    }
+    let top_and_snapshot = 2;
+    files.len() + folders.len() + top_and_snapshot
+}
+
+/// What became of the files that were to be stored.
+#[derive(Default)]
+struct StoredFiles {
+    files: Vec<StoredFile>,
+    /// The permission bits of each that is no link.
+    modes: Vec<(WorkspacePath, u32)>,
+    left_out: Vec<LeftOut>,
+}
+
+/// Stores what `files` hold now. One that has vanished since it was listed is passed over.
+fn store_files(
+    import: &mut FastImport,
+    git: &WorkspaceGit,
+    files: &[ToStore],
+    limit: u64,
+) -> io::Result<StoredFiles> {
+    let mut stored = StoredFiles::default();
+    let workspace = WorkspaceFiles::open(git.workspace())?;
+    for ToStore { path, mode, .. } in files {
+        let is_link = mode.is_none();
+        let read = if is_refused_name(path, is_link) {
+            Found::LeftOut(LeftOutReason::GitName)
+        } else if is_link {
+            workspace.read_link(path)
+        } else {
+            workspace.read_file(path, limit)
+        };
+        let (bytes, stored_as) = match read {
+            Found::Gone => continue,
+            Found::LeftOut(reason) => {
+                let path = path.clone();
+                stored.left_out.push(LeftOut { path, reason });
+                continue;
+            }
+            Found::Link(target) => (target, StoredAs::Link),
+            Found::File { bytes, mode } => {
+                stored.modes.push((path.clone(), mode));
+                // Git takes a file for a program when its owner may execute it.
+                let is_program = mode & 0o100 != 0;
+                let stored_as = if is_program {
+                    StoredAs::Program
+                } else {
+                    StoredAs::File
+                };
+                (bytes, stored_as)
+            }
+        };
+        stored.files.push(StoredFile {
+            path: path.clone(),
+            stored_as,
+            contents: import.store(&bytes)?,
+        });
+    }
+    Ok(stored)
+}
+
+/// Whether git takes no path with a name like this one's: its own folder's in any letter case,
+/// or a link with a folder or itself in the place of its file about submodules.
+fn is_refused_name(path: &WorkspacePath, is_link: bool) -> bool {
+    path.parts().any(|part| {
+        part.eq_ignore_ascii_case(".git") || (is_link && part.eq_ignore_ascii_case(".gitmodules"))
+    })
+}
+
+/// The note of an earlier snapshot, brought up to date for every path that `is_looked_at` picks.
+///
+/// Which paths the earlier one counted without a name is not known. So a count above zero never goes
+/// down, and one of them that is looked at again is not counted twice.
+fn changed_note(
+    note: SnapshotNote,
+    is_looked_at: impl Fn(&WorkspacePath) -> bool,
+    left_out: Vec<LeftOut>,
+    stored_modes: &[(WorkspacePath, u32)],
+    workspace: &Path,
+) -> SnapshotNote {
+    let mut modes = note.modes;
+    modes.forget_all(&is_looked_at);
+    for (path, mode) in stored_modes {
+        modes.keep(path, *mode);
+    }
+    // The paths the note has no name for sort after those it has, so only one that sorts there too
+    // can be counted already.
+    let last_named = note.left_out.last().map(|entry| entry.path.clone());
+    let elsewhere = note.left_out.into_iter();
+    let elsewhere = elsewhere.filter(|entry| !is_looked_at(&entry.path));
+    let (left_out, no_room) = name_left_out(elsewhere.chain(left_out).collect());
+    let is_new = |entry: &&LeftOut| last_named.as_ref().is_some_and(|last| entry.path <= *last);
+    let new = no_room.iter().filter(is_new).count() as u64;
+    let maybe_counted = no_room.len() as u64 - new;
+    SnapshotNote {
+        left_out,
+        unnamed: new + note.unnamed.max(maybe_counted),
+        modes,
+        repository: repository_state(workspace),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkpoint_store::snapshot_note::FileModes;
+
+    #[test]
+    fn a_hidden_path_is_found_under_the_name_it_is_listed_with() {
+        let work = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("hidden-as-listed-{}", std::process::id()));
+        fs::create_dir_all(work.join("folder")).unwrap();
+        for name in ["folder/key", "folder/keys", "folder/other"] {
+            fs::write(work.join(name), "").unwrap();
+        }
+        // On a disk that ignores letter case the two are one name from the start.
+        #[cfg(target_os = "linux")]
+        {
+            fs::hard_link(work.join("folder/key"), work.join("folder/KEY")).unwrap();
+            fs::write(work.join("folder/OTHER"), "").unwrap();
+        }
+        let paths = |names: &[&str]| -> Vec<_> {
+            let paths = names.iter().map(|name| WorkspacePath::new(*name).unwrap());
+            paths.collect()
+        };
+        let listing = Listing {
+            changed: paths(&["folder/key", "folder/keys"]),
+            ..Listing::default()
+        };
+        let found = |hidden: &[&str]| hidden_as_listed(&work, &paths(hidden), &listing);
+        assert_eq!(
+            found(&["folder/KEY", "gone"]),
+            paths(&["folder/key", "gone"])
+        );
+        assert_eq!(found(&["folder"]), paths(&["folder"]));
+        #[cfg(target_os = "linux")]
+        {
+            let listing = Listing {
+                ignored_files: paths(&["folder/other"]),
+                ..Listing::default()
+            };
+            let hidden = paths(&["folder/OTHER"]);
+            assert_eq!(hidden_as_listed(&work, &hidden, &listing), hidden);
+        }
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn what_was_left_out_under_a_like_name_is_looked_at_again() {
+        let path = |name: &str| WorkspacePath::new(name).unwrap();
+        let names = ["A/Big/x", "B/deep", "C", "a/b", "d", "e/f"];
+        let left_out = names.map(|name| LeftOut {
+            path: path(name),
+            reason: LeftOutReason::Unreadable,
+        });
+        let note = SnapshotNote {
+            left_out: left_out.into(),
+            unnamed: 0,
+            modes: FileModes::new(0o644),
+            repository: None,
+        };
+        let changed = ["a/big", "b/DEEP", "c/x/y"].map(path).into();
+        let like: Vec<_> = left_out_like(&note, &changed).cloned().collect();
+        assert_eq!(like, ["A/Big/x", "B/deep", "C"].map(path));
+    }
+
+    #[test]
+    fn a_path_without_room_for_its_name_is_counted_once() {
+        let path = |name: &str| WorkspacePath::new(name).unwrap();
+        let shut = |name: String| LeftOut {
+            path: path(&name),
+            reason: LeftOutReason::Unreadable,
+        };
+        let changed = |note: SnapshotNote, root: &str, names: Vec<String>| {
+            let left_out = names.into_iter().map(shut).collect();
+            let is_below = |it: &WorkspacePath| it.folder() == Some(path(root));
+            changed_note(note, is_below, left_out, &[], Path::new("/"))
+        };
+        let named = |folder: &str, count: usize| -> Vec<String> {
+            (0..count)
+                .map(|number| format!("{folder}/{number:05}"))
+                .collect()
+        };
+        let empty = SnapshotNote {
+            left_out: Vec::new(),
+            unnamed: 0,
+            modes: FileModes::new(0o644),
+            repository: None,
+        };
+        let full = changed(empty, "m", named("m", 10_000));
+        assert_eq!(full.unnamed, 0);
+        let first = changed(full, "z", named("z", 5));
+        assert_eq!((first.left_out.len(), first.unnamed), (10_000, 5));
+        let same = changed(first.clone(), "z", named("z", 5));
+        assert_eq!(same, first);
+        // Four more take the place of the last four that had a name.
+        let more = changed(first, "a", named("a", 4));
+        assert_eq!((more.left_out.len(), more.unnamed), (10_000, 9));
+    }
+}
