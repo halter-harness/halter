@@ -23,16 +23,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: |
-          cargo test -p halter-core --lib reader_sandbox -- --nocapture
-          cargo test -p halter-harness --test sandbox -- macos:: reader::
-          sed -i '' -e '/deny process-info/d' -e '/deny sysctl-read/d' crates/halter-core/src/sandbox/*.rs
-          git diff --stat
-          cargo test -p halter-core --lib reader_sandbox || true
-          cargo test -p halter-harness --test sandbox -- macos:: || true
-          git checkout crates
-          sed -i '' -e '/allow process-info/d' crates/halter-core/src/sandbox/*.rs
-          cargo test -p halter-harness --test sandbox -- macos:: || true
-          grep -l 'deny.*process-info' /System/Library/Sandbox/Profiles/*.sb | wc -l
-          grep -h -A3 '(deny default)' /System/Library/Sandbox/Profiles/*.sb | grep process-info | sort | uniq -c
+      - run: scripts/check.sh
