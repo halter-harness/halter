@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use super::jobs_listed::JobsListed;
 use super::{SavedResult, ToDigest, file_name, named, set_in};
 use crate::approval::DecidedBy;
 use crate::changed_profile::is_same_model;
@@ -12,6 +13,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::rewind::message::line_ends_written_out;
+use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
 
@@ -41,6 +43,7 @@ pub(super) fn section(
     let mut text = String::new();
     let mut check_started = None;
     let mut profile = None;
+    let mut jobs = JobsListed::default();
     for line in of.path {
         let is_leaving = line.seq > of.after_seq && line.seq <= of.through_seq;
         let mut add = |item: &str| {
@@ -76,6 +79,17 @@ pub(super) fn section(
                     add(&call_item(of, call, tells_of_unsaved));
                 }
             }
+            Entry::JobStarted { job, command, .. } => {
+                add(&jobs.started(line.seq, *job, command));
+            }
+            Entry::JobEnded {
+                job,
+                ending,
+                ran_ms,
+                ..
+            } => add(&jobs
+                .ended(line.seq, *job, ending, *ran_ms)
+                .unwrap_or_default()),
             Entry::CheckStarted { command, .. } => check_started = Some((line.seq, command)),
             Entry::CheckFinished {
                 status,
@@ -84,17 +98,7 @@ pub(super) fn section(
                 ..
             } => {
                 if let Some((seq, command)) = check_started.take() {
-                    let command = one_line(command, CALL_CHARACTERS);
-                    let end = check_end(*status, *exit_code);
-                    add(&format!("#{seq} the user's check `{command}` → {end}\n"));
-                    if *exit_code != Some(0) {
-                        // The output can start with a line that says the exit code again.
-                        let again = exit_code.map(|code| format!("exit code {code}\n"));
-                        let output = again
-                            .and_then(|again| output.strip_prefix(&again))
-                            .unwrap_or(output);
-                        add(&set_in(&end_of_output(output).join("\n")));
-                    }
+                    add(&check_item(seq, command, *status, *exit_code, output));
                 }
             }
             Entry::Rewound {
@@ -129,8 +133,6 @@ pub(super) fn section(
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
             | Entry::Compacted { .. }
-            | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }
@@ -208,13 +210,22 @@ fn saved_lines(number: u64, saved: Option<SavedResult>) -> Vec<String> {
         Some(SavedResult::Long { has_all, has_shown }) => {
             let start =
                 (!has_all).then(|| "its file holds only the start of the output".to_owned());
-            let shown = if has_shown {
-                format!("the part you were shown: {shown}")
-            } else {
-                "the part you were shown is not saved".to_owned()
-            };
+            let shown = shown_line(&shown, has_shown);
             start.into_iter().chain([shown]).collect()
         }
+        Some(SavedResult::OfJob { job, has_shown }) => {
+            let file = job_file(job);
+            let newest = format!("the newest output of job {job}: $HALTER_OUTPUTS/{file}");
+            vec![newest, shown_line(&shown, has_shown)]
+        }
+    }
+}
+
+fn shown_line(file: &str, is_saved: bool) -> String {
+    if is_saved {
+        format!("the part you were shown: {file}")
+    } else {
+        "the part you were shown is not saved".to_owned()
     }
 }
 
@@ -234,7 +245,7 @@ fn called(block: &Block) -> (String, Option<String>) {
         Block::ToolCall { name, input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => (one_line(&command, CALL_CHARACTERS), None),
             Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
-            Checked::Other { .. } | Checked::Rejected(_) => {
+            Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {
                     Some(Ok(file)) => (with_file(name, &file.path) + &file.part(), None),
@@ -283,6 +294,28 @@ fn shell_end(status: ToolStatus, exit_code: Option<i32>, output: &str) -> Option
         (ToolStatus::Failed, _) => Some(format!("failed: {}", first_line())),
         (status, _) => Some(status_words(status).to_owned()),
     }
+}
+
+/// One run of the user's check with how it ended, and below it the end of a failure's output.
+fn check_item(
+    seq: u64,
+    command: &str,
+    status: ToolStatus,
+    exit_code: Option<i32>,
+    output: &str,
+) -> String {
+    let command = one_line(command, CALL_CHARACTERS);
+    let end = check_end(status, exit_code);
+    let item = format!("#{seq} the user's check `{command}` → {end}\n");
+    if exit_code == Some(0) {
+        return item;
+    }
+    // The output can start with a line that says the exit code again.
+    let again = exit_code.map(|code| format!("exit code {code}\n"));
+    let output = again
+        .and_then(|again| output.strip_prefix(&again))
+        .unwrap_or(output);
+    item + &set_in(&end_of_output(output).join("\n"))
 }
 
 /// How a run of the user's check ended.

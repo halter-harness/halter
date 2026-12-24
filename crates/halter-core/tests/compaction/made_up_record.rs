@@ -8,7 +8,7 @@ use halter_core::event::Line;
 use halter_core::user_check::check_now;
 use serde_json::{Value, json};
 
-const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_record.jsonl");
+pub(crate) const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_record.jsonl");
 
 /// A record in a workspace at `/work/shop`, built line by line.
 pub(crate) struct Record {
@@ -43,6 +43,70 @@ impl Record {
         let line = serde_json::from_value(fields).expect("it is a record line");
         self.lines.push(line);
         seq
+    }
+
+    /// A record whose profile has these settings: its context window and its `[compaction]` table.
+    pub(crate) fn with_profile(window: Option<u64>, compaction: &Value) -> Record {
+        let mut record = Record::new();
+        record.change(0, |first| {
+            first["profile"]["model"]["window_tokens"] = json!(window);
+            first["profile"]["model"]["max_output_tokens"] = json!(8_000);
+            if !compaction.is_null() {
+                first["profile"]["compaction"] = compaction.clone();
+            }
+        });
+        record
+    }
+
+    /// Changes the JSON of the line `seq`.
+    pub(crate) fn change(&mut self, seq: u64, change: impl FnOnce(&mut Value)) {
+        let at = usize::try_from(seq).expect("a test has few lines");
+        let mut line = serde_json::to_value(&self.lines[at]).expect("a line converts to JSON");
+        change(&mut line);
+        self.lines[at] = serde_json::from_value(line).expect("it is a record line");
+    }
+
+    /// Runs one whole turn: a request that the provider counted at `request` tokens, a reply of
+    /// `reply` tokens and a command with `output` bytes of output. Gives the line it ends with.
+    pub(crate) fn turn(&mut self, request: u64, reply: u64, output: usize) -> u64 {
+        self.starts_turn();
+        let input = json!({"command": "make"});
+        self.asks_for("shell", &input);
+        self.count_last(request, reply);
+        self.starts("shell", &input);
+        self.ends("completed", Some(0), &"x".repeat(output))
+    }
+
+    /// Has the provider count the last line's request at `request` tokens and its reply at `reply`.
+    pub(crate) fn count_last(&mut self, request: u64, reply: u64) {
+        self.change(self.lines.len() as u64 - 1, |line| {
+            line["usage"] = json!({"input_tokens": request, "cache_read_tokens": 0,
+                "cache_write_tokens": 0, "output_tokens": reply});
+        });
+    }
+
+    pub(crate) fn starts_turn(&mut self) -> u64 {
+        self.add(
+            "turn_started",
+            json!({"turn": 1, "request_sha256": "made-up"}),
+        )
+    }
+
+    /// Fails a call because the request is too long, with or without the word that it is tried again.
+    pub(crate) fn refused_as_too_long(&mut self, tries_again: bool) {
+        self.starts_turn();
+        let retry_in_ms = tries_again.then_some(0);
+        let failed = json!({"turn": 1, "attempt": 1, "failure": {"kind": "context_too_long"},
+            "retry_in_ms": retry_in_ms, "usage": null, "cost_usd": null});
+        self.add("model_call_failed", failed);
+    }
+
+    /// Takes the lines up to `through_seq` out of the model's view.
+    pub(crate) fn compact(&mut self, through_seq: u64, digest: &str, user_words: &str) -> u64 {
+        let compacted = json!({"because": "limit", "through_seq": through_seq, "digest": digest,
+            "user_words": user_words, "shortened": [], "calls": 1, "user_messages": 1,
+            "tokens_before": 9, "bytes_removed": 9});
+        self.add("compacted", compacted)
     }
 
     pub(crate) fn prompt(&mut self, text: &str) -> u64 {
@@ -111,6 +175,21 @@ impl Record {
             "duration_ms": 5, "bytes_left_out": 0});
         self.add("check_finished", finished);
         number
+    }
+
+    /// Takes the conversation back to the line `target`, with nothing said about it.
+    pub(crate) fn rewind_conversation(&mut self, target: u64) {
+        let nothing = json!({"ignored_folders": [], "changed_large_files": [],
+            "unreadable_files": [], "nested_repositories": [], "outside_folders": [],
+            "more_paths": 0});
+        let receipt = json!({"restored": [], "more_restored": 0, "left_alone": [],
+            "more_left_alone": 0, "not_tracked": nothing, "repository": null, "outside": [],
+            "network_known": true, "calls_without_checkpoint": 0, "files_untouched": null});
+        let rewound = json!({"target": target, "kind": "conversation", "receipt": receipt,
+            "message": null, "workspace_after": null, "closed_late": false});
+        self.add("rewound", rewound);
+        let line = self.lines.last_mut().expect("the line was added");
+        line.parent = Some(target);
     }
 
     pub(crate) fn digest(&self, given: &Given) -> String {

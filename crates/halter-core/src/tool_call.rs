@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::job_input::{JOB, JobInput};
 use crate::model::Block;
 use crate::tool::edit::EditInput;
 
@@ -45,7 +46,14 @@ pub(crate) enum Checked {
         /// The edit asked for.
         edit: EditInput,
     },
-    /// A call to a tool beyond the two. The session knows whether it has one by that name.
+    /// A call to the job tool. The session knows whether it offers it.
+    Job {
+        /// The input as the model wrote it, for the intent line.
+        input: serde_json::Value,
+        /// What it asks for, or what is wrong with the input.
+        asked: Result<JobInput, String>,
+    },
+    /// A call to a tool beyond these. The session knows whether it has one by that name.
     Other {
         /// The input as the model wrote it.
         input: serde_json::Value,
@@ -123,6 +131,10 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
                 input: input.clone(),
                 edit,
             },
+        },
+        JOB => Checked::Job {
+            asked: JobInput::read(input),
+            input: input.clone(),
         },
         _ => Checked::Other {
             input: input.clone(),

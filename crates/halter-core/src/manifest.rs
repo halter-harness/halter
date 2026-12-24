@@ -13,7 +13,7 @@ use crate::project_instructions::ProjectInstructions;
 use crate::prompt::system_prompt;
 use crate::sandbox::file_rules::WorkspaceAccess;
 use crate::sandbox_setting::SandboxSetting;
-use crate::tool::{ToolSpec, tool_specs};
+use crate::tool::{ToolSpec, tool_specs, tool_specs_with_jobs};
 
 /// Line 0 of every session record.
 ///
@@ -102,8 +102,10 @@ pub struct PromptFacts {
     pub granted: Vec<String>,
     /// Whether commands and edits may change the workspace.
     pub workspace_access: WorkspaceAccess,
-    /// Whether the session has tools beyond the shell and the edit tool.
+    /// Whether the session has tools beyond the shell, the edit tool and the job tool.
     pub has_added_tools: bool,
+    /// Whether the session has the job tool.
+    pub has_job_tool: bool,
 }
 
 /// Why a session's manifest could not be built.
@@ -122,8 +124,9 @@ pub enum ManifestError {
 
 impl Manifest {
     /// Builds a new session's manifest, with this build's prompt and tools for a session in
-    /// `sandbox`, whose prompt in the `os` setting also tells the model `facts`. Its mode is
-    /// headless; a session that stays open sets `mode` afterwards.
+    /// `sandbox`. In the `os` setting the prompt also tells the model `facts`, and the job tool is
+    /// among the tools where they name it. Its mode is headless; a session that stays open sets
+    /// `mode` afterwards.
     ///
     /// The profile is checked again, since a flag may have replaced one of its values, and its
     /// hash is taken as it is now.
@@ -138,6 +141,10 @@ impl Manifest {
     ) -> Result<Manifest, ManifestError> {
         profile.check()?;
         check_cost_cap(&profile, &limits)?;
+        let tools = match sandbox {
+            SandboxSetting::Os if facts.has_job_tool => tool_specs_with_jobs(),
+            SandboxSetting::Os | SandboxSetting::Outside => tool_specs(sandbox),
+        };
         Ok(Manifest {
             schema_version: SCHEMA_VERSION,
             session_id,
@@ -146,7 +153,7 @@ impl Manifest {
             profile_sha256: profile.sha256(),
             profile,
             prompt: system_prompt(sandbox, facts),
-            tools: tool_specs(sandbox),
+            tools,
             limits,
             workspace,
             project_instructions: None,
