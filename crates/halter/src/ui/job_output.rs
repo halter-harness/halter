@@ -37,6 +37,8 @@ pub(crate) enum ReadBack {
         is_empty: bool,
         /// Whether more came before what is shown.
         has_more_before: bool,
+        /// Why nothing that the job printed after it was saved, when that is so.
+        not_saved_after: Option<String>,
     },
     /// It could not be read, for this reason.
     Failed(String),
@@ -71,10 +73,12 @@ impl ShownOutput {
             Ok(NewestJobOutput {
                 text,
                 has_more_before,
+                not_saved_after,
             }) => {
                 self.read_back = ReadBack::Text {
                     is_empty: text.is_empty(),
                     has_more_before,
+                    not_saved_after,
                 };
                 if text != self.text {
                     self.text = text;

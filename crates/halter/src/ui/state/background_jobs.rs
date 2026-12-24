@@ -203,6 +203,8 @@ mod tests {
 
     use super::*;
     use crate::additions::Addition;
+    use crate::model_choices::tests::made_up_choices;
+    use crate::model_choices::{Picked, PickedFor};
     use crate::ui::sample::{
         job_ended, job_exit, job_started, prompt_ended, prompt_started, session_started,
         turn_started,
@@ -338,8 +340,31 @@ mod tests {
         state.take_event(done(6, 1));
         assert_eq!(state.due(), None);
         assert!(state.page.is_none(), "it was asked once");
+        state.join(Addition::Server("tracker".to_owned()), true);
+        state.due();
+        assert!(asks(&state), "another change asks again");
+        state.take_key(key(KeyCode::Char('n')));
+        state.join(Addition::Server("tracker".to_owned()), false);
         state.take_event(done(7, 2));
         assert_eq!(state.due(), gives);
+    }
+
+    #[test]
+    fn a_picked_model_takes_over_though_something_else_waits_for_the_jobs() {
+        let mut state = with_two_jobs();
+        state.join(server(), true);
+        state.due();
+        let picked = Box::new(Picked {
+            profile: made_up_choices().used[0].profile.clone(),
+            agreed: None,
+            counts: PickedFor::ThisSession,
+            prices: None,
+            window_tokens: None,
+        });
+        state.picked = Some(picked.clone());
+        assert_eq!(state.due(), None, "the question is on the screen");
+        state.take_key(key(KeyCode::Char('n')));
+        assert_eq!(state.due(), Some(Action::ChangeModel(picked)));
     }
 
     #[test]
@@ -374,6 +399,22 @@ mod tests {
         }
         assert_eq!(state.take_key_at(y, at("01:00.4")), None);
         assert_eq!(state.take_key_at(y, at("01:00.5")), Some(Action::Quit));
+
+        // The key that opened the question is held down.
+        let mut state = with_two_jobs();
+        assert_eq!(state.take_key(control('d')), None);
+        let drawn = |state: &mut State, time: &str| {
+            if let Some(Page::Closing(page)) = &mut state.page {
+                page.drawn_at(at(time));
+            }
+        };
+        for (shown, pressed) in [("02:00", "02:00.6"), ("02:00.7", "02:01.6")] {
+            drawn(&mut state, shown);
+            assert_eq!(state.take_key_at(control('d'), at(pressed)), None);
+        }
+        drawn(&mut state, "02:02");
+        let quits = state.take_key_at(control('d'), at("02:03"));
+        assert_eq!(quits, Some(Action::Quit));
     }
 
     #[test]

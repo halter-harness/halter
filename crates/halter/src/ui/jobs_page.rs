@@ -141,7 +141,7 @@ impl JobsPage {
             return self.stop();
         }
         match &mut self.output {
-            Some(output) => {
+            Some(_) => {
                 let asked = match code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.output = None;
@@ -152,7 +152,7 @@ impl JobsPage {
                     KeyCode::PageUp => Asked::Up(ROWS_AT_ONCE),
                     KeyCode::PageDown => Asked::Down(ROWS_AT_ONCE),
                     KeyCode::End => {
-                        output.follow(true);
+                        self.follow_the_end();
                         Asked::Nothing
                     }
                     _ => Asked::Nothing,
@@ -206,10 +206,18 @@ impl JobsPage {
     /// Takes in whether the last row was in sight as the page was drawn. From there on it follows
     /// the end.
     pub(crate) fn drawn(&mut self, last_row_in_sight: bool) {
+        if last_row_in_sight {
+            self.follow_the_end();
+        }
+    }
+
+    fn follow_the_end(&mut self) {
         if let Some(output) = &mut self.output
-            && last_row_in_sight
+            && !output.follows()
         {
             output.follow(true);
+            // The text stood still meanwhile, and the job may have ended.
+            self.read_at = None;
         }
     }
 
@@ -287,6 +295,18 @@ impl JobsPage {
         let printed_nothing = self.printed(job).is_some_and(|bytes| bytes == 0);
         let note = match read {
             ReadBack::Failed(why) => Some(format!("Halter can't read the output: {why}.")),
+            ReadBack::Text {
+                not_saved_after: Some(why),
+                is_empty,
+                ..
+            } => {
+                let what = if *is_empty {
+                    "The output is not saved"
+                } else {
+                    "What it printed after this is not saved"
+                };
+                Some(format!("{what}: {}.", plain(why)))
+            }
             ReadBack::Text { is_empty: true, .. } if job.end.is_none() => {
                 Some("It has printed nothing so far.".to_owned())
             }
@@ -705,6 +725,15 @@ mod tests {
         assert!(page.follows_the_end(), "the user came back to the end");
         page.look(&scratch.0, &scratch.0, at(3));
         assert!(text(&mut page, 3).ends_with("two"));
+
+        page.take_key(KeyCode::Up);
+        scratch.write("job-1.txt", "one\ntwo\nthree\n");
+        page.changed(vec![job(1, Some(JobEnding::CutOff))]);
+        page.look(&scratch.0, &scratch.0, at(4));
+        assert!(text(&mut page, 4).ends_with("two"));
+        page.take_key(KeyCode::End);
+        assert!(page.look(&scratch.0, &scratch.0, at(5)));
+        assert!(text(&mut page, 5).ends_with("three"));
     }
 
     #[test]
@@ -725,6 +754,21 @@ mod tests {
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
         page.look(&scratch.0, &scratch.0, at(3));
         assert!(text(&mut page, 3).contains("Only the newest part is shown here."));
+
+        scratch.write("job-1.not-saved.txt", "the disk is nearly full");
+        page.changed(vec![job(1, Some(JobEnding::CutOff))]);
+        page.look(&scratch.0, &scratch.0, at(4));
+        let shown = text(&mut page, 4);
+        let why = "What it printed after this is not saved: the disk is nearly full.";
+        assert!(shown.contains(why), "{shown}");
+        fs::remove_file(scratch.0.join("job-1.txt")).unwrap();
+        page.changed(vec![job(1, None)]);
+        page.look(&scratch.0, &scratch.0, at(5));
+        let shown = text(&mut page, 5);
+        assert!(
+            shown.contains("The output is not saved: the disk"),
+            "{shown}"
+        );
     }
 
     #[test]

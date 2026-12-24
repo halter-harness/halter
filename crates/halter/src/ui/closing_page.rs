@@ -8,7 +8,7 @@ use ratatui::text::Line;
 
 use crate::text_log::in_one_row;
 use crate::ui::file_differences::said;
-use crate::ui::gate_question::{SETTLE, settled};
+use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::listed_jobs::ListedJob;
@@ -76,6 +76,16 @@ impl ClosingPage {
     /// the key may have been meant for the text being written.
     pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
         settled(self.shown_at, SETTLE, now)
+    }
+
+    /// Whether the page takes a control key pressed at `now`. The same key can have opened the
+    /// question, so one that is held down waits for as long as it is.
+    pub(crate) fn takes_control_key_at(&mut self, now: Timestamp) -> bool {
+        let takes = settled(self.shown_at, SETTLE_AFTER_THE_SAME_KEY, now);
+        if !takes {
+            self.shown_at = None;
+        }
+        takes
     }
 
     /// Takes a key.

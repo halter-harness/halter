@@ -1968,6 +1968,7 @@ impl State {
             return format!("The key for {name} is saved.");
         }
         self.has_new_key = true;
+        self.opening_again = OpeningAgain::AsksFirst;
         format!("The key for {name} is saved, and this session uses it from its next prompt on.")
     }
 
@@ -2481,10 +2482,15 @@ impl State {
         {
             return None;
         }
-        if let (None, Some(Page::Closing(page))) = (&self.question, &self.page)
-            && !page.takes_keys_at(now)
-        {
-            return None;
+        if let (None, Some(Page::Closing(page))) = (&self.question, &mut self.page) {
+            let takes = if control {
+                page.takes_control_key_at(now)
+            } else {
+                page.takes_keys_at(now)
+            };
+            if !takes {
+                return None;
+            }
         }
         if let (None, None, None, Some(after)) = (
             &self.question,
@@ -2807,6 +2813,7 @@ impl State {
     /// change.
     pub(crate) fn join(&mut self, addition: Addition, on: bool) -> bool {
         if on {
+            self.opening_again = OpeningAgain::AsksFirst;
             self.joining.insert(addition)
         } else {
             self.joining.remove(&addition)
@@ -2853,6 +2860,7 @@ impl State {
     /// its own.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
+        self.opening_again = OpeningAgain::AsksFirst;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
@@ -2906,12 +2914,13 @@ impl State {
             return None;
         }
         if self.cut_off.is_none() {
-            if !self.joining.is_empty() {
-                if !self.jobs_let_it_open_again() {
-                    return None;
-                }
+            if !self.joining.is_empty() && self.jobs_let_it_open_again() {
                 self.wait_for(ReplacedBy::ThisOneWithMore);
                 return Some(Action::GiveMore(self.joining.clone()));
+            }
+            // The user may just have been asked about the jobs.
+            if self.page.is_some() {
+                return None;
             }
             if let Some(picked) = self.picked.take() {
                 self.wait_for(ReplacedBy::ThisOneWithAnotherModel);

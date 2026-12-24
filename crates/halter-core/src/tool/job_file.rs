@@ -21,6 +21,11 @@ pub(crate) fn older_job_file(job: u32) -> String {
     format!("job-{job}.old.txt")
 }
 
+/// The name of the file that says why the job with the number `job` has output that is not saved.
+pub(crate) fn not_saved_file(job: u32) -> String {
+    format!("job-{job}.not-saved.txt")
+}
+
 /// Which of a job's output its files hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct SavedOutput {
@@ -45,7 +50,8 @@ pub(super) enum FileNews {
 /// Both count against the session's limit. A file is made with the first byte.
 ///
 /// A thread of its own writes them. The first failure ends the writing for good, and the files
-/// then keep what they hold.
+/// then keep what they hold. `job-N.not-saved.txt` says why, for whoever reads the files while the
+/// job runs.
 #[derive(Debug)]
 pub(crate) struct JobFile {
     pub(super) queue: mpsc::Sender<Vec<u8>>,
@@ -122,12 +128,21 @@ impl<T: Fn(FileNews)> Writer<T> {
                     Ok(written) => left = &left[written..],
                     Err(why) => {
                         self.bring_back();
+                        self.leave_word(&why);
                         (self.tell)(FileNews::Ended(why));
                         return;
                     }
                 }
             }
         }
+    }
+
+    /// Writes down why the files hold no more from now on. It is a few bytes, so it is not counted
+    /// against the limits.
+    fn leave_word(&self, why: &NotSaved) {
+        let file = self.folder.new_file(&not_saved_file(self.job));
+        // Where nothing can be written, the model is told all the same.
+        let _ = file.and_then(|mut file| file.write_all(why.reason().as_bytes()));
     }
 
     /// Gives the older file the name of the newest when a new one was not begun.

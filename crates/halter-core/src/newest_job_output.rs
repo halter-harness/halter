@@ -1,10 +1,10 @@
 //! Reads back the newest part of what a background job has printed, for a client that shows it.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::tool::job_file::{job_file, older_job_file};
+use crate::tool::job_file::{job_file, not_saved_file, older_job_file};
 
 /// The end of a job's output as its files hold it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -13,6 +13,8 @@ pub struct NewestJobOutput {
     pub text: String,
     /// Whether the files hold more output before that.
     pub has_more_before: bool,
+    /// Why the files hold nothing that the job printed after this, when they stopped taking it.
+    pub not_saved_after: Option<String>,
 }
 
 /// How many bytes of the output of `job` the session's `outputs` folder holds now. A job that has
@@ -33,7 +35,7 @@ pub fn job_output_size(outputs: &Path, job: u32) -> io::Result<u64> {
     Ok(size)
 }
 
-/// Reads the last `most` bytes of the output of `job` from the session's `outputs` folder. The job
+/// Reads the last `most` bytes of the saved output of `job` from the session's `outputs` folder. The job
 /// may print meanwhile. A job that has printed nothing has no file and gives an empty text.
 ///
 /// # Errors
@@ -46,13 +48,19 @@ pub fn newest_job_output(outputs: &Path, job: u32, most: u64) -> io::Result<Newe
     has_more_before |= more_in_older;
     bytes.extend(newest);
     if has_more_before {
-        // The first line may have lost its start.
-        let line_break = bytes.iter().position(|byte| *byte == b'\n');
+        // The first line may have lost its start. One that is all there is stays.
+        let before_the_last = &bytes[..bytes.len().saturating_sub(1)];
+        let line_break = before_the_last.iter().position(|byte| *byte == b'\n');
         bytes.drain(..line_break.map_or(0, |at| at + 1));
     }
     Ok(NewestJobOutput {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         has_more_before,
+        not_saved_after: match fs::read_to_string(outputs.join(not_saved_file(job))) {
+            Ok(why) => Some(why),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        },
     })
 }
 
@@ -73,7 +81,6 @@ fn end_of(path: &Path, most: u64) -> io::Result<(Vec<u8>, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::PathBuf;
 
     use super::*;
@@ -123,5 +130,9 @@ mod tests {
         let scratch = Scratch::new("line");
         fs::write(scratch.0.join("job-2.txt"), b"abc\xffdef").unwrap();
         assert_eq!(scratch.newest(4), ("\u{fffd}def".to_owned(), true));
+        fs::write(scratch.0.join("job-2.txt"), "abcdefgh\n").unwrap();
+        assert_eq!(scratch.newest(4), ("fgh\n".to_owned(), true));
+        assert_eq!(scratch.newest(1), ("\n".to_owned(), true));
+        assert_eq!(scratch.newest(0), (String::new(), true));
     }
 }
