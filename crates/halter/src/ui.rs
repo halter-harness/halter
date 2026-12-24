@@ -10,6 +10,7 @@ mod clipboard_picture;
 mod code_colours;
 mod columns;
 mod cut_off_bar;
+mod download_words;
 mod driver;
 mod dropped_files;
 mod edit_diff;
@@ -117,6 +118,7 @@ use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_rea
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
 use crate::held_prompts::HeldPrompts;
+use crate::hub_work::HubWork;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -187,7 +189,7 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         None => {
             let taken = match pick_first_model(&args, &runtime)? {
                 FirstModel::IsSet => None,
-                FirstModel::Picked(taken) => Some(taken),
+                FirstModel::Picked(taken) => Some(*taken),
                 FirstModel::Missing => {
                     return Ok(Outcome::Shown("no session opened".to_owned()));
                 }
@@ -414,6 +416,8 @@ struct Taken {
     signals: Signals,
     /// What the terminal can show.
     looks: Looks,
+    /// The download that the user began there, and what else runs of such work.
+    hub: HubWork,
 }
 
 /// What the terminal can show, and its background.
@@ -473,12 +477,18 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
         return Err(Outcome::CannotRun(no_sessions(&folder, &list)));
     }
     let mut list = Picker::new(list, folder, LeavesTo::TheShell);
-    before_the_session(runtime, move |screen, look, stop| {
+    let (picked, (signals, looks)) = before_the_session(runtime, move |screen, look, stop| {
         // A lock that can't be tried is no reason to refuse here: opening the session says
         // what is wrong with it.
         let in_use = |session_id: &str| in_use(&sessions_folder, session_id).unwrap_or(false);
         list.run(screen, look, &SystemClock, in_use, stop)
-    })
+    })?;
+    let taken = Taken {
+        signals,
+        looks,
+        hub: HubWork::new(),
+    };
+    Ok((picked, taken))
 }
 
 /// What a new session has its model from.
@@ -486,7 +496,7 @@ enum FirstModel {
     /// Its profile file, or a flag.
     IsSet,
     /// The profile file that was made for the model the user picked.
-    Picked(Taken),
+    Picked(Box<Taken>),
     /// Nothing, since the user picked none.
     Missing,
 }
@@ -513,17 +523,25 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
                 models_here(&handle, &[], setting, Some(&place), only_local, now)
             },
             store: stored_keys(setting),
+            setting,
             has_cost_cap,
             runtime: &handle,
         };
         let found = (machine.find)();
-        FirstStart::new(folder, found).run(screen, look, &SystemClock, &machine, stop)
+        let mut start = FirstStart::new(folder, found);
+        let picked = start.run(screen, look, &SystemClock, &machine, stop)?;
+        Ok(picked.map(|picked| (picked, start.into_downloads())))
     })?;
-    let Some(picked) = picked else {
+    let Some((picked, hub)) = picked else {
         return Ok(FirstModel::Missing);
     };
     runtime.block_on(start_with(*picked, &file))?;
-    Ok(FirstModel::Picked(taken))
+    let (signals, looks) = taken;
+    Ok(FirstModel::Picked(Box::new(Taken {
+        signals,
+        looks,
+        hub,
+    })))
 }
 
 /// Whether there is no `file`. One that can't be looked at is there for a session to complain of.
@@ -554,7 +572,7 @@ fn before_the_session<T: Send + 'static>(
     ) -> std::io::Result<Option<T>>
     + Send
     + 'static,
-) -> Result<(Option<T>, Taken), Outcome> {
+) -> Result<(Option<T>, (Signals, Looks)), Outcome> {
     let (settings, _) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
@@ -597,7 +615,7 @@ fn before_the_session<T: Send + 'static>(
         match picked {
             Ok(Ok(picked)) => {
                 let picked = unless_stopped(picked, &stop);
-                Ok((picked, Taken { signals, looks }))
+                Ok((picked, (signals, looks)))
             }
             Ok(Err(error)) => Err(Outcome::Shown(format!(
                 "no session opened, since the terminal could no longer be used: {error}"
@@ -1122,11 +1140,12 @@ fn show(
     let mouse = mouse(args.no_mouse);
     let args = Arc::new(args);
     let outcome = runtime.block_on(async move {
-        let (mut signals, looks) = match taken {
-            Some(Taken { signals, looks }) => (signals, Some(looks)),
+        let (mut signals, looks, hub) = match taken {
+            Some(taken) => (taken.signals, Some(taken.looks), taken.hub),
             None => (
                 Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?,
                 None,
+                HubWork::new(),
             ),
         };
         let mut session = opening.start()?;
@@ -1134,7 +1153,7 @@ fn show(
         let mut drawn = match take_the_screen(mouse) {
             Ok(screen) => Drawn {
                 screen: ManuallyDrop::new(screen),
-                state: first_state(looks, mouse),
+                state: first_state(looks, mouse, hub),
             },
             Err(outcome) => {
                 session.close().await;
@@ -1482,7 +1501,7 @@ impl Drawn {
 }
 
 /// The state the first session begins with: the user's look, on this terminal.
-fn first_state(looks: Looks, mouse: Mouse) -> State {
+fn first_state(looks: Looks, mouse: Mouse, hub: HubWork) -> State {
     let (settings, problem) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
@@ -1493,6 +1512,7 @@ fn first_state(looks: Looks, mouse: Mouse) -> State {
     state.background = looks.background;
     state.glyphs = looks.glyphs;
     state.clicks = mouse == Mouse::Taken;
+    state.hub = hub;
     state
 }
 

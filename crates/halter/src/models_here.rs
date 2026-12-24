@@ -9,18 +9,21 @@ use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{KNOWN_PROVIDERS, KnownProvider, LocalServer, USUAL_PORTS, local_servers};
+use halter_models::{
+    KNOWN_PROVIDERS, KnownProvider, LocalServer, Machine, USUAL_PORTS, local_servers,
+};
 use jiff::Timestamp;
 use tokio::runtime::Handle;
 
 use crate::halter_home::{ProfilePlace, halter_home};
 use crate::key_test::{KeyToAdd, owner_of};
 use crate::local_models::program_name;
-use crate::local_run::ready_here;
+use crate::local_run::{ready_here, runs_models};
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
     KeyPlace, KeysToAdd, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
 };
+use crate::open_models::DownloadsHere;
 use crate::price_list;
 use crate::run::utc_day;
 use crate::stored_keys::stored_keys;
@@ -134,6 +137,7 @@ pub(crate) fn models_here(
     };
     let mut choices = model_choices(&sources, &today);
     choices.keys_to_add = keys_to_add;
+    choices.downloads = downloads_here(runtime, &list, setting);
     choices.looked = looked(&providers, &servers, &choices, &ports);
     if let Some(flag) = profile.and_then(ProfilePlace::flag) {
         choices = choices.with_nothing_saved(flag);
@@ -142,6 +146,25 @@ pub(crate) fn models_here(
         choices.of_new_sessions = OfNewSessions::Saved(model);
     }
     (choices.kept_to(only_local), problem)
+}
+
+/// What there is to know before a model is downloaded, for a Halter whose models are in `list`. None
+/// where Halter runs no models, or can't tell how much memory they would get.
+fn downloads_here(
+    runtime: &Handle,
+    list: &ModelList,
+    setting: SandboxSetting,
+) -> Option<DownloadsHere> {
+    if !runs_models(setting) {
+        return None;
+    }
+    let machine = runtime.block_on(Machine::this_one()).ok().flatten()?;
+    Some(DownloadsHere::look(
+        &halter_home().ok()?,
+        list,
+        machine,
+        MACHINE,
+    ))
 }
 
 /// What a screen calls this machine.

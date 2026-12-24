@@ -22,14 +22,18 @@ pub(crate) fn fill_local(profile: &mut Profile) {
     profile.model.reads_pictures.get_or_insert(false);
 }
 
+/// Whether Halter runs models on this machine for a session with the sandbox `setting`.
+pub(crate) fn runs_models(setting: SandboxSetting) -> bool {
+    match setting {
+        SandboxSetting::Os => ProgramArchive::for_this_machine().is_some(),
+        SandboxSetting::Outside => false,
+    }
+}
+
 /// The models of `list` that a session with the sandbox `setting` could run now, as far as that
 /// shows without reading their files.
 pub(crate) fn ready_here(list: &ModelList, setting: SandboxSetting) -> Vec<LocalModel> {
-    let can_run = match setting {
-        SandboxSetting::Os => ProgramArchive::for_this_machine().is_some(),
-        SandboxSetting::Outside => false,
-    };
-    if !can_run {
+    if !runs_models(setting) {
         return Vec::new();
     }
     let is_there = |model: &&LocalModel| model.files.iter().all(|file| file.path.is_file());

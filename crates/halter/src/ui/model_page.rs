@@ -1,8 +1,10 @@
 //! The page where the user picks the model that the session goes on with.
 
 mod add_key;
+mod get_model;
 mod local_list;
 mod looked;
+mod offer_page;
 mod question;
 pub(crate) mod switch;
 
@@ -15,17 +17,20 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, Loading};
 use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, WhyNot};
 use crate::model_choices::{
     KeyPlace, LastUsed, ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor,
     ProviderChoice, is_one_model,
 };
+use crate::open_models::DownloadsHere;
 use crate::pasted_key::PastedKey;
 use crate::ui::columns::{Column, Value, laid_out};
-use crate::ui::item_lines::{MARGIN, TEXT_START, pieces, plain, token_count, wrap};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, pieces, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::model_page::add_key::AddKey;
+use crate::ui::model_page::get_model::{Around, GetModel};
 use crate::ui::model_page::question::Question;
 use crate::ui::note_words::day_of;
 use crate::ui::theme::{Theme, marks};
@@ -52,6 +57,10 @@ pub(crate) struct ModelPage {
     looked: Option<looked::Place>,
     /// Where the user gives Halter a key, when that stands in place of the lists.
     add_key: Option<AddKey>,
+    /// Where the user finds a model to download, when that stands in place of the lists.
+    get_model: Option<GetModel>,
+    /// The download that runs, as it was last looked at.
+    loading: Option<Loading>,
     /// What the user has to agree to first, which stands in place of all else.
     question: Option<Question>,
     /// Why the session takes no prompt, in a sentence or two, when it takes none.
@@ -98,6 +107,10 @@ pub(crate) enum Asked {
     LookAgain,
     /// To test this key for this provider, and to store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// To ask this of Hugging Face, and to give the answer to `take_hub_answer`.
+    Hub(HubAsk),
+    /// To begin or end a download.
+    Download(DownloadAsk),
     /// To agree to a question that was not whole in sight.
     NotInSight,
     /// To open the profile file.
@@ -141,6 +154,8 @@ impl ModelPage {
             search: None,
             looked: None,
             add_key: None,
+            get_model: None,
+            loading: None,
             question: None,
             held: None,
         }
@@ -210,11 +225,19 @@ impl ModelPage {
             }
             return asked;
         }
+        let around = around(&self.choices, self.loading.as_ref());
+        if let (Some(get_model), Some(around)) = (&mut self.get_model, around) {
+            let asked = get_model.take_key(code, around);
+            if asked == Asked::Close {
+                self.get_model = None;
+                return Asked::Nothing;
+            }
+            return asked;
+        }
         if self.search.is_some() {
             return self.key_in_search(code);
         }
-        let adds = usize::from(self.can_add_a_key());
-        let rows = self.choices.used.len() + self.choices.providers.len() + adds;
+        let rows = self.first_way() + self.ways().len();
         match code {
             KeyCode::Esc | KeyCode::Char('q') => return Asked::Close,
             KeyCode::Up => self.chosen = self.chosen.saturating_sub(1),
@@ -237,16 +260,75 @@ impl ModelPage {
     /// Whether there is anything to choose.
     fn has_rows(&self) -> bool {
         let choices = &self.choices;
-        self.can_add_a_key() || !(choices.used.is_empty() && choices.providers.is_empty())
+        !(self.ways().is_empty() && choices.used.is_empty() && choices.providers.is_empty())
     }
 
     fn can_add_a_key(&self) -> bool {
         !self.choices.keys_to_add.providers.is_empty()
     }
 
-    /// Whether the user is on the row that adds a key.
-    fn on_add_a_key(&self) -> bool {
-        self.chosen == self.choices.used.len() + self.choices.providers.len()
+    /// The rows at the end, each a way to a model that isn't in the lists.
+    fn ways(&self) -> Vec<Way> {
+        let download = self.choices.downloads.as_ref().map(|_| Way::Download);
+        let add_key = self.can_add_a_key().then_some(Way::AddKey);
+        download.into_iter().chain(add_key).collect()
+    }
+
+    /// The place of the first of those rows.
+    fn first_way(&self) -> usize {
+        self.choices.used.len() + self.choices.providers.len()
+    }
+
+    /// The way to another model that the user is on.
+    fn on_way(&self) -> Option<Way> {
+        let index = self.chosen.checked_sub(self.first_way())?;
+        self.ways().get(index).copied()
+    }
+
+    /// Whether the page waits for an answer of Hugging Face.
+    pub(crate) fn waits_for_the_hub(&self) -> bool {
+        self.get_model.as_ref().is_some_and(GetModel::waits)
+    }
+
+    /// Takes in the answer to an `Asked::Hub`.
+    pub(crate) fn take_hub_answer(&mut self, answer: HubAnswer) {
+        if let Some(get_model) = &mut self.get_model {
+            get_model.take_answer(answer);
+        }
+    }
+
+    /// Takes in how far the download is that runs, if one does.
+    pub(crate) fn set_loading(&mut self, loading: Option<Loading>) {
+        self.loading = loading;
+    }
+
+    /// What is known of downloads to this machine, when Halter runs models on it.
+    pub(crate) fn downloads(&self) -> Option<&DownloadsHere> {
+        self.choices.downloads.as_ref()
+    }
+
+    /// Says on the page of downloads why one did not begin or go on. Returns the words when that page
+    /// is not shown.
+    pub(crate) fn say_of_the_download(&mut self, why: String) -> Option<String> {
+        match &mut self.get_model {
+            Some(get_model) => {
+                get_model.say(why);
+                None
+            }
+            None => Some(why),
+        }
+    }
+
+    /// Takes in what is known of downloads now.
+    pub(crate) fn set_downloads(&mut self, downloads: DownloadsHere) {
+        self.choices.downloads = Some(downloads);
+    }
+
+    /// Whether the user is in the middle of finding a model, so that a page made anew would lose
+    /// what they do.
+    pub(crate) fn is_finding_a_model(&self) -> bool {
+        let get_model = self.get_model.as_ref();
+        get_model.is_some_and(|get_model| !get_model.is_at_the_start())
     }
 
     /// Whether a key is being tested, which the page waits for.
@@ -338,6 +420,9 @@ impl ModelPage {
         if let Some(place) = &mut self.looked {
             place.at_the_end = whole_in_sight;
         }
+        if let Some(get_model) = &mut self.get_model {
+            get_model.drawn(whole_in_sight);
+        }
     }
 
     /// Whether the page takes a key pressed at `now`: the yes to a question waits until the
@@ -352,6 +437,8 @@ impl ModelPage {
     pub(crate) fn take_paste(&mut self, text: &str) {
         if let Some(add_key) = &mut self.add_key {
             add_key.take_paste(text);
+        } else if let Some(get_model) = &mut self.get_model {
+            get_model.take_paste(text);
         } else if let Some(search) = &mut self.search {
             search
                 .typed
@@ -397,10 +484,17 @@ impl ModelPage {
     }
 
     fn open_chosen(&mut self) {
-        if self.on_add_a_key() {
-            let keys = &self.choices.keys_to_add;
-            self.add_key = Some(AddKey::new(keys.providers.clone(), keys.place));
-            return;
+        match self.on_way() {
+            Some(Way::AddKey) => {
+                let keys = &self.choices.keys_to_add;
+                self.add_key = Some(AddKey::new(keys.providers.clone(), keys.place));
+                return;
+            }
+            Some(Way::Download) => {
+                self.get_model = Some(GetModel::default());
+                return;
+            }
+            None => {}
         }
         let index = self.chosen.checked_sub(self.choices.used.len());
         if let Some(provider) = index.and_then(|index| self.choices.providers.get(index)) {
@@ -425,6 +519,9 @@ impl ModelPage {
         if let Some(add_key) = &self.add_key {
             return add_key.keys(send, narrow);
         }
+        if let (Some(get_model), Some(around)) = (&self.get_model, self.around()) {
+            return get_model.keys(send, narrow, around);
+        }
         let mut keys = Vec::new();
         let on = self.on();
         if on.is_some_and(|choice| choice.cannot().is_none()) {
@@ -438,10 +535,10 @@ impl ModelPage {
             keys.push(KeyHint::new(send, uses));
             keys.extend(self.key_for_this_session(narrow));
         } else if on.is_none() && self.search.is_none() && self.has_rows() {
-            let opens = if self.on_add_a_key() {
-                "choose a provider"
-            } else {
-                "see its models"
+            let opens = match self.on_way() {
+                Some(Way::AddKey) => "choose a provider",
+                Some(Way::Download) => "see what to download",
+                None => "see its models",
             };
             keys.push(KeyHint::new(send, opens));
         }
@@ -498,6 +595,9 @@ impl ModelPage {
         if let Some(add_key) = &self.add_key {
             return add_key.escape();
         }
+        if let Some(get_model) = &self.get_model {
+            return get_model.escape();
+        }
         match &self.search {
             Some(search) if !search.typed.is_empty() => "clear the search",
             Some(_) => "go back",
@@ -533,6 +633,11 @@ impl ModelPage {
         if let Some(add_key) = &self.add_key {
             add_key.draw(&mut page);
             return (page.lines, page.chosen, 0);
+        }
+        if let (Some(get_model), Some(around)) = (&self.get_model, self.around()) {
+            get_model.draw(&mut page, around);
+            let heading = page.chosen.start;
+            return (page.lines, page.chosen, heading);
         }
         match &self.search {
             Some(search) => search.draw(&mut page),
@@ -682,18 +787,59 @@ impl ModelPage {
             let chosen = self.chosen.checked_sub(self.choices.used.len());
             page.table(&columns, &rows, chosen);
         }
-        if self.can_add_a_key() {
+        let ways: Vec<_> = self
+            .ways()
+            .into_iter()
+            .map(|way| self.way_row(way, theme))
+            .collect();
+        if !ways.is_empty() {
             page.gap(2);
             page.title("Or add another");
-            let says = add_key::words_for(&self.choices.keys_to_add.providers);
-            let row = vec![
-                ("Add an API key".to_owned(), theme.text),
-                (says, theme.quiet),
-            ];
-            let laid = laid_out(&[column("", 0), column("", 1)], &[row], page.room(), theme);
-            page.rows(laid.rows, self.on_add_a_key().then_some(0));
+            let laid = laid_out(&[column("", 0), column("", 1)], &ways, page.room(), theme);
+            page.rows(laid.rows, self.chosen.checked_sub(self.first_way()));
         }
     }
+
+    fn way_row(&self, way: Way, theme: &Theme) -> Vec<Value> {
+        let (name, says) = match way {
+            Way::Download => ("Download an open model", self.downloads_say()),
+            Way::AddKey => (
+                "Add an API key",
+                add_key::words_for(&self.choices.keys_to_add.providers),
+            ),
+        };
+        vec![(name.to_owned(), theme.text), (says, theme.quiet)]
+    }
+
+    /// The download that runs or waits to be gone on with, or else why to download a model.
+    fn downloads_say(&self) -> String {
+        let downloads = self.choices.downloads.as_ref();
+        let unfinished = downloads.and_then(|it| it.unfinished.first());
+        match (&self.loading, unfinished) {
+            (Some(loading), _) => format!("{} is on its way.", loading.id),
+            (None, Some((model, _))) => format!("{} is not finished.", model.id),
+            (None, None) => format!(
+                "It runs on {}, so your code stays here.",
+                downloads.map_or("this machine", |it| it.called)
+            ),
+        }
+    }
+
+    fn around(&self) -> Option<Around<'_>> {
+        around(&self.choices, self.loading.as_ref())
+    }
+}
+
+/// A row that leads to a model that isn't in the lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Download,
+    AddKey,
+}
+
+fn around<'a>(choices: &'a ModelChoices, loading: Option<&'a Loading>) -> Option<Around<'a>> {
+    let here = choices.downloads.as_ref()?;
+    Some(Around { here, loading })
 }
 
 impl Search {
@@ -964,6 +1110,53 @@ impl Drawn<'_> {
         }
         self.gap(1);
         self.rows(laid.rows, chosen);
+    }
+
+    /// `rows` in groups, each under its title, with one row of headings above them all. A group
+    /// without rows is left out.
+    fn grouped(
+        &mut self,
+        columns: &[Column],
+        rows: &[Vec<Value>],
+        groups: &[(&'static str, Range<usize>)],
+        chosen: usize,
+    ) {
+        let laid = laid_out(columns, rows, self.room(), self.theme);
+        if rows.is_empty() {
+            return;
+        }
+        for heading in laid.headings {
+            let mut spans = vec![Span::raw(" ".repeat(TEXT_START))];
+            spans.extend(heading);
+            self.lines.push(Line::from(spans));
+        }
+        let mut is_first = true;
+        for (title, group) in groups.iter().filter(|(_, group)| !group.is_empty()) {
+            self.gap(if is_first { 1 } else { 2 });
+            is_first = false;
+            self.title(title);
+            let rows = laid.rows[group.clone()].to_vec();
+            let chosen = chosen.checked_sub(group.start);
+            self.rows(rows, chosen.filter(|chosen| *chosen < group.len()));
+        }
+    }
+
+    /// What `rows` say of one thing, each a name and a value that goes on below itself.
+    fn named(&mut self, rows: Vec<(&'static str, Value)>) {
+        let quiet = Style::new().fg(self.theme.quiet);
+        let names = rows.iter().map(|(name, _)| display_width(name)).max();
+        let names = names.unwrap_or(0) + 3;
+        for (name, (value, colour)) in rows {
+            let mut before = format!("{name:names$}");
+            for row in wrap(&value, self.room().saturating_sub(names).max(1)) {
+                self.lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(TEXT_START)),
+                    Span::styled(before, quiet),
+                    Span::styled(row, Style::new().fg(colour)),
+                ]));
+                before = " ".repeat(names);
+            }
+        }
     }
 
     /// `rows` with the mark and the fill on the `chosen` one.

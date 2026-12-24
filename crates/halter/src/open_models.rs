@@ -1,0 +1,395 @@
+//! Looks at open models on Hugging Face for the user and downloads the one they agree to.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use halter_core::clock::Clock;
+use halter_core::model_list::{LocalFile, LocalModel, ModelList, UnfinishedFile, UnfinishedModel};
+use halter_models::{
+    DownloadProgress, Fit, HeaderError, HubError, HubFiles, HuggingFace, KnownPublisher, Machine,
+    ModelDownloadError, ModelFileError, ModelFit, ModelFolder, ModelLink, ModelPage, ModelVersion,
+    RepositoryFile, SetupError, TemplateRule, WantedModel, WhyReading, free_space, header_of,
+    model_fit, template_in, template_rule,
+};
+use tokio::sync::watch;
+
+use crate::halter_home::halter_home;
+use crate::pasted_key::PastedKey;
+
+/// How long each question to the site may take.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// What Halter knows of a model before it is downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub(crate) page: ModelPage,
+    /// Which version of the page it is about.
+    pub(crate) version: usize,
+    pub(crate) fit: ModelFit,
+    pub(crate) rule: TemplateRule,
+    /// The template in the file, for a conversation with tools.
+    pub(crate) own_template: Option<String>,
+    /// The template to run it with, when it is not left to llama.cpp.
+    pub(crate) template: Option<String>,
+}
+
+/// Why Halter offers no download of a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoOffer {
+    /// Hugging Face told nothing of use.
+    Site(HubError),
+    /// This model's files are shown only to accounts that accepted its terms, and there is no key or
+    /// one of an account that didn't.
+    NeedsTerms {
+        /// The model.
+        id: String,
+        /// Whether Halter asked with a key.
+        had_key: bool,
+    },
+    /// This model has no file in the GGUF format.
+    NoModelFile(String),
+    /// The context window of this model is too small for Halter, or its file doesn't tell it.
+    SmallWindow(String),
+    /// A file of this model isn't one that Halter would run.
+    File {
+        /// The model.
+        id: String,
+        /// The model it says it was made from.
+        made_from: Option<String>,
+        /// What is wrong with it.
+        problem: ModelFileError,
+    },
+}
+
+/// Which version of a model to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// The largest that fits this machine, going by the size of its files.
+    LargestThatFits,
+    /// The one with this quantization, or else the largest that fits.
+    Quantization(&'static str),
+}
+
+/// Hugging Face, and the folder where Halter keeps what it downloads from there.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenModels {
+    site: HuggingFace,
+    files: HubFiles,
+    /// The files as the account of the user's key sees them, when there is a key.
+    files_with_key: Option<HubFiles>,
+    home: PathBuf,
+}
+
+impl OpenModels {
+    /// The site itself, for the Halter whose home folder is `home`. The `key` is used only for
+    /// models that ask for terms.
+    pub(crate) fn new(home: &Path, key: Option<&PastedKey>) -> Result<OpenModels, SetupError> {
+        let with_key = key.map(|key| HubFiles::new(Some(key.expose())));
+        Ok(OpenModels {
+            site: HuggingFace::new()?,
+            files: HubFiles::new(None)?,
+            files_with_key: with_key.transpose()?,
+            home: home.to_owned(),
+        })
+    }
+
+    pub(crate) fn site(&self) -> &HuggingFace {
+        &self.site
+    }
+
+    /// Reads the page that `link` leads to and the header of its `wanted` version, and says what
+    /// the user has to know before a download to `machine`. Dropping the future stops it.
+    pub(crate) async fn look(
+        &self,
+        link: &ModelLink,
+        wanted: Wanted,
+        machine: &Machine,
+    ) -> Result<Offer, NoOffer> {
+        let page = self.site.page(link, WAIT).await.map_err(NoOffer::Site)?;
+        let Some(version) = version_for(&page.versions, wanted, machine) else {
+            return Err(NoOffer::NoModelFile(page.id));
+        };
+        self.offer(page, version, machine).await
+    }
+
+    /// Reads the header of each file in the `version` of `page`, as [`OpenModels::look`] does.
+    pub(crate) async fn offer(
+        &self,
+        page: ModelPage,
+        version: usize,
+        machine: &Machine,
+    ) -> Result<Offer, NoOffer> {
+        let Some(files) = page.versions.get(version).map(|version| &version.files) else {
+            return Err(NoOffer::NoModelFile(page.id));
+        };
+        let from = self.files_of(&page);
+        let mut headers = Vec::new();
+        for file in files {
+            let header = from.header(&page, file, WAIT).await;
+            headers.push(header.map_err(|error| self.no_offer(&page, error))?);
+        }
+        let (Some(first), Some(fit)) = (headers.first(), model_fit(&headers, machine)) else {
+            return Err(NoOffer::SmallWindow(page.id));
+        };
+        let rule = self.rule(&page, first).await;
+        let rule = rule.map_err(|error| self.no_offer(&page, HeaderError::Site(error)))?;
+        Ok(Offer {
+            own_template: template_in(first).map(str::to_owned),
+            template: rule.template(first),
+            page,
+            version,
+            fit,
+            rule,
+        })
+    }
+
+    /// The rule for the template of `page`. The key is used only where the original asks for terms.
+    async fn rule(
+        &self,
+        page: &ModelPage,
+        first: &halter_models::ModelFile,
+    ) -> Result<TemplateRule, HubError> {
+        let rule = template_rule(page, first, &self.site, &self.files, WAIT).await?;
+        match (&rule, &self.files_with_key) {
+            (TemplateRule::AfterReading(WhyReading::NeedsTerms(_)), Some(files)) => {
+                template_rule(page, first, &self.site, files, WAIT).await
+            }
+            _ => Ok(rule),
+        }
+    }
+
+    fn files_of(&self, page: &ModelPage) -> &HubFiles {
+        let with_key = self.files_with_key.as_ref();
+        with_key
+            .filter(|_| page.asks_for_terms)
+            .unwrap_or(&self.files)
+    }
+
+    fn no_offer(&self, page: &ModelPage, error: HeaderError) -> NoOffer {
+        let id = page.id.clone();
+        match error {
+            HeaderError::Site(HubError::NotAllowed) => NoOffer::NeedsTerms {
+                id,
+                had_key: self.files_with_key.is_some(),
+            },
+            HeaderError::Site(error) => NoOffer::Site(error),
+            HeaderError::File(problem) => NoOffer::File {
+                id,
+                made_from: page.made_from.first().cloned(),
+                problem,
+            },
+        }
+    }
+
+    /// Downloads `model`, which the user agreed to, checks it and puts it on the list of those that
+    /// Halter can run. Tells `progress` how far it is. Fails with sentences for the user.
+    ///
+    /// Dropping the future stops it. What is on the disk stays, and another call goes on from there.
+    pub(crate) async fn get(
+        &self,
+        model: &UnfinishedModel,
+        clock: &impl Clock,
+        progress: &watch::Sender<DownloadProgress>,
+    ) -> Result<(), String> {
+        let id = &model.id;
+        let added = ModelList::add_unfinished(&self.home, model.clone(), clock).await;
+        added.map_err(|why| format!("{id} was not downloaded: {why}."))?;
+        let wanted = wanted(model);
+        // The key goes along only when the files ask for one.
+        let mut from = &self.files;
+        let mut with_key = self.files_with_key.as_ref();
+        let places = loop {
+            let folder = model_folder(&self.home);
+            match folder.download(&wanted, from, clock, progress).await {
+                Ok(places) => break places,
+                Err(why) => match with_key.take() {
+                    Some(files) if why == ModelDownloadError::NotAllowed => from = files,
+                    _ => return Err(why_stopped(id, &why)),
+                },
+            }
+        };
+        let mut files = Vec::new();
+        for (place, file) in places.into_iter().zip(&model.files) {
+            header_of(&place).map_err(|why| format!("{id} can't be used: {why}."))?;
+            let file = LocalFile::at(place, file.sha256.clone());
+            files.push(file.map_err(|why| format!("{id} can't be read: {why}."))?);
+        }
+        let ready = LocalModel {
+            id: id.clone(),
+            files,
+            window_tokens: model.window_tokens,
+            template: model.template.clone(),
+        };
+        let added = ModelList::add_local_model(&self.home, ready, clock).await;
+        added.map_err(|why| format!("{id} is here, but Halter can't note that: {why}."))
+    }
+}
+
+/// What there is to know of this machine before a model is downloaded to it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DownloadsHere {
+    pub(crate) machine: Machine,
+    /// What a screen calls the machine.
+    pub(crate) called: &'static str,
+    /// How much of the disk is free, when that can be told.
+    pub(crate) free_bytes: Option<u64>,
+    /// The downloads that have not ended, each with how many of its bytes are here.
+    pub(crate) unfinished: Vec<(UnfinishedModel, u64)>,
+}
+
+impl DownloadsHere {
+    /// Looks at the disk that holds `home`, the home folder of a Halter whose models are in `list`.
+    pub(crate) fn look(
+        home: &Path,
+        list: &ModelList,
+        machine: Machine,
+        called: &'static str,
+    ) -> DownloadsHere {
+        // The first download makes the folder.
+        let there = home.ancestors().find(|folder| folder.is_dir());
+        let unfinished = list.unfinished.iter();
+        DownloadsHere {
+            machine,
+            called,
+            free_bytes: there.and_then(|folder| free_space(folder).ok()),
+            unfinished: unfinished
+                .map(|model| (model.clone(), bytes_here(home, model)))
+                .collect(),
+        }
+    }
+}
+
+impl DownloadsHere {
+    /// The same as it is now, or none when the list of models can't be read.
+    pub(crate) fn looked_at_again(&self) -> Option<DownloadsHere> {
+        let home = halter_home().ok()?;
+        let list = ModelList::read(&home).ok()?;
+        Some(DownloadsHere::look(&home, &list, self.machine, self.called))
+    }
+}
+
+/// The folder that holds the models Halter downloaded, for the Halter whose home folder is `home`.
+fn model_folder(home: &Path) -> ModelFolder {
+    ModelFolder::new(home.join("models"), free_space)
+}
+
+/// How many bytes of `model` are on the disk of the Halter whose home folder is `home`.
+fn bytes_here(home: &Path, model: &UnfinishedModel) -> u64 {
+    model_folder(home).kept(&wanted(model))
+}
+
+/// What to download for `model`.
+fn wanted(model: &UnfinishedModel) -> WantedModel {
+    let files = model.files.iter().map(|file| RepositoryFile {
+        path: file.path.clone(),
+        bytes: file.bytes,
+        sha256: file.sha256.clone(),
+    });
+    WantedModel {
+        id: model.repository.clone(),
+        commit: model.commit.clone(),
+        files: files.collect(),
+    }
+}
+
+/// What the user is told when the download of the model `id` stopped.
+fn why_stopped(id: &str, why: &ModelDownloadError) -> String {
+    match why {
+        ModelDownloadError::NoSpace { missing } => format!(
+            "The download of {id} stopped, since Halter leaves 10 GB of the disk free. Free {} \
+             more, and /model goes on with it.",
+            crate::page_lines::size_words(*missing)
+        ),
+        ModelDownloadError::WrongChecksum { .. } => format!(
+            "The checksum of {id} was wrong, so the file was deleted. /model can download it again."
+        ),
+        _ => format!("The download of {id} stopped: {why}. /model can go on with it."),
+    }
+}
+
+/// Which of `versions` is the `wanted` one for `machine`, or none when there is none at all.
+fn version_for(versions: &[ModelVersion], wanted: Wanted, machine: &Machine) -> Option<usize> {
+    if let Wanted::Quantization(name) = wanted {
+        let mut named = versions.iter();
+        let named = named.position(|it| it.quantization.as_deref() == Some(name));
+        if named.is_some() {
+            return named;
+        }
+    }
+    best_version(versions, machine)
+}
+
+/// Which of `versions`, the largest first, is the largest of those that fit `machine` best, or none
+/// when there is none. Where all are too big it is the smallest.
+pub(crate) fn best_version(versions: &[ModelVersion], machine: &Machine) -> Option<usize> {
+    let fit = |version: &ModelVersion| machine.fit_of_files(version.bytes());
+    let best = versions.iter().map(fit).min()?;
+    if best == Fit::TooBig {
+        return Some(versions.len() - 1);
+    }
+    versions.iter().position(|version| fit(version) == best)
+}
+
+impl Offer {
+    /// The version it is about.
+    pub(crate) fn files(&self) -> &ModelVersion {
+        &self.page.versions[self.version]
+    }
+
+    /// The model as Halter downloads it. The name is that of the repository, and one that is taken
+    /// by another file in `list` gets its quantization or its checksum added.
+    pub(crate) fn to_get(&self, list: &ModelList) -> UnfinishedModel {
+        let version = self.files();
+        let files = version.files.iter().map(|file| UnfinishedFile {
+            path: file.path.clone(),
+            bytes: file.bytes,
+            sha256: file.sha256.clone(),
+        });
+        let files: Vec<_> = files.collect();
+        let checksum = files.first().map_or("", |file| file.sha256.as_str());
+        let local = list.local.iter().map(|it| (&it.id, it.file_sha256()));
+        let unfinished = list.unfinished.iter();
+        let unfinished = unfinished.map(|it| (&it.id, it.file_sha256()));
+        let others: Vec<_> = local
+            .chain(unfinished)
+            .filter(|(_, file)| *file != Some(checksum))
+            .map(|(id, _)| id)
+            .collect();
+        let is_free = |name: &String| !others.contains(&name);
+        let name = short_name(&self.page.id);
+        let quantization = version.quantization.as_deref().unwrap_or("other");
+        let name = [name.to_owned(), format!("{name}-{quantization}")]
+            .into_iter()
+            .find(is_free);
+        UnfinishedModel {
+            id: name.unwrap_or_else(|| {
+                let start = checksum.get(..8).unwrap_or(checksum);
+                format!("{}-{start}", short_name(&self.page.id))
+            }),
+            repository: self.page.id.clone(),
+            commit: self.page.commit.clone(),
+            files,
+            window_tokens: self.fit.window_tokens,
+            template: self.template.clone(),
+        }
+    }
+}
+
+/// The name of the model `id` without its owner and without the ending that names the format.
+pub(crate) fn short_name(id: &str) -> &str {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let cut = name.len().saturating_sub("-GGUF".len());
+    match name.get(cut..) {
+        Some(ending) if cut > 0 && ending.eq_ignore_ascii_case("-GGUF") => &name[..cut],
+        _ => name,
+    }
+}
+
+/// Who uploaded the model `id`, as a screen names them.
+pub(crate) fn uploader(id: &str) -> &str {
+    let account = id.split('/').next().unwrap_or(id);
+    match KnownPublisher::of(id) {
+        Some(known) => known.name(),
+        None => account,
+    }
+}

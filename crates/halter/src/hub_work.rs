@@ -1,0 +1,289 @@
+//! Runs what the user asks of Hugging Face beside the screen: one question, and one download.
+
+use std::time::Duration;
+
+use halter_core::clock::SystemClock;
+use halter_core::model_list::{ModelList, UnfinishedModel};
+use halter_core::sandbox_setting::SandboxSetting;
+use halter_models::{
+    DownloadProgress, DownloadStage, FoundModels, HubError, KNOWN_PROVIDERS, Machine, ModelLink,
+    ModelPage,
+};
+use jiff::Timestamp;
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::halter_home::halter_home;
+use crate::key_test::owner_of;
+use crate::open_models::{NoOffer, Offer, OpenModels, Wanted};
+use crate::pasted_key::PastedKey;
+use crate::stored_keys::stored_keys;
+
+/// How long a search may take.
+const SEARCH_WAIT: Duration = Duration::from_secs(30);
+
+/// How far back the speed of a download is measured.
+const MEASURED: Duration = Duration::from_secs(10);
+
+/// How often the speed takes in how far the download is.
+const NOTED_EVERY: Duration = Duration::from_millis(500);
+
+/// What a page asks of Hugging Face.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HubAsk {
+    /// The models with these words in their names.
+    Search(String),
+    /// What there is to know of the model behind this link.
+    Look(ModelLink, Wanted, Machine),
+    /// The same of another version on a page that was read.
+    LookAt(Box<ModelPage>, usize, Machine),
+}
+
+/// What a page asks of a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DownloadAsk {
+    /// To download what this offer is about.
+    Begin(Box<Offer>),
+    /// To go on with this one.
+    GoOn(Box<UnfinishedModel>),
+    /// To stop the one that runs. What is on the disk stays.
+    Stop,
+}
+
+/// What came of a [`HubAsk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HubAnswer {
+    Found(Result<FoundModels, HubError>),
+    Looked(Result<Box<Offer>, NoOffer>),
+}
+
+/// What runs. Dropping it stops all of it, and a download can be gone on with later.
+pub(crate) struct HubWork {
+    asked: Option<Running<HubAnswer>>,
+    download: Option<Download>,
+}
+
+/// A task that ends when this is dropped.
+struct Running<T>(JoinHandle<T>);
+
+/// A download beside the screen.
+struct Download {
+    model: UnfinishedModel,
+    progress: watch::Receiver<DownloadProgress>,
+    task: Running<Result<(), String>>,
+    /// How many bytes were here at some moments of the last seconds, the oldest first.
+    noted: Vec<(Timestamp, u64)>,
+}
+
+/// How far the download is that runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Loading {
+    /// What Halter will call the model.
+    pub(crate) id: String,
+    /// The checksum of its first file.
+    pub(crate) file_sha256: String,
+    pub(crate) progress: DownloadProgress,
+    /// How many bytes came each second, once that can be told.
+    pub(crate) per_second: Option<u64>,
+}
+
+impl HubWork {
+    pub(crate) fn new() -> HubWork {
+        HubWork {
+            asked: None,
+            download: None,
+        }
+    }
+
+    /// Asks `ask` on `runtime`, in place of what was asked before. A session with the sandbox
+    /// `setting` may use a stored key.
+    pub(crate) fn ask(&mut self, runtime: &Handle, setting: SandboxSetting, ask: HubAsk) {
+        let models = match &ask {
+            HubAsk::Search(_) => models_of(None),
+            HubAsk::Look(..) | HubAsk::LookAt(..) => models_of(hub_key(setting).as_ref()),
+        };
+        self.asked = Some(Running(runtime.spawn(async move {
+            match (ask, models) {
+                (HubAsk::Search(words), Ok(models)) => {
+                    HubAnswer::Found(models.site().search(&words, SEARCH_WAIT).await)
+                }
+                (HubAsk::Look(link, wanted, machine), Ok(models)) => {
+                    looked(models.look(&link, wanted, &machine).await)
+                }
+                (HubAsk::LookAt(page, version, machine), Ok(models)) => {
+                    looked(models.offer(*page, version, &machine).await)
+                }
+                // The site can't be asked at all, as without any certificates.
+                (HubAsk::Search(_), Err(_)) => HubAnswer::Found(Err(HubError::Unreachable)),
+                (HubAsk::Look(..) | HubAsk::LookAt(..), Err(_)) => {
+                    looked(Err(NoOffer::Site(HubError::Unreachable)))
+                }
+            }
+        })));
+    }
+
+    /// Stops what was asked.
+    pub(crate) fn stop_asking(&mut self) {
+        self.asked = None;
+    }
+
+    /// The answer, once it is there. It waits on `runtime` for a moment at most, so it can't be
+    /// called from there.
+    pub(crate) fn answer(&mut self, runtime: &Handle) -> Option<HubAnswer> {
+        let asked = self.asked.take_if(|asked| asked.0.is_finished())?;
+        asked.ended(runtime).ok()
+    }
+
+    /// Begins, goes on with or stops a download on `runtime`. Fails with a sentence for the user
+    /// when it can't, as while another one runs.
+    pub(crate) fn download(
+        &mut self,
+        runtime: &Handle,
+        setting: SandboxSetting,
+        ask: DownloadAsk,
+    ) -> Result<(), String> {
+        let home = halter_home().map_err(|why| format!("Halter can't download here: {why}."))?;
+        let model = match ask {
+            DownloadAsk::Stop => {
+                self.download = None;
+                return Ok(());
+            }
+            DownloadAsk::GoOn(model) => *model,
+            DownloadAsk::Begin(offer) => {
+                let list = ModelList::read(&home);
+                let list = list.map_err(|why| format!("Nothing was downloaded: {why}."))?;
+                offer.to_get(&list)
+            }
+        };
+        if let Some(running) = &self.download {
+            return Err(format!(
+                "Halter downloads one model at a time, and {} is not done.",
+                running.model.id
+            ));
+        }
+        let models = models_of(hub_key(setting).as_ref())?;
+        self.download = Some(Download::begin(runtime, models, model));
+        Ok(())
+    }
+
+    /// How far the download is at `now`, when one runs.
+    pub(crate) fn loading(&mut self, now: Timestamp) -> Option<Loading> {
+        self.download.as_mut().map(|download| download.loading(now))
+    }
+
+    /// What the user is told once the download has ended, and whether the model is ready.
+    pub(crate) fn ended(&mut self, runtime: &Handle) -> Option<Result<String, String>> {
+        let done = |download: &mut Download| download.task.0.is_finished();
+        let Download { model, task, .. } = self.download.take_if(done)?;
+        Some(match task.ended(runtime) {
+            Ok(Ok(())) => Ok(model.id),
+            Ok(Err(why)) => Err(why),
+            Err(why) => Err(format!("The download of {} stopped: {why}.", model.id)),
+        })
+    }
+}
+
+impl<T> Running<T> {
+    fn ended(mut self, runtime: &Handle) -> Result<T, String> {
+        runtime
+            .block_on(&mut self.0)
+            .map_err(|stopped| stopped.to_string())
+    }
+}
+
+impl<T> Drop for Running<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Download {
+    fn begin(runtime: &Handle, models: OpenModels, model: UnfinishedModel) -> Download {
+        let (tell, progress) = watch::channel(DownloadProgress {
+            done: 0,
+            total: model.files.iter().map(|file| file.bytes).sum(),
+            stage: DownloadStage::Downloading,
+        });
+        let wanted = model.clone();
+        let task = runtime.spawn(async move { models.get(&wanted, &SystemClock, &tell).await });
+        Download {
+            model,
+            progress,
+            task: Running(task),
+            noted: Vec::new(),
+        }
+    }
+
+    fn loading(&mut self, now: Timestamp) -> Loading {
+        let progress = *self.progress.borrow();
+        note(&mut self.noted, now, progress);
+        Loading {
+            id: self.model.id.clone(),
+            file_sha256: self.model.file_sha256().unwrap_or_default().to_owned(),
+            progress,
+            per_second: per_second(&self.noted),
+        }
+    }
+}
+
+/// Adds how far the download is at `now` to `noted`, and drops what is too old to count. Time in
+/// which no byte can come counts for nothing.
+fn note(noted: &mut Vec<(Timestamp, u64)>, now: Timestamp, progress: DownloadProgress) {
+    if progress.stage != DownloadStage::Downloading {
+        noted.clear();
+        return;
+    }
+    // Before the first piece is written it isn't known what an earlier download left.
+    if progress.done == 0 {
+        return;
+    }
+    let is_due = |(last, _): &(Timestamp, u64)| since(*last, now) >= NOTED_EVERY;
+    if noted.last().is_none_or(is_due) {
+        noted.push((now, progress.done));
+    }
+    let old = noted
+        .iter()
+        .take_while(|(then, _)| since(*then, now) > MEASURED);
+    noted.drain(..old.count());
+}
+
+/// How many bytes came each second between the first and the last of `noted`, or none when that is
+/// less than a second.
+fn per_second(noted: &[(Timestamp, u64)]) -> Option<u64> {
+    let ((first, had), (last, has)) = (noted.first()?, noted.last()?);
+    let milliseconds = u64::try_from(since(*first, *last).as_millis()).ok()?;
+    if milliseconds < 1_000 {
+        return None;
+    }
+    Some(has.saturating_sub(*had).saturating_mul(1_000) / milliseconds)
+}
+
+fn since(then: Timestamp, now: Timestamp) -> Duration {
+    now.duration_since(then).try_into().unwrap_or_default()
+}
+
+fn looked(offer: Result<Offer, NoOffer>) -> HubAnswer {
+    HubAnswer::Looked(offer.map(Box::new))
+}
+
+/// Hugging Face, with the user's `key` for it when one may be needed.
+fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
+    let home = halter_home().map_err(|why| format!("Halter can't download here: {why}."))?;
+    OpenModels::new(&home, key).map_err(|why| format!("Halter can't reach Hugging Face: {why}."))
+}
+
+/// The user's key for Hugging Face, from its variable or from Halter's store.
+fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
+    let mut known = KNOWN_PROVIDERS.iter();
+    let provider = known.find(|provider| provider.catalog_id == "huggingface")?;
+    let mut named = provider.key_names.iter();
+    let set = named.find_map(|name| std::env::var(name).ok().filter(|key| !key.is_empty()));
+    let stored = || {
+        let store = stored_keys(setting)?;
+        // Without the key a model that needs one says so.
+        let key = store.key_of(&owner_of(provider)?).ok().flatten()?;
+        Some(key.expose().to_owned())
+    };
+    set.or_else(stored).map(|key| PastedKey::pasted(&key))
+}

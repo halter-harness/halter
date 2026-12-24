@@ -24,6 +24,7 @@ use crate::text_log::shown;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
+use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
@@ -198,6 +199,7 @@ fn draw_everything(
     let buffer = frame.buffer_mut();
     // Messages waiting to be read sit above that, with an empty row between.
     let unread_top = draw_waiting(buffer, state, list_top, pad, look);
+    let unread_top = draw_loading(buffer, state, unread_top, pad, theme);
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
     let (lines, copies, pictures) = if state.has_conversation() {
@@ -272,6 +274,29 @@ fn draw_waiting(buffer: &mut Buffer, state: &State, below: u16, pad: u16, look: 
         put(buffer, area, row, line);
     }
     top
+}
+
+/// Draws how far the download of a model is, `pad` rows above the row `below`, and gives the row that
+/// this is in. In a window with no room for it, nothing is drawn.
+fn draw_loading(buffer: &mut Buffer, state: &State, below: u16, pad: u16, theme: &Theme) -> u16 {
+    let Some(loading) = &state.loading else {
+        return below;
+    };
+    if below < HEADER_ROWS + 4 + pad {
+        return below;
+    }
+    let area = buffer.area;
+    let room = usize::from(area.width).saturating_sub(TEXT_START + MARGIN);
+    let words = format!("{}   {}", loading.id, progress_words(loading));
+    let line = Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::LOADING, Style::new().fg(theme.teal)),
+        Span::raw(" ".repeat(TEXT_START - MARGIN - 1)),
+        Span::styled(cut(&words, room), Style::new().fg(theme.quiet)),
+    ]);
+    let row = below - 1 - pad;
+    put(buffer, area, row, &line);
+    row
 }
 
 /// Draws what goes with the message under where the writing area of `writing_rows` rows is, and gives

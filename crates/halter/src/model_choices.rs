@@ -17,6 +17,7 @@ use crate::local_run::fill_local;
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
 use crate::models_here::{Looked, MACHINE};
 use crate::only_local::is_reached_here;
+use crate::open_models::DownloadsHere;
 
 /// Where the key of a provider comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,8 @@ pub(crate) struct ModelChoices {
     pub(crate) of_new_sessions: OfNewSessions,
     /// The keys that the user can give Halter.
     pub(crate) keys_to_add: KeysToAdd,
+    /// What there is to know before a model is downloaded, or none where Halter runs no models.
+    pub(crate) downloads: Option<DownloadsHere>,
     /// Whether only models that run on this machine are among them, and who asked for that.
     pub(crate) only_local: OnlyLocal,
 }
@@ -349,6 +352,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         looked: Looked::default(),
         of_new_sessions: OfNewSessions::default(),
         keys_to_add: KeysToAdd::default(),
+        downloads: None,
         only_local: OnlyLocal::default(),
     }
 }

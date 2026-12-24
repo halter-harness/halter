@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::key_store::KeyStore;
+use halter_core::sandbox_setting::SandboxSetting;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::crossterm::event::{
@@ -14,8 +15,10 @@ use ratatui::crossterm::event::{
 };
 use tokio::runtime::Handle;
 
+use crate::hub_work::{HubWork, Loading};
 use crate::key_test::KeyTest;
 use crate::model_choices::{ModelChoices, Picked};
+use crate::open_models::DownloadsHere;
 use crate::ui::driver::{FRAME, wait_for_the_terminal};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, ModelPage};
@@ -31,6 +34,8 @@ pub(crate) struct Machine<'a, Find: Fn() -> (ModelChoices, Option<String>)> {
     pub(crate) store: Option<KeyStore>,
     /// Whether the session has a cost cap, which only a model with known prices can keep.
     pub(crate) has_cost_cap: bool,
+    /// The sandbox of the first session.
+    pub(crate) setting: SandboxSetting,
     /// What the screen's thread waits on for a provider's answer.
     pub(crate) runtime: &'a Handle,
 }
@@ -45,6 +50,9 @@ pub(crate) struct FirstStart {
     /// What came of the last key, a sentence or two.
     note: Option<String>,
     key_test: Option<KeyTest>,
+    /// What runs of the questions to Hugging Face and of the downloads from there.
+    hub: HubWork,
+    loading: Option<Loading>,
 }
 
 /// What a key comes to.
@@ -65,7 +73,14 @@ impl FirstStart {
             top: 0,
             note,
             key_test: None,
+            hub: HubWork::new(),
+            loading: None,
         }
+    }
+
+    /// The downloads that go on once a session is there.
+    pub(crate) fn into_downloads(self) -> HubWork {
+        self.hub
     }
 
     /// Shows the screen until the user picks a model or leaves, or `stop` is set. Returns the
@@ -81,6 +96,7 @@ impl FirstStart {
         let mut changed = true;
         while !stop.load(Ordering::Relaxed) {
             changed |= self.take_tested_key(machine);
+            changed |= self.take_hub_news(machine, clock.now());
             if changed {
                 screen.draw(|frame| self.draw(frame, look, clock.now()))?;
                 changed = false;
@@ -143,6 +159,9 @@ impl FirstStart {
         if !self.page.is_testing_a_key() {
             self.key_test = None;
         }
+        if !self.page.waits_for_the_hub() {
+            self.hub.stop_asking();
+        }
         match asked {
             // There is no profile file yet that the user could open.
             Asked::Nothing | Asked::Edit => {}
@@ -161,6 +180,14 @@ impl FirstStart {
             Asked::TestKey(of, key) => {
                 self.key_test = Some(KeyTest::start(machine.runtime, of, key));
             }
+            Asked::Hub(ask) => self.hub.ask(machine.runtime, machine.setting, ask),
+            Asked::Download(ask) => {
+                if let Err(why) = self.hub.download(machine.runtime, machine.setting, ask) {
+                    self.note = self.page.say_of_the_download(why);
+                }
+                self.set_loading(now);
+                self.look_at_downloads_again();
+            }
             Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
             }
@@ -174,7 +201,58 @@ impl FirstStart {
     ) {
         let (choices, problem) = (machine.find)();
         self.page = ModelPage::before_the_first_session(choices);
+        self.page.set_loading(self.loading.clone());
         self.note = problem;
+    }
+
+    /// Takes in what Hugging Face answered and how far the download is. Returns whether the screen
+    /// changed.
+    fn take_hub_news<Find: Fn() -> (ModelChoices, Option<String>)>(
+        &mut self,
+        machine: &Machine<Find>,
+        now: Timestamp,
+    ) -> bool {
+        let answer = self.hub.answer(machine.runtime);
+        let mut changed = answer.is_some();
+        if let Some(answer) = answer {
+            self.page.take_hub_answer(answer);
+        }
+        changed |= self.set_loading(now);
+        let Some(ended) = self.hub.ended(machine.runtime) else {
+            return changed;
+        };
+        self.set_loading(now);
+        match ended {
+            Ok(id) if self.page.is_finding_a_model() => {
+                self.look_at_downloads_again();
+                self.note = Some(format!("{id} is ready."));
+            }
+            Ok(id) => {
+                self.look_again(machine);
+                self.note.get_or_insert(format!("{id} is ready."));
+            }
+            Err(why) => {
+                self.look_at_downloads_again();
+                self.note = self.page.say_of_the_download(why);
+            }
+        }
+        true
+    }
+
+    /// Notes how far the download is at `now`, and says whether that changed.
+    fn set_loading(&mut self, now: Timestamp) -> bool {
+        let loading = self.hub.loading(now);
+        let changed = loading != self.loading;
+        self.page.set_loading(loading.clone());
+        self.loading = loading;
+        changed
+    }
+
+    fn look_at_downloads_again(&mut self) {
+        let now = self.page.downloads();
+        if let Some(now) = now.and_then(DownloadsHere::looked_at_again) {
+            self.page.set_downloads(now);
+        }
     }
 
     /// Saves the key that its provider has answered about, when it takes it, and shows that
@@ -319,6 +397,7 @@ mod tests {
         let machine = Machine {
             find: || panic!("nothing asks to look again"),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -355,6 +434,7 @@ mod tests {
         let machine = Machine {
             find: || (with_servers(), None),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -376,6 +456,7 @@ mod tests {
         let machine = Machine {
             find: || panic!("nothing asks to look again"),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: true,
             runtime: runtime.handle(),
         };
@@ -419,6 +500,7 @@ mod tests {
                 (found(), Some("The stored keys can't be used.".to_owned()))
             },
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -448,6 +530,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: Some(KeyStore::in_a_file(&home)),
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -472,6 +555,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
