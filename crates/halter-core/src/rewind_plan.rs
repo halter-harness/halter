@@ -10,8 +10,6 @@ mod disk_history;
 pub(crate) mod not_covered;
 pub mod other_calls;
 
-pub(crate) use disk_history::{ends_inside_a_change, latest_snapshot};
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::successors;
 
@@ -220,7 +218,8 @@ pub(crate) async fn changed_by_session(
     jobs: &StoreJobs,
     clock: &impl Clock,
 ) -> Result<ChangedBySession, FilesUntouched> {
-    let latest = latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
+    let latest =
+        disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
     let history = DiskHistory::since(lines, target, latest);
     let changes = compare_all(&history, &[], jobs, clock).await?;
     let include = Include {
@@ -1243,9 +1242,9 @@ mod tests {
     #[test]
     fn a_run_of_the_check_names_the_latest_snapshot() {
         let lines = record(&[Did::Call("a", "b"), Did::Check("c", "d")]);
-        assert_eq!(latest_snapshot(&lines, 0), Some("d"));
+        assert_eq!(disk_history::latest_snapshot(&lines, 0), Some("d"));
         // Killed while the check ran.
-        assert_eq!(latest_snapshot(&lines[..4], 0), Some("c"));
+        assert_eq!(disk_history::latest_snapshot(&lines[..4], 0), Some("c"));
     }
 
     #[test]

@@ -98,8 +98,7 @@ def read_record(path: Path) -> list[dict[str, Any]]:
     for number, text in enumerate(texts, start=1):
         try:
             line = json.loads(text.decode())
-        # Too deep a line or too long a number raises neither of JSON's own errors.
-        except (ValueError, RecursionError):
+        except (UnicodeDecodeError, json.JSONDecodeError):
             # Only the last line can be torn: Halter writes each line whole before the next.
             if number == len(texts):
                 break

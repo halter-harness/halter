@@ -8,5 +8,4 @@ It holds:
 - `atif_trace.py`: turns a session record into an ATIF trace, which the adapter saves as `trajectory.json` in each trial's agent folder for Harbor's viewer and Phoenix.
 - `draw_tasks.py`: `halter-draw-tasks <tasks folder> <seed>`, which prints a dataset's tasks without a GPU in a fixed random order.
 - `check_experiments.py`: `halter-check-experiments`, which CI runs on `experiments/`.
-- `failed_tries.py`: `halter-failed-tries <job folder>...`, which lists every failed try of finished runs with the tests that failed, how it ended and which names from those tests its commands never held.
 - `file_questions.py`: `halter-file-questions`, which asks two builds of Halter questions about pictures and documents and counts the right answers.

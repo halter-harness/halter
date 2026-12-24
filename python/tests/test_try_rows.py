@@ -10,7 +10,7 @@ from made_up_experiment import REPO, record_lines, write_record
 
 from halter_harness.job_folder import Tokens, Trial
 from halter_harness.session_record import SessionRecord, read_record
-from halter_harness.try_rows import TraceCommands, trace_commands, try_row
+from halter_harness.try_rows import try_row
 
 PRICES = {"input": 0.5, "output": 2.0, "cache_read": 0.05, "cache_write": 1.0}
 MARKS = ("harborframework.com", "example/bench-a")
@@ -193,42 +193,3 @@ def test_a_trace_that_links_outside_the_trial_is_not_read(tmp_path: Path) -> Non
     (tmp_path / "agent").mkdir()
     (tmp_path / "agent" / "trajectory.json").symlink_to(outside)
     assert try_row(trial(tmp_path), None, PRICES, MARKS)["fetched_task_source"] is False
-
-
-def test_a_trace_holds_the_calls_of_its_sub_agents_and_of_the_files_it_goes_on_in(
-    tmp_path: Path,
-) -> None:
-    def steps(command: str) -> list[object]:
-        return [{"tool_calls": [{"arguments": command}]}]
-
-    helper = {"steps": steps("helper"), "subagent_trajectories": [{"steps": steps("its own")}]}
-    first = {
-        "steps": steps("first"),
-        "subagent_trajectories": [helper, "junk", {}],
-        "continued_trajectory_ref": "next.json",
-    }
-    (tmp_path / "trajectory.json").write_text(json.dumps(first))
-    assert trace_commands(tmp_path) == TraceCommands(('"first"', '"helper"', '"its own"'), False)
-    second = {"steps": steps("second"), "continued_trajectory_ref": "trajectory.json"}
-    (tmp_path / "next.json").write_text(json.dumps(second))
-    assert trace_commands(tmp_path) == TraceCommands(
-        ('"first"', '"helper"', '"its own"', '"second"'), True
-    )
-
-
-@pytest.mark.parametrize("text", ["{}", '{"steps": "none"}', "[]", "{cut"])
-def test_a_trace_without_steps_is_not_one_without_calls(tmp_path: Path, text: str) -> None:
-    (tmp_path / "trajectory.json").write_text(text)
-    assert trace_commands(tmp_path) == TraceCommands((), False)
-    (tmp_path / "trajectory.json").write_text('{"steps": []}')
-    assert trace_commands(tmp_path) == TraceCommands((), True)
-
-
-def test_a_fetch_counts_though_a_later_part_of_the_trace_is_missing(tmp_path: Path) -> None:
-    trace = {
-        "steps": [{"tool_calls": [{"arguments": "curl harborframework.com"}]}],
-        "continued_trajectory_ref": "gone.json",
-    }
-    (tmp_path / "agent").mkdir()
-    (tmp_path / "agent" / "trajectory.json").write_text(json.dumps(trace))
-    assert try_row(trial(tmp_path), None, PRICES, MARKS)["fetched_task_source"] is True
