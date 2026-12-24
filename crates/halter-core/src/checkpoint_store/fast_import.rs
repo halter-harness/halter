@@ -15,9 +15,18 @@ use crate::workspace_path::WorkspacePath;
 /// to read. More stay in one pack.
 pub(crate) const OBJECTS_FOR_A_PACK: usize = 100;
 
-/// Stored contents, by the number git was given for them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Contents(usize);
+/// Contents that the store has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Contents {
+    /// Those just given to git, by the number it was given for them.
+    Given(usize),
+    /// Those the store had before, by their id.
+    Stored(String),
+}
+
+/// How many answers are asked for before the first is read. Git stops reading when nobody takes its
+/// answers, and a pipe holds a few hundred of them.
+const ASKED_AT_ONCE: usize = 200;
 
 /// How git tells a stored file's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +144,27 @@ impl FastImport {
         self.numbered += 1;
         writeln!(self.orders, "blob\nmark :{}", self.numbered)?;
         self.data(bytes)?;
-        Ok(Contents(self.numbered))
+        Ok(Contents::Given(self.numbered))
+    }
+
+    /// The id of each of `contents`.
+    pub(crate) fn ids_of(&mut self, contents: &[Contents]) -> io::Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for some in contents.chunks(ASKED_AT_ONCE) {
+            for contents in some {
+                if let Contents::Given(number) = contents {
+                    writeln!(self.orders, "get-mark :{number}")?;
+                }
+            }
+            self.orders.flush()?;
+            for contents in some {
+                ids.push(match contents {
+                    Contents::Given(_) => self.answer()?,
+                    Contents::Stored(id) => id.clone(),
+                });
+            }
+        }
+        Ok(ids)
     }
 
     /// Writes `snapshot`.
@@ -162,7 +191,10 @@ impl FastImport {
                 StoredAs::Program => "100755",
                 StoredAs::Link => "120000",
             };
-            write!(self.orders, "M {mode} :{} ", file.contents.0)?;
+            match &file.contents {
+                Contents::Given(number) => write!(self.orders, "M {mode} :{number} ")?,
+                Contents::Stored(id) => write!(self.orders, "M {mode} {id} ")?,
+            }
             self.path(&file.path)?;
         }
         // The empty line ends the snapshot, so that git can tell its ids.

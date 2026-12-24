@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
-use self::session_jobs::SessionJobs;
+use self::session_jobs::{SessionJobs, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
@@ -1363,6 +1363,24 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(taken)
     }
 
+    /// Writes that each job was cut off that ran when an earlier process was killed. The jobs were
+    /// killed with it, and none is started again. No snapshot is taken for them: a rewind takes what
+    /// changed up to the next one for changes beside them.
+    pub(crate) async fn write_cut_off_jobs(&mut self) -> Result<(), SessionError> {
+        for job in jobs_without_an_end(&self.log.lines) {
+            self.write(Entry::JobEnded {
+                job,
+                ending: JobEnding::CutOff,
+                ran_ms: None,
+                output_bytes: None,
+                network: None,
+                workspace_after: None,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Sets the user's check, if they named one, and runs the session's first prompt.
     async fn run_first_prompt(
         &mut self,
@@ -1392,9 +1410,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.run_turns(1).await
     }
 
-    /// Writes the `session_resumed` line, sets the user's check if they named another, finishes a
-    /// rewind that was cut off, then takes the step a resume worked out and carries the prompt on
-    /// from there.
+    /// Writes the `session_resumed` line and those of the jobs that were cut off, sets the user's check
+    /// if they named another, finishes a rewind that was cut off, then takes the step a resume worked
+    /// out and carries the prompt on from there.
     pub(crate) async fn resume(
         &mut self,
         resumed: Entry,
@@ -1402,21 +1420,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         check: Option<String>,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
+        self.write_cut_off_jobs().await?;
         self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
         self.carry_on(step).await
     }
 
-    /// Writes the `session_resumed` line, finishes a rewind that was cut off, waits for the
-    /// person to say what happens to a prompt that was cut off, if there is one, and then takes
-    /// prompts until the session is closed.
+    /// Writes the `session_resumed` line and those of the jobs that were cut off, finishes a rewind
+    /// that was cut off, waits for the person to say what happens to a prompt that was cut off, if
+    /// there is one, and then takes prompts until the session is closed.
     pub(crate) async fn reopen(
         &mut self,
         resumed: Entry,
         cut_off: Option<Step>,
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
+        self.write_cut_off_jobs().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
@@ -2658,7 +2678,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Ending::Signalled(_)
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_) => None,
+            | Ending::ClosedFileOpened(_)
+            | Ending::DiskFilled(_) => None,
         };
         if let Some(paused) = paused {
             on_a_new_line(&mut run.output);

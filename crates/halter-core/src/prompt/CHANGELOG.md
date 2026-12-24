@@ -12,12 +12,11 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
-## 2026-12-24, ports of background jobs, system prompt version 1
+## 2026-12-24, jobs that were cut off, system prompt version 1
 
-The job tool takes the ports that a command serves. Its description says who reaches them and how long
-a start waits for them, and that a job stands still while an approved command runs, which then does
-not reach them. Without a named port nothing reaches a server on Linux, since each command has a
-network of its own there.
+When Halter is killed, its background jobs are killed with it. A session that is opened again now
+tells the model which ones were cut off. The command may have been halfway, or not begun, so the line
+says so, and it says that nothing starts the job again.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -106,10 +105,11 @@ network of its own there.
 | What the user asks to keep in those notes | 51 | not measured yet | f066e1557516a510b84d7629e6cf8afda57045525f1ad25a47ee8d497b5d1d85 |
 | A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
-| Tool specs with the job tool | 3034 | not measured yet | fbedc0c9b28d80746a30ce7b0c6193d377177b8c5a425b15c64440c6019d5037 |
+| Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
 | Paragraph about the job tool | 142 | not measured yet | 163528b281b8b441ebc15742dc67917526dbe028b926d60e638a19665f14b811 |
 | Line for a job that ended | 22 | not measured yet | 3064375256ead2cb4f759b1a0c77fa11b40f51b1217793f6fe07f1918ddda782 |
 | What follows when it ended by itself | 31 | not measured yet | 519df21f13ee690d872c7bd845af7aa7e8ede62f6c3169a329208bb5e59bb70f |
+| What follows when it was cut off | 91 | not measured yet | 5295cda56d5962cd1a42b64f612d835f0ae73ce2b6d201f7ad5238770d81b75e |
 | Line for the output of a job from before | 82 | not measured yet | 86a7ab52a3c7036e075d50bce732a0db051a2d9232e873553ac95e59acb393d4 |
 | Message when a job still runs | 94 | not measured yet | ee1125fbb790b2e395ec7dabfd6cc3ad05d718864c00a7331c59ae265e4ff62b |
 | Message when several jobs still run | 101 | not measured yet | b26617ea370e2e869da2ad67bf071165519abcf1c26536cd965b22677ca1fb38 |

@@ -30,6 +30,7 @@ use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
 use crate::clock::Clock;
+use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
@@ -96,7 +97,8 @@ const DRAIN: Duration = Duration::from_millis(250);
 /// The most bytes that a pipe holds which nobody has read.
 const MOST_IN_A_PIPE: usize = 64 * 1024;
 
-/// How long Halter waits between two looks at the paths that a long command's sandbox closes.
+/// How long Halter waits between two looks at the paths that a long command's sandbox closes, and
+/// at the free space of the disk.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
 /// Waits for Halter to die, which closes this script's input, then stops the command's group the
@@ -155,6 +157,8 @@ pub enum Ending {
     /// close it, and the command was stopped. It could have read or written what is there for up
     /// to a second, and on a Mac for the 2 seconds more that a command has to stop in.
     ClosedFileOpened(PathBuf),
+    /// The project's disk was nearly full, and the command's group was stopped.
+    DiskFilled(DiskFilled),
 }
 
 /// What one command did, ready for its result line.
@@ -196,9 +200,10 @@ impl ShellRun {
             Ending::Exited(_) | Ending::Signalled(_) => ToolStatus::Completed,
             Ending::TimedOut(_) => ToolStatus::TimedOut,
             Ending::Cancelled => ToolStatus::Cancelled,
-            Ending::CouldNotStart(_) | Ending::Abandoned(_) | Ending::ClosedFileOpened(_) => {
-                ToolStatus::Failed
-            }
+            Ending::CouldNotStart(_)
+            | Ending::Abandoned(_)
+            | Ending::ClosedFileOpened(_)
+            | Ending::DiskFilled(_) => ToolStatus::Failed,
         }
     }
 
@@ -211,7 +216,8 @@ impl ShellRun {
             | Ending::Cancelled
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_) => None,
+            | Ending::ClosedFileOpened(_)
+            | Ending::DiskFilled(_) => None,
         }
     }
 }
@@ -242,6 +248,8 @@ pub struct Shell {
     watched: Option<Vec<PathBuf>>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
+    /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
+    free_space: FreeSpace,
 }
 
 /// What the program inside a job's sandbox gets besides what it gets for a command.
@@ -250,6 +258,9 @@ struct ForAJob {
     /// The listeners for the ports that the job serves.
     ports: Option<OwnedFd>,
 }
+
+/// How a shell learns the free space of a disk.
+type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
 impl fmt::Debug for Shell {
@@ -268,7 +279,7 @@ impl fmt::Debug for Shell {
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("ports", &self.ports)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -310,6 +321,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            free_space: Arc::new(free_space),
         }
     }
 
@@ -337,6 +349,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            free_space: Arc::new(free_space),
         }
     }
 
@@ -385,6 +398,16 @@ impl Shell {
                 .cloned()
                 .collect(),
         );
+        self
+    }
+
+    /// This shell, which goes by what `free` says is free on the disk that holds a folder.
+    #[must_use]
+    pub fn told_of_free_space(
+        mut self,
+        free: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
+    ) -> Shell {
+        self.free_space = Arc::new(free);
         self
     }
 
@@ -466,6 +489,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            free_space: Arc::new(free_space),
         }
     }
 
@@ -490,6 +514,10 @@ impl Shell {
     ///   as at a limit on macOS.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
+    /// - Once nine tenths of what was free on the workspace's disk when the command started is
+    ///   gone, or less than 1 GB is left where there was more, the command is stopped as at a
+    ///   limit and ends as `Ending::DiskFilled`. Halter looks once a second, and can't tell whether
+    ///   it was this command or another program that filled the disk.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
@@ -584,6 +612,16 @@ impl Shell {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
+        let stop = {
+            let disk = disk_filled(self.free_space.clone(), self.workspace.clone(), clock);
+            async move {
+                tokio::select! {
+                    biased;
+                    ending = stop => ending,
+                    filled = disk => Ending::DiskFilled(filled),
+                }
+            }
+        };
         if let Some(proxy) = &self.proxy {
             proxy.start_command();
         }
@@ -669,7 +707,7 @@ impl Shell {
     /// The same holds as for [`Shell::run`], with these differences:
     ///
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
-    ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
+    ///   `Ending::Cancelled`, a path that its sandbox closes may be open, or the disk is nearly full.
     /// - Its output goes to `output`, with the granted credentials masked.
     /// - Commands reach each port that it serves for as long as it answers there.
     /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
@@ -1176,6 +1214,36 @@ async fn first_opened<'a>(look: impl Fn() -> Option<&'a Path>, clock: &impl Cloc
             return path.to_owned();
         }
         clock.sleep(LOOK_PAUSE).await;
+    }
+}
+
+/// How little is left on the disk that holds `workspace`, once that is too little. The first look
+/// starts with the call and the others follow a second apart.
+///
+/// A network disk that stopped answering holds a look for as long as that lasts. So each is on a
+/// thread of its own, where it keeps nothing else waiting.
+fn disk_filled(
+    free_space: FreeSpace,
+    workspace: PathBuf,
+    clock: &impl Clock,
+) -> impl Future<Output = DiskFilled> {
+    let look = move || {
+        let (free_space, workspace) = (free_space.clone(), workspace.clone());
+        tokio::task::spawn_blocking(move || free_space(&workspace))
+    };
+    let first = look();
+    async move {
+        let Ok(Some(before)) = first.await else {
+            return pending().await;
+        };
+        loop {
+            clock.sleep(LOOK_PAUSE).await;
+            if let Ok(Some(left)) = look().await
+                && let Some(filled) = filled(before, left)
+            {
+                return filled;
+            }
+        }
     }
 }
 
@@ -1688,6 +1756,7 @@ impl fmt::Display for Headline<'_> {
                 "stopped because something else is at {} now, which the sandbox had closed",
                 path.display()
             ),
+            Ending::DiskFilled(filled) => write!(f, "stopped because {filled}"),
         }
     }
 }

@@ -545,26 +545,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(true)
     }
 
-    /// The name of the job with the number `job`, whose `job_started` line is there, and where it
-    /// stands.
+    /// The name of the job with the number `job` and where it stands, as the record has it: a job
+    /// of an earlier process has its end there too.
     fn state_of(&self, job: u32) -> (String, JobState) {
         let Some(recorded) = recorded_job(&self.log.lines, job) else {
-            return (named(job, ""), JobState::Ended(NOBODY_KNOWS, None));
+            let nobody_knows = JobEnding::Exited {
+                exit_code: None,
+                signal: None,
+            };
+            return (named(job, ""), JobState::Ended(nobody_knows, None));
         };
         let state = match recorded.ended {
             Some((ending, ran_ms)) => JobState::Ended(ending.clone(), ran_ms),
-            None if self.inbox.jobs.runs(job) => JobState::Running(self.since(recorded.started.ts)),
-            // Another process ran it, and no line says how it ended.
-            None => JobState::Ended(NOBODY_KNOWS, None),
+            None => JobState::Running(self.since(recorded.started.ts)),
         };
         (named(job, recorded.command), state)
     }
 }
-
-const NOBODY_KNOWS: JobEnding = JobEnding::Exited {
-    exit_code: None,
-    signal: None,
-};
 
 /// The intent line of a call to the job tool. What the job itself does has lines of its own.
 fn job_call_started(call_id: &str, input: &Value) -> Entry {

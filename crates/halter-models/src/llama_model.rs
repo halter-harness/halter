@@ -14,17 +14,18 @@ use halter_core::file_lock::FileLock;
 use halter_core::model::{
     DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest,
 };
-use halter_core::model_list::{LocalModel, ModelList};
+use halter_core::model_list::{LocalModel, ModelList, ModelTest, ToolCalls};
 use halter_core::model_process::{ModelProcess, ModelRun};
 use halter_core::model_socket::ModelSocket;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
-use reqwest::StatusCode;
+use reqwest::{Client, StatusCode};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::client::socket_client;
 use crate::file_check::still_the_same;
 use crate::llama_program::ProgramSource;
+use crate::model_trial::tried;
 use crate::openai_compatible::OpenaiCompatibleModel;
 
 /// How often the program is asked whether it has read its model.
@@ -35,6 +36,21 @@ const LOAD_LIMIT: Duration = Duration::from_mins(10);
 
 /// How long a program that dropped its connection has to end, before it counts as running.
 const END_LIMIT: Duration = Duration::from_secs(1);
+
+/// The folder of the running program, among those of llama.cpp.
+const RUN: &str = "run";
+
+/// What stands in the place of a session's id while a model is removed.
+const REMOVER: &str = "that removes a model";
+
+/// Why a session can't start a model while another one runs one.
+const ONE_AT_A_TIME: &str = "runs a model, and one runs at a time";
+
+/// How often a start looks whether a test or a removal has ended.
+const LOCK_FREE_EVERY: Duration = Duration::from_secs(1);
+
+/// What a failure says of a model whose test found no working tool calls.
+pub const NO_TOOL_CALLS: &str = "it made no correct tool call in Halter's test";
 
 /// The most characters of the program's last words that a failure repeats.
 const MOST_WORDS: usize = 300;
@@ -59,14 +75,17 @@ pub struct LlamaSetup {
 }
 
 impl LlamaSetup {
+    /// The `session` of a model that runs for its test alone. Any other start waits for the end of it.
+    pub const TESTER: &str = "that tests a new model";
+
     /// The folder with llama.cpp and all that belongs to it.
     fn programs(&self) -> PathBuf {
-        self.home.join("llama.cpp")
+        programs_in(&self.home)
     }
 
     /// The one folder the program may write to. It holds nothing else: each start empties it.
     fn folder(&self) -> PathBuf {
-        self.programs().join("run")
+        self.programs().join(RUN)
     }
 
     /// Checks that the model's files are still the same, and notes their dates when they have others
@@ -81,23 +100,25 @@ impl LlamaSetup {
         Ok(())
     }
 
-    /// Starts the program in an empty folder of its own, once no other session runs a model.
+    /// Starts the program in an empty folder of its own, once no other session runs a model. It waits
+    /// for the end of a test or a removal, and fails while a session runs a model.
     async fn start(&self, clock: &impl Clock) -> Result<Running, ModelFailure> {
         let folder = &self.folder();
         let failed = |error: io::Error| stopped(error.to_string());
-        let holder = folder.with_added_extension("session");
         if let Some(parent) = folder.parent() {
             make_folder(parent).map_err(failed)?;
         }
-        let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
-        let Some(lock) = lock else {
-            // It can be missing for the moment before its session has written it.
-            let session = fs::read_to_string(holder).unwrap_or_default();
-            return Err(stopped(format!(
-                "session {session} runs a model, and one runs at a time"
-            )));
+        let lock = loop {
+            let session = match take_turn(folder).map_err(failed)? {
+                Ok(lock) => break lock,
+                Err(session) => session,
+            };
+            if session != LlamaSetup::TESTER && session != REMOVER {
+                return Err(stopped(format!("session {session} {ONE_AT_A_TIME}")));
+            }
+            clock.sleep(LOCK_FREE_EVERY).await;
         };
-        fs::write(&holder, &self.session).map_err(failed)?;
+        fs::write(holder(folder), &self.session).map_err(failed)?;
         let program = self.program.get(&self.programs(), clock).await;
         let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
         // Last, so that as little time as possible lies between this and their use.
@@ -156,6 +177,9 @@ impl LlamaSetup {
 /// starts it again. When it ends once more before it gave a whole reply, the call fails with
 /// `LocalModelStopped`, as it does at once when the program can't be started, a file is another one
 /// or another session runs a model.
+///
+/// A model that was never tested is tested first, once it has been read. One that can't call tools
+/// is no use to Halter, so each call to it fails with `LocalModelStopped`.
 #[derive(Debug)]
 pub struct LlamaModel<C> {
     setup: Arc<LlamaSetup>,
@@ -174,6 +198,8 @@ struct State {
     starting: JoinSet<Result<Running, ModelFailure>>,
     /// How often the program ended since its last whole reply.
     crashes: u32,
+    /// What the test told, once there was one.
+    test: Option<ModelTest>,
 }
 
 /// A program that was started.
@@ -193,10 +219,13 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
     /// Sets up the model. Nothing is started yet.
     pub fn new(setup: LlamaSetup, clock: C) -> LlamaModel<C> {
         LlamaModel {
+            state: Mutex::new(State {
+                test: setup.model.test,
+                ..State::default()
+            }),
             setup: Arc::new(setup),
             clock,
             turns: Semaphore::new(1),
-            state: Mutex::default(),
         }
     }
 
@@ -209,13 +238,79 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
         change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Makes the call in `held`, which has a program or gets one.
+    /// Runs the test of the model where it had none, and tells what it told. It is noted in the list of
+    /// models. Dropping the future stops it as it does a call.
+    pub async fn test(&self) -> Result<ModelTest, NotTested> {
+        let _turn = self.turns.acquire().await;
+        if let Some(test) = self.known_test() {
+            return Ok(test);
+        }
+        let (deltas, _nobody) = DeltaSink::channel();
+        let mut made = self.call_in(&mut self.held(), None, &deltas).await;
+        if made == Err(ModelFailure::ConnectionLost) {
+            // The second end of the program tells why it ends.
+            made = self.call_in(&mut self.held(), None, &deltas).await;
+        }
+        match (self.known_test(), made) {
+            // For a model that can't call tools it fails, and the test is there all the same.
+            (Some(test), _) => Ok(test),
+            (None, Err(ModelFailure::LocalModelStopped { message })) => {
+                Err(if message.ends_with(ONE_AT_A_TIME) {
+                    NotTested::NotNow(message)
+                } else {
+                    NotTested::DoesNotRun(message)
+                })
+            }
+            (None, Err(failure)) => Err(NotTested::DoesNotRun(failure.to_string())),
+            (None, Ok(_)) => Err(NotTested::DoesNotRun("its test told nothing".to_owned())),
+        }
+    }
+
+    fn known_test(&self) -> Option<ModelTest> {
+        self.with_state(|state| state.test)
+    }
+
+    fn held(&self) -> Held<'_, C> {
+        self.with_state(|state| Held {
+            of: self,
+            running: state.running.take(),
+            starting: mem::take(&mut state.starting),
+        })
+    }
+
+    /// Tests the model where it had no test, and fails when it can't call tools.
+    async fn make_sure_of_tools(&self, socket: &ModelSocket) -> Result<(), ModelFailure> {
+        let test = if let Some(test) = self.known_test() {
+            test
+        } else {
+            let test = tried(&client_on(socket)?, &self.clock).await?;
+            self.with_state(|state| state.test = Some(test));
+            if let Some(file) = self.file_sha256() {
+                // Safe to drop: without the note the next session tests it again.
+                let _ = ModelList::note_test(&self.setup.home, file, test, &self.clock).await;
+            }
+            test
+        };
+        match test.tool_calls {
+            ToolCalls::Work | ToolCalls::Unclear => Ok(()),
+            ToolCalls::Fail => Err(stopped(NO_TOOL_CALLS.to_owned())),
+        }
+    }
+
+    /// Makes the call in `held`, which has a program or gets one, or only the test when there is no
+    /// `request`.
     async fn call_in(
         &self,
         held: &mut Held<'_, C>,
-        request: &ModelRequest,
+        request: Option<&ModelRequest>,
         deltas: &DeltaSink,
-    ) -> Result<ModelReply, ModelFailure> {
+    ) -> Result<Option<ModelReply>, ModelFailure> {
+        // A request without tools, such as one for a review, needs no tool call.
+        let needs_tools = request.is_none_or(|request| !request.tools.is_empty());
+        let told = self.known_test().map(|test| test.tool_calls);
+        if needs_tools && told == Some(ToolCalls::Fail) {
+            return Err(stopped(NO_TOOL_CALLS.to_owned()));
+        }
         if held.running.as_ref().is_none_or(|it| !it.is_ready) {
             deltas.report_progress(ModelProgress::Loading);
         }
@@ -236,7 +331,13 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
                     self.wait_until_ready(socket).await?;
                     *is_ready = true;
                 }
-                model.call(request, deltas).await
+                if needs_tools {
+                    self.make_sure_of_tools(socket).await?;
+                }
+                match request {
+                    Some(request) => model.call(request, deltas).await.map(Some),
+                    None => Ok(None),
+                }
             };
             tokio::select! {
                 // Biased, so a whole reply counts even when the program ended right after it.
@@ -286,7 +387,7 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
     async fn ended_soon(
         &self,
         process: &mut ModelProcess,
-    ) -> Result<Result<ModelReply, ModelFailure>, String> {
+    ) -> Result<Result<Option<ModelReply>, ModelFailure>, String> {
         tokio::select! {
             biased;
             words = process.ended(&self.clock) => Err(words),
@@ -314,7 +415,7 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
 
     /// Waits until the program that listens on `socket` says that it has read its model.
     async fn wait_until_ready(&self, socket: &ModelSocket) -> Result<(), ModelFailure> {
-        let client = socket_client(socket.path()).map_err(|error| stopped(error.to_string()))?;
+        let client = client_on(socket)?;
         let ready = async {
             loop {
                 let asked = client.get("http://localhost/health").send().await;
@@ -341,12 +442,10 @@ impl<C: Clock + Clone + 'static> ModelClient for LlamaModel<C> {
         deltas: &DeltaSink,
     ) -> Result<ModelReply, ModelFailure> {
         let _turn = self.turns.acquire().await;
-        let mut held = self.with_state(|state| Held {
-            of: self,
-            running: state.running.take(),
-            starting: mem::take(&mut state.starting),
-        });
-        self.call_in(&mut held, request, deltas).await
+        let reply = self
+            .call_in(&mut self.held(), Some(request), deltas)
+            .await?;
+        Ok(reply.expect("a request that did not fail has a reply"))
     }
 }
 
@@ -367,8 +466,57 @@ impl<C: Clock + Clone + 'static> Drop for Held<'_, C> {
     }
 }
 
+/// What reaches the program over its socket.
+fn client_on(socket: &ModelSocket) -> Result<Client, ModelFailure> {
+    socket_client(socket.path()).map_err(|error| stopped(error.to_string()))
+}
+
 fn stopped(message: String) -> ModelFailure {
     ModelFailure::LocalModelStopped { message }
+}
+
+/// Why a model has no test, as the end of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTested {
+    /// It could not run now, as while a session runs another model.
+    NotNow(String),
+    /// Its program could not start or ended.
+    DoesNotRun(String),
+}
+
+/// Where a session that runs a model in `folder` says who it is.
+fn holder(folder: &Path) -> PathBuf {
+    folder.with_added_extension("session")
+}
+
+/// Takes the lock that every model runs under in `folder`, or gives the session that has it.
+fn take_turn(folder: &Path) -> io::Result<Result<FileLock, String>> {
+    let lock = FileLock::try_take(&folder.with_added_extension("lock"))?;
+    // It can be missing for the moment before its session has written it.
+    Ok(lock.ok_or_else(|| fs::read_to_string(holder(folder)).unwrap_or_default()))
+}
+
+/// Runs `work`, which removes a model, while no session of the Halter whose home folder is `home` runs a
+/// model. One that would start a model waits for the end. Fails with the id of the session that runs one.
+pub fn while_no_model_runs<T>(
+    home: &Path,
+    work: impl FnOnce() -> T,
+) -> io::Result<Result<T, String>> {
+    let programs = programs_in(home);
+    make_folder(&programs)?;
+    let folder = programs.join(RUN);
+    let lock = match take_turn(&folder)? {
+        Ok(lock) => lock,
+        Err(session) => return Ok(Err(session)),
+    };
+    fs::write(holder(&folder), REMOVER)?;
+    let done = work();
+    drop(lock);
+    Ok(Ok(done))
+}
+
+fn programs_in(home: &Path) -> PathBuf {
+    home.join("llama.cpp")
 }
 
 fn make_folder(path: &Path) -> io::Result<()> {

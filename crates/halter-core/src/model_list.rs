@@ -40,6 +40,40 @@ pub struct ModelList {
     /// The models on this machine that Halter can run itself, in the order they were added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local: Vec<LocalModel>,
+    /// The models whose download has not ended, in the order they were begun.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<UnfinishedModel>,
+}
+
+/// A model that the user agreed to download, with all that was settled about it before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnfinishedModel {
+    /// What Halter will call it.
+    pub id: String,
+    /// Its repository, such as `example-lab/example-8b-GGUF`.
+    pub repository: String,
+    /// The exact version of the repository, as 40 hexadecimal digits.
+    pub commit: String,
+    /// Its files, the first part first. No two models in the list share the first.
+    pub files: Vec<UnfinishedFile>,
+    /// The context window it gets on this machine, in tokens.
+    pub window_tokens: u64,
+    /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+}
+
+/// A file of a repository, as its page listed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnfinishedFile {
+    /// Its path in the repository.
+    pub path: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// The SHA-256 checksum it has to have, in small letters.
+    pub sha256: String,
 }
 
 /// A model on this machine that Halter can run itself.
@@ -51,9 +85,47 @@ pub struct LocalModel {
     /// Its files, the first part first. The checksum of the first is the one in a profile, and no
     /// two models in the list share it.
     pub files: Vec<LocalFile>,
+    /// The context window it gets on this machine, in tokens.
+    pub window_tokens: u64,
     /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// What its test told, or none before its first run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<ModelTest>,
+}
+
+/// What the short test of a model on this machine told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTest {
+    /// How its call to a made-up tool went.
+    pub tool_calls: ToolCalls,
+    /// How fast it is, where it answered at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<ModelSpeed>,
+}
+
+/// Whether a model can call a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCalls {
+    /// It made the call it was asked for.
+    Work,
+    /// It answered without the call or with a wrong one, twice.
+    Fail,
+    /// It was still writing when its time or its room was up.
+    Unclear,
+}
+
+/// How fast a model is on this machine, in tokens per second and never 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpeed {
+    /// How fast it reads what is in no cache.
+    pub prompt_processing: u64,
+    /// How fast it writes.
+    pub generation: u64,
 }
 
 /// A file of a model, as it was when Halter last read all of it.
@@ -137,10 +209,20 @@ pub enum ModelListError {
     /// a checksum. Nothing was written.
     #[error("the model {0} needs a file with its whole path and its SHA-256 checksum")]
     BadLocalModel(String),
+    /// A model to download has no file, or one without a checksum or whose path leads out of its
+    /// folder. Nothing was written.
+    #[error("the download of the model {0} is not described well enough to go on")]
+    BadUnfinishedModel(String),
     /// A model on this machine has an empty chat template, for which llama.cpp would take the one in
     /// its file. Nothing was written.
     #[error("the chat template of the model {0} is empty")]
     EmptyTemplate(String),
+    /// The first file is that of this model in the list, and another file is not. Nothing was
+    /// written.
+    #[error(
+        "its first file is that of the model {0}, which Halter has, and its other files differ"
+    )]
+    OtherParts(String),
     /// The file could not be read.
     #[error("cannot read {}: {source}", .path.display())]
     Unreadable {
@@ -166,6 +248,7 @@ impl Default for ModelList {
             servers: Vec::new(),
             used: Vec::new(),
             local: Vec::new(),
+            unfinished: Vec::new(),
         }
     }
 }
@@ -214,16 +297,37 @@ impl ModelList {
             return Err(ModelListError::BadKeyVariable);
         }
         let is_known = |file: &LocalFile| file.path.is_absolute() && is_sha256_hex(&file.sha256);
+        for model in &self.unfinished {
+            if !model.is_whole() {
+                return Err(ModelListError::BadUnfinishedModel(model.id.clone()));
+            }
+            check_template(&model.id, model.template.as_deref())?;
+        }
         for model in &self.local {
             if model.files.is_empty() || !model.files.iter().all(is_known) {
                 return Err(ModelListError::BadLocalModel(model.id.clone()));
             }
-            let template = model.template.as_deref();
-            if template.is_some_and(|template| template.trim().is_empty()) {
-                return Err(ModelListError::EmptyTemplate(model.id.clone()));
-            }
+            check_template(&model.id, model.template.as_deref())?;
         }
         Ok(())
+    }
+
+    /// Fails when a model in the list has the first of `files` and differs in another. Profiles name a
+    /// model by its first file alone, so one of the two would run in the place of the other.
+    fn refuse_other_parts(&self, files: &[&str]) -> Result<(), ModelListError> {
+        let local = self.local.iter();
+        let local = local.map(|it| (&it.id, checksums(&it.files)));
+        let unfinished = self.unfinished.iter().map(|it| {
+            let files = it.files.iter().map(|file| file.sha256.as_str());
+            (&it.id, files.collect())
+        });
+        let mut same_first = local
+            .chain(unfinished)
+            .filter(|(_, has)| has.first() == files.first());
+        match same_first.find(|(_, has)| has != files) {
+            Some((id, _)) => Err(ModelListError::OtherParts(id.clone())),
+            None => Ok(()),
+        }
     }
 
     /// The model on this machine whose first file has the checksum `file_sha256`.
@@ -233,8 +337,9 @@ impl ModelList {
             .find(|model| model.file_sha256() == Some(file_sha256))
     }
 
-    /// Adds `model` to the list in `home`, in the place of one with the same file. Call it once
-    /// Halter has read all of the files and refused none.
+    /// Adds `model` to the list in `home`, in the place of one with the same files, whose download
+    /// has ended with it. Call it once Halter has read all of the files and refused none. Fails when
+    /// a model in the list shares only its first file.
     ///
     /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
     /// without it.
@@ -244,6 +349,9 @@ impl ModelList {
         clock: &impl Clock,
     ) -> Result<(), ModelListError> {
         change(home, clock, |list| {
+            list.refuse_other_parts(&checksums(&model.files))?;
+            let file = model.file_sha256();
+            list.unfinished.retain(|it| it.file_sha256() != file);
             match list
                 .local
                 .iter_mut()
@@ -252,6 +360,75 @@ impl ModelList {
                 Some(old) => *old = model,
                 None => list.local.push(model),
             }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Adds the download of `model` to the list in `home`, in the place of one with the same
+    /// files. Call it once the user has agreed, before the first byte. Fails when a model in the list
+    /// shares only its first file.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn add_unfinished(
+        home: &Path,
+        model: UnfinishedModel,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let files: Vec<_> = model.files.iter().map(|it| it.sha256.as_str()).collect();
+            list.refuse_other_parts(&files)?;
+            match list
+                .unfinished
+                .iter_mut()
+                .find(|old| old.file_sha256() == model.file_sha256())
+            {
+                Some(old) => *old = model,
+                None => list.unfinished.push(model),
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes the model whose first file has the checksum `file_sha256` off the list in `home`, with its
+    /// uses and its download. Leaves the list as it is when it has none.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn forget_model(
+        home: &Path,
+        file_sha256: &str,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let file = Some(file_sha256);
+            list.local.retain(|it| it.file_sha256() != file);
+            list.unfinished.retain(|it| it.file_sha256() != file);
+            list.used.retain(|it| it.file_sha256.as_deref() != file);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Notes what the test of the model with the first file `file_sha256` told, when the list in
+    /// `home` has it. The rest of the list stays as it is now.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn note_test(
+        home: &Path,
+        file_sha256: &str,
+        test: ModelTest,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let mut local = list.local.iter_mut();
+            if let Some(model) = local.find(|it| it.file_sha256() == Some(file_sha256)) {
+                model.test = Some(test);
+            }
+            Ok(())
         })
         .await
     }
@@ -274,6 +451,7 @@ impl ModelList {
                     model.files = files.to_vec();
                 }
             }
+            Ok(())
         })
         .await
     }
@@ -297,6 +475,7 @@ impl ModelList {
                 Some(old) => *old = server,
                 None => list.servers.push(server),
             }
+            Ok(())
         })
         .await
     }
@@ -315,6 +494,7 @@ impl ModelList {
         change(home, clock, |list| {
             list.used.retain(|old| !old.is_same_model(&model));
             list.used.insert(0, model);
+            Ok(())
         })
         .await
     }
@@ -325,6 +505,40 @@ impl LocalModel {
     pub fn file_sha256(&self) -> Option<&str> {
         self.files.first().map(|file| file.sha256.as_str())
     }
+}
+
+impl UnfinishedModel {
+    /// The checksum of its first file, by which a profile will name it.
+    pub fn file_sha256(&self) -> Option<&str> {
+        self.files.first().map(|file| file.sha256.as_str())
+    }
+
+    /// Whether it says where its files are, without leading out of a folder, and how to check them.
+    fn is_whole(&self) -> bool {
+        let commit = self.commit.as_bytes();
+        let is_known =
+            |file: &UnfinishedFile| stays_inside(&file.path) && is_sha256_hex(&file.sha256);
+        !self.files.is_empty()
+            && self.files.iter().all(is_known)
+            && self.repository.split('/').count() == 2
+            && stays_inside(&self.repository)
+            && commit.len() == 40
+            && commit.iter().all(u8::is_ascii_hexdigit)
+    }
+}
+
+/// Whether each step of `path` goes into a folder or to a file, and none out of one.
+fn stays_inside(path: &str) -> bool {
+    path.split('/').all(|step| !matches!(step, "" | "." | ".."))
+}
+
+/// Fails for an empty `template` of the model `id`, for which llama.cpp would take the one in its
+/// file.
+fn check_template(id: &str, template: Option<&str>) -> Result<(), ModelListError> {
+    if template.is_some_and(|template| template.trim().is_empty()) {
+        return Err(ModelListError::EmptyTemplate(id.to_owned()));
+    }
+    Ok(())
 }
 
 impl LocalFile {
@@ -362,11 +576,16 @@ fn one_spelling(url: &str) -> String {
     url.trim_end_matches('/').to_owned()
 }
 
-/// Reads the list, lets `make` change it, and writes it, while no other Halter does so.
+fn checksums(files: &[LocalFile]) -> Vec<&str> {
+    files.iter().map(|file| file.sha256.as_str()).collect()
+}
+
+/// Reads the list, lets `make` change it, and writes it, while no other Halter does so. When `make`
+/// fails, nothing is written.
 async fn change(
     home: &Path,
     clock: &impl Clock,
-    make: impl FnOnce(&mut ModelList),
+    make: impl FnOnce(&mut ModelList) -> Result<(), ModelListError>,
 ) -> Result<(), ModelListError> {
     let path = ModelList::file_in(home);
     let not_written = |source| ModelListError::NotWritten {
@@ -379,7 +598,7 @@ async fn change(
         .map_err(not_written)?
         .ok_or_else(|| ModelListError::InUse(path.clone()))?;
     let mut list = ModelList::read(home)?;
-    make(&mut list);
+    make(&mut list)?;
     list.check()?;
     let text = toml::to_string(&list).map_err(|error| not_written(io::Error::other(error)))?;
     replace_private_file(&path, &home.join("models.toml.new"), text.as_bytes()).map_err(not_written)

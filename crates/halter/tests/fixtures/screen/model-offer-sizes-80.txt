@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Sizes of Example-Coder-30B
+
+      A smaller version needs less memory and answers a little worse. The
+      memory it needs is worked out from the size here, and its own page
+      knows better.
+
+      Quantization   Size      Fits
+
+      Q8_0           64.3 GB   looks too big
+   ❯  Q5_K_M         27.5 GB   yes
+      Q4_K_M         18.7 GB   yes
+
+
+
+
+
+
+      return   look at this one
+
+   esc go back                           context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
