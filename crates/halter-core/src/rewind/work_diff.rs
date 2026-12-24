@@ -484,7 +484,8 @@ mod tests {
             lines.concat()
         };
         assert_eq!(changed_lines(&other("a"), &other("b")), None);
-        assert!(changed_lines("", &other("a")).is_some());
+        let long_new_file = around("one\n");
+        assert!(changed_lines("", &long_new_file).is_some());
     }
 
     #[test]
