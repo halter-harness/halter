@@ -32,7 +32,8 @@ pub(crate) struct EntryProcess {
 
 impl EntryProcess {
     /// Starts `program`, a command that runs the mode, with an empty environment. Fails with
-    /// the reason, and with nothing left running, when it or its watchdog cannot start.
+    /// the reason, and with nothing left running, when it or its watchdog cannot start. It may be
+    /// called from several threads at once.
     pub(crate) fn start(program: &mut Command) -> Result<EntryProcess, String> {
         EntryProcess::start_with(program, &[])
     }
@@ -51,18 +52,17 @@ impl EntryProcess {
             .stderr(Stdio::piped())
             // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a command.
             .process_group(0);
-        let spawned = {
-            // The lock guards no data, so one a panicking thread left poisoned is still sound.
-            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-            program.spawn()
-        };
-        let child = spawned.map_err(|error| format!("cannot start the sandbox: {error}"))?;
+        // The lock guards no data, so one a panicking thread left poisoned is still sound.
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let child = program
+            .spawn()
+            .map_err(|error| format!("cannot start the sandbox: {error}"))?;
         let mut group = Group {
             command: group_of(&child),
             watchdog: None,
             stops: Stops::ByItself,
         };
-        match Watchdog::start(group.command) {
+        match Watchdog::start(group.command, &starting) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
             Err(error) => {
                 // The mode is still waiting for its first request, so nothing has been done.

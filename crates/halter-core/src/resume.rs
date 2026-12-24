@@ -14,8 +14,8 @@ use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
 use crate::changed_profile::{ChangedProfile, is_same_model, key_variables};
-use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
+use crate::compaction::can_shorten;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
@@ -736,7 +736,7 @@ pub(crate) struct InDoubt {
 /// the active path, and a new one gets a number no prompt of the record has had.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
     let message_unseen = message_unseen(lines);
-    let can_clear = can_clear_after_too_long(lines);
+    let record = lines;
     let new_number = last_prompt_number(lines) + 1;
     let hook_after_ended = hook_ended_after_last_call(lines);
     // A process that took over and stopped again leaves only its `session_resumed` line, which
@@ -801,7 +801,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     if prompt.is_some() {
         return Err(SessionError::PromptUnfinished { prompt: number });
     }
-    let mut step = step_in_prompt(number, &lines[start..], message_unseen, can_clear)?;
+    let mut step = step_in_prompt(number, &lines[start..], record, message_unseen)?;
     if let Step::CloseCalls {
         in_doubt: Some(in_doubt),
         ..
@@ -861,12 +861,12 @@ fn message_unseen(lines: &[Line]) -> bool {
 }
 
 /// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
-/// `can_clear` says whether the profile clears old output and a batch is left to clear.
+/// `record` holds every line, those that say nothing of the step included.
 fn step_in_prompt(
     prompt: u32,
     lines: &[Line],
+    record: &[Line],
     message_unseen: bool,
-    can_clear: bool,
 ) -> Result<Step, SessionError> {
     let last_turn = lines.iter().enumerate().rev().find_map(|(at, line)| {
         let Entry::TurnStarted { turn, .. } = line.entry else {
@@ -885,12 +885,12 @@ fn step_in_prompt(
         Some((at, *stop, blocks))
     });
     let Some((reply_at, stop, blocks)) = reply else {
-        return Ok(after_failures(prompt, turn, turn_lines, can_clear));
+        return Ok(after_failures(prompt, turn, turn_lines, record));
     };
     let cut_short = match stop {
         StopReason::EndTurn | StopReason::ToolUse => None,
         StopReason::OutputLimit => Some(EndReason::OutputLimit),
-        StopReason::ContextFull => Some(EndReason::ContextFull),
+        StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
         StopReason::Refused => Some(EndReason::Refused),
     };
     if let Some(end) = cut_short {
@@ -919,8 +919,8 @@ fn step_in_prompt(
 /// An attempt stopped by a cancel or the prompt's time, or a failure that ran into a cap, is
 /// carried on: a resume is the request to carry on, the prompt's time starts again in each
 /// process, and the caps are checked again before the call. A request refused as too long
-/// counts as worth another try when `can_clear` says a clear would shorten it.
-fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) -> Step {
+/// counts as worth another try when something can go from the `record` that it is built from.
+fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) -> Step {
     let last_attempt = turn_lines.iter().rev().find_map(|line| match &line.entry {
         // A failure the loop said it would try again, such as a request too long for the
         // window that a clear makes shorter, is tried again whatever its kind.
@@ -964,11 +964,11 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         // Whether a wait is due at all does not depend on the spread.
         Some(Some((failure, attempt)))
             if retry_wait(failure, attempt, 0).is_none()
-                && !(can_clear && *failure == ModelFailure::ContextTooLong) =>
+                && !(*failure == ModelFailure::ContextTooLong && can_shorten(record)) =>
         {
             Step::EndPrompt {
                 prompt,
-                end: end_after(failure),
+                end: end_after(failure, record),
             }
         }
         Some(_) | None => Step::CallModel { prompt, turn },
@@ -1553,7 +1553,7 @@ mod tests {
                 failed(ModelFailure::ContextTooLong, None)
             ]),
             Step::EndPrompt {
-                end: EndReason::ContextFull,
+                end: EndReason::ContextFull { largest: None },
                 ..
             }
         ));
@@ -1719,7 +1719,7 @@ mod tests {
         assert!(matches!(
             step(refused()),
             Step::EndPrompt {
-                end: EndReason::ContextFull,
+                end: EndReason::ContextFull { largest: None },
                 ..
             }
         ));
@@ -1728,7 +1728,7 @@ mod tests {
         assert!(matches!(
             next_step(&clearing_session(one_result), None).unwrap(),
             Step::EndPrompt {
-                end: EndReason::ContextFull,
+                end: EndReason::ContextFull { largest: None },
                 ..
             }
         ));
@@ -1819,7 +1819,10 @@ mod tests {
     fn a_reply_cut_short_or_with_no_calls_ends_the_prompt_for_its_reason() {
         for (stop, end) in [
             (StopReason::OutputLimit, EndReason::OutputLimit),
-            (StopReason::ContextFull, EndReason::ContextFull),
+            (
+                StopReason::ContextFull,
+                EndReason::ContextFull { largest: None },
+            ),
             (StopReason::Refused, EndReason::Refused),
             (StopReason::EndTurn, EndReason::Completed),
         ] {

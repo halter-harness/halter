@@ -13,6 +13,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::rewind::message::line_ends_written_out;
+use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
 
@@ -209,13 +210,22 @@ fn saved_lines(number: u64, saved: Option<SavedResult>) -> Vec<String> {
         Some(SavedResult::Long { has_all, has_shown }) => {
             let start =
                 (!has_all).then(|| "its file holds only the start of the output".to_owned());
-            let shown = if has_shown {
-                format!("the part you were shown: {shown}")
-            } else {
-                "the part you were shown is not saved".to_owned()
-            };
+            let shown = shown_line(&shown, has_shown);
             start.into_iter().chain([shown]).collect()
         }
+        Some(SavedResult::OfJob { job, has_shown }) => {
+            let file = job_file(job);
+            let newest = format!("the newest output of job {job}: $HALTER_OUTPUTS/{file}");
+            vec![newest, shown_line(&shown, has_shown)]
+        }
+    }
+}
+
+fn shown_line(file: &str, is_saved: bool) -> String {
+    if is_saved {
+        format!("the part you were shown: {file}")
+    } else {
+        "the part you were shown is not saved".to_owned()
     }
 }
 

@@ -117,6 +117,7 @@ pub(crate) fn provider_on_this_machine(
                 price_usd_per_million_tokens: prices,
                 // Only a model with a known window can have old output cleared.
                 context: first.context.filter(|_| window_tokens.is_some()),
+                compaction: first.compaction,
                 guards: first.guards,
                 schema_version: first.schema_version,
             },

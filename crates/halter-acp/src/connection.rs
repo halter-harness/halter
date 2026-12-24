@@ -917,7 +917,7 @@ impl Telling {
         let answer = match prompt_end(end) {
             Ok((stop, words)) => {
                 if let Some(words) = words {
-                    self.say(words.to_owned()).await;
+                    self.say(words.into_owned()).await;
                 }
                 Ok(PromptResponse::new(stop))
             }

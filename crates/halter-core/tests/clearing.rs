@@ -1,7 +1,7 @@
 //! Checks the clearing rule on made-up records: when a batch of old tool output is due, and
 //! which results it holds.
 
-use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn, conversation_tokens};
+use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Guard, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::message_file::{MessageFile, MessageFileKind};
@@ -10,6 +10,7 @@ use halter_core::more_tools::MoreTools;
 use halter_core::picture::SavedPicture;
 use halter_core::profile::ContextSettings;
 use halter_core::receipt::RewindKind;
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::tool::ToolSpec;
 use serde_json::json;
 

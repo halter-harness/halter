@@ -1524,9 +1524,13 @@
           ]
         },
         {
-          "description": "The conversation outgrew the model's context window.",
+          "description": "The conversation outgrew the model's context window, or the limit it is kept under.",
           "type": "object",
           "properties": {
+            "largest": {
+              "description": "The part of the next request that takes the most room, when a compaction could not bring\nthat request under the limit.",
+              "$ref": "#/$defs/LargestPart"
+            },
             "reason": {
               "type": "string",
               "const": "context_full"
@@ -2297,6 +2301,23 @@
         }
       ]
     },
+    "CompactionSettings": {
+      "description": "Whether and when older turns give way to a digest that Halter writes from its record.",
+      "type": "object",
+      "properties": {
+        "limit_tokens": {
+          "description": "The size in tokens at which a request is compacted, or none for the size that Halter works\nout from the window. It is at least 40,000.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "on": {
+          "description": "Whether it is done at all. Without it a full window ends the prompt.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
     "ContextSettings": {
       "description": "When old tool output is cleared to keep a request inside the model's window.\n\nA clear makes the next request miss the provider's cache from the first cleared result on,\nso clears come late and in big batches.",
       "type": "object",
@@ -3029,6 +3050,32 @@
           "type": "string",
           "const": "lookup_failed"
         }
+      ]
+    },
+    "LargestPart": {
+      "description": "The part of a request that takes the most room in it.",
+      "type": "object",
+      "properties": {
+        "part": {
+          "description": "What it is.",
+          "$ref": "#/$defs/RequestPart"
+        },
+        "seq": {
+          "description": "The `seq` of the line that holds it, or none when it isn't one line.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tokens": {
+          "description": "Its size in tokens, estimated from its text.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "part",
+        "tokens"
       ]
     },
     "LeftAlonePath": {
@@ -4133,6 +4180,10 @@
       "description": "A profile as a session applied it, after any command-line flags replaced its values.",
       "type": "object",
       "properties": {
+        "compaction": {
+          "description": "How older turns give way to a digest, or none to go by Halter's own rule.",
+          "$ref": "#/$defs/CompactionSettings"
+        },
         "context": {
           "description": "When old tool output is cleared, or none to clear nothing.",
           "$ref": "#/$defs/ContextSettings"
@@ -4592,6 +4643,46 @@
           ]
         }
       }
+    },
+    "RequestPart": {
+      "description": "A kind of thing that a request holds.",
+      "oneOf": [
+        {
+          "description": "What every request starts with: the system prompt, the tool specs, the list of skills and the\nuser's notes.",
+          "type": "string",
+          "const": "fixed"
+        },
+        {
+          "description": "A message of the user's.",
+          "type": "string",
+          "const": "user_message"
+        },
+        {
+          "description": "A message that Halter wrote.",
+          "type": "string",
+          "const": "halter_message"
+        },
+        {
+          "description": "A reply of the model's.",
+          "type": "string",
+          "const": "reply"
+        },
+        {
+          "description": "The result of a tool call.",
+          "type": "string",
+          "const": "tool_result"
+        },
+        {
+          "description": "The digests of the turns that left the model's view, together.",
+          "type": "string",
+          "const": "digests"
+        },
+        {
+          "description": "The block of the user's words that a compaction makes.",
+          "type": "string",
+          "const": "user_words"
+        }
+      ]
     },
     "RestoreAction": {
       "description": "What a rewind did to a path it put back.",

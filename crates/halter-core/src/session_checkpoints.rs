@@ -1,6 +1,7 @@
 //! The checkpoints a session's process takes of its workspace: one when it starts, and one just
 //! before and just after every call and every background job that can change a file.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,7 +21,9 @@ use crate::event::FIRST_VERSION_WITH_CHECKPOINTS;
 use crate::grant::Mask;
 use crate::policy::CheckpointSettings;
 use crate::rewind::{masked_failure, masked_summary};
+use crate::rewind_plan::PAIRS_AT_ONCE;
 use crate::session::Event;
+use crate::workspace_path::WorkspacePath;
 
 const MEBIBYTE: u64 = 1024 * 1024;
 
@@ -365,6 +368,40 @@ impl SessionCheckpoints {
                 before,
                 after,
             }))
+    }
+
+    /// The paths that changed between the two snapshots of each of `around`, by the number it comes
+    /// with. A pair that the store can't compare any more is left out, and so are the pairs from a
+    /// comparison that fails on.
+    ///
+    /// Dropping the future stops the comparison.
+    pub(crate) async fn changed_in(
+        &self,
+        around: Vec<(u64, SnapshotPair)>,
+        clock: &impl Clock,
+    ) -> BTreeMap<u64, Vec<WorkspacePath>> {
+        let (same, different): (Vec<_>, Vec<_>) = around
+            .into_iter()
+            .partition(|(_, pair)| pair.before == pair.after);
+        let unchanged = same.into_iter().map(|(number, _)| (number, Vec::new()));
+        let mut changed: BTreeMap<_, _> = unchanged.collect();
+        let Some(jobs) = self.jobs() else {
+            return changed;
+        };
+        for some in different.chunks(PAIRS_AT_ONCE) {
+            let pairs: Vec<SnapshotPair> = some.iter().map(|(_, pair)| pair.clone()).collect();
+            let Ok(compared) = jobs.compare(&pairs, clock).await else {
+                return changed;
+            };
+            let numbers = some.iter().map(|(number, _)| *number);
+            for (number, differences) in numbers.zip(compared) {
+                if let Some(differences) = differences {
+                    let paths = differences.into_iter().map(|difference| difference.path);
+                    changed.insert(number, paths.collect());
+                }
+            }
+        }
+        changed
     }
 
     /// Takes a snapshot as [`Snapshots::take`] does, or returns none when the process takes no
