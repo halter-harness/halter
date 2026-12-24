@@ -168,7 +168,7 @@ async fn not_covered_between(
 
 /// How many pairs of snapshots one job compares, so that a session of thousands of calls stays
 /// within a job's time limit.
-const PAIRS_AT_ONCE: usize = 200;
+pub(crate) const PAIRS_AT_ONCE: usize = 200;
 
 fn store_failed(failure: CheckpointFailure) -> FilesUntouched {
     FilesUntouched::StoreFailed { failure }

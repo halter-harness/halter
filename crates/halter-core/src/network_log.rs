@@ -74,6 +74,17 @@ impl NetworkLog {
         }
     }
 
+    /// What the proxy has seen so far for the command running now, in the order each host was
+    /// first seen. The log keeps it.
+    pub(crate) fn so_far(&self) -> NetworkUse {
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        NetworkUse {
+            reached: seen.reached.clone(),
+            refused: seen.refused.clone(),
+            left_out: seen.left_out,
+        }
+    }
+
     /// What the proxy saw for the command running now, in the order each host was first seen.
     /// The log is empty afterwards.
     pub fn take(&self) -> NetworkUse {

@@ -4,6 +4,7 @@ pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
+mod start_lock;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -14,7 +15,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
@@ -30,6 +31,7 @@ use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
@@ -43,6 +45,7 @@ use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
+use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -50,9 +53,8 @@ use crate::tool::output_file::{
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
-
-/// How much of the start and of the end of a command's output is kept.
-const KEPT_BYTES: usize = 8 * 1024;
+pub(crate) use crate::tool::shell::start_lock::STARTING;
+use crate::tool::shell::start_lock::Starting;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -86,6 +88,9 @@ pub(crate) const GRACE: Duration = Duration::from_secs(2);
 /// open, and its last lines may still be on the way.
 const DRAIN: Duration = Duration::from_millis(250);
 
+/// The most bytes that a pipe holds which nobody has read.
+const MOST_IN_A_PIPE: usize = 64 * 1024;
+
 /// How long Halter waits between two looks at the paths that a long command's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
@@ -107,17 +112,6 @@ const WATCHDOG_SCRIPT: &str = r#"if read -r _; then kill -KILL -- "-$1"; else ki
 /// watchdog. When Halter has one, its path comes as the second argument, and only the fresh
 /// bash reads it.
 const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c -- "$1" bash"#;
-
-/// Held while a shell makes its pipes and starts its processes.
-///
-/// On macOS a new pipe is made first and marked close-on-exec a moment later. A process
-/// started by another thread in that moment inherits the pipe, and a long-lived one, such as
-/// another command's `sleep`, then holds this command's output open long after it ends. Making
-/// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
-/// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
-/// the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
-/// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
-pub(crate) static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +170,18 @@ pub struct ShellRun {
     /// when the shell has no proxy or the command asked for no host. A refused host is also
     /// named at the end of `output`.
     pub network: Option<NetworkUse>,
+}
+
+/// What the command of a job did, once none of its processes is left.
+#[derive(Debug)]
+pub(crate) struct JobRun {
+    /// How it ended.
+    pub(crate) ending: Ending,
+    /// How long it ran.
+    pub(crate) ran: Duration,
+    /// The hosts its proxy let through and turned away, or none when there is no proxy or it asked
+    /// for no host.
+    pub(crate) network: Option<NetworkUse>,
 }
 
 impl ShellRun {
@@ -364,6 +370,15 @@ impl Shell {
         Some(seen)
     }
 
+    /// What a job that runs in this shell has asked of its proxy, for somebody who looks while it
+    /// runs, or none when there is no proxy.
+    pub(crate) fn network_so_far(&self) -> Option<NetworkSoFar> {
+        Some(NetworkSoFar {
+            log: self.proxy.as_ref()?.log(),
+            mask: self.mask.clone(),
+        })
+    }
+
     /// Lets later commands reach `host`, written as a policy's allowed host, for the rest of
     /// the session. A shell with no proxy has no network to widen and allows nothing.
     ///
@@ -445,7 +460,9 @@ impl Shell {
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
-    ///   group again, which reaches a process forked as the first kill came, and exits.
+    ///   group again, which reaches a process forked as the first kill came, and exits. In a
+    ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
+    ///   stopped from inside.
     /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
     ///   bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
@@ -483,7 +500,6 @@ impl Shell {
         cap.end(&mut live);
         let capped = cap.finish();
         live.finish();
-        self.outputs.count(&capped.saved);
         let output_file = path_in_session(&capped.saved);
         let network = self.take_network_use();
         let mut output = model_text(&ending, &capped.text);
@@ -513,7 +529,7 @@ impl Shell {
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        output: &mut CommandOutput,
+        output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
@@ -598,6 +614,39 @@ impl Shell {
         (ending, duration)
     }
 
+    /// Runs the command of a job and waits for it to end.
+    ///
+    /// The same holds as for [`Shell::run`], with these differences:
+    ///
+    /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
+    ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
+    /// - Its output goes to `output`, with the granted credentials masked.
+    pub(crate) async fn run_job(
+        &mut self,
+        command: &str,
+        clock: &impl Clock,
+        stop: impl Future<Output = ()>,
+        output: &mut impl OutputSink,
+    ) -> JobRun {
+        let stop = async {
+            stop.await;
+            Ending::Cancelled
+        };
+        // On the heap, so the future that holds it stays small.
+        let (ending, ran) = Box::pin(self.launch(command, clock, stop, output)).await;
+        JobRun {
+            ending,
+            ran,
+            network: self.take_network_use(),
+        }
+    }
+
+    /// A mask for one more stream, which hides the credentials that this shell's commands may
+    /// print.
+    pub(crate) fn fresh_mask(&self) -> Mask {
+        self.mask.fresh()
+    }
+
     /// Shortens the answer of a tool beyond the shell and the edit tool as a command's output is
     /// shortened, with granted credentials masked, and saves it to the same folder. Unlike a
     /// command's output it is saved however short it is, since the call may not be one to make
@@ -608,7 +657,6 @@ impl Shell {
         let held = cap.mask.end();
         cap.keep(&held);
         let capped = cap.finish();
-        self.outputs.count(&capped.saved);
         KeptAnswer {
             output_file: path_in_session(&capped.saved),
             text: capped.text,
@@ -832,7 +880,7 @@ impl Shell {
     /// Starts bash and its watchdog, or says how the command ended without running.
     fn start(&self, command: &str, granted: &[(OsString, OsString)]) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
-        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let (output, writer) = io::pipe().map_err(could_not_start)?;
         let writer_too = writer.try_clone().map_err(could_not_start)?;
@@ -865,8 +913,12 @@ impl Shell {
         let mut group = Group {
             command: group_of(&bash_process),
             watchdog: None,
+            when_dropped: match self.launch {
+                Launch::Seatbelt { .. } => WhenDropped::Ask,
+                Launch::Plain | Launch::Bubblewrap { .. } => WhenDropped::Kill,
+            },
         };
-        match Watchdog::start(group.command) {
+        match Watchdog::start(group.command, &starting) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
             Err(error) => {
                 // bash is still waiting at the gate, so nothing of the command has run.
@@ -925,7 +977,7 @@ impl Running {
         mut self,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        output: &mut CommandOutput,
+        output: &mut impl OutputSink,
     ) -> (Ending, Option<Receiver>) {
         let mut reading = Reading::Open;
         let ending = {
@@ -969,6 +1021,9 @@ impl Running {
         };
         if let Reading::Ended(Err(error)) = &reading {
             output.note_read_error(error);
+        }
+        if reading.is_open() {
+            take_last(&self.output, output);
         }
         (ending, reading.is_open().then_some(self.output))
     }
@@ -1060,36 +1115,82 @@ where
     }
 }
 
+/// The hosts that a running command has reached and was refused.
+#[derive(Debug)]
+pub(crate) struct NetworkSoFar {
+    log: Arc<NetworkLog>,
+    mask: Mask,
+}
+
+impl NetworkSoFar {
+    /// They as they are now, masked like the command's output.
+    pub(crate) fn now(&self) -> NetworkUse {
+        let mut seen = self.log.so_far();
+        self.mask.network(&mut seen);
+        seen
+    }
+}
+
+/// Where the output of a running command goes.
+pub(crate) trait OutputSink: Send {
+    /// Takes the next bytes of the output. The command is held up once its pipe is full while this
+    /// waits.
+    fn push(&mut self, bytes: &[u8]) -> impl Future<Output = ()> + Send;
+
+    /// Takes what was left in the pipe when the command had ended and a wait in `push` was given
+    /// up. It waits for nothing.
+    fn push_last(&mut self, bytes: &[u8]);
+
+    /// Hears that the rest of the output is lost.
+    fn note_read_error(&mut self, error: &io::Error);
+}
+
 /// The output of a command that a tool call waits for.
 struct CommandOutput {
     cap: OutputCap,
     live: LiveOutput,
 }
 
-impl CommandOutput {
-    /// Takes the next bytes of the output.
-    fn push(&mut self, bytes: &[u8]) {
+impl OutputSink for CommandOutput {
+    async fn push(&mut self, bytes: &[u8]) {
+        self.push_last(bytes);
+    }
+
+    fn push_last(&mut self, bytes: &[u8]) {
         let shown = self.cap.push(bytes);
         self.live.push(&shown);
     }
 
-    /// Hears that the rest of the output is lost.
     fn note_read_error(&mut self, error: &io::Error) {
         self.cap.note_read_error(error);
     }
 }
 
 /// Reads the pipe into `output` until every process holding its other end has closed it.
-async fn read_into(pipe: &mut Receiver, output: &mut CommandOutput) -> io::Result<()> {
+async fn read_into(pipe: &mut Receiver, output: &mut impl OutputSink) -> io::Result<()> {
     // On the heap, so the future that holds it stays small.
     let mut buffer = vec![0; 8 * 1024];
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) => return Ok(()),
-            Ok(count) => output.push(&buffer[..count]),
+            Ok(count) => output.push(&buffer[..count]).await,
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Takes what is in the pipe now, once the wait for its end is over. A process that the command left
+/// may still write, so it takes no more than a pipe holds.
+fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
+    let mut buffer = vec![0; MOST_IN_A_PIPE];
+    let mut taken = 0;
+    // An error means that the pipe is empty for now or can't be read.
+    while taken < MOST_IN_A_PIPE
+        && let Ok(count @ 1..) = pipe.try_read(&mut buffer[taken..])
+    {
+        taken += count;
+    }
+    output.push_last(&buffer[..taken]);
 }
 
 /// Reads a pipe that a background job still holds and throws the bytes away, until the job
@@ -1101,7 +1202,6 @@ async fn discard(mut pipe: Receiver) {
     while let Ok(1..) = pipe.read(&mut buffer).await {}
 }
 
-/// How bash ended, from what waiting for it returned.
 /// How a command in a Seatbelt sandbox ended: as its status pipe says, or, when the pipe
 /// says nothing, as the sandbox's process exited, which is all there is to go on when a
 /// command killed it or `sandbox-exec` refused to start.
@@ -1118,6 +1218,7 @@ async fn seatbelt_ending(
     }
 }
 
+/// How bash ended, from what waiting for it returned.
 fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {
@@ -1141,11 +1242,22 @@ fn group_of(child: &Child) -> Pid {
     Pid::from_raw(id)
 }
 
-/// The command's process group and its watchdog. Dropping it kills the group, and has the
-/// watchdog kill it again and exit.
+/// The command's process group and its watchdog. Dropping it while the command may be running does
+/// what `when_dropped` says.
 struct Group {
     command: Pid,
     watchdog: Option<Watchdog>,
+    when_dropped: WhenDropped,
+}
+
+/// What becomes of a group that is dropped while its command may be running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenDropped {
+    /// It is killed at once, and the watchdog kills it again and exits.
+    Kill,
+    /// It is asked to end, and the watchdog kills it a moment later. That is for a group whose first
+    /// process then stops also what has left the group, which nobody could after a kill.
+    Ask,
 }
 
 impl Group {
@@ -1153,6 +1265,11 @@ impl Group {
         for &signal in signals {
             send(self.command, signal);
         }
+    }
+
+    fn ask_to_end(&self) {
+        // A paused process cannot act on SIGTERM until it is woken.
+        self.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     fn kill(&self) {
@@ -1170,8 +1287,17 @@ impl Drop for Group {
     fn drop(&mut self) {
         if let Some(mut watchdog) = self.watchdog.take() {
             // Still set only when the run was dropped part way, so the command may be running.
-            self.kill();
-            watchdog.kill_again();
+            match self.when_dropped {
+                WhenDropped::Kill => {
+                    self.kill();
+                    watchdog.kill_again();
+                }
+                WhenDropped::Ask => {
+                    self.ask_to_end();
+                    // It acts as if Halter had died: it asks once more, and then kills the group.
+                    drop(watchdog);
+                }
+            }
         }
     }
 }
@@ -1180,8 +1306,8 @@ impl Drop for Group {
 ///
 /// Its standard input is a pipe whose other end only Halter holds. When Halter dies for any
 /// reason, the kernel closes that end, the script's `read` returns, and the script stops the
-/// group. When the run is dropped, Halter writes a line to it instead, and the script kills the
-/// group at once. It runs in a group of its own, so stopping the command's group leaves it alone.
+/// group. Dropping this does the same. When Halter writes a line to it instead, the script kills
+/// the group at once. It runs in a group of its own, so stopping the command's group leaves it alone.
 struct Watchdog {
     process: Child,
     group: Pid,
@@ -1192,7 +1318,10 @@ struct Watchdog {
 }
 
 impl Watchdog {
-    fn start(command_group: Pid) -> io::Result<Watchdog> {
+    /// Starts the watchdog of `command_group`. The caller holds the lock `STARTING`: on macOS the
+    /// watchdog could otherwise inherit the pipe on which another thread waits for its process to
+    /// start, and each would wait for the other for good.
+    fn start(command_group: Pid, _starting: &MutexGuard<'_, Starting>) -> io::Result<Watchdog> {
         let (input, alive) = io::pipe()?;
         let mut watchdog = Command::new("bash");
         watchdog
@@ -1279,17 +1408,12 @@ impl Default for Capped {
     }
 }
 
-/// Keeps the first and last `KEPT_BYTES` of a stream as it arrives, so a long output never sits
-/// in memory, and passes every byte to the saver.
+/// Keeps the start and the end of a command's output, and passes every byte to the saver.
 #[derive(Debug)]
 struct OutputCap {
     saver: OutputSaver,
     mask: Mask,
-    head: Vec<u8>,
-    // The last bytes after the head, oldest first once rotated by `start`.
-    tail: Vec<u8>,
-    start: usize,
-    total: u64,
+    ends: KeptEnds,
     read_error: Option<String>,
 }
 
@@ -1298,10 +1422,7 @@ impl OutputCap {
         OutputCap {
             saver,
             mask,
-            head: Vec::new(),
-            tail: Vec::new(),
-            start: 0,
-            total: 0,
+            ends: KeptEnds::default(),
             read_error: None,
         }
     }
@@ -1321,28 +1442,9 @@ impl OutputCap {
         live.push(&held);
     }
 
-    fn keep(&mut self, mut bytes: &[u8]) {
+    fn keep(&mut self, bytes: &[u8]) {
         self.saver.push(bytes);
-        self.total += bytes.len() as u64;
-        let room = KEPT_BYTES - self.head.len();
-        let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
-        self.head.extend_from_slice(to_head);
-        bytes = rest;
-        if bytes.len() >= KEPT_BYTES {
-            self.tail.clear();
-            self.tail
-                .extend_from_slice(&bytes[bytes.len() - KEPT_BYTES..]);
-            self.start = 0;
-            return;
-        }
-        for &byte in bytes {
-            if self.tail.len() < KEPT_BYTES {
-                self.tail.push(byte);
-            } else {
-                self.tail[self.start] = byte;
-                self.start = (self.start + 1) % KEPT_BYTES;
-            }
-        }
+        self.ends.push(bytes);
     }
 
     fn note_read_error(&mut self, error: &io::Error) {
@@ -1351,37 +1453,24 @@ impl OutputCap {
         ));
     }
 
-    fn finish(mut self) -> Capped {
-        self.tail.rotate_left(self.start);
+    fn finish(self) -> Capped {
         let saved = self.saver.finish();
-        let kept = (self.head.len() + self.tail.len()) as u64;
-        let mut capped = if kept == self.total {
-            let mut all = self.head;
-            all.extend_from_slice(&self.tail);
-            Capped {
-                text: output_text(&all),
-                bytes_left_out: 0,
-                saved,
-            }
-        } else {
-            let head = &self.head[..whole_chars_end(&self.head)];
-            let tail = &self.tail[whole_chars_start(&self.tail)..];
-            let left_out = self.total - (head.len() + tail.len()) as u64;
-            Capped {
-                text: format!(
-                    "{}\n{}\n{}",
-                    output_text(head),
-                    left_out_line(left_out, &saved),
-                    output_text(tail)
-                ),
-                bytes_left_out: left_out,
-                saved,
-            }
-        };
-        if let Some(note) = self.read_error {
-            capped.text.push_str(&note);
+        let Shown {
+            mut text,
+            left_out: bytes_left_out,
+            end,
+        } = self.ends.shown();
+        if bytes_left_out > 0 {
+            text = format!("{text}\n{}\n{end}", left_out_line(bytes_left_out, &saved));
         }
-        capped
+        if let Some(note) = self.read_error {
+            text.push_str(&note);
+        }
+        Capped {
+            text,
+            bytes_left_out,
+            saved,
+        }
     }
 }
 
@@ -1409,45 +1498,6 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
             with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", "no file was made")
         }
     }
-}
-
-/// Where the last whole character of `bytes` ends, so a cut there splits no character.
-pub(crate) fn whole_chars_end(bytes: &[u8]) -> usize {
-    let lead = bytes
-        .iter()
-        .rposition(|&byte| !is_continuation(byte))
-        .unwrap_or(0);
-    let needed = match bytes.get(lead) {
-        Some(&byte) if byte >= 0xF0 => 4,
-        Some(&byte) if byte >= 0xE0 => 3,
-        Some(&byte) if byte >= 0xC0 => 2,
-        _ => 1,
-    };
-    // Only the last three bytes can belong to a character the cut would split.
-    if bytes.len() - lead < needed && bytes.len() - lead <= 3 {
-        lead
-    } else {
-        bytes.len()
-    }
-}
-
-/// Where the first whole character of `bytes` starts, skipping the end of one cut in two.
-fn whole_chars_start(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .take(3)
-        .take_while(|&&byte| is_continuation(byte))
-        .count()
-}
-
-/// The text the model reads for output bytes. Bytes that are not UTF-8 show as U+FFFD, and so
-/// does a NUL byte, since some providers refuse a request that holds one.
-pub(crate) fn output_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\0', "\u{FFFD}")
-}
-
-fn is_continuation(byte: u8) -> bool {
-    byte & 0b1100_0000 == 0b1000_0000
 }
 
 /// The text the model reads: how the command ended, then what it printed.
@@ -1802,20 +1852,6 @@ mod tests {
     }
 
     #[test]
-    fn whole_characters_at_the_cut_are_kept() {
-        assert_eq!(whole_chars_end("abé".as_bytes()), 4);
-        assert_eq!(whole_chars_end(&"ab€".as_bytes()[..4]), 2);
-        assert_eq!(whole_chars_end(&"a😀".as_bytes()[..4]), 1);
-        assert_eq!(whole_chars_end("a😀".as_bytes()), 5);
-        assert_eq!(whole_chars_end(&[b'a', 0x80, 0x80, 0x80, 0x80]), 5);
-        assert_eq!(whole_chars_end(b""), 0);
-        assert_eq!(whole_chars_start(&"€x".as_bytes()[1..]), 2);
-        assert_eq!(whole_chars_start(&"😀x".as_bytes()[1..]), 3);
-        assert_eq!(whole_chars_start(&[0x80, 0x80, 0x80, 0x80, b'x']), 3);
-        assert_eq!(whole_chars_start(b"x"), 0);
-    }
-
-    #[test]
     fn a_read_error_is_shown_after_the_output() {
         let mut cap = cap_with_no_room();
         cap.push(b"partial");
@@ -1847,26 +1883,34 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_watchdog_told_to_kill_again_kills_the_whole_group_at_once_and_exits() {
+    /// Starts bash with `script` in a group of its own, and the group's watchdog. The output ends
+    /// once the whole group has.
+    fn watched(script: &str) -> (Child, Receiver, Watchdog) {
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let (output, writer) = io::pipe().unwrap();
-        let mut command = Command::new("bash");
-        command
-            // Both children start before the line that says the group is ready, so nothing
-            // forks when the kill comes: on macOS a group kill can miss a child that is being
-            // forked, which Halter's own kill before the watchdog's covers, and this test sends
-            // only the watchdog's.
-            .args(["-c", "trap '' TERM; sleep 30 & sleep 30 & echo; wait"])
+        let bash = Command::new("bash")
+            .args(["-c", script])
             .stdin(Stdio::null())
             .stdout(writer)
-            .process_group(0);
-        let mut bash = command.spawn().unwrap();
-        drop(command);
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let watchdog = Watchdog::start(group_of(&bash), &starting).unwrap();
+        (
+            bash,
+            Receiver::from_owned_fd(output.into()).unwrap(),
+            watchdog,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_watchdog_told_to_kill_again_kills_the_whole_group_at_once_and_exits() {
+        // Both children start before the line that says the group is ready, so nothing forks when
+        // the kill comes: on macOS a group kill can miss a child that is being forked, which
+        // Halter's own kill before the watchdog's covers, and this test sends only the watchdog's.
+        let (mut bash, mut output, mut watchdog) =
+            watched("trap '' TERM; sleep 30 & sleep 30 & echo; wait");
         let group = group_of(&bash);
-        let mut watchdog = Watchdog::start(group).unwrap();
-        drop(starting);
-        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
         output.read_exact(&mut [0]).await.unwrap();
 
         // Every process of the group ignores SIGTERM and holds the output open, so only a kill
@@ -1891,27 +1935,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_watchdog_stops_the_group_once_its_pipe_closes() {
-        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-        let (output, writer) = io::pipe().unwrap();
-        let mut command = Command::new("bash");
-        command
-            .args(["-c", "sleep 30 & sleep 30"])
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .process_group(0);
-        let mut bash = command.spawn().unwrap();
-        drop(command);
-        let group = group_of(&bash);
+        let (mut bash, mut output, watchdog) = watched("sleep 30 & sleep 30");
         let Watchdog {
             process,
             group: watchdog_group,
             alive,
-        } = Watchdog::start(group).unwrap();
-        drop(starting);
+        } = watchdog;
 
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
-        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
         let mut unwatched = unwatched();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
             read_into(&mut output, &mut unwatched).await.unwrap();

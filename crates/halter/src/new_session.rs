@@ -146,7 +146,7 @@ fn ready_as(
         &person,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
@@ -157,13 +157,8 @@ fn ready_as(
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     notices.extend(no_checkpoints);
-    let (extensions, about_extensions) = extensions_setup(
-        &workspace,
-        &skills,
-        os_sandbox.as_ref(),
-        &sessions_dir,
-        session_id,
-    );
+    let (extensions, about_extensions) =
+        extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, session_id);
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
@@ -187,6 +182,7 @@ fn ready_as(
         added_tools: added.tools,
         hooks: added.hooks,
         person,
+        job_tool: false,
     };
     Ok(ReadyToStart {
         setup,
