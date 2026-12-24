@@ -3287,6 +3287,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "wait_for_model_minutes": {
+          "description": "How many minutes a model call that keeps failing in a way that passes, such as a server\nthat is down, is tried again once its first five attempts are used up.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

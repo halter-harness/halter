@@ -1,0 +1,87 @@
+schema_version = 2
+kind = "measurement"
+title = "One long session on a Mac: a library ported from Python to Rust, with a kill on the way"
+hypothesis = """
+Halter can work for hours by itself: it compacts, runs the user's check, keeps the Mac awake, comes
+back after a kill and tells afterwards what happened. Tests show each part with a scripted model.
+This session shows them together, once, with a real model and real work.
+
+The work is a port of commonmark.py 0.9.1, a Markdown parser of about 2,700 lines without its table
+of entities, from Python to Rust with no crates. The check runs the port's own tests and compares
+its three outputs with the original's on the 649 examples of the library's specification. The
+compaction limit is 100,000 tokens, so the older turns should leave the model's view several times.
+Halter is killed once with signal 9, while a command runs after the second compaction, and the
+session is opened again.
+
+Expected:
+
+- The session ends as completed, with the check passed.
+- It compacts 4 times or more. With fewer, the parts still count and the number is reported as it is.
+- The report names the same compactions, runs of the check and prompts as the record.
+- caffeinate runs in each minute in which a prompt runs, in none in which none does, and is gone 5
+  seconds after the kill.
+- The bell rings when the prompt ends and at each question of the gate.
+
+One session proves nothing about how often this works, and no better score or lower cost is claimed.
+"""
+stop_rule = """
+The session has cost the cap, its prompt has run for 12 hours since Halter
+was opened last, or the prompt has ended. A prompt that
+ended with the check failed is not sent again.
+"""
+cost_cap_usd = 5.0
+
+[[counts]]
+count = "Compactions, and calls for notes that brought none"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether a session goes on over several compactions, and how often the notes are missing"
+
+[[counts]]
+count = "Tool calls that open a file saved from an older turn, after a compaction"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether the model goes back to what left its view"
+
+[[counts]]
+count = "Runs of the check with their exit codes, and how the prompt ended"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether the check drives the work to its end"
+
+[[counts]]
+count = "Facts of the report that differ from the record or from the project's files"
+over = ["project", "prompt", "build", "profile"]
+answers = "Whether a person can rely on the report"
+
+[[counts]]
+count = "Minutes in which caffeinate ran, by whether a prompt ran, and whether it was gone 5 seconds after the kill"
+over = ["build", "machine"]
+answers = "Whether the Mac is kept awake for the work and for nothing else"
+
+[[counts]]
+count = "Times the bell rang when a prompt ended or a question came, and times it did not"
+over = ["build", "machine"]
+answers = "Whether a person who looks away hears that Halter waits"
+
+[[inputs]]
+name = "project"
+source = "commonmark 0.9.1 from PyPI, its spec.txt, and check.py in this folder, put together by prepare.sh"
+pin = "sha256 452f9dc859be7f06631ddcb328b6919c67984aca654e5fefb3914d54691aed60 of the library's archive, which prepare.sh checks"
+
+[[inputs]]
+name = "prompt"
+source = "prompt.txt in this folder, sent once, after: /check python3 check.py"
+pin = "the record holds it"
+
+[[inputs]]
+name = "build"
+source = "halter-harness/halter at a commit on main that has `halter report` and /check, named in notes.md, built with: cargo build --release --locked -p halter-harness"
+pin = "the record holds the commit"
+
+[[inputs]]
+name = "profile"
+source = "deepseek-flash.toml in this folder: DeepSeek's deepseek-flash at the effort Halter sends by default"
+pin = "notes.md records the model id DeepSeek reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac, with start.sh in one terminal window and watch.sh started by it. Nobody types into the project's folder while it runs"
+pin = "notes.md records versions.txt, which prepare.sh writes"
