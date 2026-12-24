@@ -19,7 +19,7 @@ use nix::unistd::mkfifo;
 
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
-    without_and_with,
+    without_and_with, write_program,
 };
 
 #[tokio::test]
@@ -610,13 +610,64 @@ async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached(
         ("home/.rd", "docker.sock"),
         ("home/.local/share/rancher-desktop/lima/0", "ssh.sock"),
         ("home/.1password", "agent.sock"),
+        ("home", ".bitwarden-ssh-agent.sock"),
+        ("home/snap/bitwarden/current", ".bitwarden-ssh-agent.sock"),
+        (
+            "home/.var/app/com.bitwarden.desktop/data",
+            ".bitwarden-ssh-agent.sock",
+        ),
     ] {
         let (_listener, connect) = listen(folder, socket);
         let refused = run(&mut shell, &connect).await;
+        // A hidden folder is empty, and in the place of a hidden socket is an empty file.
         assert!(
-            refused.output.contains("No such file or directory"),
+            ["No such file or directory", "Connection refused"]
+                .iter()
+                .any(|failure| refused.output.contains(failure)),
             "{folder}: {}",
             refused.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn programs_beside_a_hidden_socket_can_be_started() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("home/.rd/bin")).unwrap();
+    write_program(
+        &scratch.path("home/.rd/bin/helm"),
+        "#!/bin/sh\necho helm ran\n",
+    );
+    let mut rules = scratch.rules();
+    rules.hidden = built_in_hidden(&scratch.path("home"));
+    let helm = format!("'{}'", scratch.path("home/.rd/bin/helm").display());
+
+    let started = run(&mut scratch.sandboxed_with(&rules), &helm).await;
+
+    assert!(started.output.contains("helm ran"), "{}", started.output);
+}
+
+#[tokio::test]
+async fn a_hidden_folder_reached_through_an_absolute_link_is_empty_under_both_names() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    let keys = scratch.path("home/.ssh");
+    std::os::unix::fs::symlink(&keys, scratch.path("home/keys")).unwrap();
+    std::os::unix::fs::symlink(scratch.path("home"), scratch.path("other-home")).unwrap();
+    rules.hidden = vec![
+        keys,
+        scratch.path("home/keys"),
+        scratch.path("other-home/.ssh"),
+    ];
+    let mut shell = scratch.sandboxed_with(&rules);
+
+    for path in &rules.hidden {
+        let listed = run(&mut shell, &format!("ls -A '{}/'", path.display())).await;
+        assert_eq!(
+            listed.output,
+            "exit code 0\n(no output)",
+            "{}",
+            path.display()
         );
     }
 }
