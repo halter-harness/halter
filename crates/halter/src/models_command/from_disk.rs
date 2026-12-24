@@ -256,6 +256,7 @@ mod tests {
             ("example-00001-of-00003.gguf", "example"),
             ("one-of-many.gguf", "one-of-many"),
             ("example-1-of-3.gguf", "example-1-of-3"),
+            ("example-00001-of-3.gguf", "example-00001-of-3"),
         ] {
             assert_eq!(name_of(file), name);
         }

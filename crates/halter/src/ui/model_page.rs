@@ -1907,6 +1907,7 @@ mod tests {
         let Named::Page(mut page) = page_with_servers().named("example-cloud:397b") else {
             panic!("it has a question first");
         };
+        assert!(page.asks_first());
         page.drawn_at(at(0), true);
         let Asked::Use(picked) = page.take_key(Char('y')) else {
             panic!("a yes uses the model");
