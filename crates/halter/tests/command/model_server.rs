@@ -66,6 +66,15 @@ impl ModelServer {
         })
     }
 
+    /// Starts a server that answers each of `count` requests with what `reply_to` makes of it.
+    #[cfg(feature = "crash-points")]
+    pub(crate) fn start_answering(
+        count: usize,
+        reply_to: impl FnMut(&Request) -> Reply + Send + 'static,
+    ) -> ModelServer {
+        Self::serve(&own_path(), count, reply_to)
+    }
+
     /// Answers `count` requests for an address under `path`.
     fn serve(
         path: &str,
@@ -235,6 +244,25 @@ pub(crate) fn text(text: &str) -> Reply {
         "finish_reason": null});
     let end = json!({"index": 0, "delta": {}, "finish_reason": "stop"});
     Reply::Stream(stream(&[start, end]))
+}
+
+/// `reply`, with the tokens that the server says its request and it had.
+#[cfg(feature = "crash-points")]
+pub(crate) fn with_tokens(reply: Reply, request: u64, output: u64) -> Reply {
+    let Reply::Stream(body) = reply else {
+        panic!("only a streamed reply reports tokens");
+    };
+    let counted = body
+        .replace(
+            "\"prompt_tokens\":1000",
+            &format!("\"prompt_tokens\":{request}"),
+        )
+        .replace(
+            "\"completion_tokens\":50",
+            &format!("\"completion_tokens\":{output}"),
+        );
+    assert_ne!(counted, body, "the reply's tokens are written another way");
+    Reply::Stream(counted)
 }
 
 fn stream(choices: &[Value]) -> String {
