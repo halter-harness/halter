@@ -108,6 +108,11 @@ impl Processes {
     /// Every process in the sandbox that has not ended, but this one. Fails when Halter asks for
     /// something else over `line` first, or when the list or the look at each process takes until `end`.
     pub(super) fn others(&mut self, line: &Line, end: Instant) -> io::Result<Vec<Other>> {
+        self.others_unless_asked(Some(line), end)
+    }
+
+    /// The same, but without a `line` nothing that Halter asks for ends it.
+    fn others_unless_asked(&mut self, line: Option<&Line>, end: Instant) -> io::Result<Vec<Other>> {
         // This runs in its own process, outside the clock Halter passes around.
         let asked = Instant::now();
         let ProcessList { reader, numbers } = self.lists_before(end)?.every_process(line, end)?;
@@ -165,12 +170,11 @@ impl Processes {
 
     /// Kills every other process in the sandbox until two searches in a row find none, or until `end`.
     /// The caller has made sure that this process's signals can't leave the sandbox. Halter still gives
-    /// lists while it waits for the end of a job. Without them, or when it asks for something else over
-    /// `line`, this takes until `end`.
+    /// lists while it waits for the end of a job. Without them, this takes until `end`.
     ///
     /// One signal to all of them would end this process too, and it misses a process that is just being
     /// made. A program that starts its successor and ends, again and again, could so outlive it.
-    pub(crate) fn kill_all(mut self, line: &Line, end: Instant) {
+    pub(crate) fn kill_all(mut self, end: Instant) {
         let mut found_none = false;
         loop {
             // This runs in its own process, outside the clock Halter passes around.
@@ -179,7 +183,7 @@ impl Processes {
                 return;
             }
             // Half of the time is left for a search without a list.
-            let Ok(all) = self.others(line, began + (end - began) / 2) else {
+            let Ok(all) = self.others_unless_asked(None, began + (end - began) / 2) else {
                 return kill_without_a_list(end);
             };
             let mut left = kill_each(&all);
@@ -207,8 +211,9 @@ impl Processes {
 }
 
 impl ListPipes {
-    /// The processes of this computer, read after this was called.
-    fn every_process(&mut self, line: &Line, end: Instant) -> io::Result<ProcessList> {
+    /// The processes of this computer, read after this was called. Fails when none came until `end`, or
+    /// when Halter asks for something over `line` first.
+    fn every_process(&mut self, line: Option<&Line>, end: Instant) -> io::Result<ProcessList> {
         self.ask = self.ask.wrapping_add(1);
         self.asks.write_all(&[self.ask])?;
         loop {
@@ -216,14 +221,15 @@ impl ListPipes {
             let left = end.saturating_duration_since(Instant::now());
             let left = PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX);
             let list = PollFd::new(self.lists.as_fd(), PollFlags::POLLIN);
-            let mut waits = [list, line.request_to_poll()];
+            let mut waits = vec![list];
+            waits.extend(line.map(Line::request_to_poll));
             match poll(&mut waits, left) {
                 Ok(0) => return Err(ErrorKind::TimedOut.into()),
                 Err(Errno::EINTR) => continue,
                 Err(error) => return Err(error.into()),
                 Ok(_) => {}
             }
-            if waits[1].any() != Some(false) {
+            if waits[1..].iter().any(|line| line.any() != Some(false)) {
                 return Err(ErrorKind::Interrupted.into());
             }
             // Halter writes a list without a break once it has begun.
@@ -638,5 +644,16 @@ mod tests {
 
         let end = Instant::now() + Duration::from_secs(1000);
         assert!(processes.others(&line, end).is_err());
+    }
+
+    #[test]
+    fn a_search_at_the_end_of_a_job_gets_its_list_whatever_halter_asked_for() {
+        let (mut processes, _asks, mut lists) = processes();
+        let me = std::process::id();
+        lists.write_all(&list(1, me, &[me])).unwrap();
+
+        // Halter has often closed the line by then, after a pause that it got no answer to.
+        let end = Instant::now() + Duration::from_secs(1000);
+        assert!(processes.others_unless_asked(None, end).is_ok());
     }
 }
