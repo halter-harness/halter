@@ -1,5 +1,39 @@
 # What a compacted session still knows: notes
 
+## Result
+
+Both models answered every question, on 24 Dec 2026. Right answers of 200 about what happened, ten questions on each of twenty sessions:
+
+| In place of the older turns | deepseek-flash | Qwen4-35B-A3B |
+|---|---|---|
+| Nothing taken out | 191 | 181 |
+| The digest with the model's notes | 186 | 176 |
+| The digest without the notes | 186 | 168 |
+| A summary, written with Codex's prompt | 71 | 70 |
+| Nothing at all in view, every answer a guess | 83 | 89 |
+
+With the summary the models mostly said that they can't tell: deepseek-flash about 124 of the 200, Qwen4 about 125. They were wrong 5 times each.
+
+What the plan's table makes of it:
+
+- **The digest is not behind the summary**, so compaction stays on by default.
+- **A wrong note is believed over the list**: by deepseek-flash in 8 of 10 sessions and by Qwen4 in 6, where 1 was the limit. So the list moves after the notes. The plan `2026-12-24-a-wrong-note-beside-the-list` tests that before it is built.
+- **Saved files are found**: of the 20 questions that only a saved output answers, the models opened the file in 7 and looked in its folder in 3. In 7 they searched the project's own files instead, and in 3 Qwen4 gave the answer with no call. So no tool to search the files is needed.
+- **What the notes are worth on decisions is not known.** Those questions were dropped, as told below. On what happened the notes changed nothing for deepseek-flash and gave Qwen4 8 more right answers.
+
+What these numbers can't say:
+
+- Code wrote the questions from the same record that the digest's list is made from. They ask for the kind of thing that the list holds, which favours the digest over the summary. A summary may keep things that nobody asked about here.
+- So the digest is shown to keep facts. It is not shown to be better than a summary in general, nor to make a model finish more work.
+
+Where the digest lost to the full history: it marks a call that failed and says nowhere that an unmarked call worked. Asked about a command that had passed, the models said in 22 of 60 cases that they can't tell. With the whole session that happened once.
+
+The false line was the cause of the wrong answers in the ten sessions. With the same digest and no false line, the models read a failed command's end rightly in 19 and 18 of 20 cases. The digest says that the list is right where the two differ, but it says so above up to 8,000 characters of notes, and the false line came last. In one of the ten sessions the command was still in view with its exit code, and deepseek-flash believed the note there too.
+
+The answers cost $2.70: $2.16 for deepseek-flash and $0.53 for Qwen4. With the steps that led to nothing, told below, the test cost about $15.90.
+
+A reply that said "I can't tell" in words, and not with its letter, was counted as no answer during the run and asked again. The code reads it as declining since, and the counts here are made with that code. It changes no right or wrong answer.
+
 ## Changes to the plan
 
 - 24 Dec 2026: DeepSeek V4 Pro writes the questions on what was decided, with `deepseek-v4-pro.toml`, in place of Claude Sonnet 5.6. All 16 sessions that Sonnet was asked about came back empty, with no output tokens, for $8.03, and one more call to look into it cost $0.44. The likely cause is a refusal, since the sessions show another model's reasoning. Halter dropped the stop reason, so nothing said so. A refusal is a failure now, and the step names what stopped it.
