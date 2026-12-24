@@ -17,7 +17,12 @@ from halter_harness.atif_trace import read_record as read_lines
 
 # The lines that carry the usage of one model call: a reply, a call that failed after it spent
 # tokens, and a call stopped part way.
-_USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
+_USAGE_LINES = (
+    "assistant_message",
+    "model_call_failed",
+    "model_call_stopped",
+    "notes_written",
+)
 # The line that carries the usage of one review: a question put to the reviewer model, which may
 # be another model at other prices.
 _REVIEW_LINE = "approval_reviewed"

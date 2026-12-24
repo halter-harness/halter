@@ -142,7 +142,9 @@ fn status_for(end: &EndReason) -> u8 {
         | EndReason::CostUnknown
         | EndReason::Refused
         | EndReason::OutputLimit
-        | EndReason::ContextFull => ENDED_EARLY,
+        | EndReason::ContextFull
+        | EndReason::CheckFailed
+        | EndReason::CheckNotRun => ENDED_EARLY,
         EndReason::Cancelled => CANCELLED,
         EndReason::ModelError { .. } => MODEL_FAILED,
     }
@@ -208,6 +210,8 @@ mod tests {
             (EndReason::Refused, 1, "refused"),
             (EndReason::OutputLimit, 1, "output_limit"),
             (EndReason::ContextFull, 1, "context_full"),
+            (EndReason::CheckFailed, 1, "check_failed"),
+            (EndReason::CheckNotRun, 1, "check_not_run"),
             (EndReason::Cancelled, 130, "cancelled"),
         ];
         for (end, status, name) in cases {

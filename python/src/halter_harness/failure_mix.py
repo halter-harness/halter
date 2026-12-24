@@ -28,7 +28,12 @@ from halter_harness.shell_writes import ROUTES, stopped_on_syntax_error, write_r
 from halter_harness.trial_files import unreadable_reason
 
 # The lines that carry the usage of one of the session's own model calls.
-_USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
+_USAGE_LINES = (
+    "assistant_message",
+    "model_call_failed",
+    "model_call_stopped",
+    "notes_written",
+)
 # How many times in a row the same call must be made to count as repeated.
 _REPEATS = 3
 # Why an edit call failed, read from the text its result showed the model.

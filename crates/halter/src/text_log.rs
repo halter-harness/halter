@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, SessionChange, Totals};
+use halter_core::event::{
+    CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
+    ToolStatus, Totals,
+};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -18,19 +21,7 @@ use crate::mcp_pages::word;
 /// The text for one recorded line, ending in a newline, or none for a line with nothing to show.
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
-        Entry::SessionStarted(manifest) => format!(
-            "session {} started: {} through {}, working in {}\n{}{}{}",
-            manifest.session_id,
-            manifest.profile.model.id,
-            wire_name(&manifest.profile.model.provider),
-            manifest.workspace,
-            manifest
-                .project_instructions
-                .as_ref()
-                .map_or_else(String::new, instructions_line),
-            skills_line(manifest),
-            notes_line(manifest)
-        ),
+        Entry::SessionStarted(manifest) => session_started(manifest),
         Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
         Entry::GuardMessage { guard, text, .. } => {
@@ -71,16 +62,13 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             output,
             exit_code,
             ..
-        } => {
-            let code = exit_code.map_or_else(String::new, |code| format!(", exit code {code}"));
-            let mut text = format!("  {}{code}\n", wire_name(status));
-            for output_line in output.lines() {
-                text.push_str("  | ");
-                text.push_str(&shown(output_line));
-                text.push('\n');
-            }
-            text
         }
+        | Entry::CheckFinished {
+            status,
+            output,
+            exit_code,
+            ..
+        } => ended(*status, *exit_code, output),
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
@@ -92,6 +80,20 @@ pub(crate) fn render(line: &Line) -> Option<String> {
              place\n",
             files.join(", ")
         ),
+        Entry::NotesWritten { model, failure, .. } => notes_written(model, failure.as_ref()),
+        Entry::Compacted {
+            digest,
+            calls,
+            user_messages,
+            ..
+        } => format!(
+            "older turns compacted, tool calls: {calls}, bytes of digest: {}, messages of the user \
+             kept word for word: {user_messages}\n",
+            digest.len()
+        ),
+        Entry::CheckStarted { command, .. } => {
+            format!("check: {}\n", with_unseen_written_out(command))
+        }
         Entry::CheckpointFailed { failure, .. } => format!(
             "no checkpoint: {}\n",
             json_of(failure)["kind"].as_str().unwrap_or("unknown")
@@ -116,6 +118,47 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+/// How a command or another call ended, with its output below.
+fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> String {
+    let code = exit_code.map_or_else(String::new, |code| format!(", exit code {code}"));
+    let mut text = format!("  {}{code}\n", wire_name(&status));
+    for output_line in output.lines() {
+        text.push_str("  | ");
+        text.push_str(&shown(output_line));
+        text.push('\n');
+    }
+    text
+}
+
+fn session_started(manifest: &Manifest) -> String {
+    format!(
+        "session {} started: {} through {}, working in {}\n{}{}{}",
+        manifest.session_id,
+        manifest.profile.model.id,
+        wire_name(&manifest.profile.model.provider),
+        manifest.workspace,
+        manifest
+            .project_instructions
+            .as_ref()
+            .map_or_else(String::new, instructions_line),
+        skills_line(manifest),
+        notes_line(manifest)
+    )
+}
+
+/// Who wrote notes for the turns that leave the model's view, or why there are none.
+fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
+    let why = match failure {
+        None => return format!("notes written by {}\n", shown(model)),
+        Some(NotesFailure::ModelError { failure }) => {
+            format!("the model call failed: {}", shown(&failure.to_string()))
+        }
+        Some(NotesFailure::Stopped) => "the model call was stopped".to_owned(),
+        Some(NotesFailure::NoText) => "the model wrote none".to_owned(),
+    };
+    format!("no notes: {why}\n")
 }
 
 fn session_changed(change: &SessionChange) -> String {
@@ -156,13 +199,20 @@ fn session_changed(change: &SessionChange) -> String {
         let provider = wire_name(&model.provider);
         format!("model changed to {} ({provider})\n", shown(&model.id))
     });
+    let check = change.check.as_ref().map(|check| match check {
+        CheckSetting::Command(command) => {
+            format!("check set to: {}\n", with_unseen_written_out(command))
+        }
+        CheckSetting::Off => "check taken away\n".to_owned(),
+    });
     let all = now.into_iter().chain(back).chain(servers);
     let all = all
         .chain(tools)
         .chain(hooks)
         .chain(skills)
         .chain(more)
-        .chain(model);
+        .chain(model)
+        .chain(check);
     all.collect()
 }
 
@@ -407,6 +457,7 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
 fn guard_name(guard: Guard) -> &'static str {
     match guard {
         Guard::FinishCheck => "finish check",
+        Guard::Check => "check",
     }
 }
 
@@ -504,10 +555,12 @@ mod tests {
     use halter_core::model::ModelFailure;
     use halter_core::profile::Profile;
     use halter_core::receipt::FilesUntouched;
+    use halter_core::session::Event;
     use halter_core::tool_word::ToolWord;
     use jiff::Timestamp;
 
     use super::*;
+    use crate::ui::sample::session_started;
 
     #[test]
     fn the_instructions_line_names_a_cut_only_when_there_was_one() {
@@ -521,6 +574,21 @@ mod tests {
         assert_eq!(
             instructions_line(&read(900)),
             "AGENTS.md read: 10 bytes, 900 bytes past the limit cut\n"
+        );
+    }
+
+    #[test]
+    fn the_first_line_names_the_session_its_model_and_its_folder() {
+        let Event::Recorded(first) = session_started() else {
+            unreachable!("session_started gives a recorded line");
+        };
+
+        let shown = render(&first).unwrap();
+
+        assert_eq!(
+            shown.lines().next().unwrap(),
+            "session 0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90 started: example-model-1 through \
+             openai-compatible, working in /home/dev/dates"
         );
     }
 
@@ -908,6 +976,47 @@ mod tests {
         assert_eq!(
             render(&line).unwrap(),
             "message: also check leap years\\u{1b}[2J\n"
+        );
+    }
+
+    #[test]
+    fn the_log_tells_of_the_notes_each_compaction_and_each_run_of_the_check() {
+        let record = include_str!("../../halter-core/tests/fixtures/long_run_record.jsonl");
+        let log: String = record
+            .lines()
+            .map(|text| serde_json::from_str::<Line>(text).unwrap())
+            .filter(|line| {
+                matches!(
+                    line.entry,
+                    Entry::SessionChanged(_)
+                        | Entry::NotesWritten { .. }
+                        | Entry::Compacted { .. }
+                        | Entry::CheckStarted { .. }
+                        | Entry::CheckFinished { .. }
+                        | Entry::GuardMessage { .. }
+                )
+            })
+            .filter_map(|line| render(&line))
+            .collect();
+        assert_eq!(
+            log,
+            "check set to: make test\n\
+             check: make test\n  completed, exit code 2\n  | 1 test failed\n\
+             notes written by example-model-1\n\
+             older turns compacted, tool calls: 1, bytes of digest: 87, messages of the user \
+             kept word for word: 1\n\
+             no notes: the model wrote none\n\
+             older turns compacted, tool calls: 1, bytes of digest: 96, messages of the user \
+             kept word for word: 1\n\
+             check: make test\n  completed, exit code 2\n  | 1 test failed\n\
+             check: Halter ran `make test` and it failed with exit code 2.\n1 test failed\n\
+             check: make test\n  completed, exit code 2\n  | 1 test failed\n\
+             no notes: the model call failed: the provider is overloaded\n\
+             no notes: the model call was stopped\n\
+             older turns compacted, tool calls: 1, bytes of digest: 110, messages of the user \
+             kept word for word: 1\n\
+             check: make test\n  timed_out\n  | starting\n\
+             check taken away\n"
         );
     }
 

@@ -79,6 +79,23 @@ def test_a_guard_message_is_counted_and_its_session_still_ends_as_completed() ->
     assert read_ok(FIXTURE).guard_messages == 0
 
 
+def test_calls_for_notes_count_in_the_tokens_and_the_cost_as_halter_counts_them() -> None:
+    path = FIXTURE.with_name("long_run_record.jsonl")
+    halters_own = next(
+        line["session_totals"] for line in read_lines_of(path)[::-1] if "session_totals" in line
+    )
+    assert isinstance(halters_own, dict)
+    record = read_ok(path)
+    assert record.tokens == RecordTokens(
+        uncached_input=halters_own["usage"]["input_tokens"],
+        cached_input=halters_own["usage"]["cache_read_tokens"],
+        cache_write=halters_own["usage"]["cache_write_tokens"],
+        output=halters_own["usage"]["output_tokens"],
+    )
+    assert record.recorded_cost_usd == pytest.approx(halters_own["cost_usd"])
+    assert record.end_reason == "check_not_run"
+
+
 def test_a_gated_record_counts_each_call_its_boundary_refused() -> None:
     record = read_ok(FIXTURE.with_name("boundary_record.jsonl"))
     # One call refused by a rule with no question, and one the reviewer refused. The call the

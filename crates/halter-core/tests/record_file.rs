@@ -392,6 +392,35 @@ fn a_session_an_older_build_started_takes_nothing_its_format_has_no_place_for() 
     assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
 }
 
+#[test]
+fn a_session_an_older_build_started_takes_a_run_of_the_check_without_its_snapshots() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let lines: Vec<Line> = include_str!("fixtures/long_run_record.jsonl")
+        .lines()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+
+    // The run at 23 and 24 has a snapshot on each side, and the one at 2 and 3 has none.
+    for at in [23, 24] {
+        let error = reopened
+            .record
+            .append(lines[at].ts, lines[at].entry.clone());
+        assert!(
+            matches!(error, Err(RecordError::Unwritable { seq: 3, .. })),
+            "line {at} gave {error:?}"
+        );
+    }
+    for at in [2, 3] {
+        let line = reopened
+            .record
+            .append(lines[at].ts, lines[at].entry.clone());
+        assert_eq!(line.unwrap().entry, lines[at].entry);
+    }
+}
+
 // The user's hooks run in a session of any age, so their lines must fit in its record.
 #[test]
 fn a_session_an_older_build_started_takes_the_line_of_a_hook() {

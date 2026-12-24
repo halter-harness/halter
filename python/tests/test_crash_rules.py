@@ -111,6 +111,8 @@ def test_a_paid_call_with_no_result_breaks_a_rule() -> None:
         (0, {"parent": 0}, "line 0 says it is 0 after 0"),
         (1, {"cost_usd": 0.2}, "the totals say $0.30000000000000004 and the lines add up to $0.4"),
         (1, {"type": "model_call_failed"}, "the totals say 2 turns and the record holds 1 replies"),
+        # Its tokens and cost still count, so only the number of turns is wrong.
+        (1, {"type": "notes_written"}, "the totals say 2 turns and the record holds 1 replies"),
         (
             8,
             {"type": "turn_started"},
