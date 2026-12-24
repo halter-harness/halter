@@ -94,6 +94,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::CheckStarted { command, .. } => {
             format!("check: {}\n", with_unseen_written_out(command))
         }
+        Entry::JobStarted { .. } | Entry::JobEnded { .. } => return job_line(&line.entry),
         Entry::CheckpointFailed { failure, .. } => format!(
             "no checkpoint: {}\n",
             json_of(failure)["kind"].as_str().unwrap_or("unknown")
@@ -118,6 +119,38 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+/// The start of a background job, with its ports and its command, or its end. None for any other
+/// entry.
+fn job_line(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::JobStarted {
+            job,
+            command,
+            ports,
+            ..
+        } => {
+            let command = with_unseen_written_out(command);
+            let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+            let named = if ports.is_empty() {
+                String::new()
+            } else {
+                format!(", ports {}", ports.join(", "))
+            };
+            Some(format!("job {job} started{named}: {command}\n"))
+        }
+        Entry::JobEnded {
+            job,
+            ending,
+            ran_ms,
+            ..
+        } => {
+            let words = with_unseen_written_out(&ending.words(*ran_ms));
+            Some(format!("job {job} {words}\n"))
+        }
+        _ => None,
+    }
 }
 
 /// How a command or another call ended, with its output below.
@@ -1017,6 +1050,46 @@ mod tests {
              kept word for word: 1\n\
              check: make test\n  timed_out\n  | starting\n\
              check taken away\n"
+        );
+    }
+
+    #[test]
+    fn the_log_tells_of_the_start_and_the_end_of_each_job() {
+        let record = include_str!("../../halter-core/tests/fixtures/job_record.jsonl");
+        let log: String = record
+            .lines()
+            .map(|text| serde_json::from_str::<Line>(text).unwrap())
+            .filter(|line| {
+                matches!(
+                    line.entry,
+                    Entry::JobStarted { .. } | Entry::JobEnded { .. }
+                )
+            })
+            .filter_map(|line| render(&line))
+            .collect();
+        assert_eq!(
+            log,
+            "job 1 started, ports 5173, 6006: npm run dev\n\
+             job 2 started: make test\n\
+             job 2 ended after 3m 12s with exit code 1\n\
+             job 1 was stopped by the model after 4m\n\
+             job 3 started: ./missing\n\
+             job 3 could not start: no such folder: /home/dev/dates\\u{1b}\n\
+             job 4 started: tail -f run.log\n\
+             job 4 was stopped by the user after 1m 1s\n\
+             job 5 started: ./serve\n\
+             job 5 was ended by signal SIGKILL after 5s\n\
+             job 6 started: yes\n\
+             job 6 was stopped after 9s because the disk is nearly full\n\
+             job 7 started: npm run watch\n\
+             job 7 was stopped after 1h because /home/dev/dates/.env is a new file now, which \
+             its sandbox could not keep closed\n\
+             job 8 started: make docs\n\
+             job 8 was stopped by a rewind after 30s\n\
+             job 9 started: ./worker\n\
+             job 9 was stopped with the session after 30s\n\
+             job 10 started: cargo watch\n\
+             job 10 was cut off when Halter stopped\n"
         );
     }
 

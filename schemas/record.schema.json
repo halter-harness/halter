@@ -1094,6 +1094,244 @@
       ]
     },
     {
+      "description": "A background job is about to start. Written before its sandbox starts, inside the call that\nstarts it, so a job with no `job_ended` line may have run.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call that starts it.",
+          "type": "string"
+        },
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "job": {
+          "description": "The job's number, counted from 1. No other job of the session ever has it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "output_file": {
+          "description": "Where its output is saved, as a path inside the session folder.",
+          "type": "string"
+        },
+        "ports": {
+          "description": "The ports it serves.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "job_started"
+        },
+        "workspace_before": {
+          "description": "The snapshot of the workspace taken just before it, or none when there is none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "job",
+        "call_id",
+        "command",
+        "ports",
+        "output_file"
+      ]
+    },
+    {
+      "description": "A background job ended, and none of its processes is left. Each one that started gets one of\nthese.",
+      "type": "object",
+      "properties": {
+        "job": {
+          "description": "The job's number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "network": {
+          "description": "The hosts it reached and was refused through its proxy, or none when there is no proxy\nor it asked for no host.",
+          "$ref": "#/$defs/NetworkUse"
+        },
+        "output_bytes": {
+          "description": "How many bytes it printed, or none when nobody counted them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ran_ms": {
+          "description": "How long it ran, or none when it never started or nobody can tell.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "job_ended"
+        },
+        "workspace_after": {
+          "description": "The snapshot of the workspace taken just after it, or none when there is none.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Its command ended by itself. With neither an exit code nor a signal, nobody can tell how.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "exited"
+            },
+            "exit_code": {
+              "description": "The command's exit code, or none when a signal ended it.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "signal": {
+              "description": "The number of the signal that ended it.",
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "The model stopped it.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "stopped_by_model"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "The user stopped it.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "stopped_by_user"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "The session was closed.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "session_closed"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "The user rewound the session.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "rewound"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "The disk was nearly full.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "disk_limit"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        },
+        {
+          "description": "A file that its sandbox keeps closed was replaced by a new one, which the sandbox could not\nclose.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "closed_file_opened"
+            },
+            "path": {
+              "description": "The file.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ending",
+            "path"
+          ]
+        },
+        {
+          "description": "It could not be started, so nothing of the command ran.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "failed_to_start"
+            },
+            "reason": {
+              "description": "Why not.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ending",
+            "reason"
+          ]
+        },
+        {
+          "description": "Halter stopped while it ran, so it was stopped too. A later process wrote its end.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "cut_off"
+            }
+          },
+          "required": [
+            "ending"
+          ]
+        }
+      ],
+      "required": [
+        "type",
+        "job"
+      ]
+    },
+    {
       "description": "A new process took over the record.",
       "type": "object",
       "properties": {

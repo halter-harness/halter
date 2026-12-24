@@ -464,6 +464,9 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         }
         | Entry::CheckStarted {
             workspace_before, ..
+        }
+        | Entry::JobStarted {
+            workspace_before, ..
         } => workspace_before.is_some(),
         Entry::ToolCallFinished {
             workspace_after,
@@ -471,6 +474,9 @@ fn oldest_version_with(entry: &Entry) -> u32 {
             ..
         } => workspace_after.is_some() || *closed_late,
         Entry::CheckFinished {
+            workspace_after, ..
+        }
+        | Entry::JobEnded {
             workspace_after, ..
         } => workspace_after.is_some(),
         Entry::SessionResumed { checkpoints, .. } => checkpoints.is_some(),

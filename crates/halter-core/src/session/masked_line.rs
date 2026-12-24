@@ -4,12 +4,13 @@ use crate::approval::Question;
 use crate::event::Entry;
 use crate::extensions::HookEnding;
 use crate::grant::Mask;
+use crate::job_ending::JobEnding;
 use crate::rewind::masked_failure;
 
 /// The line with every credential that `mask` knows hidden in what it tells of a command's work:
 /// a result, the output of the user's check, the addresses a search returned, the files a question
-/// shows, the failure of a snapshot and why a hook could not start. Each can hold a value that a
-/// command printed or put in a file's name.
+/// shows, the failure of a snapshot, why a hook could not start and what ended a background job.
+/// Each can hold a value that a command printed or put in a file's name.
 ///
 /// What the model or the user wrote stays as it was written, a hook's command included. A
 /// question's script files are only ones with no credential in their paths, since others are
@@ -27,6 +28,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
             }
         }
         Entry::CheckFinished { output, .. } => *output = mask.text(output),
+        Entry::JobEnded { ending, .. } => *ending = masked_ending(ending.clone(), mask),
         Entry::CheckpointFailed { failure, .. } => *failure = masked_failure(failure.clone(), mask),
         Entry::HookFinished {
             ending: HookEnding::NotStarted { reason },
@@ -62,10 +64,30 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::NotesWritten { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
+        | Entry::JobStarted { .. }
         | Entry::SessionResumed { .. }
         | Entry::PromptEnded { .. } => {}
     }
     entry
+}
+
+/// `ending` with every credential that `mask` knows hidden in the path or the reason it names.
+fn masked_ending(ending: JobEnding, mask: &Mask) -> JobEnding {
+    match ending {
+        JobEnding::ClosedFileOpened { path } => JobEnding::ClosedFileOpened {
+            path: mask.text(&path),
+        },
+        JobEnding::FailedToStart { reason } => JobEnding::FailedToStart {
+            reason: mask.text(&reason),
+        },
+        JobEnding::Exited { .. }
+        | JobEnding::StoppedByModel
+        | JobEnding::StoppedByUser
+        | JobEnding::SessionClosed
+        | JobEnding::Rewound
+        | JobEnding::DiskLimit
+        | JobEnding::CutOff => ending,
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +148,34 @@ mod tests {
         };
 
         assert_eq!(output, "signing in with [DEPLOY_TOKEN]\n");
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_what_ended_a_job() {
+        let shown = |ending| {
+            let line = Entry::JobEnded {
+                job: 1,
+                ending,
+                ran_ms: None,
+                output_bytes: None,
+                network: None,
+                workspace_after: None,
+            };
+            let Entry::JobEnded { ending, .. } = masked_line(line, &deploy_token_mask()) else {
+                panic!("the line is still the job's");
+            };
+            ending
+        };
+        let path = |name: &str| JobEnding::ClosedFileOpened {
+            path: format!("{name}/.env"),
+        };
+        let reason = |name: &str| JobEnding::FailedToStart {
+            reason: format!("no folder {name}"),
+        };
+
+        assert_eq!(shown(path("made-up-token")), path("[DEPLOY_TOKEN]"));
+        assert_eq!(shown(reason("made-up-token")), reason("[DEPLOY_TOKEN]"));
+        assert_eq!(shown(JobEnding::Rewound), JobEnding::Rewound);
     }
 
     #[test]
