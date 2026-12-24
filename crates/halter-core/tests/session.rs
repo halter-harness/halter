@@ -941,6 +941,37 @@ async fn calls_that_fit_no_tool_are_rejected_and_the_prompt_goes_on() {
 }
 
 #[tokio::test]
+async fn no_tool_runs_a_call_whose_input_is_a_list() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![
+                call("call_1", "shell", json!(["touch ran", 60, []])),
+                call("call_2", "edit", json!(["ran", "", "text"])),
+            ],
+        ),
+        done("understood"),
+    ];
+    let scratch = Scratch::new();
+    let ended = Running::start(&scratch, limits(), &clock(), ScriptedModel::new(script))
+        .end()
+        .await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(ended.intents().len(), 0);
+    assert!(!scratch.workspace().join("ran").exists());
+    let results = ended.results();
+    for ((_, status, output), name) in results.iter().zip(["shell", "edit"]) {
+        assert_eq!(*status, ToolStatus::Rejected);
+        assert_eq!(
+            *output,
+            format!("the input does not fit the {name} tool: it is not a JSON object")
+        );
+    }
+    assert_eq!(results.len(), 2);
+}
+
+#[tokio::test]
 async fn a_shell_call_may_set_its_own_time_limit() {
     let script = vec![
         reply(
