@@ -359,4 +359,13 @@ mod tests {
             assert_eq!(asked_for(&input).as_deref(), words);
         }
     }
+
+    #[test]
+    fn only_a_call_to_the_job_tool_starts_a_job() {
+        let start = json!({"action": "start", "command": "npm run dev", "ports": [5173]});
+        assert_eq!(ports_of_a_start(JOB, &start), Some(vec![5173]));
+        assert_eq!(ports_of_a_start("deploys_run", &start), None);
+        let wait = json!({"action": "wait", "job": 1});
+        assert_eq!(ports_of_a_start(JOB, &wait), None);
+    }
 }
