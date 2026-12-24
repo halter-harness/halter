@@ -251,31 +251,37 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut time = pin!(clock.sleep(time));
         let mut paused_moves = pin!(self.inbox.jobs.moved());
         // From then on only its end counts, since the others stay paused until none of it is left.
-        let mut is_stopped = false;
+        let mut stopped_for = None;
         let mut is_cancelled = false;
         while self.inbox.jobs.runs(job) {
             tokio::select! {
                 biased;
-                moved = &mut paused_moves, if !is_stopped => {
-                    is_stopped = true;
+                moved = &mut paused_moves, if stopped_for.is_none() => {
+                    stopped_for = Some(moved);
                     self.inbox.jobs.stop(job, JobEnding::PausedJobMoved { paused_job: moved });
                 }
                 arrival = self.inbox.next() => match arrival {
-                    Arrival::Cancel if is_stopped => is_cancelled = true,
+                    Arrival::Cancel if stopped_for.is_some() => is_cancelled = true,
                     Arrival::Cancel => return Ok(Followed::ToACancel),
                     Arrival::Message(kept) => {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
-                        if limit.is_some() && !is_stopped {
+                        if limit.is_some() && stopped_for.is_none() {
                             return Ok(Followed::ToAMessage);
                         }
                     }
                     Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
-                () = &mut found, if !is_stopped => return Ok(Followed::ToTheText),
-                () = &mut time, if !is_stopped => return Ok(out_of_time),
+                () = &mut found, if stopped_for.is_none() => return Ok(Followed::ToTheText),
+                () = &mut time, if stopped_for.is_none() => return Ok(out_of_time),
                 () = self.log.send_one() => {}
+            }
+        }
+        if let Some(moved) = stopped_for {
+            let (_, state) = self.state_of(job);
+            if !matches!(state, JobState::Ended(JobEnding::PausedJobMoved { .. }, _)) {
+                self.inbox.jobs.note_moved_too_late(moved);
             }
         }
         Ok(if is_cancelled {

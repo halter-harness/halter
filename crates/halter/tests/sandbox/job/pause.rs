@@ -103,9 +103,9 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
 
 #[tokio::test]
 async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
-    let command = "bash -c 'echo x >> stopped; kill -STOP $$; echo x >> stopped' & \
-        while [ \"$(ps -o stat= -p $!)\" != T ] && ! grep -q '^State:.T' /proc/$!/status; \
-            do :; done 2>/dev/null; writes other";
+    // With `-m` bash hears of a child that stops.
+    let command = "set -m; bash -c 'echo x >> stopped; kill -STOP $$; echo x >> stopped' & \
+        until [ -n \"$(jobs -s)\" ]; do :; done; writes other";
     let mut running = Running::new(&[command], &["stopped", "other"]).await;
 
     within_3_seconds(running.jobs.pause()).await.unwrap();

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::{NotPaused, Obstacle};
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::Signal;
 
 use super::Running;
@@ -195,7 +196,10 @@ async fn a_move_in_a_job_that_has_ended_since_is_told_of_until_the_pause_is_over
 
 #[tokio::test]
 async fn a_pause_can_take_as_many_files_as_the_system_allows() {
-    let limits = "until read -r _ _ _ most highest _ < <(grep 'Max open files' /proc/$PPID/limits) \
+    let (most, highest) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+    // One file less than the system allows, so that there is something to raise.
+    setrlimit(Resource::RLIMIT_NOFILE, most.min(highest - 1), highest).unwrap();
+    let limits = "[ \"$(ulimit -Sn)\" != \"$(ulimit -Hn)\" ] && until read -r _ _ _ most highest _ < <(grep 'Max open files' /proc/$PPID/limits) \
                   && [ \"$most\" = \"$highest\" ]; do :; done; echo x > raised";
     let mut running = Running::new(&[limits], &["raised"]).await;
     within_3_seconds(running.jobs.close()).await;
