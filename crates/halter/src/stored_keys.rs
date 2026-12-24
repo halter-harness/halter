@@ -52,6 +52,13 @@ pub(crate) fn key_for(
     }
 }
 
+/// Whether a key stored for `owner` is the one that `model` gets, since no variable has one.
+pub(crate) fn is_key_of(owner: &KeyOwner, model: &ModelSettings) -> bool {
+    let variable = model.api_key_env.as_ref();
+    variable.is_some_and(|name| std::env::var_os(name).is_none_or(|key| key.is_empty()))
+        && address(model).is_some_and(|address| KeyOwner::Address(address) == *owner)
+}
+
 /// The address of the server `model` is reached at.
 fn address(model: &ModelSettings) -> Option<KeyAddress> {
     let url = match model.provider {
@@ -89,6 +96,23 @@ mod tests {
         halter_core::profile::Profile::from_toml(&profile)
             .unwrap()
             .model
+    }
+
+    #[test]
+    fn a_stored_key_is_that_of_a_model_at_its_address_without_a_variable() {
+        let owner = |url: &str| KeyOwner::Address(KeyAddress::of(url).unwrap());
+        let ours = owner(ANTHROPIC_BASE_URL);
+        let with = |variable: &str| {
+            model(&format!(
+                "provider = \"anthropic\"\neffort = \"high\"\n{variable}"
+            ))
+        };
+        let unset = with("api_key_env = \"HALTER_TEST_KEY_NOBODY_SETS\"");
+        assert!(is_key_of(&ours, &unset));
+        assert!(!is_key_of(&owner("https://a.example"), &unset));
+        // Every process of a test has this one.
+        assert!(!is_key_of(&ours, &with("api_key_env = \"PATH\"")));
+        assert!(!is_key_of(&ours, &with("")));
     }
 
     #[test]

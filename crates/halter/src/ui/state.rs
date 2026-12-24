@@ -21,6 +21,7 @@ use halter_core::event::{
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::job_ending::JobEnding;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -45,6 +46,7 @@ use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
+use halter_models::KnownProvider;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -55,11 +57,14 @@ use serde_json::Value;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
+use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
+use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::server_review::ReadServer;
 use crate::skill_commands::SkillCommand;
+use crate::stored_keys::is_key_of;
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
@@ -68,6 +73,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{plain, token_count};
+use crate::ui::job_words::job_words;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
@@ -345,6 +351,8 @@ pub(crate) enum ModelsAsk {
     Keep,
     /// Open the profile file in the user's editor.
     Edit,
+    /// Test this key with its provider, and store it when it works.
+    TestKey(KeyToAdd, PastedKey),
 }
 
 /// What a key asks of the user's notes about the project.
@@ -517,6 +525,8 @@ pub(crate) struct State {
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
+    /// The key that the user pasted, while its provider is asked about it.
+    pub(crate) key_test: Option<KeyTest>,
     /// The model to go on with once the rewind that is under way is done.
     after_the_rewind: Option<Box<Picked>>,
     /// The model that the new session is to go on with, which takes this one's place.
@@ -715,6 +725,7 @@ impl State {
             replaced_by: None,
             joining: BTreeSet::new(),
             picked: None,
+            key_test: None,
             after_the_rewind: None,
             for_new_session: None,
             leaving: false,
@@ -938,11 +949,13 @@ impl State {
             _ => None,
         })?;
         // A process that opened the session and left the prompt as it was adds only its own line,
-        // and one for each setting that the user changed meanwhile.
+        // one for each job that was cut off, and one for each setting that the user changed
+        // meanwhile. A job can also end by itself while the prompt does something else.
         let last_line = path.iter().rfind(|line| {
             !matches!(
                 line.entry,
                 Entry::SessionResumed { .. }
+                    | Entry::JobEnded { .. }
                     | Entry::SessionChanged(_)
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
@@ -1027,7 +1040,11 @@ impl State {
 
     fn take_line(&mut self, line: Line) {
         if let Entry::Rewound { .. } = line.entry {
-            self.page = None;
+            // The user may be typing a key on the page of models, and the rest of it would land
+            // in the writing area.
+            if !matches!(self.page, Some(Page::Models(_))) {
+                self.page = None;
+            }
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
             self.picked = self.picked.take().or(self.after_the_rewind.take());
@@ -1170,22 +1187,17 @@ impl State {
                 session_totals,
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
-            Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
-            Entry::PicturesCleared { pictures, .. } => {
-                self.notice(cleared_pictures_words(*pictures));
-            }
-            Entry::PicturesMissing { files } => self.notice(missing_pictures_words(files.len())),
-            Entry::Compacted {
-                digest,
-                calls,
-                user_messages,
-                ..
-            } => self.notice(compacted_words(*calls, digest, *user_messages)),
-            Entry::CheckFinished {
-                status, exit_code, ..
-            } => self.notice(check_words(*status, *exit_code)),
-            Entry::CheckpointFailed { failure, .. } => {
-                self.notice(failed_checkpoint_words(failure));
+            Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
+            | Entry::PicturesMissing { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckFinished { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. } => {
+                if let Some(words) = notice_words(&line.entry) {
+                    self.notice(words);
+                }
             }
             Entry::UserMessage { text, attached, .. } => self.message_recorded(text, attached),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
@@ -1521,8 +1533,11 @@ impl State {
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(_) | Activity::CutOff => true,
+            // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
-                self.items.last(),
+                self.items
+                    .iter()
+                    .rfind(|item| !matches!(item, Item::Notice { .. })),
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
             ),
         }
@@ -1698,7 +1713,11 @@ impl State {
             return;
         };
         self.note = None;
-        match page.take_key(code) {
+        let asked = page.take_key(code);
+        if !page.is_testing_a_key() {
+            self.key_test = None;
+        }
+        match asked {
             model_page::Asked::Nothing => {}
             model_page::Asked::Close => self.page = None,
             model_page::Asked::Use(picked) => {
@@ -1710,6 +1729,9 @@ impl State {
             }
             model_page::Asked::Edit => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
+            }
+            model_page::Asked::TestKey(of, key) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
             }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -1771,6 +1793,58 @@ impl State {
                 self.open_page(Page::Switch(Box::new(page)));
             }
             Err(picked) => self.go_on_with(picked),
+        }
+    }
+
+    /// The page that waits for the answer about a key, or none when something else is shown.
+    fn page_of_the_key_test(&mut self) -> Option<&mut ModelPage> {
+        match &mut self.page {
+            Some(Page::Models(page)) if page.is_testing_a_key() => Some(page),
+            _ => None,
+        }
+    }
+
+    /// Takes in what became of the key for `provider` once it was tested. Returns what to say when
+    /// the page that waited for it is to show that provider's models now.
+    pub(crate) fn take_key_answer(
+        &mut self,
+        provider: &KnownProvider,
+        saved: Result<(), String>,
+    ) -> Option<String> {
+        let said = saved.map(|()| self.key_saved(provider));
+        match (said, self.page_of_the_key_test()) {
+            (Err(why), Some(page)) => page.key_not_saved(why),
+            (Ok(said), Some(_)) => return Some(said),
+            (Ok(said) | Err(said), None) => self.note = Some(said),
+        }
+        None
+    }
+
+    /// Takes in that the user's key for `provider` is stored, and returns what to say of it. A
+    /// session that would get this key opens again with it, since it read the old one when it began.
+    fn key_saved(&mut self, provider: &KnownProvider) -> String {
+        let name = provider.name;
+        let now = profile_now(&self.lines)
+            .filter(|now| owner_of(provider).is_some_and(|owner| is_key_of(&owner, &now.model)));
+        let Some(now) = now else {
+            return format!("The key for {name} is saved.");
+        };
+        if self.picked.is_none() {
+            self.picked = Some(Box::new(Picked {
+                profile: now.clone(),
+                agreed: None,
+                counts: PickedFor::ThisSession,
+                prices: None,
+                window_tokens: None,
+            }));
+        }
+        format!("The key for {name} is saved, and this session uses it from its next prompt on.")
+    }
+
+    /// Goes to the models of the provider called `name` on the page of models.
+    pub(crate) fn show_provider(&mut self, name: &str) {
+        if let Some(Page::Models(page)) = &mut self.page {
+            page.open_provider(name);
         }
     }
 
@@ -2409,6 +2483,7 @@ impl State {
         match code {
             KeyCode::Char('c' | 'd') if control => {
                 self.page = None;
+                self.key_test = None;
                 return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
@@ -3306,6 +3381,27 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
     format!("No checkpoint was taken: {why}.")
 }
 
+/// What `entry` says in one notice that needs nothing but the line itself, or none when it shows in
+/// another way.
+fn notice_words(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::ContextCleared { results, .. } => Some(cleared_words(*results)),
+        Entry::PicturesCleared { pictures, .. } => Some(cleared_pictures_words(*pictures)),
+        Entry::PicturesMissing { files } => Some(missing_pictures_words(files.len())),
+        Entry::Compacted {
+            digest,
+            calls,
+            user_messages,
+            ..
+        } => Some(compacted_words(*calls, digest, *user_messages)),
+        Entry::CheckFinished {
+            status, exit_code, ..
+        } => Some(check_words(*status, *exit_code)),
+        Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
+        _ => job_words(entry),
+    }
+}
+
 /// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
@@ -3367,13 +3463,19 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
-/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// prompt they are in: all of it around the lines a new process writes and the lines of a rewind,
 /// since nothing ran before they came and the user then said when to go on.
 fn time_away(before: &Line, line: &Line) -> SignedDuration {
     let waits = |line: &Line| {
         matches!(
             line.entry,
-            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+            Entry::SessionResumed { .. }
+                | Entry::JobEnded {
+                    ending: JobEnding::CutOff,
+                    ..
+                }
+                | Entry::RewindStarted { .. }
+                | Entry::Rewound { .. }
         )
     };
     if waits(before) || waits(line) {
@@ -3457,12 +3559,15 @@ mod tests {
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
-    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
+    use crate::model_choices::tests::{
+        made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
     use crate::ui::sample::{
         changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
+    use halter_models::KNOWN_PROVIDERS;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -5074,6 +5179,52 @@ mod tests {
     }
 
     #[test]
+    fn a_running_command_keeps_counting_when_a_job_ends_beside_it() {
+        let mut state = State::new();
+        let mut events = a_prompt_with_a_command();
+        let ended = events.split_off(5).remove(0);
+        for event in events {
+            state.take_event(event);
+        }
+        state.take_event(job_cut_off(9, "00:01.500"));
+        assert!(state.counting());
+        state.take_event(ended);
+        assert!(!state.counting());
+    }
+
+    #[test]
+    fn a_job_is_shown_when_it_starts_and_when_it_ends() {
+        let mut state = working();
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "job_started",
+            serde_json::json!({
+                "job": 1, "call_id": "call_1", "command": "npm run dev", "ports": [5173],
+                "output_file": "outputs/job-1.txt",
+            }),
+        ));
+        state.take_event(line(
+            5,
+            "00:09.000",
+            "job_ended",
+            serde_json::json!({
+                "job": 1, "ending": "exited", "exit_code": 1, "ran_ms": 7000, "output_bytes": 9,
+            }),
+        ));
+        let said: Vec<_> = state.items.iter().rev().take(2).collect();
+        assert!(
+            matches!(
+                said.as_slice(),
+                [Item::Notice { text: ended }, Item::Notice { text: started }]
+                    if started == "Started job 1 at http://localhost:5173: npm run dev"
+                        && ended == "Job 1 ended after 7s with exit code 1."
+            ),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn the_cost_beside_the_box_counts_a_call_for_notes_at_once() {
         let mut state = working();
         state.take_event(line(
@@ -6149,6 +6300,13 @@ mod tests {
         opened_again(events)
     }
 
+    fn job_cut_off(seq: u64, at: &str) -> Event {
+        let fields = serde_json::json!({
+            "job": 1, "ending": "cut_off", "ran_ms": null, "output_bytes": null,
+        });
+        line(seq, at, "job_ended", fields)
+    }
+
     fn session_resumed(seq: u64, at: &str, more: &Value) -> Event {
         let mut fields = serde_json::json!({
             "halter": {"version": "0.1.0", "commit": "unknown", "dirty": false},
@@ -6724,6 +6882,134 @@ mod tests {
             assert_eq!(state.screen_action, None);
             assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         }
+    }
+
+    #[test]
+    fn a_key_test_belongs_to_its_page() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        for _ in 0..20 {
+            state.take_key(press(KeyCode::Down));
+        }
+        state.take_key(enter());
+        state.take_key(enter());
+        state.take_paste("made-up-key");
+        assert!(state.page_of_the_key_test().is_none());
+        state.take_key(enter());
+        let asked = state.screen_action.take();
+        let Some(ScreenAction::Models(ModelsAsk::TestKey(of, key))) = asked else {
+            panic!("the key is to be tested: {asked:?}");
+        };
+        assert_eq!((of.provider.name, key.expose()), ("OpenAI", "made-up-key"));
+        assert!(state.page_of_the_key_test().is_some());
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.page_of_the_key_test().is_none());
+    }
+
+    /// The page of models while a pasted key for OpenAI is tested, on a session with DeepSeek.
+    fn testing_a_key() -> State {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        for _ in 0..20 {
+            state.take_key(press(KeyCode::Down));
+        }
+        state.take_key(enter());
+        state.take_key(enter());
+        state.take_paste("made-up-key");
+        state.take_key(enter());
+        state
+    }
+
+    fn known(name: &str) -> &'static KnownProvider {
+        let mut known = KNOWN_PROVIDERS.iter();
+        known.find(|provider| provider.name == name).unwrap()
+    }
+
+    #[test]
+    fn what_became_of_a_key_is_said_on_its_page_or_in_a_note() {
+        let mut state = testing_a_key();
+        let refused = || Err("It was not saved.".to_owned());
+        assert_eq!(state.take_key_answer(known("OpenAI"), refused()), None);
+        assert_eq!(state.note, None, "the page says it");
+        assert!(state.page_of_the_key_test().is_none());
+
+        let mut state = testing_a_key();
+        let said = Some("The key for OpenAI is saved.".to_owned());
+        assert_eq!(state.take_key_answer(known("OpenAI"), Ok(())), said);
+        state.show_models(made_up_choices(), None);
+        state.show_provider("DeepSeek");
+        assert_eq!(state.due(), None);
+        state.take_key(press(KeyCode::Esc));
+        assert!(
+            matches!(state.page, Some(Page::Models(_))),
+            "all models again"
+        );
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.due(), None);
+        assert_eq!(state.page, None);
+
+        // A question of the session closed the page.
+        assert_eq!(state.take_key_answer(known("OpenAI"), Ok(())), None);
+        assert_eq!(state.note, said);
+        assert_eq!(state.take_key_answer(known("OpenAI"), refused()), None);
+        assert_eq!(state.note.as_deref(), Some("It was not saved."));
+    }
+
+    #[test]
+    fn a_session_that_uses_the_saved_key_opens_again_with_it() {
+        let mut state = on_a_made_up_model(Vec::new());
+        assert_eq!(state.take_key_answer(known("DeepSeek"), Ok(())), None);
+        let note = state.note.clone().unwrap();
+        assert!(note.contains("this session uses it"), "{note}");
+        let Some(Action::ChangeModel(again)) = state.due() else {
+            panic!("the session opens again");
+        };
+        assert_eq!(again.profile, made_up_choices().used[0].profile);
+        assert_eq!(again.counts, PickedFor::ThisSession);
+
+        // A model that waits for the end of the prompt gets the new key too.
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.take_key_answer(known("DeepSeek"), Ok(()));
+        state.take_event(prompt_ended(3, "00:01.000"));
+        let Some(Action::ChangeModel(picked)) = state.due() else {
+            panic!("the picked model is still asked for");
+        };
+        assert_eq!(picked.profile.model.id, "claude-example-5");
+    }
+
+    #[test]
+    fn a_rewind_that_ends_leaves_the_page_where_a_key_is_typed() {
+        let mut lines = rewound_lines(20);
+        let rewound = lines.pop().unwrap();
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        state.take_event(Event::Recorded(rewound));
+        assert!(matches!(state.page, Some(Page::Models(_))));
+    }
+
+    #[test]
+    fn a_key_test_goes_on_until_the_user_goes_back() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let test = || KeyTest::that_never_ends(runtime.handle());
+        let mut state = testing_a_key();
+        state.key_test = Some(test());
+        state.take_key(press(KeyCode::Up));
+        assert!(state.key_test.is_some());
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.key_test.is_none());
+
+        let mut state = testing_a_key();
+        state.key_test = Some(test());
+        let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        state.take_key(control_c);
+        assert_eq!(state.page, None);
+        assert!(state.key_test.is_none());
     }
 
     #[test]
@@ -7976,6 +8262,7 @@ mod tests {
                 "30:00.000",
                 &serde_json::json!({}),
             ));
+            events.push(job_cut_off(count as u64 + 1, "30:00.001"));
 
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
 
@@ -8001,6 +8288,7 @@ mod tests {
                     "cost_usd": null
                 }),
             ));
+            events.push(job_cut_off(4, "30:00.000"));
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
             assert_eq!(cut_off.doing, doing);
         }
@@ -8073,9 +8361,10 @@ mod tests {
         events.truncate(3);
         events.extend([
             session_resumed(3, "30:00.010", &serde_json::json!({})),
-            turn_started(4, "40:00.010"),
-            reply(5, "40:01.010", "Done.", 0),
-            prompt_ended(6, "40:05.010"),
+            job_cut_off(4, "30:00.020"),
+            turn_started(5, "40:00.010"),
+            reply(6, "40:01.010", "Done.", 0),
+            prompt_ended(7, "40:05.010"),
         ]);
 
         let state = opened_again(events);

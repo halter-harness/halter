@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Add an API key
+
+      A key in an environment variable comes before one that Halter saved, so
+      a provider with such a variable is not in this list.
+
+      Provider       API key
+
+   ❯  OpenAI         none
+      Google         none
+      xAI            none
+      DeepSeek       saved by Halter
+      Mistral        none
+      Groq           none
+      Together       none
+      Fireworks      none
+      Moonshot       none
+
+      return   paste a key
+
+   esc go back                           context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+

@@ -2,6 +2,7 @@
 //! text only: control characters are escaped and tabs are spaces, so nothing a model or a
 //! command printed can move the cursor or redraw the screen.
 
+pub(crate) use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Totals};
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
@@ -462,15 +463,6 @@ pub(crate) fn token_count(tokens: u64) -> String {
     }
 }
 
-/// A count of seconds as the screen writes it, such as `42s` or `3m 5s`.
-pub(crate) fn duration(seconds: u64) -> String {
-    match (seconds / 60, seconds % 60) {
-        (0, seconds) => format!("{seconds}s"),
-        (minutes, 0) => format!("{minutes}m"),
-        (minutes, seconds) => format!("{minutes}m {seconds}s"),
-    }
-}
-
 /// What `tokens` cost at `price` per million.
 #[expect(
     clippy::cast_precision_loss,
@@ -693,10 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn durations_and_costs_read_as_the_screen_writes_them() {
-        assert_eq!(duration(42), "42s");
-        assert_eq!(duration(120), "2m");
-        assert_eq!(duration(185), "3m 5s");
+    fn a_cost_reads_as_the_screen_writes_it() {
         assert_eq!(dollars(0.004_12), "$0.0041");
     }
 

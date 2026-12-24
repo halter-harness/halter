@@ -1,6 +1,7 @@
 //! A session on the screen that goes on with another model.
 
 use std::fs;
+use std::net::TcpListener;
 use std::path::PathBuf;
 
 use halter_core::event::Entry;
@@ -117,6 +118,40 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
         place("example-model-2") < place("example-model-1"),
         "{used}"
     );
+}
+
+#[test]
+fn a_pasted_key_that_could_not_be_tested_is_not_saved_and_never_shown() {
+    // A proxy that is gone, so that nothing reaches a provider.
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let env = [("HTTPS_PROXY", proxy.as_str()), ("NO_PROXY", "127.0.0.1")];
+    let mut halter = start(&scratch, &[], &env);
+
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("Or add another");
+    halter.press("\u{1b}[B\u{1b}[B\u{1b}[B\r");
+    halter.written.wait_for_a_row("Make a key at");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("Add an API key for Anthropic");
+    halter.press("\u{1b}[200~made-up-pasted-key\u{1b}[201~\r");
+    halter
+        .written
+        .wait_for_a_row("Anthropic could not be asked");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("API key for");
+    halter.press("\u{3}\u{3}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!written.contains("made-up-pasted"), "{written:?}");
+    assert!(!scratch.record().contains("made-up-pasted"));
+    assert!(!scratch.path().join("home/.halter/keys.json").exists());
 }
 
 #[test]

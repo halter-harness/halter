@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Add an API key for OpenAI
+
+      Make a key at platform.openai.com/api-keys, then paste it here.
+
+   ┃  ••••••••••••••••••••••••••••••••••••••••••••••
+
+      OpenAI rejected this key, so it was not saved.
+
+      The key is stored in the macOS Keychain. Commands the model runs can't read it.
+
+      Halter tests the key with one free API request before saving it.
+
+
+
+
+
+
+
+
+
+
+
+
+      return   test the key and save it
+
+   esc go back without saving                                context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
