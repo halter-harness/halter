@@ -1,0 +1,499 @@
+//! The calls to the job tool: each starts a background job, waits for one or stops one.
+
+use std::future::pending;
+use std::ops::ControlFlow;
+use std::pin::pin;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use serde_json::{Value, json};
+
+use super::hooks_before::HookVerdict;
+use super::session_jobs::{
+    an_end_is_unseen, next_job_number, recorded_job, was_told_of_running_jobs,
+};
+use super::{Arrival, GatedCommand, Session, SessionError, Shown, finished, millis};
+use crate::clock::Clock;
+use crate::event::{EndReason, Entry, Guard, ToolStatus};
+use crate::job_ending::JobEnding;
+use crate::job_input::{JOB, JobInput};
+use crate::job_texts::{
+    JobState, Returned, named, on_a_new_line, output_from_before, output_text, saved_in,
+    state_text, still_running,
+};
+use crate::jobs::job_output_file;
+use crate::model::ModelClient;
+use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
+use crate::sha256::sha256_hex;
+
+use crate::tool::job_output::Found;
+
+/// The tool that a start goes through the gate and the hooks as.
+const SHELL: &str = "shell";
+
+/// How long a start waits for the job's first output.
+const FIRST_LOOK: Duration = Duration::from_secs(5);
+
+/// A call to the job tool whose intent line is written.
+struct JobCall {
+    call_id: String,
+    input: Value,
+    /// The job it is about.
+    job: u32,
+    /// The text whose appearance ends its wait.
+    until: Option<String>,
+}
+
+/// What ended the wait of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Followed {
+    /// The job has ended.
+    ToItsEnd,
+    /// The text appeared.
+    ToTheText,
+    /// The call's time was up.
+    ForItsTime,
+    /// The prompt's time was up.
+    ForThePromptsTime,
+    /// The user sent a message.
+    ToAMessage,
+    /// The user stopped the prompt.
+    ToACancel,
+}
+
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
+    /// Runs a call to the job tool that `asked` for this, and writes its lines. A start that was
+    /// `allowed` before a resume is not asked about again. The job runs on when the call returns.
+    /// Returns the reason the prompt ends, if it was stopped or its time ran out.
+    pub(super) async fn run_job_call(
+        &mut self,
+        call_id: String,
+        input: Value,
+        asked: Result<JobInput, String>,
+        allowed: Option<Shown>,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if !self.inbox.jobs.are_offered() {
+            return self.run_added(call_id, JOB.to_owned(), input, false).await;
+        }
+        match asked {
+            Ok(JobInput::Start { command }) => {
+                self.start_job(call_id, input, command, allowed).await
+            }
+            Ok(JobInput::Wait { job, until, limit }) => {
+                let call = JobCall {
+                    call_id,
+                    input,
+                    job,
+                    until,
+                };
+                self.wait_for_job(call, limit).await
+            }
+            Ok(JobInput::Stop { job }) => {
+                let call = JobCall {
+                    call_id,
+                    input,
+                    job,
+                    until: None,
+                };
+                self.stop_job(call).await
+            }
+            Err(problem) => {
+                let text = format!("the input does not fit the {JOB} tool: {problem}");
+                self.write(finished(call_id, ToolStatus::Rejected, text))
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Starts a job, past the same gate, hooks and questions as a shell call with its command, and
+    /// waits for its first output.
+    async fn start_job(
+        &mut self,
+        call_id: String,
+        input: Value,
+        command: String,
+        allowed: Option<Shown>,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if let Err(full) = self.inbox.jobs.check_room() {
+            let text = format!("{full}. Stop one or wait for one to end.");
+            self.write(finished(call_id, ToolStatus::Failed, text))
+                .await?;
+            return Ok(None);
+        }
+        let as_shell_input = json!({"command": command});
+        if let HookVerdict::Over(ends) = self
+            .run_hooks_before(&call_id, SHELL, &as_shell_input)
+            .await?
+        {
+            return Ok(ends);
+        }
+        let gated = GatedCommand {
+            input: &input,
+            for_hooks: &as_shell_input,
+            command: &command,
+            grants: &[],
+        };
+        let before = match self.pass_gate(&call_id, gated, allowed).await? {
+            ControlFlow::Continue(before) => before,
+            ControlFlow::Break(ends) => return Ok(ends),
+        };
+        self.write(job_call_started(&call_id, &input)).await?;
+        let began = self.clock.now();
+        let job = next_job_number(&self.log.lines);
+        self.write(Entry::JobStarted {
+            job,
+            call_id: call_id.clone(),
+            command: command.clone(),
+            ports: Vec::new(),
+            output_file: job_output_file(job),
+            workspace_before: before,
+        })
+        .await?;
+        if let Err(reason) = self.inbox.jobs.start(job, command) {
+            self.write(Entry::JobEnded {
+                job,
+                ending: JobEnding::FailedToStart { reason },
+                ran_ms: None,
+                output_bytes: None,
+                network: None,
+                workspace_after: None,
+            })
+            .await?;
+        }
+        let followed = self.follow(job, None, Some(FIRST_LOOK)).await?;
+        let call = JobCall {
+            call_id,
+            input,
+            job,
+            until: None,
+        };
+        self.finish_job_call(call, followed, began).await
+    }
+
+    /// Waits until the job ends or prints the text that the call names, for at most `limit`. A
+    /// message from the user ends the wait, also one that the model has not read yet.
+    async fn wait_for_job(
+        &mut self,
+        call: JobCall,
+        limit: Duration,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if recorded_job(&self.log.lines, call.job).is_none() {
+            return self.refuse_unknown_job(call).await;
+        }
+        self.write(job_call_started(&call.call_id, &call.input))
+            .await?;
+        let began = self.clock.now();
+        let followed = if self.message_unseen() && self.inbox.jobs.runs(call.job) {
+            Followed::ToAMessage
+        } else {
+            self.follow(call.job, call.until.as_deref(), Some(limit))
+                .await?
+        };
+        self.finish_job_call(call, followed, began).await
+    }
+
+    /// Stops a job and waits until none of its processes is left. One that has ended stays as it is.
+    async fn stop_job(&mut self, call: JobCall) -> Result<Option<EndReason>, SessionError> {
+        if recorded_job(&self.log.lines, call.job).is_none() {
+            return self.refuse_unknown_job(call).await;
+        }
+        self.write(job_call_started(&call.call_id, &call.input))
+            .await?;
+        let began = self.clock.now();
+        self.inbox.jobs.stop(call.job, JobEnding::StoppedByModel);
+        let followed = self.follow(call.job, None, None).await?;
+        self.finish_job_call(call, followed, began).await
+    }
+
+    async fn refuse_unknown_job(
+        &mut self,
+        call: JobCall,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let last = next_job_number(&self.log.lines) - 1;
+        let there_are = match last {
+            0 => "no job was started in this session".to_owned(),
+            1 => "the only one so far is job 1".to_owned(),
+            last => format!("the jobs so far are 1 to {last}"),
+        };
+        let text = format!("there is no job {}; {there_are}", call.job);
+        self.write(finished(call.call_id, ToolStatus::Rejected, text))
+            .await?;
+        Ok(None)
+    }
+
+    /// Waits until the job with the number `job` has ended or has printed `until`, for at most
+    /// `limit`. Without a limit nothing but a cancel or the end of the prompt's time cuts it short.
+    /// A line about another job, a message and a changed setting that come meanwhile are written at
+    /// once.
+    async fn follow(
+        &mut self,
+        job: u32,
+        until: Option<&str>,
+        limit: Option<Duration>,
+    ) -> Result<Followed, SessionError> {
+        let output = self.inbox.jobs.output(job);
+        let mut found = pin!(async {
+            match (&output, until) {
+                (Some(output), Some(until)) => output.printed_text(until).await,
+                (Some(_) | None, _) => pending().await,
+            }
+        });
+        let left = self.limits.time_left(self.prompt_time());
+        // When both run out together, the prompt's time is out too.
+        let (time, out_of_time) = match limit {
+            Some(limit) if limit < left => (limit, Followed::ForItsTime),
+            Some(_) | None => (left, Followed::ForThePromptsTime),
+        };
+        let clock = self.clock.clone();
+        let mut time = pin!(clock.sleep(time));
+        while self.inbox.jobs.runs(job) {
+            tokio::select! {
+                biased;
+                arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel => return Ok(Followed::ToACancel),
+                    Arrival::Message(kept) => {
+                        let entry = kept.during(self.prompt);
+                        self.log.write_now(&self.clock, entry)?;
+                        if limit.is_some() {
+                            return Ok(Followed::ToAMessage);
+                        }
+                    }
+                    Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
+                    Arrival::Decide { .. } => {}
+                },
+                () = &mut found => return Ok(Followed::ToTheText),
+                () = &mut time => return Ok(out_of_time),
+                () = self.log.send_one() => {}
+            }
+        }
+        Ok(Followed::ToItsEnd)
+    }
+
+    /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
+    /// job stands and what it printed since the last result. The person is asked about the hosts
+    /// that it was refused since then.
+    async fn finish_job_call(
+        &mut self,
+        call: JobCall,
+        followed: Followed,
+        began: Timestamp,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let lasted = self.since(began);
+        let JobCall {
+            call_id,
+            input,
+            job,
+            until,
+        } = call;
+        let (mut ends, mut status) = match followed {
+            Followed::ToACancel => (Some(EndReason::Cancelled), ToolStatus::Cancelled),
+            Followed::ForThePromptsTime => (Some(EndReason::TimeCap), ToolStatus::Completed),
+            Followed::ToItsEnd
+            | Followed::ToTheText
+            | Followed::ForItsTime
+            | Followed::ToAMessage => (None, ToolStatus::Completed),
+        };
+        // While the person answers, the job can print more and end. So the rest is read after that.
+        let (hosts, cancelled) = self
+            .tell_of_refused_hosts(&call_id, &input, job, ends.is_none())
+            .await?;
+        let (name, state) = self.state_of(job);
+        let was_started_here = matches!(input["action"].as_str(), Some("start"));
+        let mut exit_code = None;
+        if let JobState::Ended(ending, _) = &state {
+            match ending {
+                JobEnding::Exited {
+                    exit_code: code, ..
+                } => exit_code = *code,
+                JobEnding::FailedToStart { .. } if was_started_here => status = ToolStatus::Failed,
+                _ => {}
+            }
+        }
+        let shown = self.inbox.jobs.take_for_a_result(job, until.as_deref());
+        let found = shown.as_ref().and_then(|shown| shown.found);
+        let mut text = state_text(&name, &state, returned(followed, until.as_deref(), found));
+        let mut bytes_left_out = 0;
+        let mut output_file = None;
+        if let (Some(output), Some(shown)) = (self.inbox.jobs.output(job), shown) {
+            bytes_left_out = shown.output.left_out;
+            output_file = (output.bytes() > 0).then(|| job_output_file(job));
+            text.push('\n');
+            text.push_str(&output_text(
+                shown.part,
+                &shown.output,
+                &saved_in(job, output.saved()),
+                output.incomplete().as_ref(),
+            ));
+        } else if !matches!(state, JobState::Ended(JobEnding::FailedToStart { .. }, _)) {
+            text.push('\n');
+            text.push_str(&output_from_before(job));
+        }
+        if let Some(hosts) = hosts {
+            on_a_new_line(&mut text);
+            text.push_str(&hosts);
+        }
+        // An ended job gets no later result, so this one names the hosts it was refused meanwhile.
+        if matches!(state, JobState::Ended(..)) {
+            let refused = self.inbox.jobs.take_refused_hosts(job);
+            if !refused.is_empty() {
+                on_a_new_line(&mut text);
+                text.push_str(&refused_hosts_line(&refused));
+            }
+        }
+        if cancelled {
+            ends = Some(EndReason::Cancelled);
+        }
+        self.write(Entry::ToolCallFinished {
+            call_id,
+            status,
+            output: text,
+            exit_code,
+            duration_ms: Some(millis(lasted)),
+            bytes_left_out,
+            output_file,
+            network: None,
+            workspace_after: None,
+            closed_late: false,
+            outside_text: false,
+            addresses: Vec::new(),
+            pictures: Vec::new(),
+        })
+        .await?;
+        Ok(ends)
+    }
+
+    /// The lines about the hosts that the job was refused since the last result, if there are any.
+    /// The person is asked about them where one is there and the prompt `goes_on`. Returns also
+    /// whether they stopped the prompt instead of answering.
+    async fn tell_of_refused_hosts(
+        &mut self,
+        call_id: &str,
+        input: &Value,
+        job: u32,
+        goes_on: bool,
+    ) -> Result<(Option<String>, bool), SessionError> {
+        let refused = self.inbox.jobs.take_refused_hosts(job);
+        if refused.is_empty() {
+            return Ok((None, false));
+        }
+        let mut text = refused_hosts_line(&refused);
+        let hosts = hosts_to_ask_about(&refused);
+        if !goes_on || hosts.is_empty() || !self.asks_about_hosts() {
+            return Ok((Some(text), false));
+        }
+        let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+        let (allowed, cancelled) = self
+            .ask_about_hosts(call_id, sha256_hex(&input), hosts)
+            .await?;
+        if !allowed.is_empty() {
+            text.push('\n');
+            text.push_str(&allowed_hosts_line(&allowed));
+        }
+        Ok((Some(text), cancelled))
+    }
+
+    /// Whether a prompt whose last reply would end it as completed goes on because of a job. It does
+    /// when a job ended by itself while the model wrote that reply, since the model may not know of
+    /// it, and once when jobs are still running, for which this writes the message. A job that
+    /// serves a port may stay up, so it counts for neither. A cap already reached ends the prompt
+    /// all the same, since the model could not answer.
+    pub(super) async fn goes_on_for_a_job(&mut self) -> Result<bool, SessionError> {
+        if !self.inbox.jobs.are_offered() || self.limits.reached(&self.used()).is_some() {
+            return Ok(false);
+        }
+        if an_end_is_unseen(&self.log.lines) {
+            return Ok(true);
+        }
+        let running: Vec<String> = self
+            .inbox
+            .jobs
+            .running()
+            .filter_map(|job| Some((job, recorded_job(&self.log.lines, job)?)))
+            .filter(|(_, recorded)| !recorded.serves)
+            .map(|(job, recorded)| named(job, recorded.command))
+            .collect();
+        if running.is_empty() || was_told_of_running_jobs(&self.log.lines, self.prompt) {
+            return Ok(false);
+        }
+        self.write(Entry::GuardMessage {
+            prompt: self.prompt,
+            guard: Guard::RunningJobs,
+            text: still_running(&running, self.stays_open),
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// The name of the job with the number `job`, whose `job_started` line is there, and where it
+    /// stands.
+    fn state_of(&self, job: u32) -> (String, JobState) {
+        let Some(recorded) = recorded_job(&self.log.lines, job) else {
+            return (named(job, ""), JobState::Ended(NOBODY_KNOWS, None));
+        };
+        let state = match recorded.ended {
+            Some((ending, ran_ms)) => JobState::Ended(ending.clone(), ran_ms),
+            None if self.inbox.jobs.runs(job) => JobState::Running(self.since(recorded.started.ts)),
+            // Another process ran it, and no line says how it ended.
+            None => JobState::Ended(NOBODY_KNOWS, None),
+        };
+        (named(job, recorded.command), state)
+    }
+}
+
+const NOBODY_KNOWS: JobEnding = JobEnding::Exited {
+    exit_code: None,
+    signal: None,
+};
+
+/// The intent line of a call to the job tool. What the job itself does has lines of its own.
+fn job_call_started(call_id: &str, input: &Value) -> Entry {
+    Entry::ToolCallStarted {
+        call_id: call_id.to_owned(),
+        name: JOB.to_owned(),
+        input: Box::new(input.clone()),
+        before_sha256: None,
+        after_sha256: None,
+        workspace_before: None,
+        server: None,
+        cannot_write_workspace: true,
+    }
+}
+
+/// What a result says about why its call returned, or none when where the job stands says it all.
+/// `found` says where the text was that the call waited for.
+fn returned(followed: Followed, until: Option<&str>, found: Option<Found>) -> Option<Returned<'_>> {
+    match (followed, until, found) {
+        (Followed::ToAMessage, _, _) => Some(Returned::ForAMessage),
+        (Followed::ToACancel, _, _) => Some(Returned::ForACancel),
+        // By now the text can have left the part of the output that is kept.
+        (Followed::ToTheText, Some(text), _) | (_, Some(text), Some(Found::New)) => {
+            Some(Returned::Printed(text))
+        }
+        (_, Some(text), Some(Found::Earlier)) => Some(Returned::NotPrinted {
+            text,
+            earlier: true,
+        }),
+        (_, Some(text), Some(Found::Nowhere)) => Some(Returned::NotPrinted {
+            text,
+            earlier: false,
+        }),
+        (_, None, _) | (_, _, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_ended_the_wait_has_appeared_wherever_it_is_now() {
+        for found in [Found::New, Found::Earlier, Found::Nowhere] {
+            let returned = returned(Followed::ToTheText, Some("ready"), Some(found));
+            assert!(
+                matches!(returned, Some(Returned::Printed("ready"))),
+                "{found:?}"
+            );
+        }
+    }
+}

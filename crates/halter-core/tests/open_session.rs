@@ -149,6 +149,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         added_tools: Vec::new(),
         hooks: Vec::new(),
         person: PersonAt::Terminal,
+        job_tool: false,
     }
 }
 
@@ -206,7 +207,8 @@ fn sleeping_command(ready: &std::path::Path) -> String {
     format!("echo > '{}'; exec sleep 30", ready.display())
 }
 
-/// Fails the test instead of hanging it.
+/// Fails the test instead of hanging it. A session is waited for event by event, so that a long one
+/// doesn't run out of time on a busy machine.
 async fn within_patience<T>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(PATIENCE, work)
         .await
@@ -260,27 +262,27 @@ impl Opened {
 
     /// Reads events until a recorded line matches, and returns its entry.
     async fn until(&mut self, wanted: impl Fn(&Entry) -> bool) -> Entry {
-        within_patience(async {
-            loop {
-                match self.handle.events.recv().await.expect("the line comes") {
-                    Event::Recorded(line) => {
-                        self.lines.push(line.clone());
-                        if wanted(&line.entry) {
-                            return line.entry;
-                        }
+        loop {
+            match within_patience(self.handle.events.recv())
+                .await
+                .expect("the line comes")
+            {
+                Event::Recorded(line) => {
+                    self.lines.push(line.clone());
+                    if wanted(&line.entry) {
+                        return line.entry;
                     }
-                    Event::MessageDelta { .. }
-                    | Event::ToolOutput { .. }
-                    | Event::CheckpointProgress(_)
-                    | Event::CheckpointStore(_)
-                    | Event::RewindPreview { .. }
-                    | Event::RewindDifferences { .. }
-                    | Event::Changes(_)
-                    | Event::RewindRefused { .. } => {}
                 }
+                Event::MessageDelta { .. }
+                | Event::ToolOutput { .. }
+                | Event::CheckpointProgress(_)
+                | Event::CheckpointStore(_)
+                | Event::RewindPreview { .. }
+                | Event::RewindDifferences { .. }
+                | Event::Changes(_)
+                | Event::RewindRefused { .. } => {}
             }
-        })
-        .await
+        }
     }
 
     /// Waits for the running prompt to end, and returns why.
@@ -297,18 +299,14 @@ impl Opened {
     /// Closes the session, reads its last events and waits for it to end.
     async fn close(mut self) -> Vec<Line> {
         self.send(Command::Close).await;
-        within_patience(async {
-            while let Some(event) = self.handle.events.recv().await {
-                if let Event::Recorded(line) = event {
-                    self.lines.push(line);
-                }
+        while let Some(event) = within_patience(self.handle.events.recv()).await {
+            if let Event::Recorded(line) = event {
+                self.lines.push(line);
             }
-            self.handle
-                .finish()
-                .await
-                .expect("the session ends without an error");
-        })
-        .await;
+        }
+        within_patience(self.handle.finish())
+            .await
+            .expect("the session ends without an error");
         self.lines
     }
 }
@@ -481,38 +479,28 @@ async fn a_one_prompt_session_also_reads_a_message_before_it_ends() {
     )
     .unwrap();
 
-    within_patience(async {
-        while let Some(event) = handle.events.recv().await {
-            if let Event::Recorded(line) = event
-                && matches!(line.entry, Entry::TurnStarted { .. })
-            {
-                break;
-            }
+    while let Some(event) = within_patience(handle.events.recv()).await {
+        if let Event::Recorded(line) = event
+            && matches!(line.entry, Entry::TurnStarted { .. })
+        {
+            break;
         }
-    })
-    .await;
+    }
     handle
         .commands
         .send(Command::Message(MESSAGE.to_owned()))
         .await
         .unwrap();
-    within_patience(async {
-        while let Some(event) = handle.events.recv().await {
-            if let Event::Recorded(line) = event
-                && is_user_message(&line.entry)
-            {
-                break;
-            }
+    while let Some(event) = within_patience(handle.events.recv()).await {
+        if let Event::Recorded(line) = event
+            && is_user_message(&line.entry)
+        {
+            break;
         }
-    })
-    .await;
+    }
     model.permits.add_permits(2);
-    let end = within_patience(async {
-        while handle.events.recv().await.is_some() {}
-        handle.finish().await
-    })
-    .await
-    .unwrap();
+    while within_patience(handle.events.recv()).await.is_some() {}
+    let end = within_patience(handle.finish()).await.unwrap();
 
     assert_eq!(end, EndReason::Completed);
     assert_eq!(model.script.requests().len(), 2);
@@ -666,12 +654,8 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
             None,
         )
         .unwrap();
-        let end = within_patience(async {
-            while handle.events.recv().await.is_some() {}
-            handle.finish().await
-        })
-        .await
-        .unwrap();
+        while within_patience(handle.events.recv()).await.is_some() {}
+        let end = within_patience(handle.finish()).await.unwrap();
 
         assert_eq!(end, EndReason::Completed, "cut after line {cut}");
         let lines = scratch.lines();
@@ -1004,12 +988,8 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
         None,
     )
     .unwrap();
-    let end = within_patience(async {
-        while handle.events.recv().await.is_some() {}
-        handle.finish().await
-    })
-    .await
-    .unwrap();
+    while within_patience(handle.events.recv()).await.is_some() {}
+    let end = within_patience(handle.finish()).await.unwrap();
 
     assert_eq!(end, EndReason::Completed);
     let lines = scratch.lines();
