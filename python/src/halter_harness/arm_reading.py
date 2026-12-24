@@ -37,7 +37,7 @@ def read_halter_arm(
     records: dict[str, SessionRecord] = {}
     problems: list[str] = []
     for trial in trials:
-        read = _record_of(trial)
+        read = trial_record(trial)
         if isinstance(read, str):
             problems.append(read)
         elif read is not None:
@@ -86,7 +86,7 @@ def read_reference_arm(
     return ArmReading(manifest=manifest, records={}, recorded_usd=None)
 
 
-def _record_of(trial: Trial) -> SessionRecord | str | None:
+def trial_record(trial: Trial) -> SessionRecord | str | None:
     """Read the one session record a trial left, None for a lost trial that left none.
 
     A lost trial killed right after Halter created its record leaves a file with no complete

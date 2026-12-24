@@ -3,6 +3,7 @@
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ def try_row(
         row["refused_calls"] = record.refused_calls
         row["guard_messages"] = record.guard_messages
     row.update(_tokens_and_cost(trial, record, prices))
-    commands = record.commands if record is not None else _trajectory_commands(trial.agent_dir)
+    commands = record.commands if record is not None else trace_commands(trial.agent_dir).texts
     row["minutes"] = trial.minutes
     row["fetched_task_source"] = any(mark in text for text in commands for mark in source_marks)
     return row
@@ -90,24 +91,62 @@ def _tokens_and_cost(
     return {"tokens": tokens, "cost_usd": cost + apart}
 
 
-def _trajectory_commands(agent_dir: Path) -> tuple[str, ...]:
-    """Return the arguments of every tool call in the trial's trace, each as JSON text.
+@dataclass(frozen=True)
+class TraceCommands:
+    """The arguments of the tool calls found in a trace, each as JSON text.
 
-    Another harness leaves no session record, only the trace Harbor saved. A trial without a
-    readable trace, or whose trace may not be read, has no commands to read.
+    `whole` is false when a part of the trace is missing, or may not or can't be read, so there
+    may have been other calls.
     """
-    path = agent_dir / "trajectory.json"
+
+    texts: tuple[str, ...]
+    whole: bool
+
+
+def trace_commands(agent_dir: Path) -> TraceCommands:
+    """Return the arguments of every tool call in the trial's trace.
+
+    Every harness leaves this trace, and one that isn't Halter leaves no session record. The calls
+    of sub-agents count, and so do those in the files that a split trace goes on in.
+    """
+    commands: list[str] = []
+    names = ["trajectory.json"]
+    for name in names:
+        trace = _read_trace(agent_dir / name, agent_dir)
+        found = None if trace is None else _calls_of(trace)
+        if trace is None or found is None:
+            return TraceCommands(tuple(commands), whole=False)
+        commands += found
+        next_name = trace.get("continued_trajectory_ref")
+        if isinstance(next_name, str) and next_name not in names:
+            names.append(next_name)
+    return TraceCommands(tuple(commands), whole=True)
+
+
+def _read_trace(path: Path, agent_dir: Path) -> dict[str, Any] | None:
+    """Read one file of a trace, or return None when it may not or can't be read."""
     if unreadable_reason(path, agent_dir, MOST_TRACE_BYTES) is not None:
-        return ()
+        return None
     try:
         trace = json.loads(path.read_text())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return ()
-    steps = trace.get("steps") if isinstance(trace, dict) else None
+    # The sandbox can write this file, and too deep a value or too long a number raises neither of
+    # JSON's own errors.
+    except (OSError, ValueError, RecursionError):
+        return None
+    return trace if isinstance(trace, dict) else None
+
+
+def _calls_of(trace: dict[str, Any]) -> list[str] | None:
+    """The arguments of every call in a trace and its sub-agents' traces, None without steps."""
+    if not isinstance(trace.get("steps"), list):
+        return None
     commands = []
-    for step in steps if isinstance(steps, list) else []:
+    for step in trace["steps"]:
         calls = step.get("tool_calls") if isinstance(step, dict) else None
         for call in calls if isinstance(calls, list) else []:
             if isinstance(call, dict) and "arguments" in call:
-                commands.append(json.dumps(call["arguments"]))
-    return tuple(commands)
+                commands.append(json.dumps(call["arguments"], ensure_ascii=False))
+    helpers = trace.get("subagent_trajectories")
+    for helper in helpers if isinstance(helpers, list) else []:
+        commands += (_calls_of(helper) or []) if isinstance(helper, dict) else []
+    return commands
