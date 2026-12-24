@@ -7,9 +7,9 @@ use crate::grant::Mask;
 use crate::rewind::masked_failure;
 
 /// The line with every credential that `mask` knows hidden in what it tells of a command's work:
-/// a result, the addresses a search returned, the files a question shows, the failure of a
-/// snapshot and why a hook could not start. Each can hold a value that a command printed or put
-/// in a file's name.
+/// a result, the output of the user's check, the addresses a search returned, the files a question
+/// shows, the failure of a snapshot and why a hook could not start. Each can hold a value that a
+/// command printed or put in a file's name.
 ///
 /// What the model or the user wrote stays as it was written, a hook's command included. A
 /// question's script files are only ones with no credential in their paths, since others are
@@ -26,6 +26,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
                 *address = mask.text(address);
             }
         }
+        Entry::CheckFinished { output, .. } => *output = mask.text(output),
         Entry::CheckpointFailed { failure, .. } => *failure = masked_failure(failure.clone(), mask),
         Entry::HookFinished {
             ending: HookEnding::NotStarted { reason },
@@ -58,6 +59,9 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
         | Entry::SessionResumed { .. }
         | Entry::PromptEnded { .. } => {}
     }
@@ -102,6 +106,26 @@ mod tests {
                 "https://example.org/?q=[DEPLOY_TOKEN]"
             ]
         );
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_the_output_of_the_check() {
+        let line = Entry::CheckFinished {
+            status: ToolStatus::Completed,
+            output: "signing in with made-up-token\n".to_owned(),
+            exit_code: Some(1),
+            duration_ms: Some(20),
+            bytes_left_out: 0,
+            output_file: None,
+            network: None,
+            workspace_after: None,
+        };
+
+        let Entry::CheckFinished { output, .. } = masked_line(line, &deploy_token_mask()) else {
+            panic!("the line is still the check's");
+        };
+
+        assert_eq!(output, "signing in with [DEPLOY_TOKEN]\n");
     }
 
     #[test]

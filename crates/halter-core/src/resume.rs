@@ -752,6 +752,10 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::ContextCleared { .. }
                     | Entry::PicturesCleared { .. }
                     | Entry::PicturesMissing { .. }
+                    | Entry::NotesWritten { .. }
+                    | Entry::Compacted { .. }
+                    | Entry::CheckStarted { .. }
+                    | Entry::CheckFinished { .. }
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
@@ -936,6 +940,10 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -1170,7 +1178,7 @@ mod tests {
 
     use super::*;
     use crate::approval::Finding;
-    use crate::event::{SessionChange, ToolStatus, Totals};
+    use crate::event::{CompactionCause, SessionChange, ToolStatus, Totals};
     use crate::extensions::{HookEnding, HookTime};
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
@@ -1560,6 +1568,67 @@ mod tests {
         assert_eq!(
             format!("{:?}", step(with_clear)),
             format!("{:?}", step(answered()))
+        );
+    }
+
+    // Notes written before a kill are there for the compaction that the next turn starts with.
+    #[test]
+    fn notes_and_a_compaction_after_the_last_result_are_passed_over() {
+        let notes = Entry::NotesWritten {
+            model: "example-model-1".to_owned(),
+            text: "Next: the docs.".to_owned(),
+            usage: None,
+            cost_usd: None,
+            failure: None,
+        };
+        let compacted = Entry::Compacted {
+            because: CompactionCause::Limit,
+            through_seq: 4,
+            digest: "Digest 1.".to_owned(),
+            user_words: String::new(),
+            shortened: Vec::new(),
+            calls: 1,
+            user_messages: 1,
+            tokens_before: 100,
+            bytes_removed: 10,
+        };
+        let answered = || {
+            vec![
+                prompt(1),
+                turn(1),
+                reply(StopReason::ToolUse, &["a"]),
+                result("a"),
+            ]
+        };
+        for later in [vec![notes.clone()], vec![notes, compacted]] {
+            let mut lines = answered();
+            lines.extend(later);
+            assert_eq!(
+                format!("{:?}", step(lines)),
+                format!("{:?}", step(answered()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_of_the_check_before_the_next_turn_is_passed_over() {
+        let started = Entry::CheckStarted {
+            command: "make test".to_owned(),
+            workspace_before: None,
+        };
+        let finished = Entry::CheckFinished {
+            status: ToolStatus::Completed,
+            output: String::new(),
+            exit_code: Some(1),
+            duration_ms: Some(5),
+            bytes_left_out: 0,
+            output_file: None,
+            network: None,
+            workspace_after: None,
+        };
+        assert_eq!(
+            format!("{:?}", step(vec![prompt(1), started, finished])),
+            format!("{:?}", step(vec![prompt(1)]))
         );
     }
 

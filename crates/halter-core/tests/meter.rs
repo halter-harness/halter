@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use halter_core::changed_profile::{ChangedProfile, profile_now};
-use halter_core::event::{Entry, Line, SessionChange};
+use halter_core::event::{CompactionCause, Entry, Line, SessionChange};
 use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_now, meter_rows};
 use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::{Prices, Profile};
@@ -482,6 +482,16 @@ fn an_empty_request_has_no_cache_read_share() {
 }
 
 impl Record {
+    fn notes(&mut self, usage: Option<Usage>, cost_usd: Option<f64>) {
+        self.push(Entry::NotesWritten {
+            model: "example-model-1".to_owned(),
+            text: "Next: the docs.".to_owned(),
+            usage,
+            cost_usd,
+            failure: None,
+        });
+    }
+
     fn review(&mut self, usage: Usage, cost_usd: Option<f64>) {
         self.push(Entry::ApprovalReviewed {
             call_id: "call_1".to_owned(),
@@ -525,6 +535,74 @@ fn a_review_gets_its_own_row_adds_its_cost_and_leaves_the_cache_check_alone() {
     assert_eq!(rows[1].request_tokens, Some(20_000));
     assert_eq!(rows[1].window_share, None);
     assert_eq!(rows[2].cold, None);
+}
+
+#[test]
+fn a_call_for_notes_gets_its_own_row_and_the_compaction_after_it_explains_a_cold_call() {
+    let mut record = Record::new(Some(16_000));
+    record.turn(1);
+    record.reply(1, Some(usage(4_000, 4_000, 0, 50)), Some(0.5));
+    record.wait(4 * SECOND);
+    record.notes(Some(usage(200, 7_800, 0, 40)), Some(0.25));
+    record.push(Entry::Compacted {
+        because: CompactionCause::Limit,
+        through_seq: 1,
+        digest: "Digest 1.".to_owned(),
+        user_words: String::new(),
+        shortened: Vec::new(),
+        calls: 1,
+        user_messages: 0,
+        tokens_before: 8_000,
+        bytes_removed: 9_000,
+    });
+    record.turn(2);
+    record.reply(2, Some(usage(2_000, 0, 0, 50)), Some(0.125));
+    record.notes(None, None);
+
+    let rows = record.rows();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let share = (row.cache_read_share, row.window_share);
+            (
+                row.prompt,
+                row.turn,
+                row.outcome,
+                row.session_cost_usd,
+                share,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, 1, CallOutcome::Reply, Some(0.5), (Some(0.5), Some(0.5))),
+            (
+                1,
+                1,
+                CallOutcome::Notes,
+                Some(0.75),
+                (Some(0.975), Some(0.5))
+            ),
+            (
+                1,
+                2,
+                CallOutcome::Reply,
+                Some(0.875),
+                (Some(0.0), Some(0.125))
+            ),
+            (1, 2, CallOutcome::Notes, None, (None, None)),
+        ]
+    );
+    assert_eq!(rows[1].cost_usd, Some(0.25));
+    assert_eq!(rows[1].cold, None);
+    assert_eq!(
+        rows[2].cold,
+        Some(ColdCache {
+            pause: 4 * SECOND,
+            after_clear: true,
+        })
+    );
 }
 
 const PRICES: Prices = Prices {

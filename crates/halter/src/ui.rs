@@ -1061,6 +1061,16 @@ fn new_session_after(session_id: &str, session_dir: Option<&Path>) -> String {
     }
 }
 
+/// Where the choice of the model came from, out of what is said of a new one and what was said so
+/// far. A session that opened again on the model it had, for a new key, keeps what was said.
+fn said_of_the_model(
+    now: &ModelSettings,
+    before: &ModelSettings,
+    [new, so_far]: [String; 2],
+) -> String {
+    if now == before { so_far } else { new }
+}
+
 /// That a session is new, and that `way_back` opens the one before it.
 fn new_session(way_back: &str) -> String {
     format!("This is a new session. The one before it is saved, and {way_back} opens it again.")
@@ -1196,13 +1206,12 @@ async fn started_again(
                 let mut says: Vec<String> = Vec::new();
                 says.extend(words_on_the_same_model(&other.change, &before));
                 says.extend(other.says);
-                let is_as_before = other.change.settings.model == before;
-                let from = if is_as_before {
-                    model_from
-                } else {
-                    other.model_from
-                };
-                (BTreeSet::new(), from, says)
+                let from = [other.model_from, model_from];
+                (
+                    BTreeSet::new(),
+                    said_of_the_model(&other.change.settings.model, &before, from),
+                    says,
+                )
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
@@ -2112,5 +2121,25 @@ mod tests {
             with_home_as_tilde(Path::new("/srv/dates"), None),
             "/srv/dates"
         );
+    }
+
+    #[test]
+    fn a_session_that_gets_only_a_new_key_still_says_where_its_model_is_from() {
+        let from = || {
+            [
+                "Chosen with /model.".to_owned(),
+                "Set in a file.".to_owned(),
+            ]
+        };
+        let before = "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"example-model-1\"\nmax_output_tokens = 1000\n";
+        let before = toml::from_str::<Profile>(before).unwrap().model;
+        let now = ModelSettings {
+            id: "example-model-2".to_owned(),
+            ..before.clone()
+        };
+        let same = said_of_the_model(&before, &before, from());
+        assert_eq!(same, "Set in a file.");
+        let another = said_of_the_model(&now, &before, from());
+        assert_eq!(another, "Chosen with /model.");
     }
 }
