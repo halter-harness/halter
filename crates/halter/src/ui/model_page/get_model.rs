@@ -627,7 +627,8 @@ mod tests {
         made_up_changed_offer, made_up_downloads, made_up_offer, made_up_search,
         made_up_unknown_offer,
     };
-    use KeyCode::{Char, Down, Enter, Esc, Up};
+    use crate::ui::theme::DARK;
+    use KeyCode::{Backspace, Char, Down, Enter, Esc, Up};
 
     /// The page on a machine where nothing is being downloaded.
     struct Shown {
@@ -676,6 +677,30 @@ mod tests {
             };
             let keys = self.page.keys("return", false, around);
             keys.into_iter().map(|hint| hint.key.clone()).collect()
+        }
+
+        fn first_key_does(&self) -> String {
+            let around = Around {
+                here: &self.here,
+                loading: self.loading.as_ref(),
+            };
+            self.page.keys("return", false, around)[0].does.to_string()
+        }
+
+        /// The number of the page's first row that a window too low for it shows.
+        fn top(&self) -> usize {
+            let around = Around {
+                here: &self.here,
+                loading: self.loading.as_ref(),
+            };
+            let mut page = Drawn {
+                lines: Vec::new(),
+                chosen: 0..0,
+                width: 100,
+                theme: &DARK,
+            };
+            self.page.draw(&mut page, around);
+            page.chosen.start
         }
     }
 
@@ -796,6 +821,7 @@ mod tests {
     fn a_template_that_halter_does_not_know_is_shown_before_the_download() {
         for offer in [made_up_changed_offer(), made_up_unknown_offer()] {
             let mut shown = Shown::with(offer);
+            assert_eq!(shown.first_key_does(), "see its chat template first");
             assert_eq!(shown.press(Enter), Asked::Nothing);
             for key in [Char('d'), Enter] {
                 assert_eq!(shown.press(key), Asked::Nothing, "before its end was seen");
@@ -921,5 +947,131 @@ mod tests {
         assert!(shown.page.is_at_the_start());
         shown.press(Down);
         assert_eq!(shown.page.says(), None);
+    }
+
+    #[test]
+    fn the_arrows_move_among_the_models() {
+        let mut shown = Shown::new();
+        for key in [Down, Down, Up] {
+            shown.press(key);
+        }
+        let Asked::Hub(HubAsk::Look(link, ..)) = shown.press(Enter) else {
+            panic!("return looks at a model");
+        };
+        assert_eq!(link.name(), "Qwen4-35B-A3B-GGUF");
+    }
+
+    #[test]
+    fn a_second_download_waits_for_the_first() {
+        let mut other = made_up_offer().to_get(&ModelList::default());
+        other.files[0].sha256 = "cd".repeat(32);
+        let mut shown = Shown::new();
+        shown.here.unfinished = vec![(other, 5)];
+        shown.loading = Some(made_up_loading());
+        shown.press(Down);
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        assert_eq!(shown.keys(), ["/"]);
+    }
+
+    #[test]
+    fn a_search_is_corrected_cleared_and_left() {
+        let mut shown = Shown::new();
+        shown.write("/  ");
+        assert_eq!(shown.keys(), [""; 0]);
+        shown.write("coders");
+        shown.press(Backspace);
+        assert_eq!(shown.keys(), ["return"]);
+        let words = "coder".to_owned();
+        assert_eq!(shown.press(Enter), Asked::Hub(HubAsk::Search(words)));
+        shown.press(Esc);
+        assert_eq!(shown.page.escape(), "clear the search");
+        shown.press(Esc);
+        assert_eq!(shown.page.escape(), "go back");
+        assert_eq!(shown.press(Esc), Asked::Nothing);
+        assert_eq!(shown.press(Esc), Asked::Close);
+    }
+
+    #[test]
+    fn the_first_sentence_says_what_this_machine_has_room_for() {
+        let with = |mebibytes: u64| {
+            let mut here = made_up_downloads();
+            here.machine.memory_bytes = mebibytes << 20;
+            what_fits(&here)
+        };
+        // Most machines keep a little of their memory for themselves.
+        let small = with(16 * 1024 - 300);
+        assert!(small.starts_with("This Mac has 16 GB of memory"), "{small}");
+        assert!(small.contains("Neither of these models fits"), "{small}");
+        let middle = with(28 * 1024);
+        let one = "Of these models Muse-Glimmer-1.5-30B fits.";
+        assert!(middle.contains(one), "{middle}");
+        let large = with(48 * 1024);
+        assert!(large.contains("Both of these models fit."), "{large}");
+    }
+
+    #[test]
+    fn a_problem_of_the_site_says_whether_to_try_again() {
+        let busy = site_problem(&HubError::TooManyRequests);
+        assert!(busy.ends_with("Try again in a few minutes."), "{busy}");
+        let missing = site_problem(&HubError::NoSuchModel);
+        assert!(!missing.contains("again"), "{missing}");
+    }
+
+    #[test]
+    fn a_search_says_what_it_left_out() {
+        let says = |found| Found::of("coder".to_owned(), found).says();
+        let nothing = says(FoundModels {
+            models: Vec::new(),
+            other_tasks: 0,
+            unread: 0,
+        });
+        let none = "Hugging Face has no GGUF model with coder in its name.";
+        assert_eq!(nothing, none);
+        let some = says(made_up_search());
+        assert!(some.contains("2 other models for speech"), "{some}");
+        assert!(some.ends_with("1 model could not be read."), "{some}");
+    }
+
+    #[test]
+    fn a_page_longer_than_the_window_moves_until_its_end_is_in_sight() {
+        let mut shown = Shown::with(made_up_offer());
+        shown.press(Down);
+        assert_eq!(shown.top(), 0);
+        shown.page.drawn_at(now(), false);
+        for key in [Down, Down, Down, Up] {
+            shown.press(key);
+        }
+        assert_eq!(shown.top(), 2);
+    }
+
+    #[test]
+    fn escape_leads_from_a_model_back_to_the_list() {
+        let refused = NoOffer::NoModelFile("someone/example".to_owned());
+        for answer in [Ok(Box::new(made_up_offer())), Err(refused)] {
+            let mut shown = Shown::new();
+            shown.page.take_answer(HubAnswer::Looked(answer));
+            assert!(!shown.page.is_at_the_start());
+            assert_eq!(shown.press(Esc), Asked::Nothing);
+            assert!(shown.page.is_at_the_start());
+        }
+    }
+
+    #[test]
+    fn a_smaller_version_is_chosen_with_the_arrows_at_once() {
+        let mut shown = Shown::with(made_up_offer());
+        shown.press(Char('z'));
+        assert!(shown.page.takes_key_at(Enter, now()));
+        shown.press(Up);
+        assert!(matches!(
+            shown.press(Enter),
+            Asked::Hub(HubAsk::LookAt(_, 0, _))
+        ));
+
+        let mut only_one = made_up_offer();
+        only_one.page.versions.truncate(1);
+        only_one.version = 0;
+        let mut shown = Shown::with(only_one);
+        shown.press(Char('z'));
+        assert_eq!(shown.page.escape(), "go back without downloading");
     }
 }

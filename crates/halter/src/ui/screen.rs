@@ -4195,6 +4195,35 @@ mod tests {
     }
 
     #[test]
+    fn what_the_page_of_downloads_said_is_not_said_again_below_it() {
+        let mut state = on_the_page_of_downloads(choices_with_downloads());
+        state.download_ended(Err("It stopped.".to_owned()));
+        for _ in 0..2 {
+            state.take_key(KeyEvent::from(KeyCode::Esc));
+        }
+        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
+        assert!(!screen.contains("Choose a model"), "{screen}");
+        assert!(!screen.contains("It stopped."), "{screen}");
+    }
+
+    #[test]
+    fn a_download_goes_on_in_the_session_that_comes_next() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut state = on_the_page_of_downloads(choices_with_downloads());
+        state.set_loading(Some(made_up_loading()));
+        let answer = HubAnswer::Found(Ok(made_up_search()));
+        state.hub = HubWork::that_is_done(&runtime, Some(answer), None);
+        state.download_began();
+        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
+        assert!(!screen.contains("Download an open model"), "{screen}");
+        let mut next = state.for_the_next_session();
+        assert!(!next.set_loading(Some(made_up_loading())), "it is there");
+        assert!(next.hub.answer(runtime.handle()).is_some());
+    }
+
+    #[test]
     fn a_question_that_the_page_no_longer_waits_for_is_stopped() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
