@@ -255,12 +255,7 @@ async fn a_session_goes_on_at_once_after_its_jobs_were_cut_off() {
     );
     assert_eq!(
         since_the_resume(&scratch)[..4],
-        [
-            "session_resumed",
-            "job_ended",
-            "job_ended",
-            "prompt_started"
-        ]
+        ["session_resumed", "job_ended", "git_checked", "job_ended"]
     );
 }
 
@@ -334,7 +329,13 @@ async fn a_rewind_after_a_kill_puts_back_what_changed_beside_the_job_only_when_a
         assert_eq!(log.ok().as_deref(), left);
         assert_eq!(
             since_the_resume(&scratch),
-            ["session_resumed", "job_ended", "rewind_started", "rewound"]
+            [
+                "session_resumed",
+                "job_ended",
+                "git_checked",
+                "rewind_started",
+                "rewound"
+            ]
         );
     }
 }

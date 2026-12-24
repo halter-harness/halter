@@ -1,8 +1,10 @@
 //! The watch over the project's Git repositories around one command, taken in the session's sandbox
 //! through the halter binary's git watch mode.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -20,13 +22,48 @@ use crate::sandbox::seatbelt::SANDBOX_EXEC;
 /// How long one look may take. It takes a second or so in the largest projects.
 const LOOK_LIMIT: Duration = Duration::from_secs(60);
 
-/// What the repositories held before the first command that was not looked after yet, for shells
-/// whose commands may run side by side and change the same places.
-///
-/// Each of these commands is undone by it. So what one of them planted never counts as there before
-/// another, and neither does what was planted before a look that failed. It is locked during a look
-/// and an undo, so no command starts in the middle of one and no two undo the same thing.
-pub(crate) type SharedLook = Arc<Mutex<Option<Arc<Repositories>>>>;
+const TOO_LONG: &str = "it took too long";
+
+/// What the repositories held before what is not looked after yet.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedLook {
+    /// Before the first command that was not looked after yet, for shells whose commands may run side
+    /// by side and change the same places.
+    ///
+    /// Each of these commands is undone by it. So what one of them planted never counts as there
+    /// before another, and neither does what was planted before a look that failed. It is locked
+    /// during a look and an undo, so no command starts in the middle of one and no two undo the same
+    /// thing.
+    before: Arc<Mutex<Option<Arc<Repositories>>>>,
+    /// Before the jobs that run beside the commands. A helper's shells have none, since what jobs
+    /// add is looked after by the session's own.
+    before_jobs: Arc<std::sync::Mutex<Option<BeforeJobs>>>,
+}
+
+/// What the repositories held before jobs that may still run.
+#[derive(Debug, Clone)]
+struct BeforeJobs {
+    /// Before the first of them started.
+    then: Arc<Repositories>,
+    /// The repositories' own folders that none of them can write.
+    closed: BTreeSet<PathBuf>,
+}
+
+impl SharedLook {
+    fn before_jobs(&self) -> Option<BeforeJobs> {
+        self.before_jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_before_jobs(&self, before: Option<BeforeJobs>) {
+        *self
+            .before_jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = before;
+    }
+}
 
 /// Where to look for repositories, and what is still to be undone there.
 #[derive(Debug)]
@@ -49,31 +86,106 @@ impl Shell {
         let Some(watch) = &self.git_watch else {
             return Ok(None);
         };
-        let request = WatchRequest::Look(watch.places.clone());
-        let could_not = |why: &str| {
-            Ending::CouldNotStart(format!(
-                "the project's Git repositories could not be looked at: {why}"
-            ))
-        };
+        let could_not = |why: String| Ending::CouldNotStart(could_not_look(&why));
         let over = async {
             tokio::select! {
                 ending = stop => ending,
-                () = clock.sleep(LOOK_LIMIT) => could_not("it took too long"),
+                () = clock.sleep(LOOK_LIMIT) => could_not(TOO_LONG.to_owned()),
             }
         };
+        let looked = self.repositories_before(watch, over).await?;
+        looked.map(Some).map_err(could_not)
+    }
+
+    /// Looks at the repositories before a job starts, and returns the folders of those that it must
+    /// not write. What it adds to others is taken away by the undo after a command that runs beside
+    /// it, and by [`Shell::undo_of_jobs`].
+    ///
+    /// Fails with why nobody can say what is there, also after `LOOK_LIMIT`, and then the job must
+    /// not start.
+    pub(crate) async fn look_before_a_job(
+        &self,
+        clock: &impl Clock,
+    ) -> Result<Vec<PathBuf>, String> {
+        let Some(watch) = &self.git_watch else {
+            return Ok(Vec::new());
+        };
+        let request = WatchRequest::Look(watch.places.clone());
+        let asked = self.ask_git_watch(&request, clock.sleep(LOOK_LIMIT)).await;
+        let now: Repositories = asked
+            .unwrap_or_else(|()| Err(TOO_LONG.to_owned()))
+            .map_err(|why| could_not_look(&why))?;
+        let closed = now.closed_to_a_job();
+        let mut before = if let Some(before) = watch.look.before_jobs() {
+            before
+        } else {
+            // After an undo that failed, what is there now is not what was there before.
+            let not_undone = watch.look.before.lock().await.clone();
+            BeforeJobs {
+                then: not_undone.unwrap_or_else(|| Arc::new(now)),
+                closed: closed.iter().cloned().collect(),
+            }
+        };
+        before.closed.retain(|folder| closed.contains(folder));
+        watch.look.set_before_jobs(Some(before));
+        Ok(closed)
+    }
+
+    /// Takes away what jobs added to the repositories, as the undo after a command does. There is
+    /// nothing to find when no job started since [`Shell::forget_jobs`].
+    pub(crate) async fn undo_of_jobs(&self, clock: &impl Clock) -> GitFindings {
+        let Some(watch) = &self.git_watch else {
+            return GitFindings::default();
+        };
+        if watch.look.before_jobs().is_none() {
+            return GitFindings::default();
+        }
+        let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT));
+        match looked.await.unwrap_or_else(|()| Err(TOO_LONG.to_owned())) {
+            Ok(before) => self.undo_in_git(before, clock).await,
+            Err(why) => GitFindings {
+                not_looked: Some(why),
+                ..GitFindings::default()
+            }
+            .shown(&self.mask),
+        }
+    }
+
+    /// Lets what is there now count as there before the next job. Call it after an undo while no job
+    /// runs.
+    pub(crate) fn forget_jobs(&self) {
+        if let Some(watch) = &self.git_watch {
+            watch.look.set_before_jobs(None);
+        }
+    }
+
+    /// What counts as there before what is not looked after yet, or why nobody can say. When `over`
+    /// comes first, what it gave is the error.
+    async fn repositories_before<T>(
+        &self,
+        watch: &GitWatch,
+        over: impl Future<Output = T>,
+    ) -> Result<Result<Arc<Repositories>, String>, T> {
         let mut over = pin!(over);
         let mut look = tokio::select! {
             biased;
-            look = watch.look.lock() => look,
-            ending = &mut over => return Err(ending),
+            look = watch.look.before.lock() => look,
+            over = &mut over => return Err(over),
         };
         if let Some(before) = &*look {
-            return Ok(Some(Arc::clone(before)));
+            return Ok(Ok(Arc::clone(before)));
         }
-        let asked = self.ask_git_watch(&request, over).await?;
-        let before = Arc::new(asked.map_err(|why| could_not(&why))?);
+        let request = WatchRequest::Look(watch.places.clone());
+        let now: Repositories = match self.ask_git_watch(&request, over).await? {
+            Ok(now) => now,
+            Err(why) => return Ok(Err(why)),
+        };
+        let before = Arc::new(match watch.look.before_jobs() {
+            Some(jobs) => now.beside_jobs(&jobs.then, &jobs.closed),
+            None => now,
+        });
         *look = Some(Arc::clone(&before));
-        Ok(Some(before))
+        Ok(Ok(before))
     }
 
     /// Takes away what a command added to the repositories since `before` that could start a
@@ -94,10 +206,10 @@ impl Shell {
         let mut over = pin!(clock.sleep(LOOK_LIMIT));
         let turn = tokio::select! {
             biased;
-            look = watch.look.lock() => Some(look),
+            look = watch.look.before.lock() => Some(look),
             () = &mut over => None,
         };
-        let too_long = || Err("it took too long".to_owned());
+        let too_long = || Err(TOO_LONG.to_owned());
         let asked = match turn {
             Some(mut look) => {
                 let asked = self.ask_git_watch(&request, over).await;
@@ -155,4 +267,8 @@ impl Shell {
             NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem) => problem,
         }))
     }
+}
+
+fn could_not_look(why: &str) -> String {
+    format!("the project's Git repositories could not be looked at: {why}")
 }

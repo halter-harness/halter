@@ -170,7 +170,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
 
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
     /// line is in the record. It also reaches the ports in `reaches`, which
-    /// [`SessionJobs::look_at_ports`] found. Fails with why it can't start, and then no line about its
+    /// [`SessionJobs::look_at_ports`] found, and can't write the folders `repositories`. Fails with why it can't start, and then no line about its
     /// end follows by itself.
     pub(super) fn start(
         &mut self,
@@ -178,6 +178,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         command: String,
         ports: Vec<u16>,
         reaches: &[u16],
+        repositories: &[PathBuf],
     ) -> Result<(), String> {
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
@@ -187,7 +188,13 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             reaches,
         };
         let shell = sandbox
-            .job_shell(job, wanted, self.workspace.clone(), self.outputs.clone())
+            .job_shell(
+                job,
+                wanted,
+                repositories,
+                self.workspace.clone(),
+                self.outputs.clone(),
+            )
             .map_err(|error| error.to_string())?;
         let answering = shell.answering_ports();
         let started = self.jobs.start(job, command, shell);
@@ -521,6 +528,14 @@ pub(super) struct RecordedJob<'a> {
     pub(super) started: &'a Line,
     /// How it ended and after how many milliseconds, or none when no line says that it has.
     pub(super) ended: Option<(&'a JobEnding, Option<u64>)>,
+}
+
+/// The call that started the job with the number `number`, if one did.
+pub(super) fn call_of_job(lines: &[Line], number: u32) -> Option<String> {
+    lines.iter().find_map(|line| match &line.entry {
+        Entry::JobStarted { job, call_id, .. } if *job == number => Some(call_id.clone()),
+        _ => None,
+    })
 }
 
 /// What `lines` say of the job with the number `number`, or none when there was no such job.

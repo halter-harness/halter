@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 pub use self::inspecting::inspect;
-use self::session_jobs::{OthersPorts, SessionJobs, Starts, jobs_without_an_end};
+use self::session_jobs::{OthersPorts, SessionJobs, Starts, call_of_job, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
@@ -1436,6 +1436,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: Option<Duration>,
     ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
         let ended = self.inbox.jobs.stop_all(ending).await;
+        self.undo_of_jobs_in_git().await?;
         let any_ran = ended.iter().any(|ended| ended.ran.is_some());
         let taken = match limit.filter(|_| any_ran) {
             None => None,
@@ -1467,7 +1468,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes that each job was cut off that ran when an earlier process was killed. The jobs were
     /// killed with it, and none is started again. No snapshot is taken for them: a rewind takes what
-    /// changed up to the next one for changes beside them.
+    /// changed up to the next one for changes beside them. Nobody looked at the Git repositories after
+    /// them either, which the user is told.
     pub(crate) async fn write_cut_off_jobs(&mut self) -> Result<(), SessionError> {
         for job in jobs_without_an_end(&self.log.lines) {
             self.write(Entry::JobEnded {
@@ -1479,6 +1481,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 workspace_after: None,
             })
             .await?;
+            let call_id = call_of_job(&self.log.lines, job);
+            self.write_nobody_looked(call_id.as_deref()).await?;
         }
         Ok(())
     }
@@ -3637,6 +3641,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes the prompt's last line, with what it and the session have used.
     async fn write_prompt_ended(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
+        self.undo_of_jobs_in_git().await?;
         let (prompt_totals, session_totals) = prompt_and_session_totals(&self.log.lines);
         self.write(Entry::PromptEnded {
             prompt: self.prompt,

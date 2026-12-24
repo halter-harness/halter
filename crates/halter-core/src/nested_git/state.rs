@@ -155,6 +155,43 @@ impl Repositories {
         })
     }
 
+    /// The folders of the repositories that a sandbox can close to a job. One whose settings or hooks
+    /// are a link is not among them, since what it leads to would stay open.
+    pub(crate) fn closed_to_a_job(&self) -> Vec<PathBuf> {
+        let own_folders = self.found.iter().filter(|found| found.has_no_links());
+        own_folders
+            .map(|found| PathBuf::from(&found.path))
+            .collect()
+    }
+
+    /// What counts as there before a command that runs beside jobs, when this is there now, `then`
+    /// was when the first of them started, and the folders `closed` can't be written by any.
+    ///
+    /// What changed since in a repository that is closed to the jobs is the user's, and counts as
+    /// there. All else may be from a job, so it counts as it was then, and a repository that is new
+    /// since as not there.
+    pub(crate) fn beside_jobs(
+        &self,
+        then: &Repositories,
+        closed: &BTreeSet<PathBuf>,
+    ) -> Repositories {
+        let is_same =
+            |now: &&Repository, old: &Repository| now.id == old.id && now.path == old.path;
+        let as_before = |old: &Repository| {
+            let is_closed = closed.contains(Path::new(&old.path));
+            // One that was moved or replaced may be open.
+            let now = self.found.iter().find(|now| is_closed && is_same(now, old));
+            now.unwrap_or(old).clone()
+        };
+        Repositories {
+            found: then.found.iter().map(as_before).collect(),
+            // The jobs can't write the workspace's own repository.
+            own_links: self.own_links.clone(),
+            leads: then.leads.clone(),
+            unlisted: then.unlisted.clone(),
+        }
+    }
+
     /// Looks again, and takes away what is new since and could start a program. A repository that
     /// was moved meanwhile counts as the same one, and all of one that was made counts as new. A
     /// folder that can't be listed since then is told as left, since anything can be in it.
@@ -298,6 +335,12 @@ impl Repository {
             settings,
             hooks: Hooks::read(&folder.path.join(HOOKS)),
         }
+    }
+
+    /// Whether neither its settings nor its hooks are a link.
+    fn has_no_links(&self) -> bool {
+        let is_no_link = |settings: &Settings| settings.link.is_none();
+        self.settings.iter().all(is_no_link) && !matches!(self.hooks, Hooks::Link(_))
     }
 
     /// Takes away what is in this repository and was not in `before`, which is none for a new one.

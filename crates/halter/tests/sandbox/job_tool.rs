@@ -29,6 +29,7 @@ use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_set
 use crate::support::within_3_seconds;
 
 mod killed;
+mod nested_git;
 mod pause;
 pub(crate) mod ports;
 mod reviewed;

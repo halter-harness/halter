@@ -1,0 +1,331 @@
+//! Runs sessions whose background jobs add programs to the settings of Git repositories in the
+//! project, and checks that nothing is left for Git to start outside the sandbox.
+
+use std::os::unix::fs::PermissionsExt;
+
+use halter_core::nested_git::GitFindings;
+#[cfg(target_os = "linux")]
+use halter_core::sandbox::session_sandbox::SandboxProgram;
+
+use super::killed::stopped;
+use super::*;
+use crate::nested_git::{MAKE_LIB, PLANT, undone};
+
+/// The findings in the record, each with the call its line names.
+fn told_of_git(scratch: &Scratch) -> Vec<(Option<String>, GitFindings)> {
+    let lines = scratch.lines().into_iter();
+    lines
+        .filter_map(|line| match line.entry {
+            Entry::GitChecked { call_id, findings } => Some((call_id, findings)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A scratch folder whose workspace the sandbox's user can write too.
+fn open_to_all() -> Scratch {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    fs::set_permissions(work, fs::Permissions::from_mode(0o777)).expect("the test owns it");
+    scratch
+}
+
+/// Makes the repository `work/lib` as the user does, and returns its folder.
+fn lib_of_the_user(scratch: &Scratch) -> PathBuf {
+    let git = scratch.0.join("work/lib/.git");
+    for folder in ["objects", "refs", "hooks"] {
+        fs::create_dir_all(git.join(folder)).expect("the test owns the workspace");
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
+    fs::write(git.join("config"), "[core]\n").expect("the folder is there");
+    git
+}
+
+fn assert_nothing_planted(scratch: &Scratch) {
+    let git = scratch.0.join("work/lib/.git");
+    let config = fs::read_to_string(git.join("config")).expect("the repository has settings");
+    assert!(config.contains("bare = false"), "{config}");
+    assert!(!config.contains("planted"), "{config}");
+    assert!(!git.join("hooks/pre-commit").exists());
+}
+
+fn planted() -> GitFindings {
+    undone(&["core.fsmonitor", "hooks/pre-commit"])
+}
+
+#[tokio::test]
+async fn a_job_cannot_write_a_repository_that_was_there_when_it_started() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    // The sandbox maps root to another user, whom the permissions must not stop.
+    fs::set_permissions(git.join("config"), fs::Permissions::from_mode(0o666)).unwrap();
+    fs::set_permissions(git.join("hooks"), fs::Permissions::from_mode(0o777)).unwrap();
+    let mut open = Open::new(&scratch, vec![start_job(PLANT), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    assert_eq!(fs::read_to_string(git.join("config")).unwrap(), "[core]\n");
+    assert!(!git.join("hooks/pre-commit").exists());
+    assert_eq!(told_of_git(&scratch), []);
+}
+
+#[tokio::test]
+async fn what_a_job_plants_is_gone_after_the_next_command_and_told() {
+    let scratch = open_to_all();
+    let job = format!("{MAKE_LIB} && {PLANT}; echo up; exec sleep 1000");
+    let replies = vec![start_job(&job), shell("true"), done(), done()];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    assert_nothing_planted(&scratch);
+    let told = [(Some("call_1".to_owned()), planted())];
+    assert_eq!(told_of_git(&scratch), told);
+    open.close().await;
+    assert_eq!(told_of_git(&scratch), told);
+}
+
+#[tokio::test]
+async fn what_a_job_plants_is_gone_when_the_prompt_ends_and_again_when_the_jobs_stop() {
+    let scratch = open_to_all();
+    let work = scratch.0.join("work");
+    let job = format!(
+        "mkfifo gate; {MAKE_LIB} && {PLANT}; echo up; read -r _ < gate; {PLANT}; echo > again; \
+         exec sleep 1000"
+    );
+    let mut open = Open::new(&scratch, vec![start_job(&job), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    assert_nothing_planted(&scratch);
+    assert_eq!(told_of_git(&scratch), [(None, planted())]);
+    let kinds: Vec<Entry> = scratch.lines().into_iter().map(|line| line.entry).collect();
+    let [.., Entry::GitChecked { .. }, Entry::PromptEnded { .. }] = &kinds[..] else {
+        panic!("the prompt's last line comes after it: {kinds:?}");
+    };
+
+    fs::write(work.join("gate"), "go\n").unwrap();
+    within_3_seconds(async {
+        while !work.join("again").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    open.close().await;
+    assert_nothing_planted(&scratch);
+    assert_eq!(told_of_git(&scratch).len(), 2);
+    assert_eq!(told_of_git(&scratch)[1].0, None);
+}
+
+#[tokio::test]
+async fn what_the_user_sets_up_while_a_job_runs_and_after_it_stays() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    let replies = vec![
+        start_job(LASTING),
+        done(),
+        done(),
+        shell("true"),
+        stop(1),
+        done(),
+        shell("true"),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    fs::write(git.join("hooks/pre-push"), "mine").unwrap();
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    // No job is left, so a repository that comes now is the user's.
+    fs::remove_dir_all(scratch.0.join("work/lib")).unwrap();
+    lib_of_the_user(&scratch);
+    fs::write(git.join("hooks/pre-commit"), "mine").unwrap();
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    assert_eq!(told_of_git(&scratch), []);
+    assert!(git.join("hooks/pre-commit").exists());
+}
+
+#[tokio::test]
+async fn a_repository_that_the_user_moves_while_a_job_runs_keeps_its_hooks() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    fs::write(git.join("hooks/pre-push"), "mine").unwrap();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    let work = scratch.0.join("work");
+    fs::rename(work.join("lib"), work.join("moved")).unwrap();
+    open.close().await;
+    assert_eq!(told_of_git(&scratch), []);
+    assert!(work.join("moved/.git/hooks/pre-push").exists());
+}
+
+/// Moves the settings in `git` to a file beside its folder and puts a link to them in their place.
+/// Every user may change both then.
+fn link_the_settings(git: &Path) {
+    let config = git.join("config");
+    let real = git.with_file_name("settings");
+    fs::rename(&config, &real).expect("the repository has settings");
+    std::os::unix::fs::symlink("../settings", &config).expect("nothing is there any more");
+    fs::set_permissions(real, fs::Permissions::from_mode(0o666)).expect("the test owns it");
+    for folder in [git.to_owned(), git.join("hooks")] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o777)).expect("the test owns it");
+    }
+}
+
+#[tokio::test]
+async fn what_a_job_plants_where_the_settings_are_a_link_is_taken_away_too() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    link_the_settings(&git);
+    let mut open = Open::new(&scratch, vec![start_job(PLANT), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    assert!(!git.join("hooks/pre-commit").exists());
+    let config = fs::read_to_string(git.join("config")).unwrap();
+    assert!(!config.contains("planted"), "{config}");
+    assert_eq!(told_of_git(&scratch), [(None, planted())]);
+}
+
+#[tokio::test]
+async fn what_a_later_job_plants_is_not_taken_for_the_user_s() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    let later = format!("rm lib/.git/config; {PLANT}");
+    let replies = vec![
+        start_job(LASTING),
+        done(),
+        done(),
+        start_job(&later),
+        done(),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    // It is closed to the first job, and can't be to the second.
+    link_the_settings(&git);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    assert!(!git.join("hooks/pre-commit").exists());
+    let config = fs::read_to_string(git.join("config")).unwrap();
+    assert!(!config.contains("planted"), "{config}");
+}
+
+/// A setup whose sandbox does `instead` in bash for each look at the repositories and each undo. It
+/// has the request in `$request`, and `$@` are the arguments for bubblewrap.
+#[cfg(target_os = "linux")]
+fn with_a_watch_that(scratch: &Scratch, instead: &str) -> SessionSetup<ManualClock> {
+    let program = scratch.0.join("bwrap");
+    let script = format!(
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request; {instead};; esac\n\
+         exec bwrap \"$@\"\n"
+    );
+    fs::write(&program, script).expect("the scratch folder is writable");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the test owns it");
+    let program = SandboxProgram::Bubblewrap {
+        program,
+        version: "bubblewrap 0.9.0".to_owned(),
+        entry: env!("CARGO_BIN_EXE_halter").into(),
+    };
+    let mut setup = with_jobs(scratch.setup(Policy::default()));
+    // The proxy of one sandbox stops before that of the next starts.
+    setup.os_sandbox = None;
+    setup.os_sandbox = Some(scratch.sandbox_of(program, &Policy::default()));
+    setup
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_job_does_not_start_when_the_repositories_cannot_be_looked_at() {
+    let scratch = open_to_all();
+    let setup = with_a_watch_that(&scratch, "echo made-up trouble >&2; exit 1");
+    let mut open = Open::with(setup, vec![start_job("echo > ran"), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let reason = "the project's Git repositories could not be looked at: made-up trouble";
+    let ending = JobEnding::FailedToStart {
+        reason: reason.to_owned(),
+    };
+    assert_eq!(endings(&scratch), [(1, ending)]);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_job_does_not_start_when_the_user_cancels_during_the_look_before_it() {
+    let scratch = open_to_all();
+    let looking = scratch.0.join("looking");
+    let instead = format!("echo > '{}'; exec sleep 60", looking.display());
+    let setup = with_a_watch_that(&scratch, &instead);
+    let mut open = Open::with(setup, vec![start_job("echo > ran")]);
+    open.ask("do it").await;
+    within_3_seconds(async {
+        while !looking.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    send(&open.session, Command::Cancel).await;
+    assert_eq!(open.end().await, EndReason::Cancelled);
+    open.close().await;
+    let ending = JobEnding::FailedToStart {
+        reason: "the prompt was cancelled".to_owned(),
+    };
+    assert_eq!(endings(&scratch), [(1, ending)]);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
+    let scratch = open_to_all();
+    let failing = scratch.0.join("failing");
+    fs::write(&failing, "").unwrap();
+    let instead = format!(
+        "case \"$request\" in '{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac; \
+         exec bwrap \"$@\" <<< \"$request\"",
+        failing.display()
+    );
+    let setup = with_a_watch_that(&scratch, &instead);
+    let linked = format!(
+        "{MAKE_LIB}; mv lib/.git/config lib/settings; ln -s ../settings lib/.git/config; {PLANT}"
+    );
+    let job = format!("mkfifo gate; echo up; read -r _ < gate; {PLANT}; echo > again; sleep 1000");
+    let replies = vec![shell(&linked), done(), start_job(&job), done(), done()];
+    let mut open = Open::with(setup, replies);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    fs::remove_file(failing).unwrap();
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    let hook = scratch.0.join("work/lib/.git/hooks/pre-commit");
+    assert!(!hook.exists());
+    fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
+    within_3_seconds(async {
+        while !scratch.0.join("work/again").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    open.close().await;
+    assert!(!hook.exists());
+}
+
+#[tokio::test]
+async fn a_job_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
+    let scratch = open_to_all();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+    kill_before_an_end(&scratch);
+
+    let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
+    let model = ScriptedModel::new(vec![done()]);
+    let session = resume(
+        stopped(&scratch),
+        setup,
+        Some("go on".to_owned()),
+        model,
+        None,
+    );
+    let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+    assert_eq!(ended.unwrap(), EndReason::Completed);
+    let [(call, findings)] = &told_of_git(&scratch)[..] else {
+        panic!("it is told once");
+    };
+    assert_eq!(call.as_deref(), Some("call_1"));
+    let why = findings.not_looked.as_deref();
+    assert_eq!(why, Some("Halter stopped while it ran"));
+}

@@ -34,12 +34,18 @@ fn job_shell(place: &Place) -> Shell {
 }
 
 fn numbered_job_shell(place: &Place, job: u32) -> Shell {
+    job_shell_beside(place, job, &[])
+}
+
+/// The shell of a job that can't write the `repositories`.
+fn job_shell_beside(place: &Place, job: u32, repositories: &[PathBuf]) -> Shell {
     let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
     place
         .session(&search_path)
         .job_shell(
             job,
             JobShellPorts::default(),
+            repositories,
             place.paths.workspace.clone(),
             place.scratch.outputs(),
         )
@@ -178,6 +184,42 @@ async fn git_s_folder_that_the_user_works_in_doesn_t_stop_the_job() {
     assert_eq!(run.ending, Ending::Cancelled, "{}", run.output);
 }
 
+#[tokio::test]
+async fn a_job_cannot_write_a_repository_that_is_closed_to_it_nor_put_another_in_its_place() {
+    let place = Place::new();
+    let git = place.path("work/libs/one/.git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(git.join("config"), "[core]\n").unwrap();
+    let mut shell = job_shell_beside(&place, 1, std::slice::from_ref(&git));
+    let command = "echo x > libs/one/file; cd libs/one; \
+        { echo x >> .git/config; mkdir .git/hooks; mv .git was; mv ../one ../two; } 2>&1; \
+        mv ../../libs ../../other 2>&1; git -C ../.. status --short";
+    let run = run(&mut shell, command).await;
+    assert_eq!(fs::read_to_string(git.join("config")).unwrap(), "[core]\n");
+    assert_eq!(fs::read_dir(&git).unwrap().count(), 1, "{}", run.output);
+    assert!(place.path("work/libs/one/file").exists(), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_closed_repository_that_the_user_removes_doesn_t_stop_the_job() {
+    let place = Place::new();
+    let git = place.path("work/lib/.git");
+    fs::create_dir_all(&git).unwrap();
+    // The project's own is closed as for each job, also when it is named.
+    let closed = [place.path("work/.git"), git.clone()];
+    let mut shell = job_shell_beside(&place, 1, &closed);
+    let (run, ()) = beside(&mut shell, "echo ready; sleep 60", async |clock| {
+        fs::remove_dir_all(place.path("work/lib")).unwrap();
+        clock.advance_through_sleep(LOOK_PAUSE).await;
+        fs::create_dir_all(&git).unwrap();
+        clock.advance_through_sleep(LOOK_PAUSE).await;
+    })
+    .await;
+    assert_eq!(run.ending, Ending::Cancelled, "{}", run.output);
+    let left = fs::read_dir(place.path("work/lib")).unwrap().count();
+    assert_eq!(left, 1);
+}
+
 /// Runs Git in the workspace as the user does, outside every sandbox. Returns whether it worked and
 /// what it said.
 fn git_of_the_user(place: &Place, arguments: &[&str]) -> (bool, String) {
@@ -250,6 +292,7 @@ async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
             .job_shell(
                 number,
                 JobShellPorts::default(),
+                &[],
                 place.path("work"),
                 place.scratch.outputs(),
             )
