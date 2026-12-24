@@ -17,7 +17,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{CompactionCause, EndReason, Entry, Line, ToolStatus};
 use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, Mode};
@@ -338,7 +338,7 @@ fn kinds(lines: &[Line]) -> Vec<String> {
 #[tokio::test]
 async fn two_prompts_write_the_lines_a_run_writes_with_no_resume_between() {
     let scratch = Scratch::new();
-    let model = ScriptedModel::new(vec![done("first answer"), done("second answer")]);
+    let model = ScriptedModel::new(vec![done("first"), done("second"), done("third")]);
     let mut session = Opened::new(&scratch, model.clone());
 
     session
@@ -416,6 +416,8 @@ async fn a_message_mid_run_is_recorded_at_once_and_read_after_the_running_call()
 struct HeldModel {
     script: ScriptedModel,
     permits: Arc<Semaphore>,
+    /// Has one permit more with each call that came.
+    called: Arc<Semaphore>,
 }
 
 impl ModelClient for HeldModel {
@@ -424,6 +426,7 @@ impl ModelClient for HeldModel {
         request: &ModelRequest,
         deltas: &DeltaSink,
     ) -> Result<ModelReply, ModelFailure> {
+        self.called.add_permits(1);
         self.permits
             .acquire()
             .await
@@ -439,6 +442,7 @@ async fn a_message_during_the_last_model_call_keeps_the_prompt_from_ending_unrea
     let model = HeldModel {
         script: ScriptedModel::new(vec![done("first"), done("leap years too")]),
         permits: Arc::new(Semaphore::new(0)),
+        called: Arc::new(Semaphore::new(0)),
     };
     let mut session = Opened::new(&scratch, model.clone());
 
@@ -470,6 +474,7 @@ async fn a_one_prompt_session_also_reads_a_message_before_it_ends() {
     let model = HeldModel {
         script: ScriptedModel::new(vec![done("first"), done("leap years too")]),
         permits: Arc::new(Semaphore::new(0)),
+        called: Arc::new(Semaphore::new(0)),
     };
     let mut handle = start(
         setup(&scratch),
@@ -1638,4 +1643,167 @@ async fn the_finish_check_is_not_asked_when_a_session_is_opened_again_at_the_ter
     assert_eq!(session.prompt_end().await, EndReason::Completed);
     session.close().await;
     assert_eq!(model.requests().len(), 0);
+}
+
+/// A message that alone is more than what a compaction leaves in view.
+fn long_message() -> Command {
+    Command::Message("Days are whole. ".repeat(5_200))
+}
+
+fn is_compacted(entry: &Entry) -> bool {
+    matches!(entry, Entry::Compacted { .. })
+}
+
+/// The text of the last message in each request.
+fn last_messages(model: &ScriptedModel) -> Vec<String> {
+    let requests = model.requests();
+    let last = requests
+        .iter()
+        .map(|request| match request.messages.last() {
+            Some(Message::User { text, .. }) => text.clone(),
+            _ => String::new(),
+        });
+    last.collect()
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_between_prompts_comes_before_the_next_ones_first_turn() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![
+        done("first answer"),
+        done("second answer"),
+        done("The parser reads bytes."),
+        done("third answer"),
+        done("fourth answer"),
+    ]);
+    let mut session = Opened::new(&scratch, model.clone());
+    for prompt in [Command::Message("first prompt".to_owned()), long_message()] {
+        session.send(prompt).await;
+        session.prompt_end().await;
+    }
+    let keep = Some("the parser decisions".to_owned());
+    session.send(Command::Compact { keep }).await;
+    for prompt in ["third prompt", "fourth prompt"] {
+        session.send(Command::Message(prompt.to_owned())).await;
+        session.prompt_end().await;
+    }
+    let lines = session.close().await;
+
+    let compactions: Vec<&Line> = lines.iter().filter(|l| is_compacted(&l.entry)).collect();
+    let [compacted] = compactions[..] else {
+        panic!("it is compacted {} times", compactions.len());
+    };
+    let Entry::Compacted {
+        because, digest, ..
+    } = &compacted.entry
+    else {
+        unreachable!("the line was matched as compacted");
+    };
+    assert_eq!(*because, CompactionCause::Asked);
+    assert!(digest.contains("    first answer\n"), "{digest}");
+    assert!(
+        digest.ends_with("    The parser reads bytes.\n"),
+        "{digest}"
+    );
+    let last = last_messages(&model);
+    assert!(
+        last[2].ends_with("\nThe user asks you to keep this above all:\nthe parser decisions\n"),
+        "{}",
+        last[2]
+    );
+    assert_eq!(last[3], "third prompt");
+    let asked = lines.iter().find_map(|line| match &line.entry {
+        Entry::NotesWritten { asked_to_keep, .. } => Some(asked_to_keep.as_deref()),
+        _ => None,
+    });
+    assert_eq!(asked, Some(Some("the parser decisions")));
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_while_a_call_runs_comes_before_the_next_turn() {
+    let scratch = Scratch::new();
+    let (ready, go) = (scratch.pipe("ready"), scratch.pipe("go"));
+    let model = ScriptedModel::new(vec![
+        done("first answer"),
+        shell("call_1", &held_command(&ready, &go)),
+        done("Whole days."),
+        done("ok"),
+    ]);
+    let mut session = Opened::new(&scratch, model.clone());
+    session.send(Command::Message("first".to_owned())).await;
+    session.prompt_end().await;
+    session.send(long_message()).await;
+    written(&ready).await;
+    session.send(Command::Compact { keep: None }).await;
+    release(&go);
+    session.until(is_compacted).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+
+    let kinds = kinds(&lines);
+    let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
+    assert!(at("tool_call_finished") < at("compacted"));
+    assert_eq!(model.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_with_no_older_turn_does_nothing() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![done("first"), done("second"), done("third")]);
+    let mut session = Opened::new(&scratch, model.clone());
+    session.send(Command::Compact { keep: None }).await;
+    for _ in 0..3 {
+        session.send(long_message()).await;
+        session.prompt_end().await;
+    }
+    let lines = session.close().await;
+    assert!(!lines.iter().any(|line| is_compacted(&line.entry)));
+}
+
+#[tokio::test]
+async fn a_compaction_asked_for_and_then_cancelled_comes_in_the_next_prompt() {
+    let scratch = Scratch::new();
+    let model = HeldModel {
+        script: ScriptedModel::new(vec![
+            done("first answer"),
+            done("second answer"),
+            done("Whole days."),
+            done("fourth answer"),
+        ]),
+        permits: Arc::new(Semaphore::new(2)),
+        called: Arc::new(Semaphore::new(0)),
+    };
+    let mut session = Opened::new(&scratch, model.clone());
+    for prompt in [Command::Message("first prompt".to_owned()), long_message()] {
+        session.send(prompt).await;
+        session.prompt_end().await;
+    }
+    let keep = Some("the parser".to_owned());
+    session.send(Command::Compact { keep }).await;
+    session.send(Command::Message("third".to_owned())).await;
+    // The third call is the one for the notes.
+    let called = within_patience(model.called.acquire_many(3)).await;
+    called.expect("the semaphore is never closed").forget();
+    session.send(Command::Cancel).await;
+    assert_eq!(session.prompt_end().await, EndReason::Cancelled);
+    assert!(!session.lines.iter().any(|line| is_compacted(&line.entry)));
+
+    model.permits.add_permits(2);
+    session.send(Command::Message("fourth".to_owned())).await;
+    session.until(is_compacted).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+    let asked = lines.iter().filter_map(|line| match &line.entry {
+        Entry::NotesWritten {
+            text,
+            asked_to_keep,
+            ..
+        } => Some((text.as_str(), asked_to_keep.as_deref())),
+        _ => None,
+    });
+    let expected = [
+        ("", Some("the parser")),
+        ("Whole days.", Some("the parser")),
+    ];
+    assert_eq!(asked.collect::<Vec<_>>(), expected);
 }

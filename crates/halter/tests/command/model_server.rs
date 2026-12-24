@@ -247,7 +247,6 @@ pub(crate) fn text(text: &str) -> Reply {
 }
 
 /// `reply`, with the tokens that the server says its request and it had.
-#[cfg(feature = "crash-points")]
 pub(crate) fn with_tokens(reply: Reply, request: u64, output: u64) -> Reply {
     let Reply::Stream(body) = reply else {
         panic!("only a streamed reply reports tokens");
