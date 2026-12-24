@@ -30,6 +30,7 @@ mod model;
 mod nested_git;
 mod reader;
 mod restore;
+mod rewind_on_a_copy;
 mod rewind_plan;
 mod scratch_folder;
 mod scripts;

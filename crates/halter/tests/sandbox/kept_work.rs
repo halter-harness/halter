@@ -122,7 +122,7 @@ fn start(setup: Setup, commands: &[&str]) -> SessionHandle {
         messages: vec!["Make it work.".to_owned()],
         ..ToInspect::default()
     };
-    inspect(setup, inspector, work).expect("the inspection starts")
+    inspect(setup, inspector, work, &[]).expect("the inspection starts")
 }
 
 /// What an inspection left, by its line in the record.

@@ -16,7 +16,8 @@ use crate::context::{ContextError, build_request};
 use crate::event::{Entry, Line, SessionChange};
 use crate::handover_notes::{notes_in, notes_request};
 use crate::model::{
-    Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Usage,
+    Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason,
+    Usage,
 };
 use crate::profile::Profile;
 use crate::saved_results::{SavedResults, save_results};
@@ -82,6 +83,8 @@ pub enum RecallFailure {
     },
     /// The reply was still coming after 15 minutes.
     TimedOut,
+    /// The model or its provider refused. What came before that is dropped, since it isn't whole.
+    Refused,
 }
 
 /// Why a question can't be put.
@@ -199,6 +202,9 @@ impl RecalledSession {
         let reported = answer.as_ref().ok().and_then(|reply| reply.usage);
         let usage = reported.or_else(|| sink.usage_seen()).unwrap_or_default();
         let (text, calls, failure) = match answer {
+            Ok(reply) if reply.stop == StopReason::Refused => {
+                (None, Vec::new(), Some(RecallFailure::Refused))
+            }
             Ok(reply) => (self.text_of(&reply, asked), calls_in(&reply), None),
             Err(failure) => (None, Vec::new(), Some(failure)),
         };
