@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use halter_core::sandbox::bubblewrap::PORTS_INSIDE;
 
+use crate::pass_on::{WayOut, pass_on};
 use crate::served_ports::{LOOK_PAUSE, lead, wait_for_a_client};
 
 /// The ports of jobs that are open in this sandbox.
@@ -37,7 +38,7 @@ impl ShownPorts {
 
     /// Leads each connection to its job, and opens and closes ports as jobs begin and stop to
     /// answer.
-    pub(crate) fn serve(mut self) {
+    pub(crate) fn serve(mut self, way_out: &WayOut) {
         // This runs in its own process, outside the clock Halter passes around.
         let mut next_look = Instant::now() + LOOK_PAUSE;
         loop {
@@ -46,7 +47,14 @@ impl ShownPorts {
                 let socket = Path::new(PORTS_INSIDE).join(port.to_string());
                 for listener in listeners {
                     let socket = socket.clone();
-                    lead(listener.accept(), move || UnixStream::connect(socket));
+                    lead(
+                        || listener.accept(),
+                        move |client, on_its_way| {
+                            pass_on(client, UnixStream::connect(socket)?, on_its_way);
+                            Ok(())
+                        },
+                        way_out,
+                    );
                 }
             }
             if Instant::now() >= next_look {

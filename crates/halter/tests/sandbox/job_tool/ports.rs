@@ -3,6 +3,8 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
+
 use super::*;
 
 /// A server that sends back all it got, with `page ` before it. It takes its address and its port,
@@ -203,6 +205,60 @@ async fn a_server_for_one_client_is_not_used_up_by_a_look_at_its_port() {
 }
 
 #[tokio::test]
+async fn what_a_server_sends_last_arrives_though_its_job_ends_then() {
+    let scratch = scratch();
+    let port = port();
+    let command = format!("{} 1", serve("127.0.0.1", port));
+    let replies = vec![start_serving(&command, &[port]), done()];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    let sent = vec![7; 3_000_000];
+    let got = ask_from_outside(port, &sent);
+    assert_eq!(got.len(), sent.len() + "page ".len());
+    open.close().await;
+}
+
+#[tokio::test]
+async fn what_a_command_sends_last_arrives_though_it_ends_then() {
+    let scratch = scratch();
+    let port = port();
+    let counts = format!(
+        "python3 -c \"import socket; s = socket.create_server(('127.0.0.1', {port})); \
+         c = s.accept()[0]; print(sum(map(len, iter(lambda: c.recv(65536), b''))))\""
+    );
+    let sends = format!(
+        "python3 -c \"import socket; c = socket.create_connection(('localhost', {port})); \
+         c.sendall(bytes(1000000))\""
+    );
+    let replies = vec![
+        start_serving(&counts, &[port]),
+        shell(&sends),
+        wait(1),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let results = completed(&scratch);
+    assert!(results[2].ends_with("\n1000000\n"), "{}", results[2]);
+}
+
+#[tokio::test]
+async fn a_command_may_open_as_many_connections_as_the_system_allows() {
+    let (most, highest) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+    // One file less than the system allows, so that there is something to raise.
+    setrlimit(Resource::RLIMIT_NOFILE, most.min(highest - 1), highest).unwrap();
+    let scratch = scratch();
+    let limits = "until read -r _ _ _ most highest _ < <(grep 'Max open files' /proc/$PPID/limits) \
+                  && [ \"$most\" = \"$highest\" ]; do :; done; \
+                  [ \"$(ulimit -Sn)\" != \"$(ulimit -Hn)\" ]";
+    let mut open = Open::new(&scratch, vec![shell(limits), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    assert_eq!(completed(&scratch)[0], "exit code 0\n(no output)");
+}
+
+#[tokio::test]
 async fn many_clients_at_once_get_all_that_is_theirs() {
     let scratch = scratch();
     let port = port();
@@ -300,5 +356,26 @@ async fn a_command_that_pauses_the_jobs_does_not_reach_their_ports() {
         "{}",
         results[1]
     );
+    assert_eq!(results[2], "exit code 0\npage hi\n");
+}
+
+#[tokio::test]
+async fn a_job_whose_start_pauses_the_others_reaches_their_ports_only_after_that() {
+    let scratch = scratch();
+    let port = port();
+    let asks = format!("echo deploy; {} || echo refused", ask(port));
+    let replies = vec![
+        start_serving(&serve("127.0.0.1", port), &[port]),
+        start_job(&asks),
+        shell(&ask(port)),
+        done(),
+    ];
+    let mut open = Open::with(super::pause::setup(&scratch), replies);
+    open.ask("do it").await;
+    super::pause::allow(&mut open).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+    let results = completed(&scratch);
+    assert!(results[1].contains("\ndeploy\nrefused\n"), "{}", results[1]);
     assert_eq!(results[2], "exit code 0\npage hi\n");
 }

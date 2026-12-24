@@ -276,6 +276,21 @@ impl SessionSandbox {
         self
     }
 
+    /// Closes the ports that jobs serve to commands and to other jobs, until
+    /// [`SessionSandbox::open_job_ports`].
+    pub(crate) fn close_job_ports(&self) {
+        if let Some(folder) = &self.job_ports {
+            folder.close();
+        }
+    }
+
+    /// Opens the ports that jobs serve again.
+    pub(crate) fn open_job_ports(&self) {
+        if let Some(folder) = &self.job_ports {
+            folder.open();
+        }
+    }
+
     /// This sandbox with the credentials named in `names` granted, with their values from
     /// `current`, Halter's own environment, and their use settings from `uses`, the policy's.
     /// A command gets a grant only when its call lists it, so no command gets one here.

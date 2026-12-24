@@ -19,6 +19,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream as StdUnixStream};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use tokio::io::AsyncReadExt;
@@ -66,9 +67,92 @@ pub(crate) fn check_is_free(port: u16) -> io::Result<()> {
 /// The folder with the sockets of a session's jobs. It is removed when this is dropped.
 ///
 /// The one that commands see lies in it, and holds the sockets of the ports that answer. A socket
-/// waits beside that one until its port does.
+/// waits beside that one until its port does, and while the ports are closed.
 #[derive(Debug)]
-pub(crate) struct PortFolder(PathBuf);
+pub(crate) struct PortFolder(Arc<Sockets>);
+
+/// The sockets of all ports that jobs serve, and which of them commands see.
+#[derive(Debug)]
+struct Sockets {
+    folder: PathBuf,
+    seen: Mutex<Seen>,
+}
+
+/// Which ports commands may see now.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Whether they see none, whatever answers.
+    are_closed: bool,
+    answering: BTreeSet<u16>,
+}
+
+impl Sockets {
+    /// The folder that commands see.
+    fn answering(&self) -> PathBuf {
+        self.folder.join("answering")
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        // Each change to it is one step, so what a panicking thread left is still sound.
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves the socket of `port` to where commands see it.
+    fn show(&self, port: u16) -> io::Result<()> {
+        let port = port.to_string();
+        fs::rename(self.folder.join(&port), self.answering().join(&port))
+    }
+
+    /// Moves the socket of `port` back to where it waits.
+    fn hide(&self, port: u16) {
+        let port = port.to_string();
+        // It fails only when the file is gone, and no command reaches that.
+        let _ = fs::rename(self.answering().join(&port), self.folder.join(&port));
+    }
+
+    /// Notes whether `port` answers from now on. Commands see it while it does, unless the ports are
+    /// closed. Returns whether it answers, which it does not when it can't be shown.
+    fn change(&self, port: u16, answers: bool) -> bool {
+        let mut seen = self.seen();
+        let answers = answers && (seen.are_closed || self.show(port).is_ok());
+        if answers {
+            seen.answering.insert(port);
+        } else if seen.answering.remove(&port) && !seen.are_closed {
+            self.hide(port);
+        }
+        answers
+    }
+
+    /// Hides every port from commands, also each that begins to answer.
+    fn close(&self) {
+        let mut seen = self.seen();
+        if !seen.are_closed {
+            seen.are_closed = true;
+            seen.answering.iter().for_each(|port| self.hide(*port));
+        }
+    }
+
+    /// Shows commands every port that answers again.
+    fn open(&self) {
+        let mut seen = self.seen();
+        if seen.are_closed {
+            seen.are_closed = false;
+            for port in &seen.answering {
+                // It fails only when the file is gone, and no command reaches that.
+                let _ = self.show(*port);
+            }
+        }
+    }
+
+    /// Removes the socket of `port`.
+    fn remove(&self, port: u16) {
+        self.seen().answering.remove(&port);
+        for folder in [&self.answering(), &self.folder] {
+            // It is in one of the two.
+            let _ = fs::remove_file(folder.join(port.to_string()));
+        }
+    }
+}
 
 impl PortFolder {
     /// Makes the folder at `path` anew, since one that a killed Halter left has sockets that nobody
@@ -76,7 +160,10 @@ impl PortFolder {
     pub(crate) fn new(path: PathBuf) -> PortFolder {
         // It fails when none is there, and one that can't be removed shows below.
         let _ = fs::remove_dir_all(&path);
-        let folder = PortFolder(path);
+        let folder = PortFolder(Arc::new(Sockets {
+            folder: path,
+            seen: Mutex::default(),
+        }));
         let mut only_this_user = fs::DirBuilder::new();
         only_this_user.recursive(true).mode(0o700);
         // As the comment on this function says.
@@ -86,7 +173,17 @@ impl PortFolder {
 
     /// The folder that commands see.
     pub(crate) fn answering(&self) -> PathBuf {
-        self.0.join("answering")
+        self.0.answering()
+    }
+
+    /// Shows commands no port until [`PortFolder::open`], also none that begins to answer.
+    pub(crate) fn close(&self) {
+        self.0.close();
+    }
+
+    /// Shows commands every port that answers, now and from then on.
+    pub(crate) fn open(&self) {
+        self.0.open();
     }
 
     /// Listens on `ports` for one job.
@@ -98,8 +195,7 @@ impl PortFolder {
         let (outside, inside) = StdUnixStream::pair()?;
         outside.set_nonblocking(true)?;
         let mut served = ServedPorts {
-            folder: self.0.clone(),
-            answering: self.answering(),
+            sockets: Arc::clone(&self.0),
             ports: Vec::new(),
             told: UnixStream::from_std(outside)?,
             answer: watch::Sender::new(BTreeSet::new()),
@@ -125,7 +221,7 @@ impl PortFolder {
 impl Drop for PortFolder {
     fn drop(&mut self) {
         // Halter's own folder for temporary things holds what is left, and nobody listens there.
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0.folder);
     }
 }
 
@@ -143,8 +239,7 @@ pub(crate) struct JobPorts {
 /// free on the computer once the job's sandbox has ended.
 #[derive(Debug)]
 pub(crate) struct ServedPorts {
-    folder: PathBuf,
-    answering: PathBuf,
+    sockets: Arc<Sockets>,
     ports: Vec<u16>,
     /// Where the program inside tells of each change.
     told: UnixStream,
@@ -154,8 +249,8 @@ pub(crate) struct ServedPorts {
 impl ServedPorts {
     /// Makes the socket for `port`, which waits until the port answers.
     fn socket(&mut self, port: u16) -> io::Result<UnixListener> {
-        let folder = fs::File::open(&self.folder)?;
-        let path = self.folder.join(port.to_string());
+        let folder = fs::File::open(&self.sockets.folder)?;
+        let path = self.sockets.folder.join(port.to_string());
         let listener = UnixListener::bind(short_path(&path, &folder))?;
         self.ports.push(port);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -184,17 +279,9 @@ impl ServedPorts {
 
     fn show(&self, change: PortChange) {
         let PortChange { port, answers } = change;
-        let waiting = self.folder.join(port.to_string());
-        let shown = self.answering.join(port.to_string());
-        let moved = if answers {
-            fs::rename(waiting, shown)
-        } else {
-            fs::rename(shown, waiting)
-        };
-        // When it fails no command can reach the port, or the socket is where it was to go.
-        let is_shown = answers && moved.is_ok();
+        let answers = self.sockets.change(port, answers);
         self.answer.send_modify(|answer| {
-            if is_shown {
+            if answers {
                 answer.insert(port);
             } else {
                 answer.remove(&port);
@@ -204,10 +291,7 @@ impl ServedPorts {
 
     fn close(&mut self) {
         for port in std::mem::take(&mut self.ports) {
-            for folder in [&self.answering, &self.folder] {
-                // It is in one of the two.
-                let _ = fs::remove_file(folder.join(port.to_string()));
-            }
+            self.sockets.remove(port);
         }
         self.answer.send_modify(BTreeSet::clear);
     }
@@ -362,7 +446,7 @@ mod tests {
             // The program inside ends.
             drop(inside);
             shows(&mut answers, &[]).await;
-            assert_eq!(names(folder.0.clone()), ["answering"]);
+            assert_eq!(names(folder.0.folder.clone()), ["answering"]);
             assert_eq!(names(folder.answering()), [""; 0]);
         };
         tokio::select! {
@@ -370,6 +454,37 @@ mod tests {
             never = served.follow() => match never {},
             () = checks => {}
         }
+    }
+
+    #[tokio::test]
+    async fn no_port_shows_while_they_are_closed_and_each_that_answers_does_after_that() {
+        let folder = PortFolder::new(scratch());
+        let (first, second) = (free_port(), free_port());
+        let JobPorts { served, inside: _ } = folder.listen(&[first, second]).unwrap();
+        let answers = |port, answers| served.show(PortChange { port, answers });
+        let sorted = |mut ports: Vec<u16>| {
+            ports.sort_by_key(u16::to_string);
+            Vec::from_iter(ports.iter().map(u16::to_string))
+        };
+
+        answers(first, true);
+        folder.close();
+        assert_eq!(names(folder.answering()), [""; 0]);
+        answers(second, true);
+        assert_eq!(names(folder.answering()), [""; 0]);
+        // A start waits for its own ports also while the others are closed.
+        assert_eq!(*served.answers().borrow(), BTreeSet::from([first, second]));
+        folder.open();
+        assert_eq!(names(folder.answering()), sorted(vec![first, second]));
+
+        folder.close();
+        answers(first, false);
+        folder.open();
+        assert_eq!(names(folder.answering()), [second.to_string()]);
+        folder.close();
+        drop(served);
+        folder.open();
+        assert_eq!(names(folder.answering()), [""; 0]);
     }
 
     #[tokio::test]
@@ -382,7 +497,7 @@ mod tests {
             let mut listeners = listeners.into_iter();
             let socket = UnixListener::from(listeners.next().unwrap());
             let own = TcpListener::from(listeners.next().unwrap());
-            StdUnixStream::connect(folder.0.join(port.to_string())).unwrap();
+            StdUnixStream::connect(folder.0.folder.join(port.to_string())).unwrap();
             socket.accept().unwrap();
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
             own.accept().unwrap();
@@ -392,7 +507,7 @@ mod tests {
         }
         assert_eq!(taken, ports);
         drop(served);
-        assert_eq!(names(folder.0.clone()), ["answering"]);
+        assert_eq!(names(folder.0.folder.clone()), ["answering"]);
     }
 
     #[tokio::test]
@@ -407,7 +522,7 @@ mod tests {
                 .to_string()
                 .contains(&format!("port {taken} can't be used"))
         );
-        assert_eq!(names(folder.0.clone()), ["answering"]);
+        assert_eq!(names(folder.0.folder.clone()), ["answering"]);
         check_is_free(free).unwrap();
         assert_eq!(
             check_is_free(taken).unwrap_err().kind(),

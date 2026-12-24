@@ -2698,10 +2698,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let seq = self.last_seq();
         let (live, pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
-        if self.inbox.jobs.has_paused() {
-            // A paused server can't answer.
-            self.shell.close_job_ports_next();
-        }
         let running = self
             .shell
             .run_until(command, seq, limit, &self.clock, stop_for, live);

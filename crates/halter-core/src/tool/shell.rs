@@ -242,8 +242,6 @@ pub struct Shell {
     watched: Option<Vec<PathBuf>>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
-    /// Whether the next command, and only that one, doesn't reach the ports of background jobs.
-    job_ports_closed_next: bool,
 }
 
 /// What the program inside a job's sandbox gets besides what it gets for a command.
@@ -270,7 +268,6 @@ impl fmt::Debug for Shell {
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("ports", &self.ports)
-            .field("job_ports_closed_next", &self.job_ports_closed_next)
             .finish()
     }
 }
@@ -313,7 +310,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
         }
     }
 
@@ -341,7 +337,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
         }
     }
 
@@ -356,12 +351,6 @@ impl Shell {
     /// starts and to no later one.
     pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
         self.granted_next = variables;
-    }
-
-    /// Keeps the next command that `run` starts, and no later one, from the ports that background
-    /// jobs serve.
-    pub(crate) fn close_job_ports_next(&mut self) {
-        self.job_ports_closed_next = true;
     }
 
     /// This shell, for a job that serves `ports`.
@@ -477,7 +466,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
         }
     }
 
@@ -600,7 +588,6 @@ impl Shell {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
-        let job_ports_closed = std::mem::take(&mut self.job_ports_closed_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -635,13 +622,6 @@ impl Shell {
             } => {
                 let environment: Vec<(OsString, OsString)> =
                     environment.iter().chain(&granted).cloned().collect();
-                let closed;
-                let bubblewrap: &Bubblewrap = if job_ports_closed {
-                    closed = bubblewrap.closed_to_job_ports();
-                    &closed
-                } else {
-                    bubblewrap
-                };
                 let sandboxed = bubblewrap_run::Sandboxed {
                     bubblewrap,
                     environment: &environment,

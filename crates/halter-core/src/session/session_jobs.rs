@@ -175,11 +175,6 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         }
     }
 
-    /// Whether a job is paused.
-    pub(super) fn has_paused(&self) -> bool {
-        self.jobs.paused().next().is_some()
-    }
-
     /// Whether the job with the number `job` runs.
     pub(super) fn runs(&self, job: u32) -> bool {
         self.jobs.is_running(job)
@@ -191,9 +186,16 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     }
 
     /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
-    /// way, and then every job goes on.
+    /// way, and then every job goes on. Their ports are closed to commands meanwhile, since a paused
+    /// server takes connections and doesn't answer.
     pub(super) async fn pause(&mut self) -> Result<(), NotPaused> {
-        self.jobs.pause().await.map(|_| ())
+        let paused = self.jobs.pause().await?;
+        if !paused.is_empty()
+            && let Some(sandbox) = &self.sandbox
+        {
+            sandbox.close_job_ports();
+        }
+        Ok(())
     }
 
     /// Waits until something in a paused job moves all the same, and gives the job's number.
@@ -220,6 +222,9 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
         self.jobs.go_on();
+        if let Some(sandbox) = &self.sandbox {
+            sandbox.open_job_ports();
+        }
         paused
     }
 

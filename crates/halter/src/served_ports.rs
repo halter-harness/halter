@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use halter_core::sandbox::job_ports::{PortChange, take_over};
 use nix::poll::{PollFd, PollFlags, poll};
 
-use crate::pass_on::{Connection, pass_on};
+use crate::pass_on::{Connection, OnItsWay, WayOut, pass_on};
 
 /// How long it takes at most until a change of a port shows.
 pub(crate) const LOOK_PAUSE: Duration = Duration::from_millis(200);
@@ -74,7 +74,7 @@ impl ServedPorts {
 
     /// Leads each connection to the job's server and tells Halter of every change, until Halter is
     /// gone.
-    pub(crate) fn serve(mut self) {
+    pub(crate) fn serve(mut self, way_out: &WayOut) {
         // This runs in its own process, outside the clock Halter passes around.
         let mut next_look = Instant::now();
         loop {
@@ -86,7 +86,7 @@ impl ServedPorts {
             }
             wait_for_a_client(self.ports.iter().flat_map(Served::listeners));
             for served in &self.ports {
-                served.take_clients();
+                served.take_clients(way_out);
             }
         }
     }
@@ -113,13 +113,27 @@ impl Served {
     }
 
     /// Takes the clients that wait now, one from each listener.
-    fn take_clients(&self) {
+    fn take_clients(&self, way_out: &WayOut) {
         let port = self.port;
         for listener in &self.own {
-            lead(listener.accept(), move || reach(port));
+            lead(
+                || listener.accept(),
+                move |client, way| to_server(port, client, way),
+                way_out,
+            );
         }
-        lead(self.socket.accept(), move || reach(port));
+        lead(
+            || self.socket.accept(),
+            move |client, way| to_server(port, client, way),
+            way_out,
+        );
     }
+}
+
+/// Passes `client` on to the job's server on `port`.
+fn to_server(port: u16, client: impl Connection, on_its_way: OnItsWay) -> io::Result<()> {
+    pass_on(reach(port)?, client, on_its_way);
+    Ok(())
 }
 
 /// Connects to the job's server on `port`, on either address that `localhost` stands for.
@@ -140,13 +154,15 @@ pub(crate) fn wait_for_a_client<'a>(listeners: impl Iterator<Item = BorrowedFd<'
     }
 }
 
-/// Passes the client that was `accepted` on to where `server` leads, on a thread that ends with
-/// this process. One that can't get there is closed at once.
-pub(crate) fn lead<C: Connection, A, S: Connection>(
-    accepted: io::Result<(C, A)>,
-    server: impl FnOnce() -> io::Result<S> + Send + 'static,
+/// Takes a client with `accept`, if one waits, and has `pass` pass it on, on a thread that ends with
+/// this process. One that can't get there is closed at once. It counts in `way_out`.
+pub(crate) fn lead<C: Connection, A>(
+    accept: impl FnOnce() -> io::Result<(C, A)>,
+    pass: impl FnOnce(C, OnItsWay) -> io::Result<()> + Send + 'static,
+    way_out: &WayOut,
 ) {
-    let client = match accepted {
+    let on_its_way = way_out.one_more();
+    let client = match accept() {
         Ok((client, _)) => client,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
         Err(_) => {
@@ -159,19 +175,34 @@ pub(crate) fn lead<C: Connection, A, S: Connection>(
     // With no thread to spare, dropping the client closes it, which it sees as a refusal.
     let _ = thread::Builder::new()
         .name("port-client".to_owned())
-        .spawn(move || {
-            if let Ok(server) = server() {
-                pass_on(client, server);
-            }
-        });
+        .spawn(move || pass(client, on_its_way));
 }
 
-/// The ports on which something in this network listens where `localhost` leads.
-fn listening_ports() -> BTreeSet<u16> {
+/// Whether a client in this sandbox waits for somebody to take its connection.
+pub(crate) fn a_client_waits() -> bool {
+    connections().any(|list| list.lines().any(has_a_client))
+}
+
+/// Whether one line of the kernel's lists is of a listening socket that a client waits at.
+fn has_a_client(line: &str) -> bool {
+    let mut fields = line.split_whitespace().skip(3);
+    let is_listening = fields.next() == Some(LISTENING);
+    // For such a socket the second number is how many clients wait.
+    let waiting = fields.next().and_then(|queues| queues.split_once(':'));
+    is_listening && waiting.is_some_and(|(_, clients)| clients.contains(|digit| digit != '0'))
+}
+
+/// The kernel's lists of connections in this network.
+fn connections() -> impl Iterator<Item = String> {
     // A system without IPv6 lacks the second list.
     ["/proc/net/tcp", "/proc/net/tcp6"]
         .into_iter()
         .filter_map(|list| fs::read_to_string(list).ok())
+}
+
+/// The ports on which something in this network listens where `localhost` leads.
+fn listening_ports() -> BTreeSet<u16> {
+    connections()
         .flat_map(|list| list.lines().filter_map(listening_port).collect::<Vec<_>>())
         .collect()
 }
@@ -237,5 +268,20 @@ mod tests {
             assert_eq!(listening_port(&line), port, "{line}");
         }
         assert_eq!(listening_port(""), None);
+    }
+
+    #[test]
+    fn a_client_waits_at_a_listening_socket_with_a_queue() {
+        for (state, queues, waits) in [
+            ("0A", "00000000:00000001", true),
+            ("0A", "00000000:00000010", true),
+            ("0A", "00000080:00000000", false),
+            // A connection with bytes that nobody has read yet.
+            ("01", "00000000:00000001", false),
+            ("0A", "", false),
+        ] {
+            let line = format!("   0: 0100007F:1435 00000000:0000 {state} {queues}");
+            assert_eq!(has_a_client(&line), waits, "{line}");
+        }
     }
 }

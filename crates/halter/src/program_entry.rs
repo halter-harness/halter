@@ -27,6 +27,7 @@ use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE}
 
 use crate::inherited_files::{close_inherited, take_status_pipe};
 #[cfg(target_os = "linux")]
+use crate::pass_on::WayOut;
 use crate::proxy_bridge::start_bridge;
 #[cfg(target_os = "macos")]
 use crate::seatbelt_entry::{end_everything, listen_for_stop};
@@ -83,7 +84,7 @@ fn prepare(args: &ProgramEntryArgs) -> Result<Option<File>, String> {
     }
     let status = keep_only_the_status_pipe(args.status_fd)?;
     if let Some(port) = args.bridge_port {
-        start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
+        start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE), WayOut::default())
             .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
     }
     Ok(status)

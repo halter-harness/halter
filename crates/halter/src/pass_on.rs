@@ -3,23 +3,73 @@
 use std::io;
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
-/// Passes bytes both ways between `client` and `server` until both sides have finished. When this
-/// can't start, it closes both at once.
-pub(crate) fn pass_on<C: Connection, S: Connection>(client: C, server: S) {
-    let (Ok(client_reader), Ok(server_writer)) = (client.another(), server.another()) else {
+use crate::served_ports::a_client_waits;
+
+/// How long to wait between two looks at whether everything is out.
+const BETWEEN_LOOKS: Duration = Duration::from_millis(1);
+
+/// Counts the connections on which something from this sandbox may still be on its way out of it.
+///
+/// Such bytes pass through this process, so they are lost when it ends, although the program that
+/// sent them was told that they are sent.
+#[derive(Clone, Default)]
+pub(crate) struct WayOut(Arc<AtomicUsize>);
+
+/// One connection that counts, until this is dropped.
+pub(crate) struct OnItsWay(Arc<AtomicUsize>);
+
+impl WayOut {
+    /// Counts one more. Call it before the connection is taken, so that it is never missed.
+    pub(crate) fn one_more(&self) -> OnItsWay {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        OnItsWay(Arc::clone(&self.0))
+    }
+
+    /// Whether nothing is on its way, on a connection that was taken or on one that still waits.
+    pub(crate) fn is_clear(&self) -> bool {
+        // In this order, one that is taken in between is counted.
+        !a_client_waits() && self.0.load(Ordering::SeqCst) == 0
+    }
+
+    /// Waits until nothing is on its way, for at most `limit`. Programs in the sandbox that still
+    /// have a connection open have to be gone before this.
+    pub(crate) fn wait_until_clear(&self, limit: Duration) {
+        // This runs in its own process, outside the clock Halter passes around.
+        let end = Instant::now() + limit;
+        while !self.is_clear() && Instant::now() < end {
+            thread::sleep(BETWEEN_LOOKS);
+        }
+    }
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Passes bytes both ways between a program `inside` the sandbox and what is `outside` until both
+/// sides have finished. When this can't start, it closes both at once. The connection counts as
+/// `on_its_way` until all that came from inside is out.
+pub(crate) fn pass_on<I: Connection, O: Connection>(inside: I, outside: O, on_its_way: OnItsWay) {
+    let (Ok(inside_writer), Ok(outside_reader)) = (inside.another(), outside.another()) else {
         return;
     };
-    let upstream = thread::Builder::new()
-        .name("pass-on-upstream".to_owned())
-        .spawn(move || copy_then_end(client_reader, server_writer));
-    let Ok(upstream) = upstream else {
+    let inward = thread::Builder::new()
+        .name("pass-on-inward".to_owned())
+        .spawn(move || copy_then_end(outside_reader, inside_writer));
+    let Ok(inward) = inward else {
         return;
     };
-    copy_then_end(server, client);
+    copy_then_end(inside, outside);
+    drop(on_its_way);
     // The other half has nothing to report; joining only keeps both ends open until it is done.
-    let _ = upstream.join();
+    let _ = inward.join();
 }
 
 /// Copies everything `from` sends to `to`, then tells `to` that no more is coming.
