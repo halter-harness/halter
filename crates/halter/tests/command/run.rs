@@ -787,3 +787,57 @@ fn a_model_server_on_this_machine_is_reached_without_the_proxy() {
     );
     assert_eq!(server.finish().len(), 1);
 }
+
+#[test]
+fn a_check_decides_the_exit_status_and_the_log_tells_of_each_run() {
+    let fixes = || tool_call("call_1", "shell", &json!({"command": "touch fixed"}));
+    let server = ModelServer::start(vec![text("Nothing to do."), fixes(), text("Fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--check", "test -f fixed"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let log = String::from_utf8(run.stdout).unwrap();
+    let from_the_check: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("check"))
+        .collect();
+    assert_eq!(
+        from_the_check,
+        [
+            "check set to: test -f fixed",
+            "check: test -f fixed",
+            "check: Halter: the user set a check, the command `test -f fixed`. Halter runs it when \
+             you say you are done, and the work counts as done only when it exits with 0. Halter \
+             ran it once before this turn, and it failed: exit code 1.",
+            "check: test -f fixed",
+            "check: failed, so its output went back to the model",
+            "check: test -f fixed",
+        ]
+    );
+}
+
+#[test]
+fn a_check_that_never_passes_or_cannot_start_ends_with_status_1() {
+    for (check, replies, end) in [
+        ("exit 1", 4, "check_failed"),
+        ("mke-no-such-program", 0, "check_not_run"),
+    ] {
+        let server = ModelServer::start((0..replies).map(|_| text("Done.")).collect());
+        let scratch = Scratch::new(&server.base_url);
+        let run = output(scratch.run(TASK, &["--check", check]));
+        assert_eq!(run.status.code(), Some(1), "{check}");
+        let last = format!("halter: prompt ended: {end}");
+        assert_eq!(last_error_line(&run), last);
+    }
+}
+
+#[test]
+fn a_check_with_no_command_in_it_is_refused_before_anything_starts() {
+    let scratch = Scratch::new("http://localhost:9/v1");
+    let run = output(scratch.run(TASK, &["--check", "  "]));
+    assert_eq!(run.status.code(), Some(2));
+    let said = String::from_utf8(run.stderr).unwrap();
+    assert!(said.contains("it names no command"), "{said}");
+    assert!(!scratch.sessions().exists());
+}

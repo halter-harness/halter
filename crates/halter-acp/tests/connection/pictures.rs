@@ -177,6 +177,7 @@ fn loader(
             skills: None,
             person: PersonAt::Nowhere,
             decision: None,
+            check: None,
             added_tools: Vec::new(),
             hooks: Vec::new(),
         };

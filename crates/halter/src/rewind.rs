@@ -156,6 +156,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
         skills: None,
         person: PersonAt::Nowhere,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     };

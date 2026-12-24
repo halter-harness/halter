@@ -138,6 +138,9 @@ mod tests {
     };
     use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::user_check::check_now;
+    use crate::user_check::{
+        CHECK_FAILED_TEXT, CHECK_SET_TEXT, FIRST_RUN_FAILED_TEXT, FIRST_RUN_PASSED_TEXT,
+    };
     use crate::user_words::user_words;
     use crate::viewed::{
         FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
@@ -249,7 +252,26 @@ mod tests {
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
+        texts.extend(check_texts());
         texts
+    }
+
+    /// The texts of a session with a check of the user's.
+    fn check_texts() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Message about the user's check", CHECK_SET_TEXT),
+            (
+                "What it says when the first run failed",
+                FIRST_RUN_FAILED_TEXT,
+            ),
+            (
+                "What it says when the first run passed",
+                FIRST_RUN_PASSED_TEXT,
+            ),
+            ("Message when the check failed", CHECK_FAILED_TEXT),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
     }
 
     /// The texts of a session that has the job tool.
