@@ -102,6 +102,7 @@ says so, and it says that nothing starts the job again.
 | A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
 | Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
 | Request for notes before a compaction | 809 | not measured yet | ffdae0c55794e7d397a91982d8fecc52d497f7337a8d7bccb0f0c49983ba4323 |
+| What the user asks to keep in those notes | 51 | not measured yet | f066e1557516a510b84d7629e6cf8afda57045525f1ad25a47ee8d497b5d1d85 |
 | A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
 | Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
