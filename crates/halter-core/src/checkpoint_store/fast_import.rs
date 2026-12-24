@@ -1,0 +1,246 @@
+//! Writes contents and one snapshot into the store through a single `git fast-import`.
+
+use std::collections::BTreeSet;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+
+use jiff::Timestamp;
+
+use crate::checkpoint_store::snapshot::failure;
+use crate::checkpoint_store::store_git::{StoreGit, why_it_failed};
+use crate::checkpoints::CheckpointFailure;
+use crate::workspace_path::WorkspacePath;
+
+/// Up to how many objects git gives each a file of its own, since a store with many packs is slow
+/// to read. More stay in one pack.
+pub(crate) const OBJECTS_FOR_A_PACK: usize = 100;
+
+/// Stored contents, by the number git was given for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Contents(usize);
+
+/// How git tells a stored file's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredAs {
+    File,
+    Program,
+    Link,
+}
+
+/// One file or link of a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredFile {
+    pub(crate) path: WorkspacePath,
+    pub(crate) stored_as: StoredAs,
+    pub(crate) contents: Contents,
+}
+
+/// A snapshot to write: the files of an earlier one with some of them replaced.
+pub(crate) struct NewSnapshot<'a> {
+    /// The session's reference, which then names it.
+    pub(crate) reference: &'a str,
+    /// The session's snapshot before it.
+    pub(crate) parent: Option<&'a str>,
+    /// The top folder of the earlier snapshot.
+    pub(crate) tree: &'a str,
+    /// The paths taken out of it, with all below them.
+    pub(crate) removed: &'a BTreeSet<WorkspacePath>,
+    /// The files put in after that.
+    pub(crate) files: &'a [StoredFile],
+    pub(crate) message: &'a str,
+    pub(crate) taken: Timestamp,
+}
+
+/// A written snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) id: String,
+    /// The id of its top folder.
+    pub(crate) tree: String,
+}
+
+/// A git that takes contents and a snapshot. It moves a reference only when it ends well, after
+/// everything is flushed to disk.
+pub(crate) struct FastImport {
+    git: Child,
+    orders: BufWriter<ChildStdin>,
+    answers: BufReader<ChildStdout>,
+    /// How many things have a number so far.
+    numbered: usize,
+}
+
+/// Runs `work` with a git that takes contents, and waits for that git to end. Fails when either
+/// does, and then no reference has moved.
+pub(crate) fn import<T>(
+    git: &StoreGit,
+    work: impl FnOnce(&mut FastImport) -> io::Result<T>,
+) -> Result<T, CheckpointFailure> {
+    let cannot = |why: &str| failure(&format!("storing the changed files failed: {why}"));
+    let started = FastImport::start(git);
+    let mut import = started.map_err(|error| cannot(&error.to_string()))?;
+    let worked = work(&mut import).and_then(|done| {
+        // Without this word git takes the end of its input for a Halter that died.
+        import.orders.write_all(b"done\n")?;
+        import.orders.flush()?;
+        Ok(done)
+    });
+    let FastImport { git, orders, .. } = import;
+    // What is left in it is not sent: after a failure git must not take half an order for one.
+    drop(orders.into_parts());
+    let ended = git.wait_with_output();
+    let ended = ended.map_err(|error| cannot(&error.to_string()))?;
+    let git_is_gone = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+        )
+    };
+    match worked {
+        // Git fails after this too, but only since its input ends early.
+        Err(error) if !git_is_gone(&error) => Err(cannot(&error.to_string())),
+        _ if !ended.status.success() => Err(cannot(&why_it_failed(&ended))),
+        worked => worked.map_err(|error| cannot(&error.to_string())),
+    }
+}
+
+impl FastImport {
+    fn start(git: &StoreGit) -> io::Result<FastImport> {
+        let limit = format!("fastimport.unpackLimit={OBJECTS_FOR_A_PACK}");
+        let mut git = git
+            .command()?
+            // On a disk that ignores letter case git would keep a name's old spelling.
+            .args(["-c", "core.ignoreCase=false", "-c", &limit])
+            // When git gathers what it writes for one flush, it does not say that a full disk kept
+            // some of it out of the store.
+            .args(["-c", "core.fsyncMethod=fsync"])
+            // Looking for a likeness between contents costs more time than it saves room.
+            .args(["fast-import", "--quiet", "--done", "--depth=0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let piped = "git was started with its input and output on pipes";
+        let orders = BufWriter::new(git.stdin.take().expect(piped));
+        let answers = BufReader::new(git.stdout.take().expect(piped));
+        Ok(FastImport {
+            git,
+            orders,
+            answers,
+            numbered: 0,
+        })
+    }
+
+    /// Stores `bytes`.
+    pub(crate) fn store(&mut self, bytes: &[u8]) -> io::Result<Contents> {
+        self.numbered += 1;
+        writeln!(self.orders, "blob\nmark :{}", self.numbered)?;
+        self.data(bytes)?;
+        Ok(Contents(self.numbered))
+    }
+
+    /// Writes `snapshot`.
+    pub(crate) fn write(&mut self, snapshot: &NewSnapshot<'_>) -> io::Result<Written> {
+        self.numbered += 1;
+        let number = self.numbered;
+        let taken = snapshot.taken.as_second();
+        writeln!(self.orders, "commit {}\nmark :{number}", snapshot.reference)?;
+        for who in ["author", "committer"] {
+            writeln!(self.orders, "{who} Halter <> {taken} +0000")?;
+        }
+        self.data(snapshot.message.as_bytes())?;
+        if let Some(parent) = snapshot.parent {
+            writeln!(self.orders, "from {parent}")?;
+        }
+        writeln!(self.orders, "M 040000 {} \"\"", snapshot.tree)?;
+        for path in snapshot.removed {
+            self.orders.write_all(b"D ")?;
+            self.path(path)?;
+        }
+        for file in snapshot.files {
+            let mode = match file.stored_as {
+                StoredAs::File => "100644",
+                StoredAs::Program => "100755",
+                StoredAs::Link => "120000",
+            };
+            write!(self.orders, "M {mode} :{} ", file.contents.0)?;
+            self.path(&file.path)?;
+        }
+        // The empty line ends the snapshot, so that git can tell its ids.
+        write!(self.orders, "\nls :{number} \"\"\nget-mark :{number}\n")?;
+        self.orders.flush()?;
+        // Git answers with the mode, the word `tree`, the id, a tab and the empty path.
+        let about = self.answer()?;
+        let tree = about.split([' ', '\t']).nth(2).unwrap_or_default();
+        Ok(Written {
+            tree: tree.to_owned(),
+            id: self.answer()?,
+        })
+    }
+
+    /// Has `reference` name the snapshot `id` once more, in place of the one just written.
+    pub(crate) fn go_back(&mut self, reference: &str, id: &str) -> io::Result<()> {
+        write!(self.orders, "reset {reference}\nfrom {id}\n\n")
+    }
+
+    fn data(&mut self, bytes: &[u8]) -> io::Result<()> {
+        writeln!(self.orders, "data {}", bytes.len())?;
+        self.orders.write_all(bytes)?;
+        self.orders.write_all(b"\n")
+    }
+
+    /// Writes `path` in quotes and ends the line. Git reads any other byte as it is.
+    fn path(&mut self, path: &WorkspacePath) -> io::Result<()> {
+        self.orders.write_all(b"\"")?;
+        for &byte in path.as_bytes() {
+            match byte {
+                b'\n' => self.orders.write_all(b"\\n")?,
+                b'"' | b'\\' => self.orders.write_all(&[b'\\', byte])?,
+                _ => self.orders.write_all(&[byte])?,
+            }
+        }
+        self.orders.write_all(b"\"\n")
+    }
+
+    fn answer(&mut self) -> io::Result<String> {
+        let mut line = String::new();
+        self.answers.read_line(&mut line)?;
+        match line.strip_suffix('\n') {
+            Some(answer) => Ok(answer.to_owned()),
+            None => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::path::Path;
+
+    use super::*;
+    use crate::checkpoint_store::git_program::find_git;
+    use crate::checkpoint_store::store_folder::prepare_store;
+
+    #[test]
+    fn what_failed_is_told_and_not_that_git_got_no_more() {
+        let store = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("fast-import-{}", std::process::id()));
+        fs::create_dir_all(&store).unwrap();
+        let lock = File::create(store.join("lock")).unwrap();
+        let git = StoreGit::new(find_git().unwrap(), store.clone(), lock);
+        prepare_store(&git).unwrap();
+        let told = |work: fn(&mut FastImport) -> io::Result<()>| {
+            import(&git, work).unwrap_err().to_string()
+        };
+        let own = told(|_| Err(io::Error::other("the workspace is gone")));
+        assert!(own.ends_with("failed: the workspace is gone"), "{own}");
+        // Git ends at an order that it does not know, and its answer never comes.
+        let gits = told(|import| {
+            import.orders.write_all(b"nonsense\n")?;
+            import.orders.flush()?;
+            import.answer().map(drop)
+        });
+        assert!(gits.contains("nonsense"), "{gits}");
+        fs::remove_dir_all(&store).unwrap();
+    }
+}
