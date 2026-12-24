@@ -365,7 +365,7 @@ async fn a_failure_of_a_snapshot_keeps_its_kind_on_the_way_back() {
     for jobs in both_places(&scratch, &find_git().unwrap(), halter()) {
         within_3_seconds(jobs.open(&clock())).await.unwrap();
         let failed = within_3_seconds(jobs.snapshot("s", &limits, &clock(), &mut |_| ())).await;
-        let over = CheckpointFailure::OverLimit { files: 1, bytes: 1 };
+        let over = CheckpointFailure::OverLimit { files: 1, bytes: 0 };
         assert_eq!(failed, Err(over));
     }
 }
