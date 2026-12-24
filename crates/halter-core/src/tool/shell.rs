@@ -1178,7 +1178,6 @@ async fn discard(mut pipe: Receiver) {
     while let Ok(1..) = pipe.read(&mut buffer).await {}
 }
 
-/// How bash ended, from what waiting for it returned.
 /// How a command in a Seatbelt sandbox ended: as its status pipe says, or, when the pipe
 /// says nothing, as the sandbox's process exited, which is all there is to go on when a
 /// command killed it or `sandbox-exec` refused to start.
@@ -1195,6 +1194,7 @@ async fn seatbelt_ending(
     }
 }
 
+/// How bash ended, from what waiting for it returned.
 fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {
