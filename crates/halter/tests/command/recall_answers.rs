@@ -94,7 +94,8 @@ fn each_question_is_answered_from_its_view_with_the_cost() {
         .sessions()
         .join(scratch.session_id())
         .join("outputs");
-    assert_eq!(std::fs::read_dir(outputs).unwrap().count(), 1);
+    // Both commands left, and the reply that ended the prompt stays.
+    assert_eq!(std::fs::read_dir(outputs).unwrap().count(), 2);
 }
 
 #[test]
