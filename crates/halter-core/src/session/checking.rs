@@ -1,0 +1,194 @@
+//! Running the user's check, and what each run means for the prompt.
+
+use std::time::Duration;
+
+use super::{
+    Before, EndReason, Entry, Guard, LEFT_COMMAND_ENDS_WITHIN, Session, SessionError, changed,
+    in_time, millis, unless_cancelled,
+};
+use crate::clock::Clock;
+use crate::event::{CheckSetting, SessionChange};
+use crate::model::ModelClient;
+use crate::user_check::{
+    CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
+    may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set, untold_check,
+    was_cut_off,
+};
+
+/// How long a run of the check may take when the prompt has more time left.
+const CHECK_TIME: Duration = Duration::from_mins(30);
+
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
+    /// Makes `command` the session's check, unless there is none or it is the check already.
+    pub(super) async fn set_check(&mut self, command: Option<String>) -> Result<(), SessionError> {
+        if command.is_none() || command.as_deref() == check_now(&self.log.lines) {
+            return Ok(());
+        }
+        let change = SessionChange {
+            check: command.map(CheckSetting::Command),
+            ..SessionChange::default()
+        };
+        self.write(changed(change)).await
+    }
+
+    /// Runs a check that the model has not been told of, and tells the model of it. Returns the
+    /// reason the prompt ends when the check did not run to its end, so that no work starts on a
+    /// check that can't tell anything.
+    pub(super) async fn introduce_check(&mut self) -> Result<Option<EndReason>, SessionError> {
+        loop {
+            self.write_arrived().await?;
+            let Some(command) = untold_check(&self.log.lines).map(str::to_owned) else {
+                return Ok(None);
+            };
+            let Some(first) = run_since_it_was_set(&self.log.lines, self.prompt, &command) else {
+                if let Some(end) = self.run_check(&command).await? {
+                    return Ok(Some(end));
+                }
+                continue;
+            };
+            let text = match first.verdict {
+                Verdict::NotRun => return Ok(Some(EndReason::CheckNotRun)),
+                Verdict::Passed | Verdict::Failed => check_set_message(&command, &first),
+            };
+            self.tell_of_check(Guard::CheckSet, text).await?;
+            return Ok(None);
+        }
+    }
+
+    /// The reason a prompt ends whose last reply says that the work is done, or none when it goes
+    /// on. A check that is due runs first, and the finish check is asked only where the user named
+    /// no check.
+    pub(super) async fn end_of_work(&mut self) -> Result<Option<EndReason>, SessionError> {
+        loop {
+            self.write_arrived().await?;
+            let Some(command) = self.due_check().map(str::to_owned) else {
+                let goes_on = self.ask_to_check_finish().await?;
+                return Ok((!goes_on).then_some(EndReason::Completed));
+            };
+            let Some(run) = run_after_last_reply(&self.log.lines, &command) else {
+                // The model has not seen the message, so it is not done.
+                if self.message_unseen() {
+                    return Ok(None);
+                }
+                if self.inbox.take_cancel() {
+                    return Ok(Some(EndReason::Cancelled));
+                }
+                if let Some(end) = self.run_check(&command).await? {
+                    return Ok(Some(end));
+                }
+                continue;
+            };
+            return match run.verdict {
+                Verdict::Passed => Ok((!self.message_unseen()).then_some(EndReason::Completed)),
+                Verdict::NotRun => Ok(Some(EndReason::CheckNotRun)),
+                Verdict::Failed if rounds(&self.log.lines, self.prompt) >= MOST_ROUNDS => {
+                    Ok(Some(EndReason::CheckFailed))
+                }
+                Verdict::Failed => {
+                    let text = check_failed_message(&command, &run);
+                    self.tell_of_check(Guard::Check, text).await?;
+                    Ok(None)
+                }
+            };
+        }
+    }
+
+    /// Whether a prompt whose last step was written can't end for `reason` yet, because its check
+    /// has not passed on the work.
+    pub(super) fn owes_a_check(&self, reason: &EndReason) -> bool {
+        *reason == EndReason::Completed
+            && self
+                .due_check()
+                .is_some_and(|command| self.last_verdict(command) != Some(Verdict::Passed))
+    }
+
+    /// The end of a prompt that `reason` ends when a check that is due runs no more.
+    pub(super) fn end_without_a_run(&self, reason: EndReason) -> EndReason {
+        let due = self.due_check().filter(|_| reason == EndReason::Completed);
+        match due.map(|command| self.last_verdict(command)) {
+            None | Some(Some(Verdict::Passed)) => reason,
+            Some(Some(Verdict::Failed)) => EndReason::CheckFailed,
+            Some(Some(Verdict::NotRun) | None) => EndReason::CheckNotRun,
+        }
+    }
+
+    /// What the check `command` said of the work as the last reply left it, if it ran.
+    fn last_verdict(&self, command: &str) -> Option<Verdict> {
+        run_after_last_reply(&self.log.lines, command).map(|run: CheckRun<'_>| run.verdict)
+    }
+
+    /// The check that has to pass before the prompt ends as completed. In a session that stays open
+    /// a prompt that changed no file needs none, so that a question ends with its answer.
+    fn due_check(&self) -> Option<&str> {
+        let is_due = !self.stays_open || may_have_changed_files(&self.log.lines, self.prompt);
+        check_now(&self.log.lines).filter(|_| is_due)
+    }
+
+    async fn tell_of_check(&mut self, guard: Guard, text: String) -> Result<(), SessionError> {
+        self.write(Entry::GuardMessage {
+            prompt: self.prompt,
+            guard,
+            text,
+        })
+        .await
+    }
+
+    /// Runs the check `command` between two snapshots and writes its lines. It runs as the model's
+    /// commands do, but gets no credential, and nobody is asked about it. Returns the reason the
+    /// prompt ends when a cancel or the end of its time came before or after the run. One that came
+    /// during the run is in its last line.
+    async fn run_check(&mut self, command: &str) -> Result<Option<EndReason>, SessionError> {
+        if was_cut_off(&self.log.lines)
+            && let Some(end) = self.wait_for_left_check().await?
+        {
+            return Ok(Some(end));
+        }
+        let workspace_before = match self.checkpoint_before(None).await? {
+            Before::Ready(snapshot) => snapshot,
+            Before::Ended(end) => return Ok(Some(end)),
+        };
+        self.write(Entry::CheckStarted {
+            command: command.to_owned(),
+            workspace_before,
+        })
+        .await?;
+        let limit = self.limit_within(CHECK_TIME);
+        let run = self.run_command(command, limit).await?;
+        let after = self.checkpoint_after(None).await?;
+        self.write(Entry::CheckFinished {
+            status: run.status(),
+            exit_code: run.exit_code(),
+            duration_ms: Some(millis(run.duration)),
+            bytes_left_out: run.bytes_left_out,
+            output: run.output,
+            output_file: run.output_file,
+            network: run.network.map(Box::new),
+            workspace_after: after.snapshot,
+        })
+        .await?;
+        Ok(after.stopped.then_some(EndReason::Cancelled))
+    }
+
+    /// Waits until a run of the check that an earlier process left is gone for certain, so that two
+    /// runs never meet in the workspace. Returns the reason the prompt ends if something ends it
+    /// meanwhile.
+    async fn wait_for_left_check(&mut self) -> Result<Option<EndReason>, SessionError> {
+        let until_gone = LEFT_COMMAND_ENDS_WITHIN.saturating_sub(self.since(self.opened));
+        let left = self.limits.time_left(self.prompt_time());
+        let Session {
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let waiting = in_time(clock.sleep(until_gone), left, &*clock);
+        Ok(
+            match unless_cancelled(waiting, inbox, log, &*clock, *prompt).await? {
+                None => Some(EndReason::Cancelled),
+                Some(None) => Some(EndReason::TimeCap),
+                Some(Some(())) => None,
+            },
+        )
+    }
+}

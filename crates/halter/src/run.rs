@@ -141,13 +141,11 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         hooks: added.hooks,
         person: PersonAt::Nowhere,
         job_tool: false,
+        check: args.common.check,
     };
     let folder = setup.sessions_dir.clone();
-    let outcome = run_session(
-        || start(setup, prompt, model, reviewer),
-        args.common.output,
-        Vec::new(),
-    );
+    let start = || start(setup, prompt, model, reviewer);
+    let outcome = run_session(start, args.common.output, Vec::new());
     remove_session_temp(&folder, &session_id);
     Ok(outcome)
 }

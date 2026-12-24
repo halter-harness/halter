@@ -11,6 +11,7 @@ use crate::model::Block;
 use crate::past_calls::PastCall;
 use crate::receipt::{LeftAlonePath, Receipt, RewindKind};
 use crate::tool_call::{Checked, check};
+use crate::user_check::{Verdict, verdict};
 
 /// How many files and how many commands it names.
 const MOST_NAMED: usize = 50;
@@ -115,10 +116,12 @@ struct LastCheck<'a> {
 }
 
 fn check_end(status: ToolStatus, exit_code: Option<i32>) -> String {
-    match (status, exit_code) {
-        (ToolStatus::Completed, Some(0)) => "passed".to_owned(),
-        (ToolStatus::Completed, Some(code)) => format!("failed with exit {code}"),
-        _ => "did not run to its end".to_owned(),
+    match (verdict(status, exit_code), exit_code) {
+        (Verdict::Passed, _) => "passed".to_owned(),
+        (Verdict::Failed, Some(code)) => format!("failed with exit {code}"),
+        (Verdict::Failed, None) => "failed, stopped by a signal,".to_owned(),
+        (Verdict::NotRun, Some(code)) => format!("could not start, with exit {code},"),
+        (Verdict::NotRun, None) => "did not run to its end".to_owned(),
     }
 }
 

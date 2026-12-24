@@ -65,7 +65,16 @@ struct Begun {
     before: Option<String>,
     began: Timestamp,
     began_by: Timestamp,
-    is_call: bool,
+    what: What,
+}
+
+/// What it is that has begun.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Call,
+    /// A run of the user's check. When Halter dies as it runs, no line ever ends it.
+    Check,
+    Rewind,
 }
 
 impl DiskHistory {
@@ -166,6 +175,10 @@ impl Reader {
             | Entry::RewindStarted {
                 workspace_before, ..
             } => {
+                // What a cut-off check changed ends with the next first snapshot.
+                if let Some(cut_off) = self.unfinished.take() {
+                    self.end(&cut_off, workspace_before.as_deref(), true, line_before);
+                }
                 if let Some(before) = workspace_before {
                     self.add(before, Whose::Others);
                 }
@@ -173,7 +186,11 @@ impl Reader {
                     before: workspace_before.clone(),
                     began: line_before,
                     began_by: line.ts,
-                    is_call: !matches!(line.entry, Entry::RewindStarted { .. }),
+                    what: match line.entry {
+                        Entry::RewindStarted { .. } => What::Rewind,
+                        Entry::CheckStarted { .. } => What::Check,
+                        _ => What::Call,
+                    },
                 });
             }
             Entry::ToolCallFinished {
@@ -187,7 +204,8 @@ impl Reader {
                 ..
             } => {
                 // A call that never started, or can't write, has no snapshot and changed nothing.
-                if let Some(begun) = self.unfinished.take() {
+                let begun = self.unfinished.take_if(|begun| begun.what != What::Check);
+                if let Some(begun) = begun {
                     self.end(&begun, workspace_after.as_deref(), *closed_late, line.ts);
                 }
             }
@@ -209,9 +227,10 @@ impl Reader {
             ended,
         };
         // A rewind without a first snapshot is one of the conversation alone.
-        let changes_files = begun.is_call || begun.before.is_some();
+        let is_rewind = begun.what == What::Rewind;
+        let changes_files = !is_rewind || begun.before.is_some();
         if changes_files && (begun.before.is_none() || after.is_none()) {
-            self.calls_without_checkpoint += u32::from(begun.is_call);
+            self.calls_without_checkpoint += u32::from(!is_rewind);
             self.without_both.push(span);
         }
         let whose = match (&begun.before, closed_late) {

@@ -517,6 +517,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::rewind_plan::disk_history::Stretch;
 
     /// What a made-up snapshot holds: contents by path, with `?` for a path it does not cover.
     /// Permission bits other than 0644 come after the contents, as in `1 600`.
@@ -531,6 +532,7 @@ mod tests {
         CallWithNoSnapshot,
         CallThatCannotWrite,
         CallThatNeverEnded(&'static str),
+        CheckThatNeverEnded(&'static str),
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
         RewindOfTheConversation(u64),
@@ -587,6 +589,11 @@ mod tests {
                 [started, finished(None, false)]
             }
             Did::CallThatNeverEnded(before) => [started(Some(before)), prompt.clone()],
+            Did::CheckThatNeverEnded(before) => [
+                json!({"type": "check_started", "command": "make test",
+                    "workspace_before": before}),
+                prompt.clone(),
+            ],
             Did::Rewind(target, before, after) => {
                 rewind(target, both, Some(before), Some(after), false)
             }
@@ -918,6 +925,37 @@ mod tests {
         );
         assert_eq!(left_alone(&plan), []);
         assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    // Halter died as the check ran, and the next process ran it again or did something else.
+    #[test]
+    fn what_a_cut_off_check_changed_ends_with_the_next_first_snapshot() {
+        let pair = |before: &str, after: &str| SnapshotPair {
+            before: before.to_owned(),
+            after: after.to_owned(),
+        };
+        let cut_off = Whose::CutOff(Span {
+            began: at(2),
+            began_by: at(3),
+            ended: at(4),
+        });
+        for again in [Did::Check("c", "d"), Did::Call("c", "d")] {
+            let did = vec![Did::Call("a", "b"), Did::CheckThatNeverEnded("b"), again];
+            let history = DiskHistory::since(&record(&did), 0, "d");
+            let changed = |stretch: &&Stretch| stretch.between.before != stretch.between.after;
+            let changed: Vec<&Stretch> = history.stretches.iter().filter(changed).collect();
+            assert_eq!(changed[1].between, pair("b", "c"));
+            assert_eq!(changed[1].whose, cut_off);
+            assert_eq!(changed[2].between, pair("c", "d"));
+            assert!(matches!(changed[2].whose, Whose::Session(_)));
+            assert_eq!(history.calls_without_checkpoint, 0);
+            assert_eq!(history.unfinished, None);
+        }
+        // A call that can't write neither begins nor ends anything.
+        let did = [Did::CheckThatNeverEnded("a"), Did::CallThatCannotWrite];
+        let history = DiskHistory::since(&record(&did), 0, "b");
+        assert_eq!(history.unfinished, Some(at(0)));
+        assert_eq!(history.calls_without_checkpoint, 0);
     }
 
     #[test]

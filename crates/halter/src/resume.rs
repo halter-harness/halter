@@ -71,7 +71,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     let ReadyToResume {
         stopped,
-        setup,
+        mut setup,
         model,
         reviewer,
         no_checkpoints,
@@ -90,6 +90,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
             caps: &args.common.caps,
         },
     )?;
+    setup.check = args.common.check;
     let sandbox = recorded_sandbox(stopped.manifest());
     warn_of_allow(setup.when_asked, sandbox);
     warn_of_unapplied_settings(sandbox, &setup.policy);
@@ -282,6 +283,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         person,
         decision,
+        check: None,
         skills: skills.usable,
         added_tools: servers
             .tools
