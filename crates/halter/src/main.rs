@@ -124,6 +124,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
+use halter_core::person_at::PersonAt;
+use halter_core::policy::Policy;
 use halter_core::profile::ModelSettings;
 
 use crate::exit::Outcome;
@@ -600,10 +602,6 @@ const DEFAULT_MAX_TURNS: u32 = 400;
 
 /// The caps every command that runs prompts takes.
 #[derive(Args)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "each field is named after the flag it reads, such as --max-turns"
-)]
 struct CapArgs {
     /// The most model calls the prompt may make. Without it, the profile's `max_turns` applies,
     /// or 400 when the profile names none.
@@ -615,6 +613,11 @@ struct CapArgs {
     /// The most the session may spend, in US dollars. Needs prices in the profile.
     #[arg(long, value_name = "USD")]
     max_cost_usd: Option<f64>,
+    /// How many minutes to keep trying a model that can't be reached, once five attempts have
+    /// failed. Without it, `halter run` and `halter resume` don't wait. The terminal UI and an
+    /// editor go by `wait_for_model_minutes` in your policy file, or 60.
+    #[arg(long, value_name = "N")]
+    wait_for_model_minutes: Option<u32>,
 }
 
 /// The version and the source it was built from, such as `0.1.0 (commit 2f1e…, dirty)`.
@@ -757,8 +760,9 @@ fn main() -> ExitCode {
 }
 
 impl CapArgs {
-    /// The caps the flags give, with the turn cap `model` names when no flag gives one.
-    fn limits(&self, model: &ModelSettings) -> Limits {
+    /// The caps the flags give, with the turn cap `model` names and the wait for a
+    /// model that suits the `person` when no flag gives them.
+    fn limits(&self, model: &ModelSettings, policy: &Policy, person: &PersonAt) -> Limits {
         Limits {
             max_turns: self
                 .max_turns
@@ -766,7 +770,20 @@ impl CapArgs {
                 .unwrap_or(DEFAULT_MAX_TURNS),
             max_seconds: self.max_seconds,
             max_cost_usd: self.max_cost_usd,
+            wait_for_model_minutes: self.wait_for_model(policy, person),
         }
+    }
+
+    /// How many minutes a session waits for a model that can't be reached. A run with nobody at
+    /// it ends by itself, so the policy file alone never holds one up.
+    fn wait_for_model(&self, policy: &Policy, person: &PersonAt) -> u32 {
+        let unasked = match person {
+            PersonAt::Nowhere => 0,
+            PersonAt::Terminal | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_) => {
+                policy.wait_for_model()
+            }
+        };
+        self.wait_for_model_minutes.unwrap_or(unasked)
     }
 }
 
@@ -776,5 +793,45 @@ fn build_info() -> BuildInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         commit: COMMIT.to_owned(),
         dirty: DIRTY,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_session_with_a_person_at_it_waits_for_a_model_unasked() {
+        let policy = |minutes| Policy {
+            wait_for_model_minutes: minutes,
+            ..Policy::default()
+        };
+        let editor = PersonAt::PerhapsEditor("Zed".to_owned());
+        for (flags, person, in_the_file, minutes) in [
+            (&[][..], &PersonAt::Nowhere, Some(30), 0),
+            (&[], &PersonAt::Terminal, None, 60),
+            (&[], &PersonAt::Terminal, Some(30), 30),
+            (&[], &editor, Some(0), 0),
+            (
+                &["--wait-for-model-minutes", "5"],
+                &PersonAt::Nowhere,
+                None,
+                5,
+            ),
+            (
+                &["--wait-for-model-minutes", "0"],
+                &PersonAt::Terminal,
+                Some(30),
+                0,
+            ),
+        ] {
+            let cli = Cli::parse_from(["halter"].iter().chain(flags));
+            let waits = cli
+                .open
+                .session
+                .caps
+                .wait_for_model(&policy(in_the_file), person);
+            assert_eq!(waits, minutes, "{flags:?} {person:?} {in_the_file:?}");
+        }
     }
 }

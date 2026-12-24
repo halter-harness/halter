@@ -57,6 +57,11 @@ fn edited(
         PolicyChange::CheckpointDays(days) => {
             with_key(text, "checkpoints", "keep_days", i64::from(*days))
         }
+        PolicyChange::WaitForModel(minutes) => with_top_key(
+            text,
+            "wait_for_model_minutes",
+            Value::from(i64::from(*minutes)),
+        ),
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
         PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
         PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),

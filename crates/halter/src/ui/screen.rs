@@ -258,7 +258,7 @@ fn draw_everything(
     state.set_picture_rows(picture_rows.collect());
     note_drawn(state, bar_seen_since, now);
     draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
-    let status = status_line(state, facts, width, look);
+    let status = status_line(state, facts, now, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
 }
@@ -601,7 +601,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     put_lines(buffer, shown, &lines, state.page_top);
     note_what_a_click_does(state, facts, copy_lines, shown);
     put_foot(buffer, area, foot);
-    let status = status_line(state, facts, width, look);
+    let status = status_line(state, facts, now, width, look);
     put(buffer, area, status_row, &status);
 }
 
@@ -1540,8 +1540,14 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     hints
 }
 
-/// What the left of the status line has at this moment.
-fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
+/// What the left of the status line has at `now`, where all of the line is `width` columns wide.
+fn status_words(
+    state: &State,
+    facts: &Facts,
+    now: Timestamp,
+    width: usize,
+    keys: &KeyNames,
+) -> StatusWords {
     let stop = || KeyHint::new(format!("{} {}", keys.escape, keys.escape), "stop");
     let scroll = || KeyHint::new(keys.page, "scroll");
     let all_keys = || KeyHint::new("?", "all keys");
@@ -1594,6 +1600,8 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         vec![send("run"), escape("clear")]
     } else if state.scrolled_to.is_some() {
         vec![KeyHint::new(keys.newest, "go to the newest line")]
+    } else if let Some(wait) = &state.model_wait {
+        return StatusWords::Said(wait.words(now, &facts.time_zone, keys, width));
     } else if state.view != View::Folded {
         let view = match state.view {
             View::Full => "show less",
@@ -1630,7 +1638,13 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
 }
 
 /// The status line: what the keys do on the left, and the meter on the right.
-fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
+fn status_line(
+    state: &State,
+    facts: &Facts,
+    now: Timestamp,
+    width: usize,
+    look: &Look,
+) -> Line<'static> {
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
     let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
@@ -1649,7 +1663,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         width.saturating_sub(2 * MARGIN + gap + meter)
     };
     let mut spans = vec![margin()];
-    match status_words(state, &look.keys) {
+    let room = width.saturating_sub(2 * MARGIN);
+    match status_words(state, facts, now, room, &look.keys) {
         StatusWords::Said(said) => {
             // The one sentence that asks for a decision stands out, as the writing area's bar
             // does.
@@ -1847,6 +1862,7 @@ pub(crate) mod tests {
     use std::fmt::Write as _;
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
+    use crate::ui::model_wait::ModelWait;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -2439,11 +2455,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_status_line_tells_of_a_wait_for_the_model_in_every_view() {
+        for view in [View::Folded, View::Full, View::Outline] {
+            let mut state = finished();
+            state.view = view;
+            state.model_wait = Some(ModelWait {
+                server: "DeepSeek".to_owned(),
+                since: at("02:00.000"),
+                next_try_at: at("20:00.000"),
+            });
+            let line = status_line(&state, &facts(), at("17:00.000"), 80, &LOOK).to_string();
+            assert_eq!(
+                line.trim_end(),
+                "   Waiting for DeepSeek since 09:02, next try in 3m. esc esc stops it."
+            );
+        }
+    }
+
+    #[test]
     fn only_the_sentence_that_asks_for_a_second_press_to_stop_stands_out() {
         let style = |change: fn(&mut State)| {
             let mut state = finished();
             change(&mut state);
-            status_line(&state, &facts(), 100, &LOOK).spans[1].style
+            status_line(&state, &facts(), at("00:00.000"), 100, &LOOK).spans[1].style
         };
         let quiet = Style::new().fg(DARK.quiet);
         let amber = Style::new().fg(DARK.amber).add_modifier(Modifier::BOLD);
@@ -2456,7 +2490,8 @@ pub(crate) mod tests {
     fn the_status_line_keeps_the_meter_and_as_many_keys_as_fit_beside_it() {
         let state = finished();
         let meter = "context ━━━━━━━━ 2%   cache 96%   cost $0.0041";
-        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string();
         let mut hints = vec!["return send", "? all keys", "/ commands", "⌃J new line"];
         while hints.len() > 1 {
             let left = format!("   {}", hints.join("   "));
@@ -2484,7 +2519,8 @@ pub(crate) mod tests {
     fn what_just_happened_takes_the_place_of_a_meter_it_does_not_fit_beside() {
         let mut state = finished();
         state.note = Some("Sent the latest reply to the clipboard.".to_owned());
-        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string();
 
         assert!(line(100).contains("cost $0.0041"), "{}", line(100));
         assert_eq!(line(60), "   Sent the latest reply to the clipboard.");
@@ -2499,7 +2535,9 @@ pub(crate) mod tests {
             (Verdict::NotRun, "check not run   cost $0.0041"),
         ] {
             state.check_verdict = Some(verdict);
-            let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+            let line = |width: usize| {
+                status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string()
+            };
 
             assert!(line(100).trim_end().ends_with(said), "{}", line(100));
             assert!(line(100).contains("context "), "{}", line(100));

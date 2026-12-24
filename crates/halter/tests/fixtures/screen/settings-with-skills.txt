@@ -17,8 +17,8 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       Appearance      Auto theme, spacing by window height
+      Model outages   Wait 1h
       Local only      Off
-
 
       Folders with instructions for one kind of task. The model reads one when a task matches it,
       and / with its name calls it.
