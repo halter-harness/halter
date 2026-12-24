@@ -8,6 +8,7 @@ use std::sync::Arc;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::unseen_characters::with_unseen_written_out;
+use halter_core::user_check::{Verdict, check_now};
 use halter_core::web_tools::WebTool;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -46,7 +47,7 @@ use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, ConversationView, CopyRow, Page, PictureRow, State};
+use crate::ui::state::{Activity, CHECK_RUNS, ConversationView, CopyRow, Page, PictureRow, State};
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
@@ -960,6 +961,11 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     ));
     lines.push(table.rule('┼', theme));
     lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
+    // The notice about a check stands in the conversation, which this page takes the place of.
+    if let Some(command) = check_now(state.lines()) {
+        lines.push(table.rule('┼', theme));
+        lines.extend(table.row("Check", &shown(command), CHECK_RUNS, theme));
+    }
     lines.push(table.rule('┴', theme));
     if !state.start_says.is_empty() {
         lines.push(Line::default());
@@ -1610,9 +1616,13 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     if let Some(jobs) = jobs_part(state.jobs_running(), theme) {
         parts.insert(0, jobs);
     }
+    if let Some(verdict) = state.check_verdict {
+        let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
+        parts.insert(before_the_cost, check_part(verdict, theme));
+    }
     // The columns beside the meter and a gap of two.
-    let beside = |parts: &[Vec<Span>]| {
-        let spans = parts.join(&Span::raw(METER_GAP));
+    let beside = |parts: &[MeterPart]| {
+        let spans = joined(parts);
         let meter: usize = spans.iter().map(Span::width).sum();
         let gap = if parts.is_empty() { 0 } else { 2 };
         width.saturating_sub(2 * MARGIN + gap + meter)
@@ -1638,20 +1648,16 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         StatusWords::Keys(keys) => {
             // The first key is the way out of what is on the screen, so the meter gives way to
             // it too, a part at a time and the cost last.
-            while !parts.is_empty() && first_that_fit(&keys, beside(&parts), theme).is_empty() {
-                // From the left stand the jobs, the context, the cache and the cost.
-                let has_jobs = usize::from(state.jobs_running() > 0);
-                parts.remove(match parts.len() - has_jobs {
-                    3 => has_jobs + 1,
-                    2 => has_jobs,
-                    _ => 0,
-                });
+            while first_that_fit(&keys, beside(&parts), theme).is_empty()
+                && let Some(first_to_go) = parts.iter().map(|part| part.shows).min()
+            {
+                parts.retain(|part| part.shows != first_to_go);
             }
             spans.extend(first_that_fit(&keys, beside(&parts), theme));
         }
     }
     let used: usize = spans.iter().map(Span::width).sum();
-    let meter: Vec<Span> = parts.join(&Span::raw(METER_GAP));
+    let meter = joined(&parts);
     let meter_width: usize = meter.iter().map(Span::width).sum();
     spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
     spans.extend(meter);
@@ -1661,27 +1667,65 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
 /// What stands between two parts of the meter.
 const METER_GAP: &str = "   ";
 
+/// What a part of the meter shows. The first of these gives way first where there is no room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shows {
+    Cache,
+    Context,
+    Jobs,
+    Check,
+    Cost,
+}
+
+/// One part of the meter.
+struct MeterPart {
+    shows: Shows,
+    spans: Vec<Span<'static>>,
+}
+
+/// The parts of the meter in a row, each with a gap before the next.
+fn joined(parts: &[MeterPart]) -> Vec<Span<'static>> {
+    let spans: Vec<_> = parts.iter().map(|part| part.spans.clone()).collect();
+    spans.join(&Span::raw(METER_GAP))
+}
+
 /// How many background jobs run, as a part of the status line, or none when none does.
-fn jobs_part(running: usize, theme: &Theme) -> Option<Vec<Span<'static>>> {
+fn jobs_part(running: usize, theme: &Theme) -> Option<MeterPart> {
     let words = match running {
         0 => return None,
         1 => "1 job".to_owned(),
         several => format!("{several} jobs"),
     };
-    Some(vec![Span::styled(words, Style::new().fg(theme.teal))])
+    Some(MeterPart {
+        shows: Shows::Jobs,
+        spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
+    })
+}
+
+/// What the last run of the user's check said of the work.
+fn check_part(verdict: Verdict, theme: &Theme) -> MeterPart {
+    let (said, colour) = match verdict {
+        Verdict::Passed => ("passed", theme.green),
+        Verdict::Failed => ("failed", theme.red),
+        Verdict::NotRun => ("not run", theme.red),
+    };
+    MeterPart {
+        shows: Shows::Check,
+        spans: vec![
+            Span::styled("check ", Style::new().fg(theme.faint)),
+            Span::styled(said, Style::new().fg(colour)),
+        ],
+    }
 }
 
 /// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
 /// call, the share and the cost show as nothing used yet.
-fn meter_parts(
-    row: Option<&MeterRow>,
-    model: &ModelFacts,
-    theme: &Theme,
-) -> Vec<Vec<Span<'static>>> {
+fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec<MeterPart> {
     let faint = Style::new().fg(theme.faint);
     let quiet = Style::new().fg(theme.quiet);
-    let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut parts = Vec::new();
+    let mut add = |shows, spans| parts.push(MeterPart { shows, spans });
     let window_share = match row {
         Some(row) => row.window_share,
         None if model.window_known => Some(0.0),
@@ -1692,7 +1736,7 @@ fn meter_parts(
         // what the number says.
         let halves = share_halves(share);
         let (full, half) = (halves / 2, halves % 2);
-        parts.push(vec![
+        let spans = vec![
             Span::styled("context ", faint),
             Span::styled(marks::METER.repeat(full), Style::new().fg(theme.teal)),
             Span::styled(marks::METER_HALF.repeat(half), Style::new().fg(theme.teal)),
@@ -1701,10 +1745,12 @@ fn meter_parts(
                 Style::new().fg(theme.rail),
             ),
             Span::styled(format!(" {}", window_percent(share)), quiet),
-        ]);
+        ];
+        add(Shows::Context, spans);
     }
     if let Some(share) = row.and_then(|row| row.cache_read_share) {
-        parts.push(cache_spans(share, row.and_then(|row| row.cold), theme));
+        let cold = row.and_then(|row| row.cold);
+        add(Shows::Cache, cache_spans(share, cold, theme));
     }
     let cost = match row {
         Some(row) => row.session_cost_usd,
@@ -1712,10 +1758,11 @@ fn meter_parts(
         None => None,
     };
     if let Some(cost) = cost {
-        parts.push(vec![
+        let spans = vec![
             Span::styled("cost ", faint),
             Span::styled(dollars(cost), quiet),
-        ]);
+        ];
+        add(Shows::Cost, spans);
     }
     parts
 }
@@ -2423,8 +2470,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_verdict_of_the_check_stands_before_the_cost_and_outlasts_the_context() {
+        let mut state = finished();
+        for (verdict, said) in [
+            (Verdict::Passed, "check passed   cost $0.0041"),
+            (Verdict::Failed, "check failed   cost $0.0041"),
+            (Verdict::NotRun, "check not run   cost $0.0041"),
+        ] {
+            state.check_verdict = Some(verdict);
+            let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+
+            assert!(line(100).trim_end().ends_with(said), "{}", line(100));
+            assert!(line(100).contains("context "), "{}", line(100));
+            assert!(line(100).contains("cache "), "{}", line(100));
+            let narrow = line(50);
+            assert!(narrow.trim_end().ends_with(said), "{narrow}");
+            assert!(!narrow.contains("context "), "{narrow}");
+            let narrowest = line(34);
+            assert!(narrowest.contains("cost "), "{narrowest}");
+            assert!(!narrowest.contains("check "), "{narrowest}");
+        }
+    }
+
+    #[test]
+    fn the_start_page_shows_the_check_while_there_is_one() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let page = |state: &State| {
+            let lines = start_lines(&facts(), state, 100, &LOOK);
+            lines.iter().map(Line::to_string).collect::<String>()
+        };
+        for (seq, check, shown) in [
+            (1, serde_json::json!({"command": "make test"}), true),
+            (2, serde_json::json!("off"), false),
+        ] {
+            let fields = serde_json::json!({ "check": check });
+            state.take_event(line(seq, "00:01.000", "session_changed", fields));
+            assert_eq!(
+                page(&state).contains("Check        │ make test"),
+                shown,
+                "{}",
+                page(&state)
+            );
+            assert_eq!(page(&state).contains("Halter runs it before"), shown);
+        }
+    }
+
+    #[test]
     fn the_meter_starts_with_its_first_part() {
-        let spans = meter_parts(None, &facts().model, &DARK).concat();
+        let spans = joined(&meter_parts(None, &facts().model, &DARK));
         assert_eq!(spans[0].content, "context ");
     }
 
@@ -2444,7 +2538,7 @@ pub(crate) mod tests {
                 window_share: Some(share),
                 cold: None,
             };
-            let spans = meter_parts(Some(&row), &facts().model, &DARK).concat();
+            let spans = joined(&meter_parts(Some(&row), &facts().model, &DARK));
             let lit: String = spans[1..3]
                 .iter()
                 .map(|span| span.content.as_ref())
