@@ -409,6 +409,9 @@ mod tests {
     use crate::server_setup::tests::new_server;
     use crate::server_setup::{Found, WantedKey};
     use crate::ui::key_names::MAC;
+    use crate::ui::theme::DARK;
+    use ratatui::style::Modifier;
+    use ratatui::text::Span;
 
     const RETURN: KeyCode = KeyCode::Enter;
 
@@ -428,6 +431,16 @@ mod tests {
     /// The page's words, wherever its rows break.
     fn flat(page: &SettingsPage) -> String {
         text(page).split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The rows of the page that show the cursor.
+    fn rows_with_a_cursor(page: &SettingsPage) -> Vec<String> {
+        let is_cursor = |span: &Span| span.style.add_modifier.contains(Modifier::REVERSED);
+        let lines = page.lines(LOOK, 100, &DARK).lines;
+        let with_it = lines.iter().filter(|line| line.spans.iter().any(is_cursor));
+        with_it
+            .map(|line| line.to_string().trim().to_owned())
+            .collect()
     }
 
     fn config_of(asked: &Asked) -> &ServerConfig {
@@ -464,7 +477,9 @@ mod tests {
         let config = config_of(&asked).clone();
         assert_eq!(config.name, "linear");
         let command = "npm install --prefix ~/mcp/linear linear-mcp@2.3.1";
+        assert_eq!(rows_with_a_cursor(&page).len(), 1);
         page.show_found(config.clone(), Found::NotInstalled(command.to_owned()));
+        assert_eq!(rows_with_a_cursor(&page).len(), 0);
         assert_eq!(
             text(&page).lines().map(str::trim_end).collect::<Vec<_>>().join("\n"),
             [
@@ -702,6 +717,7 @@ mod tests {
             shown.contains("┃  row-18") && shown.contains("┃  row-29"),
             "{shown}"
         );
+        assert_eq!(rows_with_a_cursor(&page), ["┃  row-29"]);
         let mut short = adding("");
         short.take_paste("{\ta\u{7}b");
         assert!(text(&short).contains("┃  {    ab"), "{}", text(&short));
