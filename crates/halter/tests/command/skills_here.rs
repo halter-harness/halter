@@ -383,7 +383,7 @@ fn a_skill_past_the_most_that_a_session_gets_stays_off_and_the_page_says_why() {
         .wait_for_a_row("first stays off in this session: a session gets at");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert!(switches(&scratch.lines()).is_empty());
+    assert_eq!(switches(&scratch.lines()), Vec::<bool>::new());
 }
 
 #[test]
