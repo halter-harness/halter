@@ -756,6 +756,8 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::Compacted { .. }
                     | Entry::CheckStarted { .. }
                     | Entry::CheckFinished { .. }
+                    | Entry::JobStarted { .. }
+                    | Entry::JobEnded { .. }
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
@@ -944,6 +946,8 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
+        | Entry::JobStarted { .. }
+        | Entry::JobEnded { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -1180,6 +1184,7 @@ mod tests {
     use crate::approval::Finding;
     use crate::event::{CompactionCause, SessionChange, ToolStatus, Totals};
     use crate::extensions::{HookEnding, HookTime};
+    use crate::job_ending::JobEnding;
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
 
@@ -1629,6 +1634,37 @@ mod tests {
         assert_eq!(
             format!("{:?}", step(vec![prompt(1), started, finished])),
             format!("{:?}", step(vec![prompt(1)]))
+        );
+    }
+
+    #[test]
+    fn a_job_that_starts_inside_a_call_and_ends_after_it_is_passed_over() {
+        let answered = |inside: Vec<Entry>, after: Vec<Entry>| {
+            let mut lines = vec![prompt(1), turn(1), reply(StopReason::ToolUse, &["a"])];
+            lines.extend(inside);
+            lines.push(result("a"));
+            lines.extend(after);
+            format!("{:?}", step(lines))
+        };
+        let started = Entry::JobStarted {
+            job: 1,
+            call_id: "a".to_owned(),
+            command: "npm run dev".to_owned(),
+            ports: Vec::new(),
+            output_file: "outputs/job-1.txt".to_owned(),
+            workspace_before: None,
+        };
+        let ended = Entry::JobEnded {
+            job: 1,
+            ending: JobEnding::StoppedByUser,
+            ran_ms: Some(5),
+            output_bytes: Some(0),
+            network: None,
+            workspace_after: None,
+        };
+        assert_eq!(
+            answered(vec![started], vec![ended]),
+            answered(Vec::new(), Vec::new())
         );
     }
 

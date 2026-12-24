@@ -3154,6 +3154,8 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
