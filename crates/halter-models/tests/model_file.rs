@@ -682,13 +682,13 @@ fn a_layer_with_a_sliding_window_holds_no_more_than_that() {
         number_fact("x.attention.sliding_window_pattern", 0),
     ];
     assert_eq!(bytes(&all, 10_000), 4 * 256 * 612);
+    // A window of no tokens is none.
+    let none = [number_fact("x.attention.sliding_window", 0), pattern()];
+    assert_eq!(bytes(&none, 10_000), 4 * 256 * 10_000);
 }
 
 #[test]
 fn a_kind_of_model_that_names_no_pattern_has_the_one_of_llama_cpp() {
-    // A window of no tokens is none.
-    let none = [number_fact("x.attention.sliding_window", 0), pattern()];
-    assert_eq!(conversation("x", &none, 1_000), 4 * 256 * 1_000);
     let window = [number_fact("gemma2.attention.sliding_window", 100)];
     let expected = 2 * 256 * 10_000 + 2 * 256 * 612;
     assert_eq!(conversation("gemma2", &window, 10_000), expected);
