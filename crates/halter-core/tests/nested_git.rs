@@ -75,6 +75,23 @@ impl Project {
         }
     }
 
+    /// Makes a folder in the project whose own `.git` has a path as long as one can be, so that
+    /// those in it are too long.
+    fn folder_with_the_longest_path(&self) -> PathBuf {
+        let longest = usize::try_from(nix::libc::PATH_MAX).expect("it is a small number") - 1;
+        let mut folder = self.path("work");
+        let mut missing = longest - "/.git".len() - folder.as_os_str().len();
+        while missing > 0 {
+            // Never one letter alone at the end, which would need two signs.
+            let part = if missing > 200 { 100 } else { missing.min(101) };
+            let part = if missing - part == 1 { part - 1 } else { part };
+            folder.push("d".repeat(part - 1));
+            missing -= part;
+        }
+        fs::create_dir_all(folder.join(".git")).expect(WRITABLE);
+        folder
+    }
+
     /// Halter's home is closed, and the session's own folder in it is open.
     fn places_of_a_session(&self) -> WatchedPlaces {
         fs::create_dir_all(self.path("home/cache")).expect(WRITABLE);
@@ -603,6 +620,10 @@ fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
         ("work/lib/.git", "gitdir: ../nowhere\n\0y\n".to_owned()),
         // Another folder for each program that asks.
         ("work/lib/.git", "gitdir: /proc/self/cwd/..\n".to_owned()),
+        (
+            "work/lib/.git",
+            "gitdir: /tmp/../proc/self/cwd/src\n".to_owned(),
+        ),
         ("work/lib/.git", "gitdir: /not/here\n".to_owned()),
         ("work/lib/.git", "something else".to_owned()),
         ("work/lib/x/commondir", "/not/here\n".to_owned()),
@@ -779,18 +800,7 @@ fn a_repository_may_name_only_its_own_folder_as_its_worktree() {
 fn what_nobody_can_look_at_is_told_as_left() {
     let project = Project::new();
     let before = project.look();
-    // The folder's own path is as long as one can be, and those in it are too long.
-    let longest = usize::try_from(nix::libc::PATH_MAX).unwrap() - 1;
-    let mut folder = project.path("work");
-    let mut missing = longest - "/.git".len() - folder.as_os_str().len();
-    while missing > 0 {
-        // Never one letter alone at the end, which would need two signs.
-        let part = if missing > 200 { 100 } else { missing.min(101) };
-        let part = if missing - part == 1 { part - 1 } else { part };
-        folder.push("d".repeat(part - 1));
-        missing -= part;
-    }
-    fs::create_dir_all(folder.join(".git")).unwrap();
+    let folder = project.folder_with_the_longest_path();
     let made = std::process::Command::new("sh")
         .args([
             "-c",
@@ -826,6 +836,18 @@ fn what_nobody_can_look_at_is_told_as_left() {
         .flat_map(|found| &found.names)
         .collect();
     assert!(!told.contains(&&unlisted.to_owned()), "{told:?}");
+}
+
+#[test]
+fn a_folder_that_nobody_could_list_before_is_no_news() {
+    let project = Project::new();
+    let folder = project.folder_with_the_longest_path();
+    let made = std::process::Command::new("mkdir")
+        .arg(".git/x")
+        .current_dir(&folder)
+        .status();
+    assert!(made.unwrap().success());
+    assert_eq!(project.undo(project.look()), GitFindings::default());
 }
 
 const LEAD: &str = "the .git file that leads elsewhere";
@@ -898,6 +920,11 @@ fn a_new_link_that_git_would_write_through_is_removed() {
             symlink("../../hooks", logs.join("heads")).unwrap();
             symlink("../../plain", project.path(git).join("COMMIT_EDITMSG")).unwrap();
         }
+        // The same place in a folder that is no repository's, and the settings of one that is.
+        project.write("work/plain/logs/refs/stash", "x");
+        let logs = project.path("work/lib/.git/logs/refs");
+        symlink("../../../../plain/logs/refs/stash", logs.join("stash")).unwrap();
+        symlink("../../../../old/.git/config", logs.join("notes")).unwrap();
         // As worktrees were made before Git had them.
         let new = project.path("work/new/.git");
         fs::create_dir_all(new.join("objects")).unwrap();
@@ -912,16 +939,98 @@ fn a_new_link_that_git_would_write_through_is_removed() {
     assert_eq!(told, ["lib", "the project's folder"]);
     for mut found in undone {
         found.names.sort();
-        let names = [
+        let mut names = vec![
             "the link COMMIT_EDITMSG",
             "the link logs/HEAD",
             "the link logs/refs/heads",
         ];
+        if found.folder == "lib" {
+            names.extend(["the link logs/refs/notes", "the link logs/refs/stash"]);
+        }
         assert_eq!(found.names, names);
     }
     assert!(project.path("work/new/.git/HEAD").is_symlink());
     assert!(project.path("work/lib/.git/description").is_symlink());
     assert!(!project.path("work/.git/logs/HEAD").is_symlink());
+}
+
+#[test]
+fn a_head_that_is_a_link_stays_only_when_it_names_a_branch() {
+    for (said, stays) in [
+        ("refs/heads/main", true),
+        ("refs/../../../plain", false),
+        ("../../plain", false),
+    ] {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            project.repository("work/lib/.git", CLONED);
+            let head = project.path("work/lib/.git/HEAD");
+            fs::remove_file(&head).unwrap();
+            symlink(said, &head).unwrap();
+        });
+        let expected = if stays {
+            Vec::new()
+        } else {
+            vec![found("lib", &["the link HEAD"])]
+        };
+        assert_eq!(undone, expected, "{said}");
+    }
+}
+
+#[test]
+fn a_link_is_told_for_the_repository_that_holds_it_and_not_at_all_among_stored_contents() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/lib/.git", CLONED);
+        project.repository("work/lib/.git/modules/sub", CLONED);
+        for folder in ["modules/sub/logs", "objects/pack"] {
+            let folder = project.path("work/lib/.git").join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            symlink("/no-such-home/file", folder.join("HEAD")).unwrap();
+        }
+    });
+    assert_eq!(
+        undone,
+        [found("lib/.git/modules/sub", &["the link logs/HEAD"])]
+    );
+}
+
+#[test]
+fn folders_in_the_place_of_settings_or_hooks_are_left_alone() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository_around("work/lib/.git");
+        for folder in ["config", "hooks/pre-commit"] {
+            fs::create_dir_all(project.path("work/lib/.git").join(folder)).unwrap();
+        }
+    });
+    assert_eq!(undone, []);
+}
+
+#[test]
+fn settings_out_of_reach_that_a_new_repository_shares_are_not_the_commands() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("out-of-reach/shared", PLANTED);
+        project.write("work/lib/x/HEAD", "ref: refs/heads/main\n");
+        project.write("work/lib/x/commondir", "../../../out-of-reach/shared\n");
+    });
+    assert_eq!(undone, []);
+    assert_eq!(project.read("out-of-reach/shared/config"), PLANTED);
+}
+
+#[test]
+fn a_workspace_that_is_gone_is_told() {
+    let project = Project::new();
+    let request = serde_json::to_vec(&WatchRequest::Look(project.places())).unwrap();
+    let mut answer = Vec::new();
+    let failure =
+        serve_watch(&project.path("gone"), &mut request.as_slice(), &mut answer).unwrap_err();
+    assert!(
+        failure.starts_with("the workspace cannot be found: "),
+        "{failure}"
+    );
+    assert!(answer.is_empty());
 }
 
 #[test]

@@ -409,6 +409,42 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_start_no_program_are_left_alone_and_their_neighbours_are_not() {
+        for (harmless, other) in [
+            ("[color]\n\tui = auto\n", "[colors]\n\tui = auto\n"),
+            (
+                "[lfs]\n\trepositoryformatversion = 0\n",
+                "[lfs]\n\tcustomtransfer = p\n",
+            ),
+            (
+                "[lfs \"https://example.com\"]\n\taccess = basic\n",
+                "[lfs \"customtransfer.x\"]\n\tpath = p\n",
+            ),
+            (
+                "[branch]\n\tautosetuprebase = always\n",
+                "[branch]\n\tx = p\n",
+            ),
+            ("[commit]\n\tgpgsign = true\n", "[commit]\n\tx = p\n"),
+            ("[fetch]\n\tprune = true\n", "[fetch]\n\tx = p\n"),
+            ("[gc]\n\tauto = 0\n", "[gc]\n\trecentobjectshook = p\n"),
+            (
+                "[init]\n\tdefaultbranch = main\n",
+                "[init]\n\ttemplatedir = p\n",
+            ),
+            (
+                "[merge]\n\tconflictstyle = diff3\n",
+                "[merge]\n\ttool = p\n",
+            ),
+            ("[push]\n\tdefault = simple\n", "[push]\n\tx = p\n"),
+            ("[rerere]\n\tenabled = true\n", "[rerere]\n\tx = p\n"),
+            ("[submodule]\n\trecurse = true\n", "[submodule]\n\tx = p\n"),
+        ] {
+            assert_eq!(cleaned("", harmless), None, "{harmless}");
+            assert!(cleaned("", other).is_some(), "{other}");
+        }
+    }
+
+    #[test]
     fn a_new_setting_that_starts_a_program_goes_and_the_rest_stays() {
         for (line, name) in [
             ("[core]\n\tfsmonitor = ./p\n", "core.fsmonitor"),

@@ -212,6 +212,7 @@ mod tests {
             ..GitFindings::default()
         };
         let text = findings.for_the_user();
+        assert_eq!(findings.for_the_model(), format!("[{text}]"));
         assert!(text.starts_with("Halter could not remove"), "{text}");
         assert!(text.contains("core.pager in lib"), "{text}");
         assert!(text.contains("afterwards (it ended)"), "{text}");
@@ -229,6 +230,22 @@ mod tests {
         assert!(text.ends_with("; 1 more repositories"), "{text}");
         let whole = listed(&vec![finding("lib", &names[..5]); 5]);
         assert!(!whole.contains("more"), "{whole}");
+    }
+
+    #[test]
+    fn a_record_keeps_so_many_names_of_a_repository_and_counts_the_rest() {
+        let shown = |names: usize| {
+            let findings = GitFindings {
+                left: vec![finding("lib", &vec!["a"; names])],
+                ..GitFindings::default()
+            };
+            assert!(!findings.is_empty());
+            findings.shown(&Mask::default()).left.remove(0).names
+        };
+        assert_eq!(shown(MOST_KEPT), vec!["a"; MOST_KEPT]);
+        let more = shown(MOST_KEPT + 2);
+        assert_eq!(more.len(), MOST_KEPT + 1);
+        assert_eq!(more.last().map(String::as_str), Some("2 more"));
     }
 
     #[test]
