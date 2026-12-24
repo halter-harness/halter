@@ -7,6 +7,7 @@ mod sandboxed_edit;
 
 use std::ffi::OsString;
 use std::fmt;
+use std::future::pending;
 use std::io::{self, PipeWriter, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
@@ -35,7 +36,9 @@ use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
+use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
@@ -82,6 +85,9 @@ pub(crate) const GRACE: Duration = Duration::from_secs(2);
 /// How long the output is still read after bash exits. A child of the command can hold the pipe
 /// open, and its last lines may still be on the way.
 const DRAIN: Duration = Duration::from_millis(250);
+
+/// How long Halter waits between two looks at the paths that a long command's sandbox closes.
+const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
 /// Waits for Halter to die, which closes this script's input, then stops the command's group the
 /// way a timeout does. The group's id is the first argument and the grace in seconds the second.
@@ -146,6 +152,10 @@ pub enum Ending {
     /// bash started, but Halter could not keep watch over it, for the reason given, so it
     /// killed the command's group. Part of the command may have run.
     Abandoned(String),
+    /// Something else is at this path than when the command started, so its sandbox may no longer
+    /// close it, and the command was stopped. It could have read or written what is there for up
+    /// to a second.
+    ClosedFileOpened(PathBuf),
 }
 
 /// What one command did, ready for its result line.
@@ -175,7 +185,9 @@ impl ShellRun {
             Ending::Exited(_) | Ending::Signalled(_) => ToolStatus::Completed,
             Ending::TimedOut(_) => ToolStatus::TimedOut,
             Ending::Cancelled => ToolStatus::Cancelled,
-            Ending::CouldNotStart(_) | Ending::Abandoned(_) => ToolStatus::Failed,
+            Ending::CouldNotStart(_) | Ending::Abandoned(_) | Ending::ClosedFileOpened(_) => {
+                ToolStatus::Failed
+            }
         }
     }
 
@@ -187,7 +199,8 @@ impl ShellRun {
             | Ending::TimedOut(_)
             | Ending::Cancelled
             | Ending::CouldNotStart(_)
-            | Ending::Abandoned(_) => None,
+            | Ending::Abandoned(_)
+            | Ending::ClosedFileOpened(_) => None,
         }
     }
 }
@@ -213,6 +226,9 @@ pub struct Shell {
     /// The folders a command may write in, or none when the operating system's own
     /// permissions say where.
     writable: Option<Vec<PathBuf>>,
+    /// The paths that are looked at once a second while a command runs, since it can run for
+    /// hours. None for a shell whose commands are over too soon for that to matter.
+    watched: Option<Vec<PathBuf>>,
 }
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
@@ -230,6 +246,7 @@ impl fmt::Debug for Shell {
             .field("mask", &self.mask)
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
+            .field("watched", &self.watched)
             .finish()
     }
 }
@@ -270,6 +287,7 @@ impl Shell {
             mask: Mask::default(),
             granted_next: Vec::new(),
             writable: None,
+            watched: None,
         }
     }
 
@@ -295,6 +313,7 @@ impl Shell {
             mask: Mask::default(),
             granted_next: Vec::new(),
             writable: None,
+            watched: None,
         }
     }
 
@@ -315,6 +334,21 @@ impl Shell {
     #[must_use]
     pub fn writing_only_in(mut self, folders: Vec<PathBuf>) -> Shell {
         self.writable = Some(folders);
+        self
+    }
+
+    /// This shell, which looks once a second whether its sandbox still closes the hidden and
+    /// protected paths of `rules`, and stops the command when one may be open.
+    #[must_use]
+    pub(crate) fn watching(mut self, rules: &FileRules) -> Shell {
+        self.watched = Some(
+            rules
+                .hidden
+                .iter()
+                .chain(&rules.protected)
+                .cloned()
+                .collect(),
+        );
         self
     }
 
@@ -385,6 +419,7 @@ impl Shell {
             mask: Mask::default(),
             granted_next: Vec::new(),
             writable: None,
+            watched: None,
         }
     }
 
@@ -404,6 +439,8 @@ impl Shell {
     ///   runs.
     /// - In a sandbox, nothing starts while the workspace holds `HEAD` with `objects` or
     ///   `commondir`, as a bare Git repository does; the run ends as could not start.
+    /// - A shell for a job looks once a second whether the paths its sandbox closes are still
+    ///   closed, and stops the command in the same way when one may be open.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
@@ -442,18 +479,29 @@ impl Shell {
             {
                 (Ending::CouldNotStart(problem), Capped::default())
             }
-            Launch::Plain | Launch::Seatbelt { .. } => match self.start(command, &granted) {
-                Ok(running) => {
-                    let (ending, capped, still_open) = running
-                        .finish(limit, clock, cancel, saver, mask, &mut live)
-                        .await;
-                    if let Some(output) = still_open {
-                        self.leftover_output.spawn(discard(output));
+            Launch::Plain | Launch::Seatbelt { .. } => {
+                // Taken before the start, so that a change in between shows as one.
+                let closed = self.watched.as_ref().map(ClosedNames::of);
+                match self.start(command, &granted) {
+                    Ok(running) => {
+                        let opened = async {
+                            match &closed {
+                                Some(closed) => first_opened(|| closed.first_opened(), clock).await,
+                                None => pending().await,
+                            }
+                        };
+                        let stop = stopped_by(cancel, opened);
+                        let (ending, capped, still_open) = running
+                            .finish(limit, clock, stop, saver, mask, &mut live)
+                            .await;
+                        if let Some(output) = still_open {
+                            self.leftover_output.spawn(discard(output));
+                        }
+                        (ending, capped)
                     }
-                    (ending, capped)
+                    Err(ending) => (ending, Capped::default()),
                 }
-                Err(ending) => (ending, Capped::default()),
-            },
+            }
             Launch::Bubblewrap {
                 bubblewrap,
                 environment,
@@ -483,8 +531,9 @@ impl Shell {
                 };
                 match started {
                     Ok((Ok(running), start)) => {
+                        let closed = self.watched.as_ref().map(|_| &start);
                         let run = running
-                            .finish(limit, clock, cancel, saver, mask, &mut live)
+                            .finish(limit, clock, cancel, closed, saver, mask, &mut live)
                             .await;
                         start.restore_protected();
                         run
@@ -845,13 +894,13 @@ struct Running {
 }
 
 impl Running {
-    /// Waits for the command to end, or stops it when the limit runs out or the prompt is
-    /// cancelled. Returns how it ended, its output, and the pipe if a job still holds it open.
+    /// Waits for the command to end, or stops it when the limit runs out or `stop` gives another
+    /// reason. Returns how it ended, its output, and the pipe if a job still holds it open.
     async fn finish(
         mut self,
         limit: TimeLimit,
         clock: &impl Clock,
-        cancel: impl Future<Output = ()>,
+        stop: impl Future<Output = Ending>,
         saver: OutputSaver,
         mask: Mask,
         live: &mut LiveOutput,
@@ -861,7 +910,7 @@ impl Running {
         let ending = {
             let mut read = pin!(read_into(&mut self.output, &mut cap, live));
             let mut time_up = pin!(clock.sleep(limit.duration()));
-            let mut cancel = pin!(cancel);
+            let mut stop = pin!(stop);
             let stop = loop {
                 // Biased, so an exit that came at the same moment as the limit counts as an
                 // exit, and an output that never pauses cannot keep the limit from being seen.
@@ -869,7 +918,7 @@ impl Running {
                     biased;
                     status = self.bash.wait() => break Stop::Exited(status),
                     () = &mut time_up => break Stop::Stopped(Ending::TimedOut(limit)),
-                    () = &mut cancel => break Stop::Stopped(Ending::Cancelled),
+                    ending = &mut stop => break Stop::Stopped(ending),
                     result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
                 }
             };
@@ -905,6 +954,29 @@ impl Running {
         cap.end(live);
         let still_open = reading.is_open().then_some(self.output);
         (ending, cap.finish(), still_open)
+    }
+}
+
+/// The first closed path that may be open, once `look` tells of one. It looks now and then once a
+/// second.
+async fn first_opened<'a>(look: impl Fn() -> Option<&'a Path>, clock: &impl Clock) -> PathBuf {
+    loop {
+        if let Some(path) = look() {
+            return path.to_owned();
+        }
+        clock.sleep(LOOK_PAUSE).await;
+    }
+}
+
+/// Why the command is to stop, once the prompt is cancelled or a closed path may be open.
+async fn stopped_by(
+    cancel: impl Future<Output = ()>,
+    opened: impl Future<Output = PathBuf>,
+) -> Ending {
+    tokio::select! {
+        biased;
+        () = cancel => Ending::Cancelled,
+        path = opened => Ending::ClosedFileOpened(path),
     }
 }
 
@@ -1390,6 +1462,11 @@ impl fmt::Display for Headline<'_> {
                     "the command started and was then killed, because {reason}"
                 )
             }
+            Ending::ClosedFileOpened(path) => write!(
+                f,
+                "stopped because something else is at {} now, which the sandbox had closed",
+                path.display()
+            ),
         }
     }
 }

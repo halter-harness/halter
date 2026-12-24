@@ -84,8 +84,21 @@ where
         most_connections: usize,
         log: Arc<NetworkLog>,
     ) -> Proxy<C, L> {
+        let rule = Arc::new(RwLock::new(rule));
+        Proxy::sharing(rule, clock, lookup, most_connections, log)
+    }
+
+    /// As `new`, with a `rule` that other proxies have too. A host that is allowed for one of them
+    /// from now on is allowed for all.
+    pub(crate) fn sharing(
+        rule: Arc<RwLock<HostRule>>,
+        clock: C,
+        lookup: L,
+        most_connections: usize,
+        log: Arc<NetworkLog>,
+    ) -> Proxy<C, L> {
         Proxy {
-            rule: Arc::new(RwLock::new(rule)),
+            rule,
             clock,
             lookup,
             room: Arc::new(Semaphore::new(most_connections)),

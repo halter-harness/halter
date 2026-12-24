@@ -46,7 +46,7 @@ impl RunningProxy {
     ///
     /// Fails when no port can be had or the thread or its runtime cannot start.
     pub fn on_port(rule: HostRule) -> io::Result<(RunningProxy, u16)> {
-        RunningProxy::listening_on_port(rule, None)
+        RunningProxy::listening_on_port(shared(rule), None)
     }
 
     /// As `on_port`, for the one server that is given `password`. A client that does not send it
@@ -59,11 +59,23 @@ impl RunningProxy {
         rule: HostRule,
         password: ProxyPassword,
     ) -> io::Result<(RunningProxy, u16)> {
-        RunningProxy::listening_on_port(rule, Some(password))
+        RunningProxy::listening_on_port(shared(rule), Some(password))
+    }
+
+    /// Another proxy under the rule of this one, on a free port of its own. It counts the hosts it
+    /// lets through and turns away by itself. A host that is allowed later for one of the two is
+    /// allowed for both.
+    pub(crate) fn another_on_port(&self) -> io::Result<(RunningProxy, u16)> {
+        RunningProxy::listening_on_port(Arc::clone(&self.rule), None)
+    }
+
+    /// As `another_on_port`, on a Unix socket made at `socket` as `at_socket` makes one.
+    pub(crate) fn another_at_socket(&self, socket: &Path) -> io::Result<RunningProxy> {
+        RunningProxy::listening_at(Arc::clone(&self.rule), None, socket)
     }
 
     fn listening_on_port(
-        rule: HostRule,
+        rule: Arc<RwLock<HostRule>>,
         password: Option<ProxyPassword>,
     ) -> io::Result<(RunningProxy, u16)> {
         let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
@@ -75,7 +87,7 @@ impl RunningProxy {
             tokio::net::TcpListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let mut proxy = Proxy::new(
+        let mut proxy = Proxy::sharing(
             rule,
             SystemClock,
             system_lookup,
@@ -108,7 +120,7 @@ impl RunningProxy {
     /// same session, when something other than a socket is there, or when the socket cannot be
     /// made or the thread or its runtime cannot start.
     pub fn at_socket(rule: HostRule, socket: &Path) -> io::Result<RunningProxy> {
-        RunningProxy::listening_at(rule, None, socket)
+        RunningProxy::listening_at(shared(rule), None, socket)
     }
 
     /// As `at_socket`, for the one server that is given `password`. A client that does not send
@@ -122,11 +134,11 @@ impl RunningProxy {
         password: ProxyPassword,
         socket: &Path,
     ) -> io::Result<RunningProxy> {
-        RunningProxy::listening_at(rule, Some(password), socket)
+        RunningProxy::listening_at(shared(rule), Some(password), socket)
     }
 
     fn listening_at(
-        rule: HostRule,
+        rule: Arc<RwLock<HostRule>>,
         password: Option<ProxyPassword>,
         socket: &Path,
     ) -> io::Result<RunningProxy> {
@@ -152,7 +164,7 @@ impl RunningProxy {
             tokio::net::UnixListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let mut proxy = Proxy::new(
+        let mut proxy = Proxy::sharing(
             rule,
             SystemClock,
             system_lookup,
@@ -176,6 +188,10 @@ impl RunningProxy {
             thread: Some(thread),
         })
     }
+}
+
+fn shared(rule: HostRule) -> Arc<RwLock<HostRule>> {
+    Arc::new(RwLock::new(rule))
 }
 
 /// The socket a proxy made, and which file it is, so that only that file is removed.
@@ -311,6 +327,7 @@ impl Drop for RunningProxy {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -365,6 +382,27 @@ mod tests {
         fs::write(&socket, "made-up notes").unwrap();
         assert!(RunningProxy::at_socket(rule(), &socket).is_err());
         assert_eq!(fs::read_to_string(&socket).unwrap(), "made-up notes");
+    }
+
+    #[test]
+    fn two_proxies_under_one_rule_count_apart_and_open_a_host_together() {
+        let scratch = Scratch::new();
+        let first = RunningProxy::at_socket(rule(), &scratch.0.join("s1.proxy")).unwrap();
+        let socket = scratch.0.join("s1.job-1.proxy");
+        let second = first.another_at_socket(&socket).unwrap();
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client
+            .write_all(b"CONNECT uploads.example:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert_eq!(second.take_network_use().refused.len(), 1);
+        assert_eq!(first.take_network_use(), NetworkUse::default());
+
+        first.allow_host("uploads.example").unwrap();
+        let allowed = second.public_hosts().allowed_in_session();
+        assert_eq!(allowed, ["uploads.example"]);
     }
 
     #[test]

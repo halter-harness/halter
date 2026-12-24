@@ -5,9 +5,10 @@
 //! halter binary inside stops everything when Halter closes the stop pipe.
 
 use std::ffi::OsString;
+use std::future::pending;
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
 
@@ -16,7 +17,10 @@ use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
-use super::{Capped, DRAIN, Ending, GRACE, OutputCap, Reading, TimeLimit, drain, read_into};
+use super::{
+    Capped, DRAIN, Ending, GRACE, OutputCap, Reading, TimeLimit, drain, first_opened, read_into,
+    stopped_by,
+};
 use crate::clock::Clock;
 use crate::grant::Mask;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
@@ -171,13 +175,15 @@ pub(super) fn start(
 }
 
 impl Running {
-    /// Waits for the sandbox to end, or stops it when the limit runs out or the prompt is
-    /// cancelled. Returns how the command ended and its output.
+    /// Waits for the sandbox to end, or stops it when the limit runs out, the prompt is cancelled
+    /// or a path that `closed` had closed may be open. Returns how the command ended and its
+    /// output.
     pub(super) async fn finish(
         mut self,
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
+        closed: Option<&BubblewrapStart>,
         saver: OutputSaver,
         mask: Mask,
         live: &mut LiveOutput,
@@ -187,16 +193,19 @@ impl Running {
         let ending = {
             let mut read = pin!(read_into(&mut self.output, &mut cap, live));
             let mut time_up = pin!(clock.sleep(limit.duration()));
-            let mut cancel = pin!(cancel);
-            let stopped = loop {
-                // Biased for the same reasons as a plain command: an end that came with the
-                // limit counts as an end, and a busy output cannot hide the limit.
-                tokio::select! {
-                    biased;
-                    status = self.sandbox.bubblewrap.wait() => break Err(status),
-                    () = &mut time_up => break Ok(Ending::TimedOut(limit)),
-                    () = &mut cancel => break Ok(Ending::Cancelled),
-                    result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
+            let stopped = {
+                let status = &self.sandbox.status;
+                let mut stop = pin!(stopped_by(cancel, opened(closed, status, clock)));
+                loop {
+                    // Biased for the same reasons as a plain command: an end that came with the
+                    // limit counts as an end, and a busy output cannot hide the limit.
+                    tokio::select! {
+                        biased;
+                        status = self.sandbox.bubblewrap.wait() => break Err(status),
+                        () = &mut time_up => break Ok(Ending::TimedOut(limit)),
+                        ending = &mut stop => break Ok(ending),
+                        result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
+                    }
                 }
             };
             let ending = match stopped {
@@ -216,6 +225,23 @@ impl Running {
         cap.end(live);
         (ending, cap.finish())
     }
+}
+
+/// The first path that `closed` had closed and that may be open. None is looked for without it.
+///
+/// It waits for the first line on `status`, which comes once every mount is in place. Until then
+/// the empty files that close missing paths are not there.
+async fn opened(
+    closed: Option<&BubblewrapStart>,
+    status: &Receiver,
+    clock: &impl Clock,
+) -> PathBuf {
+    let Some(closed) = closed else {
+        return pending().await;
+    };
+    // A failure means that the sandbox is about to end.
+    let _ = status.readable().await;
+    first_opened(|| closed.first_opened(), clock).await
 }
 
 impl Sandbox {

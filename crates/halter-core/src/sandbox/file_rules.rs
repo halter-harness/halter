@@ -438,6 +438,20 @@ impl FileRules {
         }
     }
 
+    /// These rules for a command that runs for hours beside other work: all of `.git` is protected
+    /// and not only what is in it. A program outside can replace a file in there meanwhile, as
+    /// `git config` does, and the new one is as closed as the old one.
+    #[must_use]
+    pub(crate) fn for_job(&self) -> FileRules {
+        let mut rules = self.clone();
+        if self.workspace_access == WorkspaceAccess::Writable {
+            let git = self.workspace.join(".git");
+            rules.protected.retain(|path| !path.starts_with(&git));
+            rules.protected.push(git);
+        }
+        rules
+    }
+
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
     fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
         for path in &self.protected {
@@ -1020,6 +1034,26 @@ mod tests {
             [PathBuf::from("/no-such-home/someone/.secret")]
         );
         assert_eq!(paths.frozen, [PathBuf::from("Makefile")]);
+    }
+
+    #[test]
+    fn a_job_may_write_no_part_of_git_s_folder() {
+        let rules = FileRules {
+            protected: protected_paths(Path::new("/work"), &["pins.txt".into()]),
+            workspace: "/work".into(),
+            ..rules()
+        };
+        let mut protected = rules.for_job().protected;
+        protected.sort();
+        let expected = ["/work/.git", "/work/.halter", "/work/pins.txt"].map(PathBuf::from);
+        assert_eq!(protected, expected);
+
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            protected: Vec::new(),
+            ..rules
+        };
+        assert_eq!(read_only.for_job(), read_only);
     }
 
     #[test]
