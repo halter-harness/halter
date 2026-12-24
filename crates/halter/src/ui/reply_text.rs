@@ -630,13 +630,34 @@ mod tests {
     }
 
     #[test]
+    fn a_long_word_breaks_after_a_hyphen_where_the_rest_fits_the_next_row() {
+        assert_eq!(
+            text(&reply_rows("abc-defghi", 7, &DARK).0),
+            ["abc-", "defghi"]
+        );
+        assert_eq!(
+            text(&reply_rows("- a-bcdef", 6, &DARK).0),
+            ["• a-", "  bcde", "  f"]
+        );
+        assert_eq!(text(&reply_rows("abc-", 3, &DARK).0), ["abc", "-"]);
+    }
+
+    #[test]
     fn a_table_stands_between_the_words_around_it() {
         let reply = "Here:\n| a | b |\n|---|---|\n| 1 | 2 |\n- after | it";
         let rows = reply_rows(reply, 40, &DARK).0;
 
         assert_eq!(
             text(&rows),
-            ["Here:", "a   b", "─────", "1   2", "• after | it"]
+            [
+                "Here:",
+                "┌───┬───┐",
+                "│ a │ b │",
+                "├───┼───┤",
+                "│ 1 │ 2 │",
+                "└───┴───┘",
+                "• after | it"
+            ]
         );
     }
 
@@ -649,7 +670,7 @@ mod tests {
         ] {
             let reply = format!("| a | b |\n|---|---|\n{line}");
             let rows = reply_rows(&reply, 40, &DARK).0;
-            assert_eq!(text(&rows)[2], shown);
+            assert_eq!(text(&rows)[3], shown);
         }
     }
 
@@ -658,9 +679,9 @@ mod tests {
         let reply = "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx | y\n```";
         let (rows, copies) = reply_rows(reply, 40, &DARK);
 
-        assert_eq!(copies[0].row, 3);
+        assert_eq!(copies[0].row, 5);
         assert_eq!(copies[0].lines, 4..5);
-        assert_eq!(text(&rows)[4], " x | y");
+        assert_eq!(text(&rows)[6], " x | y");
     }
 
     #[test]
