@@ -5,8 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::cut_text::one_line;
 use crate::event::Line;
 use crate::past_calls::past_calls;
+use crate::rewind::message::quoted;
 
 mod standing;
 mod what_ran;
@@ -125,8 +127,12 @@ fn notes_section(notes: Option<DigestNotes<'_>>) -> String {
     )
 }
 
+/// The characters beside `\n` that a reader can take for the end of a line.
+const OTHER_LINE_ENDS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
 /// `text` with each line set in, and a line break at its end.
 fn set_in(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace(OTHER_LINE_ENDS, "\n");
     let mut lines = String::new();
     for line in text.lines().map(str::trim_end) {
         if !line.is_empty() {
@@ -136,6 +142,12 @@ fn set_in(text: &str) -> String {
         lines.push('\n');
     }
     lines
+}
+
+/// The name of a file in quotes, with at most `most` of its characters. A stranger can have chosen
+/// it, so nothing in it may pass for what Halter says after it.
+fn file_name(name: &str, most: usize) -> String {
+    quoted(one_line(name, most))
 }
 
 /// The first `most` of `names` with commas between them, and how many more there are.

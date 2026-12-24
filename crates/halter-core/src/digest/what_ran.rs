@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{SavedResult, ToDigest, named, set_in};
+use super::{SavedResult, ToDigest, file_name, named, set_in};
 use crate::approval::DecidedBy;
 use crate::changed_profile::is_same_model;
 use crate::context::is_complete;
@@ -178,7 +178,7 @@ fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> 
     let changed = of.changed.get(&call.number).into_iter().flatten();
     let changed: Vec<String> = changed
         .filter(|path| Some(path.as_str()) != edited.as_deref())
-        .map(|path| one_line(path, CALL_CHARACTERS))
+        .map(|path| file_name(path, CALL_CHARACTERS))
         .collect();
     let mut below = Vec::new();
     if !changed.is_empty() {
@@ -204,6 +204,8 @@ fn called(block: &Block) -> (String, Option<String>) {
         let name = one_line(name, CALL_CHARACTERS);
         format!("{name} {}", one_line(input, CALL_CHARACTERS))
     };
+    // Both tools with a file are Halter's own, so their names are short.
+    let with_file = |name: &str, file: &str| format!("{name} {}", file_name(file, CALL_CHARACTERS));
     match block {
         Block::Text { .. } => (String::new(), None),
         Block::MalformedToolCall {
@@ -211,11 +213,11 @@ fn called(block: &Block) -> (String, Option<String>) {
         } => (with_input(name, arguments), None),
         Block::ToolCall { name, input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => (one_line(&command, CALL_CHARACTERS), None),
-            Checked::Edit { edit, .. } => (with_input(name, &edit.path), Some(edit.path)),
+            Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
             Checked::Other { .. } | Checked::Rejected(_) => {
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {
-                    Some(Ok(file)) => (with_input(name, &file.named()), None),
+                    Some(Ok(file)) => (with_file(name, &file.named()), None),
                     Some(Err(_)) | None => (with_input(name, &input.to_string()), None),
                 }
             }
@@ -330,8 +332,12 @@ fn why(call: &PastCall<'_>) -> Vec<String> {
     lines
 }
 
+/// The last lines of an output, each marked so that it can't pass for what Halter says of the call.
 fn end_of_output(output: &str) -> Vec<String> {
     last_lines(output, FAILURE_LINES, FAILURE_CHARACTERS)
+        .iter()
+        .map(|line| format!("| {line}"))
+        .collect()
 }
 
 /// A rewind that the conversation went on after, with what the model was told of it.

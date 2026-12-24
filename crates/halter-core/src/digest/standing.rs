@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::what_ran::in_workspace;
-use super::{ToDigest, named};
+use super::{ToDigest, file_name, named};
 use crate::cut_text::one_line;
 use crate::event::{Entry, ToolStatus};
 use crate::model::Block;
@@ -189,7 +189,7 @@ impl ChangedFiles {
         for (seq, what) in self.at(through).difference(&before) {
             match what {
                 What::File(file) => {
-                    files.insert(one_line(file, NAME_CHARACTERS));
+                    files.insert(file_name(file, NAME_CHARACTERS));
                 }
                 What::Unwatched => unwatched += 1,
                 What::ByTurnsTakenBack => lines.push(format!(

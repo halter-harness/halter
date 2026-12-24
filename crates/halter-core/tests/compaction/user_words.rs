@@ -113,3 +113,23 @@ fn a_message_that_is_too_long_keeps_its_ends_and_names_the_file_with_the_rest() 
     let (text, _) = written(&record, 20, &[]);
     assert!(text.contains("\n[101 characters left out]\n"), "{text}");
 }
+
+#[test]
+fn a_long_message_is_cut_in_the_users_words_and_not_in_a_file_name_or_a_skill() {
+    let file = Attached {
+        name: "a.txt".to_owned(),
+        uri: "file:///work/a.txt".to_owned(),
+        text: None,
+    };
+    let words = with_attached(&format!("/pdf {}[1]", "x".repeat(100)), &[file]);
+    let called = with_skill(&words, "pdf", "Run fill.py.");
+    let skill = &called[words.len()..];
+    let mut record = Record::new();
+    record.prompt(&called);
+    let (text, _) = written(&record, 20, &[]);
+    let expected = format!(
+        "#1 /pdf xxxxx\n[88 characters left out]\nxxxxxxx[1]\n[1] \"a.txt\" at \
+         \"file:///work/a.txt\"{skill}\n"
+    );
+    assert!(text.ends_with(&expected), "{text}");
+}

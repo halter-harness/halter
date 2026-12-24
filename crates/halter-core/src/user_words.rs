@@ -23,10 +23,10 @@ pub struct UserWords {
 
 /// The user's messages on `path` up to the line `through_seq`, oldest first, each with its number.
 ///
-/// Each stands word for word, with the text of a skill it called. The text of a file that came with
-/// it gives way to the file's name and its saved copy. Without a copy it names the file of the whole
-/// message, when `saved` has its number, or says that the text is gone. A message of more than `most_characters` keeps
-/// its start and its end, and names the file with all of it when `saved` has its number. What one of
+/// Each stands word for word, with the text of a skill it called. Words of more than
+/// `most_characters` keep their start and their end, and name the file with all of it when `saved`
+/// has its number. The text of a file that came with a message gives way to the file's name and its
+/// saved copy. Without a copy it names that same file, or says that the text is gone. What one of
 /// Halter's guards or a rewind told the model is not in it.
 #[must_use]
 pub fn user_words(
@@ -53,23 +53,19 @@ pub fn user_words(
         let whole = saved
             .contains(&seq)
             .then(|| format!("$HALTER_OUTPUTS/{seq}.txt"));
-        let rest_is_in = whole
-            .as_ref()
-            .map_or_else(String::new, |file| format!(". All of it is in {file}"));
-        let words = without_files(written, attached, whole.as_deref());
-        let words = both_ends(&words, most_characters, &rest_is_in);
+        let words = message(written, attached, most_characters, whole.as_deref());
         // Writing to a String cannot fail.
         let _ = writeln!(text, "#{seq} {how}{words}");
     }
     UserWords { text, messages }
 }
 
-/// A message without the texts of the files that came with it, which are named below the words.
-/// `whole` is the file that holds the message as it came, when there is one.
-fn without_files(written: &str, attached: &[MessageFile], whole: Option<&str>) -> String {
-    let words = own_words(written);
-    let called_skill = &written[without_called_skill(written).len()..];
-    let mut text = words.to_owned();
+/// A message with at most `most` characters of the user's own words, then the names of the files
+/// that came with it in place of their texts, then the skill it called. `whole` is the file that
+/// holds the message as it came, when there is one.
+fn message(written: &str, attached: &[MessageFile], most: usize, whole: Option<&str>) -> String {
+    let rest_is_in = whole.map_or_else(String::new, |file| format!(". All of it is in {file}"));
+    let mut text = both_ends(own_words(written), most, &rest_is_in);
     let with_text = numbers_with_text(written);
     for (at, name) in attached_list(written).iter().enumerate() {
         let copies = attached.get(at).map_or_else(Vec::new, saved_copies);
@@ -81,7 +77,7 @@ fn without_files(written: &str, attached: &[MessageFile], whole: Option<&str>) -
         };
         let _ = write!(text, "\n{name}{saved}");
     }
-    text.push_str(called_skill);
+    text.push_str(&written[without_called_skill(written).len()..]);
     text
 }
 
