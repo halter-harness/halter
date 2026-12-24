@@ -42,3 +42,70 @@ pub(crate) fn snapshots_around(
     }
     around
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A record of these lines after its first one. A command is a snapshot before it and one after.
+    fn record(lines: &[Value]) -> Vec<Line> {
+        let first = include_str!("../tests/fixtures/record.jsonl")
+            .lines()
+            .next();
+        let first = serde_json::from_str(first.unwrap_or_default());
+        let mut record: Vec<Line> = vec![first.expect("the fixture starts with a line")];
+        for (seq, line) in (1..).zip(lines) {
+            let mut line = line.clone();
+            line["seq"] = json!(seq);
+            line["parent"] = json!(seq - 1);
+            line["ts"] = json!("2026-12-24T00:00:00.000Z");
+            record.push(serde_json::from_value(line).expect("it is a record line"));
+        }
+        record
+    }
+
+    /// A call with the snapshots `<name>-before` and `<name>-after`.
+    fn call(name: &str) -> [Value; 2] {
+        [
+            json!({"type": "tool_call_started", "call_id": name, "name": "shell", "input": {},
+                "before_sha256": null, "after_sha256": null,
+                "workspace_before": format!("{name}-before")}),
+            json!({"type": "tool_call_finished", "call_id": name, "status": "completed",
+                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
+                "workspace_after": format!("{name}-after")}),
+        ]
+    }
+
+    fn around(lines: &[Value], after_seq: u64, through_seq: u64) -> Vec<(u64, String)> {
+        let record = record(lines);
+        let path: Vec<&Line> = record.iter().collect();
+        snapshots_around(&path, after_seq, through_seq)
+            .into_iter()
+            .map(|(number, pair)| (number, format!("{} {}", pair.before, pair.after)))
+            .collect()
+    }
+
+    #[test]
+    fn only_calls_of_the_stretch_are_compared() {
+        let lines = [call("a"), call("b"), call("c")].concat();
+        let b = (3, "b-before b-after".to_owned());
+        assert_eq!(around(&lines, 2, 4), [b]);
+    }
+
+    #[test]
+    fn the_calls_since_the_last_check_are_compared_however_old_they_are() {
+        let check = json!({"type": "check_started", "command": "make test"});
+        let old = [&call("a")[..], &[check.clone()], &call("b"), &call("c")].concat();
+        let numbers = |lines: &[Value], after_seq, through_seq| {
+            let around = around(lines, after_seq, through_seq);
+            around.iter().map(|(number, _)| *number).collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(&old, 5, 7), [4, 6]);
+        // One that ran after the stretch says nothing of it.
+        let late = [&call("a")[..], &call("b"), &[check], &call("c")].concat();
+        assert_eq!(numbers(&late, 2, 4), [3]);
+        assert_eq!(numbers(&late, 2, 7), [3, 6]);
+    }
+}
