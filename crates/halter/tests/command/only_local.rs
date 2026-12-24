@@ -27,7 +27,7 @@ fn only_local_in_the_project(scratch: &Scratch) {
 #[test]
 fn a_project_that_allows_only_local_models_runs_one_and_refuses_the_rest() {
     let [ollama, models] = says_it_has_the_model();
-    let server = ModelServer::start(vec![ollama, models, text("The dates are fixed.")]);
+    let server = ModelServer::start_to_be_found(vec![ollama, models, text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
     only_local_in_the_project(&scratch);
 
