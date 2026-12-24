@@ -54,6 +54,8 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                 ..
             } => {
                 stood.running.started(*job, command, ports);
+                // The digest tells of the job's own end where it ended.
+                stood.not_worked.remove(command);
                 stood.jobs.insert(*job);
                 stood.changed_since_check = true;
             }
@@ -93,7 +95,8 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
 #[derive(Default)]
 struct Stood<'a> {
     files: ChangedFiles,
-    /// The commands that did not work when they last ran, each with the number of that run.
+    /// The commands that did not work when they last ran, each with the number of that run. One whose
+    /// last run was a background job is not in it.
     not_worked: BTreeMap<String, (u64, LastRun)>,
     /// The last run of the user's check.
     last_check: Option<LastCheck<'a>>,

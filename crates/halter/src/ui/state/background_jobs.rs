@@ -117,7 +117,7 @@ impl State {
         let running = self.jobs_that_run();
         match &mut self.page {
             Some(Page::Jobs(page)) => {
-                page.changed(jobs_awake(&self.lines, &self.beside_jobs.slept))
+                page.changed(jobs_awake(&self.lines, &self.beside_jobs.slept));
             }
             Some(Page::Closing(page)) => page.changed(running),
             _ => {}

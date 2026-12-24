@@ -952,6 +952,20 @@ fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
 }
 
 #[test]
+fn a_command_that_failed_and_then_ran_as_a_job_did_not_fail_last() {
+    let mut record = Record::new();
+    record.run("make test", 2, "");
+    let lint = record.run("make lint", 2, "");
+    let started = json!({"job": 1, "call_id": "call_1", "command": "make test", "ports": [],
+        "output_file": "outputs/job-1.txt"});
+    record.add("job_started", started);
+
+    let text = record.whole();
+    let last_failed = format!("Last run failed: #{lint}");
+    assert!(standing(&text).contains(&last_failed.as_str()), "{text}");
+}
+
+#[test]
 fn the_jobs_that_still_run_are_named_with_their_ports() {
     let mut record = Record::new();
     for (job, command, ports) in [

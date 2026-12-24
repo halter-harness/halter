@@ -661,6 +661,30 @@ fn a_job_needs_a_look_when_it_failed_or_was_cut_off_and_never_ran_again() {
 }
 
 #[test]
+fn a_command_that_ran_again_counts_by_its_last_run_as_a_call_or_as_a_job() {
+    let failed = json!({"ending": "exited", "exit_code": 1});
+    let passed = json!({"ending": "exited", "exit_code": 0});
+    let mut record = Record::new();
+    record.run("make test", 2, "");
+    add_job(&mut record, 1, "make test", Some(&passed));
+    add_job(&mut record, 2, "make lint", Some(&failed));
+    record.run("make lint", 0, "");
+    assert_eq!(session_report(&record.lines, None).needs_a_look, []);
+
+    add_job(&mut record, 3, "make lint", Some(&failed));
+    let last = record.run("make test", 2, "");
+    let looks = session_report(&record.lines, None).needs_a_look;
+    let [
+        NeedsALook::JobEnded { job: 3, .. },
+        NeedsALook::CommandFailed { call, .. },
+    ] = &looks[..]
+    else {
+        panic!("{looks:?}");
+    };
+    assert_eq!(*call, named(last, "make test"));
+}
+
+#[test]
 fn a_job_that_was_cut_off_needs_a_look_also_in_turns_taken_back() {
     let mut record = Record::new();
     record.prompt("serve it");
