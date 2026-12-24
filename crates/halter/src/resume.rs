@@ -272,7 +272,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         &person,
     )?;
     let setup = ResumeSetup {
-        limits: caps.limits(&stopped.manifest().profile.model, &policy, &person),
+        limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
         clock: SystemClock,
         when_asked,

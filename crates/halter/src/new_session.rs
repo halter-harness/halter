@@ -161,7 +161,7 @@ fn ready_as(
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
-        limits: args.caps.limits(&profile.model, &policy, &person),
+        limits: args.caps.limits(&profile.model),
         profile,
         workspace,
         sessions_dir,
