@@ -8,6 +8,7 @@ use crate::changed_profile::is_same_model;
 use crate::context::is_complete;
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
+use crate::job_ending::JobEnding;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
@@ -41,6 +42,7 @@ pub(super) fn section(
     let mut text = String::new();
     let mut check_started = None;
     let mut profile = None;
+    let mut job_commands = BTreeMap::new();
     for line in of.path {
         let is_leaving = line.seq > of.after_seq && line.seq <= of.through_seq;
         let mut add = |item: &str| {
@@ -75,6 +77,21 @@ pub(super) fn section(
                 if let Some(call) = calls.get(&line.seq) {
                     add(&call_item(of, call, tells_of_unsaved));
                 }
+            }
+            Entry::JobStarted { job, command, .. } => {
+                let command = one_line(command, CALL_CHARACTERS);
+                add(&format!("#{} job {job} started: {command}\n", line.seq));
+                job_commands.insert(*job, command);
+            }
+            Entry::JobEnded {
+                job,
+                ending,
+                ran_ms,
+                ..
+            } => {
+                let command = job_commands.get(job).map_or("", String::as_str);
+                let end = job_end(ending, *ran_ms);
+                add(&format!("#{} job {job} `{command}` {end}\n", line.seq));
             }
             Entry::CheckStarted { command, .. } => check_started = Some((line.seq, command)),
             Entry::CheckFinished {
@@ -129,8 +146,6 @@ pub(super) fn section(
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
             | Entry::Compacted { .. }
-            | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }
@@ -283,6 +298,19 @@ fn shell_end(status: ToolStatus, exit_code: Option<i32>, output: &str) -> Option
         (ToolStatus::Failed, _) => Some(format!("failed: {}", first_line())),
         (status, _) => Some(status_words(status).to_owned()),
     }
+}
+
+/// How a background job ended.
+fn job_end(ending: &JobEnding, ran_ms: Option<u64>) -> String {
+    if let JobEnding::Exited {
+        exit_code: Some(code),
+        ..
+    } = ending
+    {
+        return format!("→ exit {code}");
+    }
+    // It can hold a path or a reason, which nobody has made safe.
+    one_line(&ending.words(ran_ms), FAILURE_CHARACTERS)
 }
 
 /// How a run of the user's check ended.

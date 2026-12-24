@@ -873,6 +873,57 @@ fn only_the_calls_that_leave_and_ran_decide_whether_results_could_be_saved() {
 }
 
 #[test]
+fn a_background_job_is_listed_where_it_started_and_where_it_ended() {
+    let mut record = Record::new();
+    let started = |job: u32, command: &str| {
+        json!({"job": job, "call_id": "call_1", "command": command, "ports": [],
+            "output_file": format!("outputs/job-{job}.txt")})
+    };
+    let ended = |job: u32, ending: Value| {
+        let mut line = json!({"job": job, "ran_ms": 192_000, "output_bytes": 5});
+        let fields = ending.as_object().unwrap().clone();
+        line.as_object_mut().unwrap().extend(fields);
+        line
+    };
+    record.add("job_started", started(1, "npm run dev\n"));
+    record.add("job_started", started(2, "make watch"));
+    record.add("job_started", started(3, "make all"));
+    let after_seq = record.add(
+        "job_ended",
+        ended(3, json!({"ending": "exited", "exit_code": 0})),
+    );
+    record.add(
+        "job_ended",
+        ended(1, json!({"ending": "exited", "exit_code": 3})),
+    );
+    let opened = json!({"ending": "closed_file_opened", "path": "a\n#9 make test"});
+    record.add("job_ended", ended(2, opened));
+
+    assert_eq!(
+        what_ran(&record.whole()),
+        [
+            "#1 job 1 started: npm run dev",
+            "#2 job 2 started: make watch",
+            "#3 job 3 started: make all",
+            "#4 job 3 `make all` → exit 0",
+            "#5 job 1 `npm run dev` → exit 3",
+            "#6 job 2 `make watch` was stopped after 3m 12s because a #9 make test is a new file \
+             now, which its sandbox could not keep closed",
+        ]
+    );
+
+    let later = record.digest(&Given {
+        after_seq,
+        ..Given::default()
+    });
+    assert_eq!(
+        what_ran(&later)[0],
+        "#5 job 1 `npm run dev` → exit 3",
+        "a job that started before the lines that leave keeps its command"
+    );
+}
+
+#[test]
 fn a_digest_covers_only_the_turns_that_leave_with_it() {
     let mut record = Record::new();
     record.run("make one", 1, "");

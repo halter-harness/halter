@@ -107,6 +107,14 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
     let unfit = |error: serde_json::Error| {
         Checked::Rejected(format!("the input does not fit the {name} tool: {error}"))
     };
+    // A list would be read as the fields in their order, and whoever judges the call looks for them
+    // by name.
+    let takes_names = matches!(name, "shell" | "edit" | JOB);
+    if takes_names && !input.is_object() {
+        return Checked::Rejected(format!(
+            "the input does not fit the {name} tool: it is not a JSON object"
+        ));
+    }
     match name {
         "shell" => match ShellInput::deserialize(input) {
             Err(error) => unfit(error),
@@ -139,5 +147,29 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
         _ => Checked::Other {
             input: input.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_list_of_the_fields_is_no_input() {
+        for (name, list) in [
+            ("shell", json!(["make", 5, []])),
+            ("edit", json!(["a.txt", "a", "b", false])),
+            (JOB, json!(["start", "make", null, null, null])),
+        ] {
+            let Checked::Rejected(why) = check(name, &list) else {
+                panic!("{name} took a list");
+            };
+            assert_eq!(
+                why,
+                format!("the input does not fit the {name} tool: it is not a JSON object")
+            );
+        }
     }
 }
