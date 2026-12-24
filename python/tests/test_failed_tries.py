@@ -300,7 +300,9 @@ def test_files_that_a_command_filled_with_junk_stop_nothing(tmp_path: Path, plan
     write_trace(job / trial.name)
     (job / trial.name / "agent" / "trajectory.json").write_text(planted)
     (failed,) = failed_tries([job])["failed_tries"]
-    assert len(failed["unread"]) == 3
+    record_reason, *others = failed["unread"]
+    assert record_reason.startswith(f"{trial.name}: ")
+    assert len(others) == 2
 
 
 def test_the_command_prints_the_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
