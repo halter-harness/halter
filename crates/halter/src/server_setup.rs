@@ -759,6 +759,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_package_file_of_one_megabyte_is_read_and_a_larger_one_is_not() {
+        let home = Home::new("npm-size");
+        let package = "mcp/tracker/node_modules/tracker";
+        home.file(&format!("{package}/serve.js"), "");
+        for (size, is_found) in [(1 << 20, true), ((1 << 20) + 1, false)] {
+            let about = r#"{"version": "1.2.0", "bin": "serve.js"}"#;
+            let padded = about.to_owned() + &" ".repeat(size - about.len());
+            home.file(&format!("{package}/package.json"), &padded);
+            let is_missing = matches!(home.find("npx tracker"), Ok(Found::NotInstalled(_)));
+            assert_ne!(is_missing, is_found, "{size}");
+        }
+    }
+
+    #[test]
     fn a_python_package_is_found_where_uv_puts_it() {
         let home = Home::new("uv");
         let install = |command: &str| Ok(Found::NotInstalled(command.to_owned()));

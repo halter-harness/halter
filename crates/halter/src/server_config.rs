@@ -886,6 +886,7 @@ pub(crate) mod tests {
     fn no_debug_output_shows_a_key() {
         let config = read_config(r#"{"command": "a", "env": {"B": "made-up"}}"#);
         let shown = format!("{config:?}");
+        assert!(shown.contains(r#"{"B": Some(Hidden)}"#), "{shown}");
         assert!(!shown.contains("made-up"), "{shown}");
     }
 }
