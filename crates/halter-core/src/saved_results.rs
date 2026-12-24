@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::digest::SavedResult;
 use crate::event::{Entry, Line};
 use crate::past_calls::past_calls;
+use crate::tool::job_file::job_file;
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder, file_name};
 use crate::tool::shell::LEFT_OUT_PART_SAVED_LINE;
 use crate::user_words::drops_a_text;
@@ -88,9 +89,21 @@ fn long_output(
     if has_own_file {
         let has_all = !shown.contains(&part_is_in(number));
         Some(SavedResult::Long { has_all, has_shown })
+    } else if let Some(job) = output_file.and_then(|file| job_of(outputs, file)) {
+        Some(SavedResult::OfJob { job, has_shown })
     } else {
         has_shown.then_some(SavedResult::Shown)
     }
+}
+
+/// The number of the background job that `output_file` belongs to, when it is one's and is still there.
+fn job_of(outputs: &OutputFolder, output_file: &str) -> Option<u32> {
+    let name = output_file
+        .strip_prefix(OUTPUTS_FOLDER)?
+        .strip_prefix('/')?;
+    let job = name.strip_prefix("job-")?.strip_suffix(".txt")?;
+    let job = job.parse().ok()?;
+    (name == job_file(job) && outputs.path().join(name).is_file()).then_some(job)
 }
 
 fn is_saved(outputs: &OutputFolder, name: &str, text: &str) -> bool {
