@@ -4,7 +4,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,9 +36,6 @@ const NOTHING_CHANGES: Duration = Duration::from_millis(10);
 
 /// How long to wait between two tries to get the pipes for the lists.
 const BETWEEN_TRIES: Duration = Duration::from_millis(1);
-
-/// A program of the system's that does nothing.
-const ENDS_AT_ONCE: &str = "/usr/bin/true";
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -183,9 +179,8 @@ impl Processes {
             let listed = self.others(line, began + (end - began) / 2);
             // What starts from now on gets the numbers after the reader's.
             let reader = self.last_reader.filter(|_| listed.is_ok());
-            let newest = reader.or_else(start_the_newest);
-            let all = listed.unwrap_or_else(|_| look_without_a_list(newest, end));
-            let mut newest = newest.map(Newest::known);
+            let mut newest = reader.map_or_else(Newest::unknown, Newest::known);
+            let all = listed.unwrap_or_else(|_| look_for_every_other(end).collect());
             // All get it at one moment, since a stopped one can run again when another ends, and one
             // that can't end yet may wait for another.
             for other in &all {
@@ -206,8 +201,7 @@ impl Processes {
                 // What one that is gone was starting is there by now, so this comes first.
                 left.retain(|pid| look_inside(*pid).is_some());
                 let is_one_gone = left.len() < before;
-                let successors = newest.as_mut().map(|newest| newest.kill_successors(end));
-                let successors = successors.unwrap_or_default();
+                let successors = newest.kill_successors(end);
                 if is_one_gone || !successors.is_empty() {
                     last_change = Instant::now();
                 } else {
@@ -264,16 +258,31 @@ struct Newest {
     number: u32,
     /// A moment at which it was there.
     then: Instant,
+    /// Whether a newer one can be anywhere, so that all numbers are asked for each time.
+    is_a_guess: bool,
 }
 
 impl Newest {
     fn known((number, then): (u32, Instant)) -> Newest {
-        Newest { number, then }
+        Newest {
+            number,
+            then,
+            is_a_guess: false,
+        }
+    }
+
+    fn unknown() -> Newest {
+        Newest {
+            number: Pid::this().as_raw().unsigned_abs(),
+            // This runs in its own process, outside the clock Halter passes around.
+            then: Instant::now(),
+            is_a_guess: true,
+        }
     }
 
     /// Whether macOS can have given out `count` numbers since this one was there.
     fn has_up_to(self, count: u128) -> bool {
-        count <= given_out_since(self.then)
+        self.is_a_guess || count <= given_out_since(self.then)
     }
 
     /// Kills each process that started since this one, and gives them back. The last of them is the
@@ -296,40 +305,16 @@ impl Newest {
             if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
                 signal(other.pid, Signal::SIGKILL);
                 killed.push(other.pid);
-                *self = Newest::known((number, Instant::now()));
+                *self = Newest {
+                    number,
+                    then: Instant::now(),
+                    ..first
+                };
                 before_this = count;
             }
         }
         killed
     }
-}
-
-/// Starts a process and ends it, and gives its number with a moment before that. What starts later gets
-/// the numbers after it, as with the process that reads a list. None when no process can start.
-fn start_the_newest() -> Option<(u32, Instant)> {
-    // This runs in its own process, outside the clock Halter passes around.
-    let then = Instant::now();
-    let mut process = Command::new(ENDS_AT_ONCE)
-        .stdin(Stdio::null())
-        .spawn()
-        .ok()?;
-    // Another one in the sandbox can have stopped it, and then it would never end by itself. The kill
-    // fails only when it is gone already.
-    let _ = process.kill();
-    process.wait().ok()?;
-    Some((process.id(), then))
-}
-
-/// The other processes in the sandbox that a search without a list finds. It takes half of the time
-/// until `end` at most, and then looks at those that started since `newest` too. So it sees a program
-/// that always starts its successor, however far it got.
-fn look_without_a_list(newest: Option<(u32, Instant)>, end: Instant) -> Vec<Other> {
-    // This runs in its own process, outside the clock Halter passes around.
-    let now = Instant::now();
-    let halfway = now + end.saturating_duration_since(now) / 2;
-    let mut others: Vec<_> = look_for_every_other(halfway).collect();
-    others.extend(newest.into_iter().flat_map(started_since));
-    others
 }
 
 /// Every other process in the sandbox, found by asking for each number there is until `end`.
@@ -473,6 +458,7 @@ fn look_at(pid: Pid) -> Option<(Other, bool)> {
 mod tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
+    use std::process::Command;
 
     use nix::sys::wait::{WaitPidFlag, waitpid};
 
