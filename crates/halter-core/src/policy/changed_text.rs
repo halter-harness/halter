@@ -1,17 +1,17 @@
 //! Writes one changed setting into the text of a policy file, with the rest left as it was.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use toml_edit::ser::ValueSerializer;
-use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, Value};
 
 use crate::policy::extension_settings::{HookTable, hook_settings};
 use crate::policy::setting_change::PolicyChange;
-use crate::policy::{PolicyError, applied_folder, expand, name_list};
+use crate::policy::{PolicyError, ServerPlace, applied_folder, expand, name_list};
 use crate::tool_word::ToolWord;
 
 /// The project a server is switched in or a host is allowed in.
@@ -60,6 +60,8 @@ fn edited(
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
         PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
         PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),
+        PolicyChange::NewServer { name, place } => with_server(text, name, place),
+        PolicyChange::ToolsOff { server, tools } => with_tools_off(text, server, tools),
         PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
         PolicyChange::Server { name, on: true } => {
             match without_name(text, project, "mcp_off", name) {
@@ -144,6 +146,65 @@ fn without_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) 
         if let Some(names) = table.get_mut(list).and_then(Item::as_array_mut) {
             name_list::remove(names, name);
         }
+    }
+    Some(document.to_string())
+}
+
+/// `text` with the table of a new server at its end.
+fn with_server(text: &str, name: &str, place: &ServerPlace) -> Option<String> {
+    let document = document(text)?;
+    // A table on one line takes no table of its own further down.
+    if document.get("mcp").is_some_and(Item::is_value) {
+        return None;
+    }
+    Some(with_lines_at_the_end(text, &server_table(name, place)))
+}
+
+/// The lines that set up the server `name` at `place`, as the policy file takes them.
+pub fn server_table(name: &str, place: &ServerPlace) -> String {
+    let list = |words: &[String]| Value::from_iter(words).to_string();
+    let mut lines = vec![format!("[mcp.{}]", Key::new(name))];
+    match place {
+        ServerPlace::Local(local) => {
+            lines.push(format!("command = {}", list(&local.command)));
+            if !local.credentials.is_empty() {
+                lines.push(format!("credentials = {}", list(&local.credentials)));
+            }
+            if !local.hosts.is_empty() {
+                lines.push(format!("hosts = {}", list(&local.hosts)));
+            }
+        }
+        ServerPlace::Hosted { url, token } => {
+            lines.push(format!("url = {}", Value::from(url.as_str())));
+            if let Some(token) = token {
+                lines.push(format!("token = {}", Value::from(token)));
+            }
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `text` with those of a server's `tools` added that it doesn't name yet, each off and on a line of
+/// its own.
+fn with_tools_off(text: &str, server: &str, tools: &BTreeSet<String>) -> Option<String> {
+    let mut document = document(text)?;
+    let server = document.get_mut("mcp")?.get_mut(server)?;
+    if server.get("tools").is_some()
+        && let Some(named) = server.get_mut("tools")
+    {
+        for tool in tools {
+            if named.as_table_like()?.get(tool).is_none() {
+                set(named, tool, written(ToolWord::Off))?;
+            }
+        }
+        return Some(document.to_string());
+    }
+    let words = tools.iter().map(|tool| (tool, written(ToolWord::Off)));
+    if let Some(table) = server.as_table_mut() {
+        table.insert("tools", Item::Table(words.collect()));
+    } else {
+        let table = server.as_inline_table_mut()?;
+        table.insert("tools", Value::InlineTable(words.collect()));
     }
     Some(document.to_string())
 }

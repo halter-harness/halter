@@ -69,7 +69,7 @@ fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
         {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
     ]});
     // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
-    let here = ModelServer::start(vec![
+    let here = ModelServer::start_to_be_found(vec![
         Reply::Status(404, json!({})),
         Reply::Status(200, models),
         text("The dates are fixed."),
@@ -255,7 +255,7 @@ fn a_model_server_on_this_machine_is_found_asked_about_and_remembered() {
         {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
     ]});
     // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
-    let here = ModelServer::start(vec![
+    let here = ModelServer::start_to_be_found(vec![
         Reply::Status(404, json!({})),
         Reply::Status(200, models),
         text("The dates are fixed."),
@@ -475,7 +475,10 @@ fn a_session_whose_key_is_gone_goes_on_once_the_key_is_stored() {
         .written
         .wait_for_a_row("This session has its new key now.");
     halter.press("\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
+    let ended = || scratch.record().matches("prompt_ended").count();
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -506,7 +509,10 @@ fn a_session_whose_key_is_gone_opens_with_the_models_and_goes_on_with_another() 
     halter.press("/model-2\r");
     keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("look again\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
+    let ended = || scratch.record().matches("prompt_ended").count();
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");

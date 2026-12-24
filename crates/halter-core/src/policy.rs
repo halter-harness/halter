@@ -33,9 +33,10 @@ mod setting_change;
 
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
+pub use changed_text::server_table;
 pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
-    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
+    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name, server_name_for,
 };
 pub use project_extensions::ProjectExtensions;
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
@@ -955,7 +956,7 @@ fn check_words(words: &[String]) -> Result<(), String> {
 }
 
 /// Whether a name in capital letters ends the way the name of a credential usually does.
-fn ends_like_a_credential(name: &str) -> bool {
+pub fn ends_like_a_credential(name: &str) -> bool {
     let singular = name.strip_suffix('S').unwrap_or(name);
     CREDENTIAL_ENDINGS
         .iter()
