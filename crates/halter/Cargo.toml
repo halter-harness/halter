@@ -16,6 +16,7 @@ crash-points = ["halter-core/crash-points"]
 
 [dependencies]
 clap.workspace = true
+crossterm.workspace = true
 halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
 halter-mcp = { path = "../halter-mcp" }
