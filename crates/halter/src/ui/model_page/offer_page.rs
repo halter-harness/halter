@@ -636,4 +636,14 @@ mod tests {
         assert_eq!(named(&"a".repeat(60)), "a".repeat(60));
         assert_eq!(named(&"a".repeat(61)), format!("{}…", "a".repeat(60)));
     }
+
+    #[test]
+    fn a_file_that_adds_words_to_every_prompt_is_refused_with_what_they_would_do() {
+        let says = refusal(&NoOffer::File {
+            id: "someone/example-GGUF".to_owned(),
+            made_from: None,
+            problem: ModelFileError::WordsInMark,
+        });
+        assert!(says[0].contains("The model would take them for yours."));
+    }
 }

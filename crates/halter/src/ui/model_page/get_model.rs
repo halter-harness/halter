@@ -684,7 +684,7 @@ mod tests {
                 here: &self.here,
                 loading: self.loading.as_ref(),
             };
-            self.page.keys("return", false, around)[0].does.to_string()
+            self.page.keys("return", false, around)[0].does.clone()
         }
 
         /// The number of the page's first row that a window too low for it shows.
