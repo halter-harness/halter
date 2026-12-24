@@ -26,6 +26,18 @@ pub struct KeptMessage {
 }
 
 impl KeptMessage {
+    /// Whether each picture that comes with the message goes to the model as one, in their order. The
+    /// model gets the name of another, with the reason.
+    pub fn shows_pictures(&self) -> Vec<bool> {
+        let kinds = self.attached.iter().map(|file| &file.kind);
+        kinds
+            .filter_map(|kind| match kind {
+                MessageFileKind::Picture { picture } => Some(picture.is_some()),
+                MessageFileKind::Pdf { .. } => None,
+            })
+            .collect()
+    }
+
     /// The line for a message that came while the prompt with this number ran.
     pub(super) fn during(self, prompt: u32) -> Entry {
         Entry::UserMessage {
@@ -45,6 +57,15 @@ impl From<String> for KeptMessage {
     }
 }
 
+/// Something that comes with a message, which the user's words name by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessagePart {
+    /// A link or a text file, which goes into the message as it is.
+    Named(Attached),
+    /// A picture or a PDF, which is saved first.
+    Picked(PickedFile),
+}
+
 /// Saves what comes with the messages of one session. A clone does the same.
 #[derive(Debug, Clone)]
 pub struct FileKeeper {
@@ -57,7 +78,22 @@ pub struct FileKeeper {
 }
 
 impl FileKeeper {
-    /// Saves `files`, and makes the message `text` with them, in their order.
+    /// Whether the session's model reads pictures, or none when nobody said.
+    pub fn reads_pictures(&self) -> Option<bool> {
+        self.reads_pictures
+    }
+
+    /// Saves `files`, and makes the message `text` with them, in their order, as `keep_parts` does.
+    ///
+    /// # Panics
+    ///
+    /// As `keep_parts` does.
+    pub async fn keep(&self, text: String, files: Vec<PickedFile>) -> KeptMessage {
+        let parts = files.into_iter().map(MessagePart::Picked).collect();
+        self.keep_parts(text, parts).await
+    }
+
+    /// Saves the files among `parts`, and makes the message `text` with all of them, in their order.
     ///
     /// A file that can't be saved, or a picture for a model that reads none, is only named in the
     /// message, with the reason. So are the pictures past what one message may bring. Keep one message
@@ -69,20 +105,28 @@ impl FileKeeper {
     /// # Panics
     ///
     /// When called outside a Tokio runtime, or while one ends.
-    pub async fn keep(&self, text: String, files: Vec<PickedFile>) -> KeptMessage {
+    pub async fn keep_parts(&self, text: String, parts: Vec<MessagePart>) -> KeptMessage {
         let keeper = self.clone();
-        match tokio::task::spawn_blocking(move || keeper.kept(&text, files)).await {
+        match tokio::task::spawn_blocking(move || keeper.kept(&text, parts)).await {
             Ok(kept) => kept,
             Err(error) => resume_unwind(error.into_panic()),
         }
     }
 
-    fn kept(&self, text: &str, files: Vec<PickedFile>) -> KeptMessage {
+    fn kept(&self, text: &str, parts: Vec<MessagePart>) -> KeptMessage {
         let mut held = Held::default();
-        let (told, attached): (Vec<Attached>, Vec<MessageFile>) = files
-            .into_iter()
-            .map(|file| self.keep_one(file, &mut held))
-            .unzip();
+        let mut told = Vec::new();
+        let mut attached = Vec::new();
+        for part in parts {
+            match part {
+                MessagePart::Named(named) => told.push(named),
+                MessagePart::Picked(file) => {
+                    let (named, saved) = self.keep_one(file, &mut held);
+                    told.push(named);
+                    attached.push(saved);
+                }
+            }
+        }
         // The block of a skill that the user called comes last, so that it is known for one.
         let words = words_of_a_call(text).unwrap_or(text);
         let skill = &text[words.len()..];
@@ -148,7 +192,7 @@ impl FileKeeper {
             name: name.clone(),
             uri: match place {
                 Some(place) => place.to_string_lossy().into_owned(),
-                None => original_name.unwrap_or_else(|| "the clipboard".to_owned()),
+                None => original_name.unwrap_or_else(|| "no file".to_owned()),
             },
             text: Some(text),
         };
