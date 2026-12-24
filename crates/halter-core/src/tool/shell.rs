@@ -459,8 +459,8 @@ impl Shell {
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
-    ///   Seatbelt sandbox the watchdog stops the group as when Halter dies, since what has left
-    ///   the group is stopped from inside.
+    ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
+    ///   stopped from inside.
     /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
     ///   bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
@@ -1237,9 +1237,8 @@ struct Group {
 enum WhenDropped {
     /// It is killed at once, and the watchdog kills it again and exits.
     Kill,
-    /// The watchdog asks it to stop and kills it a moment later, as when Halter dies. That is for a
-    /// group whose first process then stops also what has left the group, which nobody could after
-    /// a kill.
+    /// It is asked to end, and the watchdog kills it a moment later. That is for a group whose first
+    /// process then stops also what has left the group, which nobody could after a kill.
     Ask,
 }
 
@@ -1248,6 +1247,11 @@ impl Group {
         for &signal in signals {
             send(self.command, signal);
         }
+    }
+
+    fn ask_to_end(&self) {
+        // A paused process cannot act on SIGTERM until it is woken.
+        self.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     fn kill(&self) {
@@ -1270,7 +1274,11 @@ impl Drop for Group {
                     self.kill();
                     watchdog.kill_again();
                 }
-                WhenDropped::Ask => drop(watchdog),
+                WhenDropped::Ask => {
+                    self.ask_to_end();
+                    // It acts as if Halter had died: it asks once more, and then kills the group.
+                    drop(watchdog);
+                }
             }
         }
     }

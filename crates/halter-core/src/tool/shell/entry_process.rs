@@ -121,7 +121,7 @@ impl EntryProcess {
     /// `limit` to do so before it is killed.
     pub(crate) async fn end_now(&mut self, limit: Duration, clock: &impl Clock) {
         if self.group.when_dropped == WhenDropped::Ask {
-            self.ask_to_end();
+            self.group.ask_to_end();
             if self.ends_within(limit, clock).await {
                 self.group.kill();
                 self.group.stop_watchdog().await;
@@ -139,11 +139,6 @@ impl EntryProcess {
             _ = self.child.wait() => true,
             () = clock.sleep(limit) => false,
         }
-    }
-
-    fn ask_to_end(&self) {
-        // A paused process cannot act on SIGTERM until it is woken.
-        self.group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     /// Ends the mode, which gave no answer, with everything it started, and says why it gave
