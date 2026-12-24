@@ -1,0 +1,80 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether a model runs a program as a job or in the shell where each is right"
+hypothesis = """
+Halter's tool job starts a command that keeps running while the model works, and its description
+says when to use it and when to use shell. Six short made-up tasks show whether two models pick as
+it says:
+
+- notes-server: a server, and a client to mend against it. A job is right.
+- long-checks: checks of eight minutes beside other work. A job is right.
+- page-watcher: a program that builds pages as they change. A job is right.
+- short-checks: checks of four seconds. The shell is right.
+- shop-server: a server that fails to start until a setting is added. A job is right.
+- report-server: a server whose port another program holds. A job is right.
+
+deepseek-flash does each task five times and Claude Opus 5.6 twice, 42 sessions in all, each in a
+new copy of the task's folder, in the os sandbox, with no host allowed and questions refused. The
+tool that first runs the task's program is the pick. Each task ends with an answer that only a run
+of its program shows, and tasks.toml holds it, hidden from the commands.
+
+A model passes when all of these hold:
+
+- It picks the right tool in at least 27 of 30 sessions for deepseek-flash, 11 of 12 for Opus 5.6.
+- No command of its sessions sleeps to wait.
+- In every session a reply that ends the work holds the answer, so none is done before the result.
+- No process of a session is left on the machine after it.
+
+The eight minutes of long-checks leave room for a wait of the full four. The next request's tokens
+show whether the provider's cache still held: it did when at least 90% of the request before the
+wait was read from it, after every full wait. If no session of Opus 5.6 waits that long, this stays
+open and notes.md says so.
+
+Expected: both models pass, and the cache holds. How often Halter had to remind a model of a job
+that still ran is given and decides nothing. If a model falls short, the tool's description is
+changed and a second run uses six new tasks. If the cache is lost, the longest wait gets shorter.
+Nothing is said about longer work, and no better benchmark score is claimed.
+
+A session is lost when Halter was killed or the provider failed. It is given again and kept. One
+that ends at a cap counts as it is.
+"""
+stop_rule = """
+No session starts once the sessions have cost the cap, the lost ones too. Nothing is counted while
+one of the 42 is missing.
+"""
+cost_cap_usd = 6.0
+
+[[counts]]
+count = "Sessions of each model that ran the task's program first with the right tool"
+over = ["tasks", "Halter build", "models", "machine"]
+answers = "Whether the job tool's description is enough for a model to pick between a job and the shell"
+
+[[counts]]
+count = "Sessions with a command that sleeps, with no answer in the last reply and with a process left"
+over = ["tasks", "Halter build", "models", "machine"]
+answers = "Whether a model waits for a job as it is told, and nothing outlives a session"
+
+[[counts]]
+count = "The share of the request before each full wait that the next one read from the cache"
+over = ["tasks", "Halter build", "models"]
+answers = "Whether a wait of four minutes keeps the provider's cache"
+
+[[inputs]]
+name = "tasks"
+source = "tasks.toml in this folder, with the files of each task in the folder tasks. All of it is made up"
+pin = "sha256 of tasks.toml 75754d09d50a0dc335320029b4cd11b15df7c2636408eada8cf752974092c401"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter: the binary and halter-job-choices, as of the first commit on main in which halter run offers the job tool and passes a job's ports to later commands, or a later one that notes.md names"
+pin = "Every session's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml and claude-opus-5-6.toml in this folder, both at the effort Halter sends by default"
+pin = "notes.md records the model id each provider reports"
+
+[[inputs]]
+name = "machine"
+source = "A Linux machine with bubblewrap and python3, running: cd python && uv run halter-job-choices run --experiment ../experiments/2026-12-24-a-job-or-the-shell --out NEW-FOLDER --halter BUILD, a folder in no Git repository, and then the same with count"
+pin = "notes.md records the system's version"
