@@ -325,23 +325,6 @@ impl ModelList {
         .await
     }
 
-    /// Takes the download whose first file has the checksum `file_sha256` off the list in `home`, if
-    /// it is there.
-    ///
-    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
-    /// without it.
-    pub async fn forget_unfinished(
-        home: &Path,
-        file_sha256: &str,
-        clock: &impl Clock,
-    ) -> Result<(), ModelListError> {
-        change(home, clock, |list| {
-            let is_it = |model: &UnfinishedModel| model.file_sha256() == Some(file_sha256);
-            list.unfinished.retain(|model| !is_it(model));
-        })
-        .await
-    }
-
     /// Notes the new dates of `files`, which Halter has read all of and found unchanged, at each
     /// model in the list in `home` that has these files. The rest of the list stays as it is now.
     ///

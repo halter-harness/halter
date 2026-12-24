@@ -243,10 +243,6 @@ async fn a_download_is_on_the_list_until_its_model_is_or_it_is_forgotten() {
         .unwrap();
     assert_eq!(read().unfinished, [begun[1].clone(), begun[2].clone()]);
     assert_eq!(read().local.len(), 1);
-    ModelList::forget_unfinished(home.path(), &"b".repeat(64), &clock())
-        .await
-        .unwrap();
-    assert_eq!(read().unfinished, [begun[2].clone()]);
 }
 
 #[tokio::test]
