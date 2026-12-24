@@ -192,9 +192,9 @@ impl Processes {
                 return;
             }
             found_none = left.is_empty();
-            if !found_none {
-                // What starts from now on gets the numbers after the reader's.
-                follow_the_killed(&mut left, self.last_reader, end);
+            // What starts from now on gets the numbers after the reader's.
+            if let Some(reader) = self.last_reader.filter(|_| !found_none) {
+                follow_the_killed(&mut left, reader, end);
             }
         }
     }
@@ -296,10 +296,8 @@ fn kill_each(seen: &[Other]) -> Vec<Pid> {
 
 /// Kills what the killed processes in `left` were starting, until nothing has changed for a while or
 /// until `end`. What starts from now on has a number after that of `newest`.
-fn follow_the_killed(left: &mut Vec<Pid>, newest: Option<(u32, Instant)>, end: Instant) {
-    let Some(mut newest) = newest.map(Newest::known) else {
-        return;
-    };
+fn follow_the_killed(left: &mut Vec<Pid>, newest: (u32, Instant), end: Instant) {
+    let mut newest = Newest::known(newest);
     // This runs in its own process, outside the clock Halter passes around.
     let mut last_change = Instant::now();
     while Instant::now() < end {
@@ -331,9 +329,12 @@ fn kill_without_a_list(end: Instant) {
     let halfway = now + end.saturating_duration_since(now) / 2;
     let mut left = kill_each(&look_for_every_other(halfway).collect::<Vec<_>>());
     while Instant::now() < end {
-        // None can start while the job has used up all the processes that can run at once. One that is
-        // gone leaves room.
-        follow_the_killed(&mut left, start_the_newest(), end);
+        match start_the_newest() {
+            Some(newest) => follow_the_killed(&mut left, newest, end),
+            // The job may have used up all the processes that can run at once. Then asking for each
+            // number again is all that is left, and one that is gone leaves room.
+            None => left = kill_each(&look_for_every_other(end).collect::<Vec<_>>()),
+        }
     }
 }
 
