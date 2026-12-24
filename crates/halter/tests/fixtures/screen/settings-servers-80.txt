@@ -4,16 +4,16 @@
 
       MCP servers
 
-      Server   Status                          Tools   Tool definitions
-      docs     Off here. On in new sessions.   1       212 tokens
-   ❯  github   On                              1       212 tokens
-      linear   Needs review                    0       Not reviewed yet
+      Server         Status                          Tools   Tool definitions
+      docs           Off here. On in new sessions.   1       212 tokens
+   ❯  github         On                              1       212 tokens
+      linear         Needs review                    0       Not reviewed yet
+
+      Add a server
 
 
       github runs in its own sandbox. It can reach api.github.com and gets
       EXAMPLE_TRACKER_TOKEN.
-
-
 
 
 

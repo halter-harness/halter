@@ -33,7 +33,7 @@ use crate::ui::item_lines::{
 use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
-use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::layout::{Layout, PictureHint, Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
@@ -45,7 +45,7 @@ use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
+use crate::ui::state::{Activity, ConversationView, CopyRow, Page, PictureRow, State};
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
@@ -197,25 +197,24 @@ fn draw_everything(
     let list_top = draw_command_list(frame.buffer_mut(), state, writing_top, pad, look);
     let buffer = frame.buffer_mut();
     // Messages waiting to be read sit above that, with an empty row between.
-    let unread = waiting_lines(state, width, look);
-    let room = list_top.saturating_sub(HEADER_ROWS + 3);
-    let unread_rows = u16::try_from(unread.len()).unwrap_or(u16::MAX).min(room);
-    let unread_top = list_top - unread_rows - u16::from(unread_rows > 0) * pad;
-    for (row, line) in (unread_top..).zip(unread.iter().take(usize::from(unread_rows))) {
-        put(buffer, area, row, line);
-    }
+    let unread_top = draw_waiting(buffer, state, list_top, pad, look);
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
-    let (lines, copies) = if state.has_conversation() {
+    let (lines, copies, pictures) = if state.has_conversation() {
         let layout = Layout {
             view: state.view,
             spacing,
+            picture_hint: state.has_viewer.then_some(PictureHint {
+                key: look.keys.open_picture,
+                clicks: state.clicks,
+            }),
         };
         let drawn = conversation_lines(&state.items, state.activity, now, width, layout, theme);
         state.set_item_starts(drawn.item_starts);
-        (drawn.lines, drawn.copies)
+        (drawn.lines, drawn.copies, drawn.pictures)
     } else {
-        (start_lines(facts, state, width, look), Vec::new())
+        let lines = start_lines(facts, state, width, look);
+        (lines, Vec::new(), Vec::new())
     };
     state.set_view(ConversationView {
         lines: lines.len(),
@@ -249,11 +248,30 @@ fn draw_everything(
         })
         .collect();
     state.set_copy_rows(copy_rows);
+    let picture_rows = pictures.into_iter().filter_map(|(line, picture)| {
+        let row = shown_row(conversation, top, line)?;
+        Some(PictureRow { row, picture })
+    });
+    state.set_picture_rows(picture_rows.collect());
     note_drawn(state, bar_seen_since, now);
     draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
+}
+
+/// Draws the messages waiting to be read, `pad` rows above the row `below`, and gives the row that
+/// they start at.
+fn draw_waiting(buffer: &mut Buffer, state: &State, below: u16, pad: u16, look: &Look) -> u16 {
+    let area = buffer.area;
+    let unread = waiting_lines(state, usize::from(area.width), look);
+    let room = below.saturating_sub(HEADER_ROWS + 3);
+    let rows = u16::try_from(unread.len()).unwrap_or(u16::MAX).min(room);
+    let top = below - rows - u16::from(rows > 0) * pad;
+    for (row, line) in (top..).zip(unread.iter().take(usize::from(rows))) {
+        put(buffer, area, row, line);
+    }
+    top
 }
 
 /// Draws what goes with the message under where the writing area of `writing_rows` rows is, and gives
@@ -512,6 +530,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         })
         .collect();
     state.set_copy_rows(copy_rows);
+    state.set_picture_rows(Vec::new());
     put_foot(buffer, area, foot);
     let status = status_line(state, facts, width, look);
     put(buffer, area, status_row, &status);
@@ -1649,11 +1668,13 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::held_prompts::HeldPrompts;
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
     use crate::skill_commands::SkillCommand;
+    use crate::stored_keys::MissingKey;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
@@ -2591,6 +2612,18 @@ mod tests {
         }
     }
 
+    /// Drags with the left button from one column and row to another.
+    fn drag(state: &mut State, from: (u16, u16), to: (u16, u16)) {
+        let left = MouseButton::Left;
+        state.take_mouse(mouse(MouseEventKind::Down(left), from.0, from.1), at_ms(0));
+        state.take_mouse(mouse(MouseEventKind::Drag(left), to.0, to.1), at_ms(10));
+        state.take_mouse(mouse(MouseEventKind::Up(left), to.0, to.1), at_ms(20));
+    }
+
+    fn click(state: &mut State, column: u16, row: u16) {
+        drag(state, (column, row), (column, row));
+    }
+
     fn at_ms(ms: i64) -> Timestamp {
         Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_millis(ms)
     }
@@ -3426,6 +3459,56 @@ mod tests {
     }
 
     #[test]
+    fn a_server_is_added_by_its_config_with_no_key_in_sight() {
+        use crate::server_setup::Found;
+        use crate::server_setup::tests::new_server;
+        use crate::ui::settings_page::server_examples::{here, with};
+
+        const CONFIG: &str = r#"{ "mcpServers": { "linear": {
+    "command": "npx", "args": ["-y", "linear-mcp@2.3.1"],
+    "env": { "LINEAR_API_KEY": "made-up-key" } } } }"#;
+        let mut state = finished();
+        state.show_settings(with(Vec::new()), here(), None);
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-no-servers",
+            &drawn(&mut state, 100, 30, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        // Where rows are few, the reason stays in sight with the row that is typed.
+        state.take_paste("{\"a\": {},\n\"b\": {},\n\"c\": {},\n\"d\": {},\n\"e\": {}\n}");
+        press(&mut state, &[ENTER]);
+        let screen = drawn(&mut state, 40, 12, "00:50.000");
+        assert_fixture("settings-add-server-refused-40", &screen);
+        press(&mut state, &[KeyCode::Backspace; 60]);
+        state.take_paste(CONFIG);
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server{size}"), &screen);
+        }
+        press(&mut state, &[ENTER]);
+        let Some(ScreenAction::Settings(SettingsAsk::FindServer(config))) =
+            state.screen_action.take()
+        else {
+            panic!("return looks for the server");
+        };
+        let command = "npm install --prefix ~/mcp/linear linear-mcp@2.3.1".to_owned();
+        let page = state.settings_page().unwrap();
+        page.show_found((*config).clone(), Found::NotInstalled(command));
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server-install{size}"), &screen);
+        }
+        let page = state.settings_page().unwrap();
+        page.show_found(*config, Found::Server(new_server(&[])));
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server-hosts{size}"), &screen);
+        }
+    }
+
+    #[test]
     fn a_server_is_reviewed_in_two_steps_and_a_yes_needs_the_whole_step_in_sight() {
         use halter_core::tool_word::ToolWord::{Ask, Read};
 
@@ -3898,6 +3981,36 @@ mod tests {
         press(&mut state, KeyCode::Enter);
         for (size, columns, rows) in sizes {
             let name = format!("model-replace-key{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn a_session_without_its_key_shows_the_models_and_why() {
+        let mut state = on_the_page_of(made_up_choices(), "/model");
+        state.hold_prompts(Some(HeldPrompts::NoKey(MissingKey {
+            model: "deepseek-flash".to_owned(),
+            variable: "EXAMPLE_API_KEY".to_owned(),
+            why: "the profile's key variable EXAMPLE_API_KEY is not set".to_owned(),
+            can_be_added: true,
+        })));
+        state.show_models(made_up_choices(), None);
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-no-key{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn a_project_that_allows_only_local_models_shows_no_hosted_one() {
+        let only_local = halter_core::policy::OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let choices = made_up_choices_with_servers().kept_to(only_local);
+        let mut state = on_the_page_of(choices, "/model");
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-only-local{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }
@@ -5416,5 +5529,190 @@ mod tests {
         assert_eq!(files_shown(4, 16), 3);
         // With empty rows around it, the conversation keeps those as well.
         assert_eq!(files_shown(4, 24), 4);
+    }
+
+    /// A session that has shown the model a picture by its `file`, after a prompt with another.
+    fn with_pictures() -> State {
+        let saved = |file: &str| {
+            json!({
+                "file": file, "sha256": "0".repeat(64), "bytes": 900,
+                "format": "png", "size": {"width": 1385, "height": 866},
+                "source_sha256": "0".repeat(64)
+            })
+        };
+        let files = json!([
+            {
+                "path": "bill.pdf", "bytes": 900, "sha256": "0".repeat(64), "kind": "pdf",
+                "pages": 12
+            },
+            {
+                "path": "bar.png", "bytes": 900, "sha256": "0".repeat(64), "kind": "picture",
+                "picture": saved("outputs/sent.png")
+            }
+        ]);
+        let mut state = State::new();
+        state.has_viewer = true;
+        state.take_event(session_started());
+        let prompt = json!({"prompt": 1, "attached": files, "text": "see @bar.png"});
+        state.take_event(line(1, "00:00.000", "prompt_started", prompt));
+        state.take_event(turn_started(2, "00:00.010"));
+        for (seq, page) in [(3, 1), (5, 2)] {
+            let input = json!({"path": "bill.pdf", "page": page});
+            let call_id = format!("call-{page}");
+            state.take_event(own_call_started(
+                seq,
+                "00:01.000",
+                &call_id,
+                ("view", &input),
+            ));
+            let end = json!({
+                "call_id": call_id, "status": "completed", "duration_ms": 200, "bytes_left_out": 0,
+                "output": format!("bill.pdf, page {page}: shown to you at 1385x866."),
+                "pictures": [saved(&format!("outputs/page-{page}.png"))]
+            });
+            state.take_event(line(seq + 1, "00:02.000", "tool_call_finished", end));
+        }
+        state
+    }
+
+    /// The file of the picture that the screen asks to have opened.
+    fn opened(state: &mut State) -> Option<String> {
+        match state.due() {
+            Some(Action::OpenPicture(picture)) => Some(picture.file),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_newest_picture_says_how_it_is_opened() {
+        for (width, height) in SIZES {
+            let buffer = drawn(&mut with_pictures(), width, height, "00:03.000");
+            assert_fixture(&format!("picture-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn a_picture_is_offered_to_a_click_only_where_a_viewer_and_the_mouse_are() {
+        let shown = |state: &mut State| text(&drawn(state, 100, 30, "00:03.000"));
+        let mut state = with_pictures();
+        state.clicks = false;
+        let without_the_mouse = shown(&mut state);
+        assert!(!without_the_mouse.contains("Click it"));
+        assert!(without_the_mouse.contains("Press ⌃S to open it in your viewer"));
+        state.has_viewer = false;
+        assert!(!shown(&mut state).contains("in your viewer"));
+
+        // Another picture is the newest one now.
+        let mut state = with_pictures();
+        let message = json!({
+            "prompt": 1, "text": "and @a.png", "attached": [{
+                "path": "a.png", "bytes": 900, "sha256": "0".repeat(64), "kind": "picture",
+                "picture": {
+                    "file": "outputs/a.png", "sha256": "0".repeat(64), "bytes": 900,
+                    "format": "png", "size": {"width": 1, "height": 1},
+                    "source_sha256": "0".repeat(64)
+                }
+            }]
+        });
+        state.take_event(line(7, "00:03.000", "user_message", message));
+        state.take_event(turn_started(8, "00:03.000"));
+        assert!(!shown(&mut state).contains("in your viewer"));
+    }
+
+    #[test]
+    fn a_click_on_a_step_or_a_sent_picture_opens_that_one_and_a_drag_opens_none() {
+        let mut state = with_pictures();
+        let buffer = drawn(&mut state, 100, 40, "00:03.000");
+        let row_of = |words: &str| {
+            (0..40_u16)
+                .find(|row| row_text(&buffer, usize::from(*row)).contains(words))
+                .unwrap_or_else(|| panic!("no row with {words}"))
+        };
+        let clicked = |state: &mut State, row| {
+            click(state, 8, row);
+            state.time_passed(at_ms(600));
+            opened(state)
+        };
+        for (words, file) in [
+            ("bar.png    sent at", Some("outputs/sent.png")),
+            ("bill.pdf   12 pages", None),
+            ("see @bar.png", None),
+            ("view bill.pdf, page 1", Some("outputs/page-1.png")),
+            ("page 2", Some("outputs/page-2.png")),
+            ("Click it or press", Some("outputs/page-2.png")),
+        ] {
+            let opens = clicked(&mut state, row_of(words));
+            assert_eq!(opens.as_deref(), file, "{words}");
+        }
+        let row = row_of("page 2");
+        drag(&mut state, (10, row), (20, row));
+        assert!(!state.time_passed(at_ms(600)));
+        assert_eq!(opened(&mut state), None);
+
+        state.has_viewer = false;
+        state.note = None;
+        assert_eq!(clicked(&mut state, row), None, "nothing can open it");
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn a_picture_opens_once_no_second_click_can_follow_or_the_clock_was_set_back() {
+        let left = MouseButton::Left;
+        for (ms, opens) in [(3000, false), (3500, false), (3501, true), (2999, true)] {
+            let mut state = with_pictures();
+            let buffer = drawn(&mut state, 100, 40, "00:03.000");
+            let row = (0..40_u16)
+                .find(|row| row_text(&buffer, usize::from(*row)).contains("page 2"))
+                .unwrap();
+            for kind in [MouseEventKind::Down(left), MouseEventKind::Up(left)] {
+                state.take_mouse(mouse(kind, 8, row), at_ms(3000));
+            }
+            assert_eq!(state.time_passed(at_ms(ms)), opens, "{ms}");
+            assert_eq!(opened(&mut state).is_some(), opens, "{ms}");
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_a_picture_picks_the_word_and_opens_nothing() {
+        let mut state = with_pictures();
+        let buffer = drawn(&mut state, 100, 40, "00:03.000");
+        let row = (0..40_u16)
+            .find(|row| row_text(&buffer, usize::from(*row)).contains("view bill.pdf, page 1"))
+            .unwrap();
+        let left = MouseButton::Left;
+        for ms in [0, 400] {
+            state.take_mouse(mouse(MouseEventKind::Down(left), 14, row), at_ms(ms));
+            state.take_mouse(mouse(MouseEventKind::Up(left), 14, row), at_ms(ms + 50));
+            assert!(!state.time_passed(at_ms(ms + 350)));
+        }
+
+        assert!(!state.time_passed(at_ms(2000)));
+
+        assert_eq!(opened(&mut state), None);
+        assert!(matches!(state.screen_action, Some(ScreenAction::Copy(_))));
+    }
+
+    #[test]
+    fn control_s_opens_the_newest_picture_and_says_when_there_is_none() {
+        let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let mut state = with_pictures();
+        let Some(Action::OpenPicture(picture)) = state.take_key(control_s) else {
+            panic!("the key opens a picture");
+        };
+        assert_eq!(picture.file, "outputs/page-2.png");
+        let note = "Opening the picture in your viewer.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        state.picture_not_opened("The picture is at /made/up.png".to_owned());
+        assert_eq!(state.note, None);
+        assert!(text(&drawn(&mut state, 100, 40, "00:03.000")).contains("/made/up.png"));
+
+        let mut state = finished();
+        assert_eq!(state.take_key(control_s), None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some("There is no picture to open yet.")
+        );
     }
 }

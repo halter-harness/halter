@@ -24,7 +24,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-pub use self::file_keeper::{FileKeeper, KeptMessage};
+pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 use self::session_jobs::SessionJobs;
 use crate::active_path::active_path;
 use crate::added_tool::{
@@ -3666,8 +3666,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
 
     /// Takes every command already in the channel, and returns the lines that the messages and
     /// the changed settings among them get in prompt `prompt`, and then those of the jobs that have
-    /// ended. A cancel among them waits for
-    /// `take_cancel`.
+    /// ended. A cancel among them waits for `take_cancel`.
     fn take_lines(&mut self, prompt: u32) -> Vec<Entry> {
         let mut lines = Vec::new();
         while let Ok(command) = self.commands.try_recv() {

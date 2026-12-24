@@ -33,9 +33,10 @@ mod setting_change;
 
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
+pub use changed_text::server_table;
 pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
-    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
+    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name, server_name_for,
 };
 pub use project_extensions::ProjectExtensions;
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
@@ -94,6 +95,9 @@ pub struct Policy {
     /// The paths hidden from commands beyond Halter's own list: the file's own with `~`
     /// expanded, then those of each project table that applies, joined to its folder.
     pub hidden: Vec<PathBuf>,
+    /// The files with credentials that the user lets commands read, from the project tables that
+    /// apply, joined to each table's folder. Nothing asks or warns about them.
+    pub left_readable: Vec<PathBuf>,
     /// The folders commands may write beyond the workspace, from the project tables that apply,
     /// with `~` expanded.
     pub writable: Vec<PathBuf>,
@@ -108,6 +112,8 @@ pub struct Policy {
     pub extensions: ExtensionSettings,
     /// Whether the model gets the tool that shows it pictures and PDFs in the `outside` setting too.
     pub view_in_container: bool,
+    /// Whether only models that run on this machine may be used.
+    pub only_local: OnlyLocal,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
 }
@@ -187,6 +193,23 @@ pub enum PolicyRule {
 
 /// A key of a policy file, and what is wrong with its value.
 type BadValue = (String, String);
+
+/// Which files allow only models that run on this machine. One is enough, so a project's file can
+/// ask for it and never lift it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OnlyLocal {
+    /// The user's own file does.
+    pub by_user: bool,
+    /// The project's file does.
+    pub by_project: bool,
+}
+
+impl OnlyLocal {
+    /// Whether any file does.
+    pub fn is_on(self) -> bool {
+        self.by_user || self.by_project
+    }
+}
 
 /// Why a policy file stops the session before it starts.
 #[derive(Debug, thiserror::Error)]
@@ -346,6 +369,8 @@ struct ProjectTable {
     #[serde(default)]
     hidden: Vec<String>,
     #[serde(default)]
+    left_readable: Vec<String>,
+    #[serde(default)]
     grant_use: BTreeMap<String, GrantUse>,
     #[serde(default)]
     mcp: Vec<String>,
@@ -377,6 +402,8 @@ struct RulesTable {
     refuse: Vec<Vec<String>>,
     #[serde(default)]
     ask: Vec<Vec<String>>,
+    #[serde(default)]
+    local_only: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -455,6 +482,7 @@ fn policy_with(
     if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW)? {
         policy.sources.push(source(&project_path, &text));
         let file = project_file(&text, &project_path)?;
+        policy.only_local.by_project = file.rules.local_only;
         add_rules(file.rules, &project_path, &mut policy.rules)?;
     }
     Ok(policy)
@@ -630,6 +658,7 @@ fn apply_user_file(
             send_files: review.send_files,
         });
     }
+    policy.only_local.by_user = file.rules.local_only;
     add_rules(file.rules, path, &mut policy.rules)
 }
 
@@ -681,12 +710,8 @@ fn apply_project_table(
     }
     check_hosts(&project.allowed_hosts, "allowed_hosts")?;
     check_public_hosts(&project.public_hosts)?;
-    let mut hidden = Vec::new();
-    for (entry, path) in project.hidden.iter().enumerate() {
-        let path =
-            inside_workspace(path).map_err(|problem| (format!("hidden[{entry}]"), problem))?;
-        hidden.push(path);
-    }
+    let hidden = paths_inside(&project.hidden, "hidden")?;
+    let left_readable = paths_inside(&project.left_readable, "left_readable")?;
     for (entry, name) in project.grant_use.keys().enumerate() {
         if !is_variable_name(name) {
             return Err((
@@ -720,6 +745,9 @@ fn apply_project_table(
         policy
             .hidden
             .extend(hidden.iter().map(|path| folder.join(path)));
+        policy
+            .left_readable
+            .extend(left_readable.iter().map(|path| folder.join(path)));
         for (name, used) in project.grant_use {
             let kept = policy.grant_use.entry(name).or_insert(used);
             *kept = (*kept).min(used);
@@ -881,7 +909,15 @@ fn expand(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     }
 }
 
-/// A frozen or hidden path, which must be relative to the workspace and stay inside it.
+/// The paths of a project's `list`, each of which must stay inside its folder.
+fn paths_inside(paths: &[String], list: &str) -> Result<Vec<PathBuf>, BadValue> {
+    let inside = paths.iter().enumerate().map(|(entry, path)| {
+        inside_workspace(path).map_err(|problem| (format!("{list}[{entry}]"), problem))
+    });
+    inside.collect()
+}
+
+/// A path of a list in the project's table, which must be relative and stay inside the workspace.
 fn inside_workspace(text: &str) -> Result<PathBuf, String> {
     let path = Path::new(text);
     let stays_inside = path
@@ -932,7 +968,7 @@ fn check_words(words: &[String]) -> Result<(), String> {
 }
 
 /// Whether a name in capital letters ends the way the name of a credential usually does.
-fn ends_like_a_credential(name: &str) -> bool {
+pub fn ends_like_a_credential(name: &str) -> bool {
     let singular = name.strip_suffix('S').unwrap_or(name);
     CREDENTIAL_ENDINGS
         .iter()

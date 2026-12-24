@@ -6,10 +6,13 @@ mod background;
 mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
+mod clipboard_picture;
 mod code_colours;
 mod columns;
+mod credential_question;
 mod cut_off_bar;
 mod driver;
+mod dropped_files;
 mod edit_diff;
 mod editor;
 mod exit_print;
@@ -35,6 +38,7 @@ pub(crate) mod note_words;
 mod notes_page;
 mod outline_lines;
 mod pager;
+mod picture_viewer;
 mod reply_text;
 mod rewind_menu;
 mod rewind_page;
@@ -59,6 +63,7 @@ mod theme;
 mod tool_question;
 mod web_question;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
@@ -74,17 +79,20 @@ use std::time::Duration;
 use halter_core::added_tool::AddedTool;
 use halter_core::changed_profile::ChangedProfile;
 use halter_core::clock::{Clock, SystemClock};
+use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
 use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
+use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
 use halter_core::person_at::PersonAt;
-use halter_core::policy::Policy;
+use halter_core::policy::{Policy, USER_POLICY_FILE};
 use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
+use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::saved_model::{Saved, save_model};
@@ -103,12 +111,16 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
+use crate::adapter::Adapter;
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
-use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
+use crate::halter_home::{
+    ProfilePlace, halter_home, home_folder, profile_path, sessions_dir, ui_settings_path,
+};
+use crate::held_prompts::HeldPrompts;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -116,6 +128,7 @@ use crate::model_choices::{Picked, PickedFor};
 use crate::models_here::models_here;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
+use crate::os_sandbox::clear_left_stand_ins;
 use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
@@ -127,6 +140,7 @@ use crate::skills_here::SkillsHere;
 use crate::stored_keys::stored_keys;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
+use crate::ui::credential_question::{Answered, CredentialQuestion};
 use crate::ui::driver::News;
 use crate::ui::file_answers::{FileAnswers, FileWork, MessageFiles};
 use crate::ui::first_start::{FirstStart, Machine};
@@ -177,19 +191,25 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         |session_id: &str| ready_again(&args, session_id, &args.session.grant, &BTreeSet::new());
     let (opening, taken) = match resume {
         None => {
-            let taken = match pick_first_model(&args, &runtime)? {
+            let first = match pick_first_model(&args, &runtime)? {
                 FirstModel::IsSet => None,
                 FirstModel::Picked(taken) => Some(taken),
-                FirstModel::Missing => {
-                    return Ok(Outcome::Shown("no session opened".to_owned()));
-                }
+                FirstModel::Missing => return Ok(Outcome::Shown(NOTHING_OPENED.to_owned())),
             };
-            (ready_new(&args, &args.workspace)?, taken)
+            let mut taken = ask_about_credentials(&args, &runtime, first)?;
+            let ready = || ready_new(&args, &args.workspace);
+            let signals = taken.as_mut().map(|taken| &mut taken.signals);
+            let opening = ready_after_a_screen(&runtime, signals, ready)?;
+            (opening, taken)
         }
         Some(Some(session_id)) => (again(&session_id)?, None),
         Some(None) => match pick_session(&args, &runtime)? {
-            (Some(session_id), taken) => (again(&session_id)?, Some(taken)),
-            (None, _) => return Ok(Outcome::Shown("no session opened".to_owned())),
+            (Some(session_id), mut taken) => {
+                let ready = || again(&session_id);
+                let opening = ready_after_a_screen(&runtime, Some(&mut taken.signals), ready)?;
+                (opening, Some(taken))
+            }
+            (None, _) => return Ok(Outcome::Shown(NOTHING_OPENED.to_owned())),
         },
     };
     let in_force = &opening.shown.facts.in_force;
@@ -373,6 +393,8 @@ struct Begins {
     in_place_of: Vec<String>,
     /// Warnings found before the session started, which the screen shows first.
     start_notices: Vec<String>,
+    /// Why it takes no prompt yet.
+    held: Option<HeldPrompts>,
     /// What there is to show of it already.
     before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
@@ -462,11 +484,11 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
         return Err(Outcome::CannotRun(no_sessions(&folder, &list)));
     }
     let mut list = Picker::new(list, folder, LeavesTo::TheShell);
-    before_the_session(runtime, move |screen, look, stop| {
+    before_the_session(runtime, None, move |screen, look, stopping| {
         // A lock that can't be tried is no reason to refuse here: opening the session says
         // what is wrong with it.
         let in_use = |session_id: &str| in_use(&sessions_folder, session_id).unwrap_or(false);
-        list.run(screen, look, &SystemClock, in_use, stop)
+        list.run(screen, look, &SystemClock, in_use, &stopping.stop)
     })
 }
 
@@ -489,19 +511,24 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
     };
     let file = file.to_owned();
     let workspace = absolute_workspace(&args.workspace);
-    let setting = sandbox_setting(args.session.sandbox, &check_policy(&workspace)?)?;
+    let policy = check_policy(&workspace)?;
+    let only_local = policy.only_local;
+    let setting = sandbox_setting(args.session.sandbox, &policy)?;
     let folder = with_home_as_tilde(&workspace, home_folder().as_deref());
     let has_cost_cap = args.session.caps.max_cost_usd.is_some();
     let handle = runtime.handle().clone();
-    let (picked, taken) = before_the_session(runtime, move |screen, look, stop| {
+    let (picked, taken) = before_the_session(runtime, None, move |screen, look, stopping| {
         let machine = Machine {
-            find: || models_here(&handle, &[], setting, Some(&place), SystemClock.now()),
+            find: || {
+                let now = SystemClock.now();
+                models_here(&handle, &[], setting, Some(&place), only_local, now)
+            },
             store: stored_keys(setting),
             has_cost_cap,
             runtime: &handle,
         };
         let found = (machine.find)();
-        FirstStart::new(folder, found).run(screen, look, &SystemClock, &machine, stop)
+        FirstStart::new(folder, found).run(screen, look, &SystemClock, &machine, &stopping.stop)
     })?;
     let Some(picked) = picked else {
         return Ok(FirstModel::Missing);
@@ -527,29 +554,131 @@ async fn start_with(picked: Picked, file: &Path) -> Result<(), Outcome> {
     saved.map(drop).map_err(|why| not_saved(why.to_string()))
 }
 
-/// Shows a full screen of its own before a session has one, and gives the terminal back. Returns
-/// what `show` does, or none when a signal came meanwhile, which sets the flag it gets.
-fn before_the_session<T: Send + 'static>(
+/// Asks what commands may read of the files with credentials in the workspace, where the user has
+/// not answered for one, and saves the answer in their policy file. Goes on with what a screen before
+/// it had `taken` hold of, and returns what the next one goes on with. Fails when the user left.
+fn ask_about_credentials(
+    args: &OpenArgs,
     runtime: &Runtime,
+    taken: Option<Taken>,
+) -> Result<Option<Taken>, Outcome> {
+    let workspace = absolute_workspace(&args.workspace);
+    if !could_start(args, &workspace) {
+        return Ok(taken);
+    }
+    // One that is left looks like a file of the project's, and it goes as the session starts.
+    clear_left_stand_ins(&workspace);
+    let policy = check_policy(&workspace)?;
+    let found = credential_files::find(&workspace, MOST_ENTRIES_SEARCHED);
+    let question = PolicySettings::new(&workspace, SandboxSetting::Os).and_then(|settings| {
+        CredentialQuestion::new(found, workspace, settings, args.session.sandbox, policy)
+    });
+    let Some(mut question) = question else {
+        return Ok(taken);
+    };
+    let editor = user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR);
+    let (go_on, taken) = before_the_session(runtime, taken, move |screen, look, stopping| {
+        let edit = |screen: &mut terminal::Screen, file: &Path| {
+            let open_program = &stopping.open_program;
+            driver::open_in_editor(screen, &editor, file, None, open_program, NO_MOUSE)
+        };
+        let answered = question.run(screen, look, &SystemClock, edit, &stopping.stop)?;
+        Ok(match answered {
+            Answered::GoOn => Some(()),
+            Answered::Quit => None,
+        })
+    })?;
+    go_on
+        .map(|()| Some(taken))
+        .ok_or_else(|| Outcome::Shown(NOTHING_OPENED.to_owned()))
+}
+
+/// Whether nothing plain keeps a session from starting in `workspace`: its profile is there, and
+/// neither Halter's own home nor the policy file is in it, by a link either. Otherwise the session
+/// says why, and an answer would come for nothing or be written into the project.
+fn could_start(args: &OpenArgs, workspace: &Path) -> bool {
+    let is_outside = |path: &Path| !absolute_workspace(path).starts_with(workspace);
+    // A profile can come through a pipe, as in `--profile <(...)`.
+    let has_profile = profile_path(args.session.profile.clone())
+        .is_ok_and(|profile| profile.exists() && !profile.is_dir());
+    has_profile
+        && halter_home()
+            .is_ok_and(|home| is_outside(&home) && is_outside(&home.join(USER_POLICY_FILE)))
+}
+
+/// Gets an opening `ready` off the async thread, after a screen that left `signals` listened
+/// to. One that comes meanwhile ends Halter at once, as it does where nothing listens yet.
+fn ready_after_a_screen(
+    runtime: &Runtime,
+    signals: Option<&mut Signals>,
+    ready: impl FnOnce() -> Result<Opening, Outcome> + Send,
+) -> Result<Opening, Outcome> {
+    let Some(signals) = signals else {
+        return ready();
+    };
+    thread::scope(|scope| {
+        let (done, is_done) = tokio::sync::oneshot::channel();
+        scope.spawn(move || {
+            // Halter is ending when nobody waits for it.
+            let _ = done.send(ready());
+        });
+        runtime.block_on(async {
+            tokio::select! {
+                opening = is_done => opening.unwrap_or_else(|_| {
+                    Err(Outcome::Bug("the thread that gets a session ready panicked".to_owned()))
+                }),
+                _ = signals.next() => leave_with_nothing_open(NOTHING_OPENED),
+            }
+        })
+    })
+}
+
+/// What Halter says when it is left before a session opened.
+const NOTHING_OPENED: &str = "no session opened";
+
+/// Who gets the mouse on a screen before a session, which has nothing to scroll or click.
+const NO_MOUSE: Mouse = Mouse::LeftToTerminal;
+
+/// Lets another thread end a screen that comes before a session.
+#[derive(Default)]
+struct Stopping {
+    /// Set once the screen should close.
+    stop: AtomicBool,
+    /// The editor that is open over the screen.
+    open_program: foreground::OpenProgram,
+}
+
+/// Shows a full screen of its own before a session has one, and gives the terminal back. It goes on
+/// with what a screen before it had `taken` hold of. Returns what `show` does, or none when a signal
+/// came meanwhile. `show` returns soon after its `Stopping` says to stop. A second signal ends
+/// Halter at once.
+fn before_the_session<Picked: Send + 'static>(
+    runtime: &Runtime,
+    taken: Option<Taken>,
     show: impl FnOnce(
         &mut terminal::Screen,
         &session_picker::Look,
-        &AtomicBool,
-    ) -> std::io::Result<Option<T>>
+        &Stopping,
+    ) -> std::io::Result<Option<Picked>>
     + Send
     + 'static,
-) -> Result<(Option<T>, Taken), Outcome> {
+) -> Result<(Option<Picked>, Taken), Outcome> {
     let (settings, _) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
     };
     runtime.block_on(async move {
-        let mut signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
-        let looks = Looks::ask();
-        let mut screen = take_the_screen(Mouse::LeftToTerminal)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let mut picking = tokio::task::spawn_blocking(move || {
+        let Taken { mut signals, looks } = match taken {
+            Some(taken) => taken,
+            None => Taken {
+                signals: Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?,
+                looks: Looks::ask(),
+            },
+        };
+        let mut screen = take_the_screen(NO_MOUSE)?;
+        let stopping = Arc::new(Stopping::default());
+        let stopped = Arc::clone(&stopping);
+        let mut showing = tokio::task::spawn_blocking(move || {
             let look = session_picker::Look {
                 theme: looks
                     .colour_support
@@ -558,29 +687,33 @@ fn before_the_session<T: Send + 'static>(
                 keys: key_names::this_machine(),
                 time_zone: jiff::tz::TimeZone::system(),
             };
-            let picked = show(&mut screen, &look, &stopped);
+            let shown = show(&mut screen, &look, &stopped);
             // Skipped as for the session's screen: dropping it prints when the terminal has
             // gone, and `give_back` shows the cursor.
             std::mem::forget(screen);
             terminal::give_back();
-            picked
+            shown
         });
-        let picked = loop {
+        let shown = loop {
             tokio::select! {
-                picked = &mut picking => break picked,
+                shown = &mut showing => break shown,
                 request = signals.next() => match request {
-                    Request::Cancel => stop.store(true, Ordering::Relaxed),
-                    // The list can wait for ever on a terminal that has stopped reading.
+                    Request::Cancel => {
+                        stopping.stop.store(true, Ordering::Relaxed);
+                        stopping.open_program.stop();
+                    }
+                    // The screen can wait for ever on a terminal that has stopped reading.
                     Request::ExitAtOnce => {
-                        terminal::give_back_at_once("no session opened");
+                        stop_program(&stopping.open_program);
+                        terminal::give_back_at_once(NOTHING_OPENED);
                         std::process::exit(CANCELLED.into());
                     }
                 },
             }
         };
-        match picked {
-            Ok(Ok(picked)) => {
-                let picked = unless_stopped(picked, &stop);
+        match shown {
+            Ok(Ok(shown)) => {
+                let picked = unless_stopped(shown, &stopping.stop);
                 Ok((picked, Taken { signals, looks }))
             }
             Ok(Err(error)) => Err(Outcome::Shown(format!(
@@ -594,7 +727,7 @@ fn before_the_session<T: Send + 'static>(
 }
 
 /// What was picked, or none when a signal came as the user picked it.
-fn unless_stopped<T>(picked: Option<T>, stop: &AtomicBool) -> Option<T> {
+fn unless_stopped<Picked>(picked: Option<Picked>, stop: &AtomicBool) -> Option<Picked> {
     picked.filter(|_| !stop.load(Ordering::Relaxed))
 }
 
@@ -661,13 +794,9 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
-    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
-    in_force.skills = given
-        .map(|skill| SessionSkill {
-            is_on: offered.contains(skill),
-            skill: skill.clone(),
-        })
-        .collect();
+    in_force.reviewer = settings_of(reviewer.as_ref());
+    in_force.no_key = model.missing_key().cloned();
+    in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
     in_force.told_of = manifest
@@ -699,6 +828,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
+    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -713,6 +843,7 @@ fn ready_again(
         begins: Begins {
             in_place_of: Vec::new(),
             start_notices,
+            held,
             before: Before::Earlier(earlier),
             notes,
             public_hosts,
@@ -782,11 +913,14 @@ fn in_force(
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
+        reviewer: None,
+        no_key: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
         keep_days: policy.checkpoints.keep_days,
+        only_local: policy.only_local,
     }
 }
 
@@ -805,6 +939,22 @@ fn servers_of(tools: &[AddedTool]) -> Vec<String> {
         .filter_map(|tool| Some(tool.server.as_ref()?.name.as_str()))
         .collect();
     servers.into_iter().map(str::to_owned).collect()
+}
+
+/// The skills that the session of `manifest` was given, of which `offered` can still be used.
+fn skills_given(manifest: &Manifest, offered: &[OfferedSkill]) -> Vec<SessionSkill> {
+    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
+    given
+        .map(|skill| SessionSkill {
+            is_on: offered.contains(skill),
+            skill: skill.clone(),
+        })
+        .collect()
+}
+
+/// The model of the reviewer that a session has.
+fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
+    reviewer.map(|reviewer| reviewer.profile.model.clone())
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -841,6 +991,8 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .map(|skill| SessionSkill { skill, is_on: true })
                 .collect(),
             hooks: session_hooks(&setup.hooks),
+            reviewer: settings_of(reviewer.as_ref()),
+            no_key: model.missing_key().cloned(),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -867,6 +1019,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
+    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -882,6 +1035,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             // Printed before the screen is taken over, they would be hidden at once, so the
             // session shows them as its first notices.
             start_notices: notices,
+            held,
             before: Before::Nothing,
             notes,
             public_hosts,
@@ -944,6 +1098,25 @@ fn more_for(
         let flag = args.when_asked;
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithMore(additions)))
+    })
+}
+
+/// Checks that the session on the screen could be opened again and gets its model's key by now,
+/// while it stays open. It runs off the async thread, since it can take seconds.
+fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, Outcome>> {
+    let args = Arc::clone(args);
+    let session_id = shown.facts.session_id.clone();
+    let model = shown.model.clone();
+    let setting = shown.facts.in_force.sandbox;
+    tokio::task::spawn_blocking(move || {
+        Adapter::new(&model, stored_keys(setting).as_ref()).map_err(Outcome::CannotRun)?;
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        let granted = granted_in_both(&args.session.grant, &manifest);
+        let (nothing, flag) = (BTreeSet::new(), args.when_asked);
+        additions::check(&nothing, &sessions_folder, &session_id, &granted, flag)?;
+        Ok(Ready::Same(Anew::WithItsKey))
     })
 }
 
@@ -1040,16 +1213,6 @@ fn new_session_after(session_id: &str, session_dir: Option<&Path>) -> String {
     }
 }
 
-/// Where the choice of the model came from, out of what is said of a new one and what was said so
-/// far. A session that opened again on the model it had, for a new key, keeps what was said.
-fn said_of_the_model(
-    now: &ModelSettings,
-    before: &ModelSettings,
-    [new, so_far]: [String; 2],
-) -> String {
-    if now == before { so_far } else { new }
-}
-
 /// That a session is new, and that `way_back` opens the one before it.
 fn new_session(way_back: &str) -> String {
     format!("This is a new session. The one before it is saved, and {way_back} opens it again.")
@@ -1104,7 +1267,7 @@ fn show(
                 Ended::ToOpenAgain(closed) => {
                     let opened = tokio::select! {
                         opened = open_again(*closed, &args) => opened,
-                        _ = signals.next() => leave_with_nothing_open(),
+                        _ = signals.next() => leave_with_nothing_open("session closed"),
                     };
                     (session, drawn) = match opened {
                         Ok(opened) => opened,
@@ -1124,6 +1287,8 @@ fn show(
 enum Anew {
     /// It is given these.
     WithMore(BTreeSet<Addition>),
+    /// It reads its model's key again.
+    WithItsKey,
     /// It goes on with another model, or with its own at another effort.
     OnAnotherModel(Box<OtherModel>),
 }
@@ -1180,17 +1345,16 @@ async fn started_again(
         let granted = granted_in_both(&args.session.grant, &manifest);
         let (additions, model_from, says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
+            Anew::WithItsKey => {
+                let says = vec!["This session has its new key now.".to_owned()];
+                (BTreeSet::new(), model_from, says)
+            }
             Anew::OnAnotherModel(other) => {
                 make_change(&other.change, &sessions_folder, &session_id)?;
                 let mut says: Vec<String> = Vec::new();
                 says.extend(words_on_the_same_model(&other.change, &before));
                 says.extend(other.says);
-                let from = [other.model_from, model_from];
-                (
-                    BTreeSet::new(),
-                    said_of_the_model(&other.change.settings.model, &before, from),
-                    says,
-                )
+                (BTreeSet::new(), other.model_from, says)
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
@@ -1231,9 +1395,9 @@ async fn started_again(
     Ok(started)
 }
 
-/// Ends Halter on a signal that comes while the session is closed to be opened again.
-fn leave_with_nothing_open() -> ! {
-    let (status, line) = Outcome::Shown("session closed".to_owned()).status_and_last_line();
+/// Ends Halter with the line `said` on a signal that comes while no session is open.
+fn leave_with_nothing_open(said: &str) -> ! {
+    let (status, line) = Outcome::Shown(said.to_owned()).status_and_last_line();
     terminal::give_back_at_once(&line);
     std::process::exit(status.into());
 }
@@ -1312,13 +1476,18 @@ fn exit_at_once_from_the_screen(open_program: &foreground::OpenProgram, editor_f
 /// Stops a pager or an editor that has the terminal, takes the terminal back from it and
 /// removes the editor's file, for a way out that does not wait for the screen's thread.
 fn stop_open_program(open_program: &foreground::OpenProgram, editor_file: &Path) {
+    stop_program(open_program);
+    // An editor open on the user's text is gone now, and so is the screen's thread that would
+    // remove its file. Most often there is no file.
+    let _ = std::fs::remove_file(editor_file);
+}
+
+/// Stops a program that has the terminal and takes the terminal back from it.
+fn stop_program(open_program: &foreground::OpenProgram) {
     open_program.stop();
     // A terminal handed to the pager or the editor is not this process's to put back until it
     // is taken again, and one that was never handed cannot be taken.
     let _ = foreground::take_the_terminal_back(std::io::stdin().as_fd());
-    // An editor open on the user's text is gone now, and so is the screen's thread that would
-    // remove its file. Most often there is no file.
-    let _ = std::fs::remove_file(editor_file);
 }
 
 /// The command that carries the session on, with the sessions folder when it was not the default
@@ -1537,7 +1706,7 @@ fn show_session(
         public_hosts: begins.public_hosts,
         skills: begins.skills,
         hooks: begins.hooks,
-        credentials: begins.credentials,
+        credentials: RefCell::new(begins.credentials),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };
@@ -1554,6 +1723,7 @@ fn show_session(
         drawn.state.start_says = begins.in_place_of;
     }
     drawn.state.add_notices(begins.start_notices);
+    drawn.state.hold_prompts(begins.held);
     let thread = thread::spawn(move || {
         driver::run_screen(
             &mut drawn.screen,
@@ -1589,7 +1759,7 @@ fn show_session(
 /// back and printing wait on a terminal that may have stopped reading.
 async fn run_both(
     session: Started,
-    drawn: Drawn,
+    mut drawn: Drawn,
     signals: &mut Signals,
     args: &Arc<OpenArgs>,
     mouse: Mouse,
@@ -1601,6 +1771,7 @@ async fn run_both(
         skills,
         files,
     } = session;
+    drawn.state.has_viewer = files.has_viewer();
     let mut files = MessageFiles::new(files);
     let OnScreen {
         thread,
@@ -1755,12 +1926,16 @@ fn in_place_of(
         Some(Action::NewSession) => Some(new_in_place_of(shown, args)),
         Some(Action::OpenSession(id)) => Some(earlier_in_place_of(shown, args, id.clone())),
         Some(Action::GiveMore(additions)) => Some(more_for(shown, args, additions.clone())),
+        Some(Action::UseNewKey) => Some(its_key_for(shown, args)),
         Some(Action::ChangeModel(to)) => Some(another_model_for(shown, args, (**to).clone())),
         Some(
             Action::Send(_)
             | Action::SendWithFiles(..)
             | Action::ReadFile(_)
             | Action::ListFiles(_)
+            | Action::FindDropped { .. }
+            | Action::TakePicture { .. }
+            | Action::OpenPicture(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -1902,9 +2077,15 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::NewSession
         | Action::OpenSession(_)
         | Action::GiveMore(_)
+        | Action::UseNewKey
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
-        Action::SendWithFiles(..) | Action::ReadFile(_) | Action::ListFiles(_) => return None,
+        Action::SendWithFiles(..)
+        | Action::ReadFile(_)
+        | Action::ListFiles(_)
+        | Action::FindDropped { .. }
+        | Action::TakePicture { .. }
+        | Action::OpenPicture(_) => return None,
     })
 }
 
@@ -2100,25 +2281,5 @@ mod tests {
             with_home_as_tilde(Path::new("/srv/dates"), None),
             "/srv/dates"
         );
-    }
-
-    #[test]
-    fn a_session_that_gets_only_a_new_key_still_says_where_its_model_is_from() {
-        let from = || {
-            [
-                "Chosen with /model.".to_owned(),
-                "Set in a file.".to_owned(),
-            ]
-        };
-        let before = "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"example-model-1\"\nmax_output_tokens = 1000\n";
-        let before = toml::from_str::<Profile>(before).unwrap().model;
-        let now = ModelSettings {
-            id: "example-model-2".to_owned(),
-            ..before.clone()
-        };
-        let same = said_of_the_model(&before, &before, from());
-        assert_eq!(same, "Set in a file.");
-        let another = said_of_the_model(&now, &before, from());
-        assert_eq!(another, "Chosen with /model.");
     }
 }

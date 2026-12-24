@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 
-use halter_acp::{ConnectionError, EarlierSession, OpenedSession, Opening, serve};
+use halter_acp::{ConnectionError, EarlierSession, OpenedSession, Opening, ReadsPicture, serve};
 use halter_core::clock::SystemClock;
 use halter_core::event::Line;
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::person_at::PersonAt;
+use halter_core::picked_file::FilePicker;
 use halter_core::resume::reopen;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{OpenSessionHandle, SessionError, open};
@@ -25,6 +26,7 @@ use crate::closed_session::tidy_closed_session;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both};
 use crate::editor_questions::questions;
 use crate::exit::Outcome;
+use crate::file_picker::file_picker;
 use crate::halter_home::sessions_dir;
 use crate::new_session::{ReadyToStart, ready_to_start};
 use crate::notes_setup::granted_values;
@@ -140,6 +142,7 @@ struct Ready {
     sandbox: SandboxSetting,
     offered: Vec<OfferedSkill>,
     granted: GrantedValues,
+    picker: FilePicker<SystemClock>,
     notices: Vec<String>,
     start: Box<dyn FnOnce() -> Result<OpenSessionHandle, SessionError> + Send>,
 }
@@ -163,7 +166,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
     let question_warning = question_warning(&ready.person, ready.when_asked, ready.sandbox);
     notices.extend(question_warning.map(str::to_owned));
     let copy = ready.sessions_dir.join(&ready.id).join(SKILLS_FOLDER);
-    let tidy = tidy(ready.sessions_dir, ready.id.clone());
+    let tidy = tidy(ready.sessions_dir.clone(), ready.id.clone());
     let handle = match (ready.start)() {
         Ok(handle) => handle,
         Err(error) => {
@@ -175,6 +178,8 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
     let (skills, uncallable) = skill_commands(&ready.offered, &copy, &ready.granted);
     notices.extend(uncallable);
     Ok(OpenedSession {
+        folder: ready.sessions_dir.join(&ready.id),
+        reads_picture: reads_picture(ready.picker),
         id: ready.id,
         handle,
         earlier: ready.earlier,
@@ -203,7 +208,9 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         profile_file: _,
         credentials: _,
     } = ready_to_start(&args.session, workspace, args.when_asked, person)?;
+    let folder = setup.sessions_dir.join(&setup.session_id);
     Ok(Ready {
+        picker: file_picker(setup.os_sandbox.as_ref(), &setup.workspace, &folder)?,
         id: setup.session_id.clone(),
         sessions_dir: setup.sessions_dir.clone(),
         workspace: setup.workspace.clone(),
@@ -274,7 +281,9 @@ fn ready_again(
         extension_notices: _,
         credentials: _,
     } = ready;
+    let folder = sessions_dir.join(&id);
     Ok(Ready {
+        picker: file_picker(setup.os_sandbox.as_ref(), own, &folder)?,
         id,
         sessions_dir,
         workspace: own.to_path_buf(),
@@ -286,6 +295,18 @@ fn ready_again(
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+    })
+}
+
+/// Reads the pictures that come with a prompt with `picker`.
+fn reads_picture(picker: FilePicker<SystemClock>) -> ReadsPicture {
+    let picker = Arc::new(picker);
+    Arc::new(move |name, bytes| {
+        let picker = Arc::clone(&picker);
+        Box::pin(async move {
+            let read = picker.pick_from_memory(&name, bytes).await;
+            read.map_err(|why| why.to_string())
+        })
     })
 }
 

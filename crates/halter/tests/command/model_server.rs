@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -40,14 +41,21 @@ impl ModelServer {
     pub(crate) fn start(replies: Vec<Reply>) -> ModelServer {
         let count = replies.len();
         let mut replies = replies.into_iter();
-        Self::serve(count, move |_| replies.next().unwrap())
+        Self::serve(&own_path(), count, move |_| replies.next().unwrap())
+    }
+
+    /// The same, with its API where Halter looks for a model server when it knows only the port.
+    pub(crate) fn start_to_be_found(replies: Vec<Reply>) -> ModelServer {
+        let count = replies.len();
+        let mut replies = replies.into_iter();
+        Self::serve("", count, move |_| replies.next().unwrap())
     }
 
     /// Starts a server that answers each turn's request with that turn's reply, however often
     /// the turn is asked, as when a resume makes a lost call again. A request's turn is the
     /// number of assistant messages in it. It answers at most `most` requests.
     pub(crate) fn start_by_turn(replies: Vec<fn() -> Reply>, most: usize) -> ModelServer {
-        Self::serve(most, move |request| {
+        Self::serve(&own_path(), most, move |request| {
             let turn = request.body["messages"]
                 .as_array()
                 .unwrap()
@@ -58,18 +66,31 @@ impl ModelServer {
         })
     }
 
-    fn serve(count: usize, mut reply_to: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+    /// Answers `count` requests for an address under `path`.
+    fn serve(
+        path: &str,
+        count: usize,
+        mut reply_to: impl FnMut(&Request) -> Reply + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let base_url = format!("http://{}{path}/v1", listener.local_addr().unwrap());
+        let path = format!("{path}/");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
         let thread = thread::spawn(move || {
-            for _ in 0..count {
+            let mut answered = 0;
+            while answered < count {
                 let Ok((connection, _)) = listener.accept() else {
                     return;
                 };
                 let mut reader = BufReader::new(connection);
-                let request = read_request(&mut reader);
+                let (address, request) = read_request(&mut reader);
+                // The system can give this port to a server right after another test's has stopped,
+                // while a Halter of that test still tries to reach it.
+                if !address.starts_with(&path) {
+                    continue;
+                }
+                answered += 1;
                 let reply = reply_to(&request);
                 kept.lock().unwrap().push(request);
                 send(reader.into_inner(), reply);
@@ -126,7 +147,18 @@ fn send(mut connection: TcpStream, reply: Reply) {
     }
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> Request {
+/// The path that no other test's server has.
+fn own_path() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("/{}-{number}", std::process::id())
+}
+
+/// Reads one request, and the path it is for.
+fn read_request(reader: &mut BufReader<TcpStream>) -> (String, Request) {
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
     let mut length = 0;
     let mut authorization = None;
     loop {
@@ -150,10 +182,31 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Request {
         0 => Value::Null,
         _ => serde_json::from_slice(&body).unwrap(),
     };
-    Request {
+    let request = Request {
         authorization,
         body,
-    }
+    };
+    (path, request)
+}
+
+#[test]
+fn a_request_that_is_meant_for_another_server_takes_no_reply() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let address = server.base_url.trim_start_matches("http://");
+    let (host, own) = address.split_once('/').unwrap();
+    let ask = |path: &str| {
+        let mut connection = TcpStream::connect(host).unwrap();
+        let request = format!("POST /{path}/chat/completions HTTP/1.1\r\n\r\n");
+        connection.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        // A connection that is closed without an answer can also end in an error.
+        let _ = connection.read_to_string(&mut answer);
+        answer
+    };
+    assert_eq!(ask("v1"), "");
+    assert_eq!(ask(&format!("1{own}")), "");
+    assert!(ask(own).contains("Hello."));
+    assert_eq!(server.finish().len(), 1);
 }
 
 /// A streamed reply that asks for one tool call.

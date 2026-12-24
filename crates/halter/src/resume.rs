@@ -5,7 +5,7 @@ use std::path::Path;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::approval::Decision;
-use halter_core::changed_profile::key_variables;
+use halter_core::changed_profile::{key_variables, profile_now};
 use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
 use halter_core::extensions::OfferedSkill;
@@ -35,6 +35,7 @@ use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
+use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_credentials, make_session_temp,
     remove_session_temp, workspace_access,
@@ -209,7 +210,8 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         caps,
     } = asked;
     let credentials = Credentials::of_this_user();
-    let prepared = prepare_before_opening(sessions_dir, session_id, granted, &credentials)?;
+    let prepare_to_run = prepare_where(person.clone(), &credentials);
+    let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         who_answers(when_asked, policy, setting_of(sandbox), &person, now)
@@ -225,8 +227,9 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let (manifest, lines) = (stopped.manifest(), stopped.lines());
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(manifest, lines, sessions_dir, granted, &credentials)?,
+        None => prepare_to_run(manifest, lines, sessions_dir, granted)?,
     };
+    drop(prepare_to_run);
     let sandbox = os_sandbox.as_ref();
     let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, sandbox)
         .map_err(Outcome::CannotRun)?;
@@ -243,21 +246,18 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         Some(hooks) => hooks,
         None => hooks_for_a_session(&policy, sandbox)?,
     };
-    let model = recorded_model(stopped.manifest(), sandbox)?;
+    let model = recorded_model(stopped.manifest(), sandbox, &person)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
     let servers = servers_for_a_resume(&policy, sandbox, &credentials, stopped.manifest());
+    let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
     let web = web_tools_for_a_resume(
         &policy,
         sandbox,
         &credentials,
         &stopped,
-        AskingAboutSearch::in_a_session(
-            &person,
-            when_asked,
-            reviewer.as_ref().map(|reviewer| reviewer.fallback),
-        ),
+        AskingAboutSearch::in_a_session(&person, when_asked, fallback),
         decision.as_ref(),
     );
     let own = own_tools(&policy, sandbox, &stopped, sessions_dir, &person)?;
@@ -303,13 +303,30 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     })
 }
 
+/// What does as [`prepare`] does for a session that goes on. It fails when the policy allows only
+/// models that run on this machine, the session is on another and `person` can't pick one.
+fn prepare_where(
+    person: PersonAt,
+    credentials: &Credentials,
+) -> impl Fn(&Manifest, &[Line], &Path, &[String]) -> Result<Prepared, Outcome> {
+    move |manifest, lines, sessions_dir, granted| {
+        let prepared = prepare(manifest, lines, sessions_dir, granted, credentials)?;
+        if let Some(profile) = profile_now(lines) {
+            check_unless_at_the_terminal(prepared.0.only_local, &profile.model, &person)?;
+        }
+        Ok(prepared)
+    }
+}
+
 /// The model that line 0 names, at the endpoint it names, so the session carries on as it began.
 fn recorded_model(
     manifest: &Manifest,
     sandbox: Option<&SessionSandbox>,
+    person: &PersonAt,
 ) -> Result<Adapter, Outcome> {
     let stored = stored_keys(setting_of(sandbox));
-    Adapter::new(&manifest.profile.model, stored.as_ref()).map_err(Outcome::CannotRun)
+    Adapter::for_a_person(&manifest.profile.model, stored.as_ref(), person)
+        .map_err(Outcome::CannotRun)
 }
 
 /// Halter's own tools that the session can still use, but for those of the web.
@@ -366,6 +383,9 @@ pub(crate) fn recorded_sandbox(manifest: &Manifest) -> SandboxSetting {
         .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox)
 }
 
+/// The policy that a session goes by, and its sandbox when it has one.
+pub(crate) type Prepared = (Policy, Option<SessionSandbox>);
+
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
 /// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy
 /// now says, so a session never leaves its sandbox part way. `lines` are the session's record, and
@@ -376,7 +396,7 @@ pub(crate) fn prepare(
     sessions_dir: &Path,
     granted: &[String],
     credentials: &Credentials,
-) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
+) -> Result<Prepared, Outcome> {
     check_granted_at_start(manifest, granted)?;
     let workspace = Path::new(&manifest.workspace);
     clear_left_stand_ins(workspace);
@@ -454,22 +474,22 @@ fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(),
     }
 }
 
-/// Reads the policy for the session's workspace and checks its sandbox before the record is
-/// opened, since opening it cuts a torn last line, and a resume refused after that would leave
+/// Reads the policy for the session's workspace and checks its sandbox with `prepare` before the
+/// record is opened, since opening it cuts a torn last line, and a resume refused after that would leave
 /// no line that says so. None when the record cannot be read yet.
 pub(crate) fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],
-    credentials: &Credentials,
-) -> Result<Option<(Policy, Option<SessionSandbox>)>, Outcome> {
+    prepare: impl FnOnce(&Manifest, &[Line], &Path, &[String]) -> Result<Prepared, Outcome>,
+) -> Result<Option<Prepared>, Outcome> {
     // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
     // opened either, and the open that follows reports why.
     let Ok(lines) = read_lines(sessions_dir, session_id) else {
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
-        return prepare(manifest, &lines, sessions_dir, granted, credentials).map(Some);
+        return prepare(manifest, &lines, sessions_dir, granted).map(Some);
     }
     Ok(None)
 }

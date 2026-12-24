@@ -29,6 +29,10 @@ pub(crate) struct KeyNames {
     pub(crate) pager: &'static str,
     /// Control with Y, which copies the latest reply.
     pub(crate) copy: &'static str,
+    /// Control with S, which opens the newest picture.
+    pub(crate) open_picture: &'static str,
+    /// Control with V, which takes the picture on the clipboard.
+    pub(crate) paste_picture: &'static str,
     /// Control with L, which redraws the screen.
     pub(crate) redraw: &'static str,
     /// What scrolls by a few rows: a Mac's trackpad, or a mouse's wheel.
@@ -49,6 +53,8 @@ pub(crate) const MAC: KeyNames = KeyNames {
     editor: "⌃G",
     pager: "⌃T",
     copy: "⌃Y",
+    open_picture: "⌃S",
+    paste_picture: "⌃V",
     redraw: "⌃L",
     wheel: "trackpad",
 };
@@ -67,6 +73,8 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     editor: "ctrl+g",
     pager: "ctrl+t",
     copy: "ctrl+y",
+    open_picture: "ctrl+s",
+    paste_picture: "ctrl+v",
     redraw: "ctrl+l",
     wheel: "wheel",
 };

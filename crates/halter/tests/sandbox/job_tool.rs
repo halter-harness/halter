@@ -17,12 +17,14 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason,
 };
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
+use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open, start};
+use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, send};
+use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resume_setup, send};
 use crate::support::within_3_seconds;
 
 mod pause;
@@ -873,6 +875,174 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
         "{}",
         results[4]
     );
+}
+
+#[tokio::test]
+async fn a_host_that_nobody_can_allow_is_named_without_a_question() {
+    let scratch = Scratch::new();
+    let command = format!("curl -sS --noproxy '' http://127.0.0.1:{}/; exit 3", port());
+    let mut open = Open::new(&scratch, vec![start_job(&command), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let result = &completed(&scratch)[0];
+    assert!(
+        result.contains("Halter's proxy refused 127.0.0.1:"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the_result() {
+    let scratch = Scratch::new();
+    let fetch = format!("curl -sS --noproxy '' http://localhost:{}/", port());
+    let command = format!(
+        "mkfifo gate; echo up; read -r word < gate; {fetch}; echo first; read -r word < gate; \
+         curl -sS --noproxy '' http://later.example/; exit 3"
+    );
+    let replies = vec![
+        start_job(&command),
+        shell("echo go > gate"),
+        wait_until(1, "first"),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    let asked = open
+        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    let Entry::ApprovalRequested { call_id, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
+    open.line(|entry| matches!(entry, Entry::JobEnded { .. }))
+        .await;
+    let decision = Decision::Refused;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    let result = &completed(&scratch)[2];
+    assert!(
+        result.contains("ended after 5s with exit code 3."),
+        "{result}"
+    );
+    let last = result.lines().last().unwrap();
+    assert!(
+        last.starts_with("Halter's proxy refused later.example (it is not on"),
+        "a host that the job was refused meanwhile is named too: {result}"
+    );
+}
+
+/// Resumes the session with a prompt in which the model makes the call `about_a_job`, and returns
+/// the result.
+async fn after_a_resume(scratch: &Scratch, about_a_job: Reply) -> (ToolStatus, String) {
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+    let session = resume(
+        stopped,
+        resume_setup(scratch, Policy::default(), WhenAsked::Wait),
+        Some("go on".to_owned()),
+        ScriptedModel::new(vec![about_a_job, done()]),
+        None,
+    );
+    let session = session.expect("the session resumes");
+    let ended = within_3_seconds(session.finish()).await;
+    assert_eq!(ended.expect("the prompt runs"), EndReason::Completed);
+    results(scratch).pop().expect("the call has a result")
+}
+
+#[tokio::test]
+async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
+    let scratch = Scratch::new();
+    let mut with = Open::new(&scratch, vec![start_job("echo hi"), done()]);
+    assert_eq!(with.prompt(0).await, EndReason::Completed);
+    with.close().await;
+    let (status, text) = after_a_resume(&scratch, start_job("echo hi")).await;
+    assert_eq!(status, ToolStatus::Completed);
+    assert!(text.starts_with("Job 2 (echo hi) ended"), "{text}");
+
+    let scratch = Scratch::new();
+    let mut without = Open::with(scratch.setup(Policy::default()), vec![done()]);
+    assert_eq!(without.prompt(0).await, EndReason::Completed);
+    without.close().await;
+    let (status, text) = after_a_resume(&scratch, start_job("echo hi")).await;
+    assert_eq!(status, ToolStatus::Rejected);
+    assert!(text.starts_with("there is no tool named"), "{text}");
+}
+
+#[tokio::test]
+async fn nobody_knows_how_a_job_ended_that_halter_was_killed_with() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+    // A kill leaves the record without the lines that closing the session wrote.
+    let record = scratch.sessions().join(SESSION).join("record.jsonl");
+    let text = fs::read_to_string(&record).unwrap();
+    let end = text.find(r#""type":"job_ended""#).unwrap();
+    let whole_lines = text[..end].rfind('\n').unwrap() + 1;
+    fs::write(&record, &text[..whole_lines]).unwrap();
+
+    let (status, text) = after_a_resume(&scratch, wait(1)).await;
+    assert_eq!(status, ToolStatus::Completed);
+    assert_eq!(
+        text,
+        format!(
+            "Job 1 ({LASTING}) ended, and its exit code is not known.\nIt ran before this session \
+             was opened again. What it printed was saved in $HALTER_OUTPUTS/job-1.txt."
+        )
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_job_whose_proxy_can_not_start_says_only_that() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), wait(1), done()]);
+    // The proxy's socket would be made here.
+    let socket = format!("halter/temp/{SESSION}.job-1.proxy");
+    fs::create_dir_all(scratch.0.join(socket).join("in-the-way")).unwrap();
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+
+    let results = results(&scratch);
+    let (status, text) = &results[0];
+    assert_eq!(*status, ToolStatus::Failed);
+    let start = format!("Job 1 ({LASTING}) could not start: its proxy did not start: ");
+    assert!(text.starts_with(&start), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let waited = (ToolStatus::Completed, text.clone());
+    assert_eq!(
+        results[1], waited,
+        "a wait for it worked, it only has no more to tell"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_printed_nothing_names_no_file_in_its_line() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job("exit 0"), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let files: Vec<Option<String>> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { output_file, .. } => Some(output_file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files, [None]);
+}
+
+#[tokio::test]
+async fn a_prompt_at_its_cap_ends_though_a_job_runs() {
+    let scratch = Scratch::new();
+    let mut setup = with_jobs(scratch.setup(Policy::default()));
+    setup.limits.max_turns = 2;
+    let mut open = Open::with(setup, vec![start_job(LASTING), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
 }
 
 #[tokio::test]

@@ -138,7 +138,15 @@ fn list(names: impl Iterator<Item = String>, more: u64) -> Option<String> {
 /// A name as a JSON string. Someone else may have chosen it, so a line break or a quote in it
 /// must not pass for Halter's own text.
 pub(crate) fn quoted(name: impl Display) -> String {
-    serde_json::Value::from(name.to_string()).to_string()
+    line_ends_written_out(&serde_json::Value::from(name.to_string()).to_string())
+}
+
+/// `text` that holds JSON strings, with the line ends that JSON lets stand in one written out. It
+/// still reads as the same JSON.
+pub(crate) fn line_ends_written_out(text: &str) -> String {
+    text.replace('\u{85}', "\\u0085")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn count(count: impl Into<u64>, noun: &str) -> Option<String> {

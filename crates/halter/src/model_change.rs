@@ -19,6 +19,7 @@ use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
 use crate::model_choices::is_one_model;
+use crate::only_local::check_is_local;
 use crate::price_list;
 use crate::resume::recorded_sandbox;
 use crate::run::utc_day;
@@ -67,7 +68,8 @@ pub(crate) fn check_change(
         granted,
         &Credentials::of_this_user(),
         when_asked,
-        |_, sandbox| {
+        |policy, sandbox| {
+            check_is_local(policy.only_local, &change.settings.model)?;
             let stored = stored_keys(setting_of(sandbox));
             Adapter::new(&change.settings.model, stored.as_ref())
                 .map(|_| ())
@@ -99,15 +101,12 @@ fn why_not(to: &Profile, manifest: &Manifest, has_cost_cap: bool) -> Option<Stri
 }
 
 /// What to say of a `change` that leaves the model `before` in place, or none for another model,
-/// which the conversation itself says. One without any difference is made for a new API key.
+/// which the conversation itself says.
 pub(crate) fn words_on_the_same_model(
     change: &ChangedProfile,
     before: &ModelSettings,
 ) -> Option<String> {
     let now = &change.settings.model;
-    if is_one_model(now, before) && now.effort == before.effort {
-        return Some("This session uses the key that you saved.".to_owned());
-    }
     let effort = now.effort.filter(|_| is_one_model(now, before))?;
     Some(format!("The reasoning effort is {} now.", effort.name()))
 }
@@ -214,15 +213,6 @@ mod tests {
         assert_eq!(change.settings, wanted);
         let words = words_on_the_same_model(&change, &manifest.profile.model);
         assert_eq!(words.as_deref(), Some("The reasoning effort is low now."));
-    }
-
-    #[test]
-    fn a_change_of_nothing_is_for_a_new_key_and_says_so() {
-        let manifest = manifest();
-        let change = filled(&manifest.profile, &manifest, at_noon());
-        let words = words_on_the_same_model(&change, &manifest.profile.model);
-        let said = "This session uses the key that you saved.";
-        assert_eq!(words.as_deref(), Some(said));
     }
 
     #[test]

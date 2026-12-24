@@ -265,8 +265,8 @@ impl KeyStore {
         }
     }
 
-    /// What a message calls the place.
-    fn place_name(&self) -> String {
+    /// What a message calls the place where the keys are.
+    pub fn place_name(&self) -> String {
         match self.place {
             Place::File => key_file::key_file(&self.home).display().to_string(),
             #[cfg(target_os = "macos")]

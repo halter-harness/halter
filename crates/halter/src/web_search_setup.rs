@@ -34,6 +34,9 @@ const WITHOUT_AN_ACCOUNT: SearchSettings = SearchSettings {
     key: None,
 };
 
+/// Why nobody gets the search where only models on this machine are allowed.
+pub(crate) const ONLY_LOCAL_MODELS: &str = "only local models are allowed, and then it is off";
+
 /// The web tools of one session.
 #[derive(Debug, Default)]
 pub(crate) struct WebTools {
@@ -201,6 +204,9 @@ fn web_tools(
     policy: &Policy,
     credentials: &Credentials,
 ) -> Result<WebTools, SearchProblem> {
+    if policy.only_local.is_on() {
+        return Err(SearchProblem::Other(ONLY_LOCAL_MODELS.to_owned()));
+    }
     let key = settings.key.as_deref();
     let key = key.map(|name| key_in(name, credentials)).transpose();
     let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;

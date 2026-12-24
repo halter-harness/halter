@@ -97,6 +97,11 @@ struct Written {
 impl JobInput {
     /// Reads the input of a call. Fails with what is wrong with it, in words for the model.
     pub(crate) fn read(input: &Value) -> Result<JobInput, String> {
+        // A list would be read as the fields in their order, and whoever judges the call looks for
+        // them by name.
+        if !input.is_object() {
+            return Err("it is not a JSON object".to_owned());
+        }
         let written = Written::deserialize(input).map_err(|error| error.to_string())?;
         match written {
             Written {
@@ -169,12 +174,17 @@ mod tests {
         let start = JobInput::Start {
             command: "make".to_owned(),
         };
+        let longest = "x".repeat(LONGEST_UNTIL);
         for (input, asked) in [
             (json!({"action": "start", "command": "make"}), start),
             (json!({"action": "wait", "job": 2}), wait(None, 240)),
             (
                 json!({"action": "wait", "job": 2, "until": "ready", "seconds": 1}),
                 wait(Some("ready"), 1),
+            ),
+            (
+                json!({"action": "wait", "job": 2, "until": longest}),
+                wait(Some(&longest), 240),
             ),
             (
                 json!({"action": "stop", "job": 2}),
@@ -221,6 +231,10 @@ mod tests {
                 "until must have 1 to 1000 bytes",
             ),
             (json!({"action": "pause", "job": 1}), "unknown variant"),
+            (
+                json!(["start", "make", null, null, null]),
+                "it is not a JSON object",
+            ),
             (json!({"action": "stop", "id": 1}), "unknown field"),
         ] {
             let refusal = JobInput::read(&input).unwrap_err();

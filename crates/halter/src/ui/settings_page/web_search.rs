@@ -11,7 +11,7 @@ use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt, switched_at_
 use super::servers::{here_and_in_new_sessions, on_or_off};
 use super::{InForce, OnReturn, Question, Row, Sheet, new_sessions_ask};
 use crate::additions::Addition;
-use crate::web_search_setup::SearchProblem;
+use crate::web_search_setup::{ONLY_LOCAL_MODELS, SearchProblem};
 
 /// The words that turn both web tools of an open session on or off, by the names of the tools.
 pub(crate) fn words_for_the_search(on: bool) -> BTreeMap<String, ToolWord> {
@@ -76,6 +76,20 @@ pub(super) fn settings_row(
     problem: Option<&SearchProblem>,
     in_force: &InForce,
 ) -> Row {
+    if in_force.only_local.is_on() {
+        return Row {
+            name: "Web search".to_owned(),
+            value: "Off".to_owned(),
+            more: Vec::new(),
+            about: vec![format!(
+                "Gives the model web_search and web_fetch. It can't be turned on: \
+                 {ONLY_LOCAL_MODELS}."
+            )],
+            does: "turn the web search on".to_owned(),
+            then: OnReturn::Nothing,
+            removes: None,
+        };
+    }
     let (here, new) = (here(in_force), in_new_sessions(policy, problem));
     let has_it = in_force.has_the_search();
     let is_getting_it = in_force.is_getting(&Addition::WebSearch);
@@ -605,6 +619,22 @@ mod tests {
             ),
         ] {
             assert_eq!(search_switched_here(on, &session), said);
+        }
+    }
+
+    #[test]
+    fn it_stays_off_where_only_local_models_are_allowed() {
+        for session in [started_with_it(false), in_force()] {
+            let mut session = session;
+            session.only_local.by_project = true;
+            let mut page = page(ON, None, session);
+            let shown = text(&page);
+            assert_eq!(now(&shown), "Off");
+            assert!(
+                in_one_row(&shown).contains("only local models are allowed"),
+                "{shown}"
+            );
+            assert_eq!(press_return(&mut page), Switched::Nothing);
         }
     }
 }

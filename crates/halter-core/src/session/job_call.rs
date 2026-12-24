@@ -18,15 +18,15 @@ use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
-    JobState, OUTPUT_FROM_BEFORE_LINE, Returned, named, not_paused_text, on_a_new_line,
-    output_text, paused_line, state_text, still_running,
+    JobState, Returned, named, not_paused_text, on_a_new_line, output_from_before, output_text,
+    paused_line, saved_in, state_text, still_running,
 };
 use crate::jobs::job_output_file;
 use crate::model::ModelClient;
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
-use crate::tool::job_file::job_file;
-use crate::tool::job_output::JobOutput;
+
+use crate::tool::job_output::Found;
 
 /// The tool that a start goes through the gate and the hooks as.
 const SHELL: &str = "shell";
@@ -296,6 +296,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Followed::ForItsTime
             | Followed::ToAMessage => (None, ToolStatus::Completed),
         };
+        // While the person answers, the job can print more and end. So the rest is read after that.
+        let (hosts, cancelled) = self
+            .tell_of_refused_hosts(&call_id, &input, job, ends.is_none())
+            .await?;
         let (name, state) = self.state_of(job);
         let was_started_here = matches!(input["action"].as_str(), Some("start"));
         let mut exit_code = None;
@@ -308,36 +312,40 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 _ => {}
             }
         }
-        let output = self.inbox.jobs.output(job);
-        let returned = returned(followed, until.as_deref(), output.as_ref());
-        let mut text = state_text(&name, &state, returned);
+        let shown = self.inbox.jobs.take_for_a_result(job, until.as_deref());
+        let found = shown.as_ref().and_then(|shown| shown.found);
+        let mut text = state_text(&name, &state, returned(followed, until.as_deref(), found));
         let mut bytes_left_out = 0;
         let mut output_file = None;
-        let files = format!("$HALTER_OUTPUTS/{}", job_file(job));
-        if let (Some(output), Some(shown)) = (output, self.inbox.jobs.take_for_a_result(job)) {
+        if let (Some(output), Some(shown)) = (self.inbox.jobs.output(job), shown) {
             bytes_left_out = shown.output.left_out;
             output_file = (output.bytes() > 0).then(|| job_output_file(job));
             text.push('\n');
             text.push_str(&output_text(
                 shown.part,
                 &shown.output,
-                &files,
+                &saved_in(job, output.saved()),
                 output.incomplete().as_ref(),
             ));
-        } else {
+        } else if !matches!(state, JobState::Ended(JobEnding::FailedToStart { .. }, _)) {
             text.push('\n');
-            text.push_str(&OUTPUT_FROM_BEFORE_LINE.replace("{files}", &files));
+            text.push_str(&output_from_before(job));
         }
         if let Some(paused) = paused {
             on_a_new_line(&mut text);
             text.push_str(&paused);
         }
-        let (hosts, cancelled) = self
-            .tell_of_refused_hosts(&call_id, &input, job, ends.is_none())
-            .await?;
         if let Some(hosts) = hosts {
             on_a_new_line(&mut text);
             text.push_str(&hosts);
+        }
+        // An ended job gets no later result, so this one names the hosts it was refused meanwhile.
+        if matches!(state, JobState::Ended(..)) {
+            let refused = self.inbox.jobs.take_refused_hosts(job);
+            if !refused.is_empty() {
+                on_a_new_line(&mut text);
+                text.push_str(&refused_hosts_line(&refused));
+            }
         }
         if cancelled {
             ends = Some(EndReason::Cancelled);
@@ -480,20 +488,39 @@ fn job_call_started(call_id: &str, input: &Value) -> Entry {
 }
 
 /// What a result says about why its call returned, or none when where the job stands says it all.
-/// `output` is what the job prints, before this result takes any of it.
-fn returned<'a>(
-    followed: Followed,
-    until: Option<&'a str>,
-    output: Option<&JobOutput>,
-) -> Option<Returned<'a>> {
-    match (followed, until, output) {
+/// `found` says where the text was that the call waited for.
+fn returned(followed: Followed, until: Option<&str>, found: Option<Found>) -> Option<Returned<'_>> {
+    match (followed, until, found) {
         (Followed::ToAMessage, _, _) => Some(Returned::ForAMessage),
         (Followed::ToACancel, _, _) => Some(Returned::ForACancel),
-        (_, Some(text), Some(output)) if output.has_unseen(text) => Some(Returned::Printed(text)),
-        (_, Some(text), Some(output)) => Some(Returned::NotPrinted {
+        // By now the text can have left the part of the output that is kept.
+        (Followed::ToTheText, Some(text), _) | (_, Some(text), Some(Found::New)) => {
+            Some(Returned::Printed(text))
+        }
+        (_, Some(text), Some(Found::Earlier)) => Some(Returned::NotPrinted {
             text,
-            earlier: output.has_printed(text),
+            earlier: true,
+        }),
+        (_, Some(text), Some(Found::Nowhere)) => Some(Returned::NotPrinted {
+            text,
+            earlier: false,
         }),
         (_, None, _) | (_, _, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_ended_the_wait_has_appeared_wherever_it_is_now() {
+        for found in [Found::New, Found::Earlier, Found::Nowhere] {
+            let returned = returned(Followed::ToTheText, Some("ready"), Some(found));
+            assert!(
+                matches!(returned, Some(Returned::Printed("ready"))),
+                "{found:?}"
+            );
+        }
     }
 }

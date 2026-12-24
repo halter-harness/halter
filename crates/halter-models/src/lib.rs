@@ -7,6 +7,7 @@ mod api_key;
 mod client;
 mod download;
 mod error_response;
+mod hugging_face;
 mod key_check;
 mod limited_body;
 mod local_servers;
@@ -24,10 +25,14 @@ mod turn_requests;
 
 pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
 pub use download::{DownloadError, download_text};
+pub use hugging_face::{
+    FoundModels, HubError, HuggingFace, ModelLink, ModelPage, ModelVersion, RepositoryFile,
+    SearchText,
+};
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
-    local_servers,
+    local_server_at, local_servers,
 };
 pub use model_file::{
     ChatTemplate, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file,

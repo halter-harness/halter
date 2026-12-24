@@ -124,7 +124,7 @@ async fn a_picked_file_says_what_it_is_and_where_its_link_leads() {
 
     let picked = pick(&scratch, "link.png").await.unwrap();
     assert_eq!(picked.name(), "link.png");
-    assert_eq!(picked.place(), scratch.path("workspace/shot.png"));
+    assert_eq!(picked.place(), Some(&*scratch.path("workspace/shot.png")));
     assert_eq!(picked.size(), shot.len() as u64);
     let Picked::Picture(found) = picked.what() else {
         panic!("{picked:?}");
@@ -528,4 +528,45 @@ async fn a_message_with_too_many_pictures_goes_out_with_twenty_and_names_the_res
         original.replace("outputs/", "OUTPUTS/")
     );
     assert!(text.contains(&line), "{text}");
+}
+
+#[tokio::test]
+async fn a_picture_from_the_clipboard_is_saved_and_named_by_its_copy_whoever_reads_pictures() {
+    for reads_pictures in [Some(true), Some(false), None] {
+        let shot = file(&picture(false), &png("shot"));
+        let scratch = with_files(&[]);
+        let opener = picker(&scratch);
+        let picked = opener.pick_from_memory("clipboard-1.png", shot.clone());
+        let picked = within_3_seconds(picked).await.unwrap();
+        assert_eq!((picked.name(), picked.place()), ("clipboard-1.png", None));
+        let model = ScriptedModel::new(vec![done()]);
+        let mut session = open(setup(&scratch, reads_pictures), model, None).unwrap();
+
+        let kept = session.files.keep("See this".to_owned(), vec![picked]);
+        let message = Command::MessageWithFiles(kept.await);
+        session.commands.send(message).await.unwrap();
+        let lines = within_3_seconds(until_the_prompt_ends(&mut session.events)).await;
+        session.commands.send(Command::Close).await.unwrap();
+        within_3_seconds(session.finish()).await.unwrap();
+
+        let [(text, [attached])] = prompts(&lines)[..] else {
+            panic!("one prompt with one file: {lines:?}");
+        };
+        let original = attached.original.as_deref().unwrap();
+        let name = original.strip_prefix("outputs/").unwrap();
+        let place = format!("[1] \"clipboard-1.png\" at \"$HALTER_OUTPUTS/{name}\"");
+        assert!(text.contains(&place), "{reads_pictures:?}: {text}");
+        let saved = fs::read(scratch.record().with_file_name("outputs").join(name));
+        assert_eq!(saved.unwrap(), shot);
+        let can_look_closer = text.contains("region");
+        assert_eq!(can_look_closer, reads_pictures == Some(true), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_picture_without_a_file_has_the_size_limit_of_one() {
+    let scratch = with_files(&[]);
+    let bytes = vec![0; 50 * 1024 * 1024 + 1];
+    let picked = picker(&scratch).pick_from_memory("picture-1", bytes).await;
+    assert_eq!(picked.unwrap_err().to_string(), "it is larger than 50 MB");
 }

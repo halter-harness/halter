@@ -30,24 +30,17 @@ pub(super) fn settings_row(servers: &[ListedServer], in_force: &InForce) -> Row 
         (_, []) => "None on".to_owned(),
         (_, states) => states.join(", "),
     };
-    let mut about = vec![
-        "Programs and services that give the model more tools, over the Model Context Protocol. A \
-         program runs in a sandbox of its own."
-            .to_owned(),
-    ];
-    let then = if servers.is_empty() {
-        about.push("To set one up, add an [mcp.NAME] table to policy.toml.".to_owned());
-        OnReturn::Nothing
-    } else {
-        OnReturn::Open(Sheet::Servers)
-    };
     Row {
         name: "MCP servers".to_owned(),
         value,
         more: Vec::new(),
-        about,
+        about: vec![
+            "Programs and services that give the model more tools, over the Model Context \
+             Protocol. A program runs in a sandbox of its own."
+                .to_owned(),
+        ],
         does: "open the MCP servers".to_owned(),
-        then,
+        then: OnReturn::Open(Sheet::Servers),
         removes: None,
     }
 }
@@ -492,10 +485,9 @@ pub(crate) mod tests {
             "crm can't be used, github on, linear needs review"
         );
         let mut page = SettingsPage::new(with(Vec::new()), here());
-        let before = text(&page);
-        assert!(before.contains("add an [mcp.NAME] table"), "{before}");
-        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
-        assert_eq!(text(&page), before, "there is nothing to open");
+        press(&mut page, RETURN);
+        assert!(text(&page).contains("Add a server"));
+        assert!(!text(&page).contains("Tool definitions"));
     }
 
     #[test]

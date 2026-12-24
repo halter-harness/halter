@@ -297,7 +297,7 @@ impl OnTerminal {
     }
 
     /// Runs halter with `args` and the environment variables in `env` added.
-    fn run(scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+    pub(crate) fn run(scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> OnTerminal {
         let size = Winsize {
             ws_row: 38,
             ws_col: 100,
@@ -377,7 +377,12 @@ impl OnTerminal {
         false
     }
 
-    fn press_until_seen(&mut self, pause: u16, keys: &str, done: impl Fn(&Written) -> bool) {
+    pub(crate) fn press_until_seen(
+        &mut self,
+        pause: u16,
+        keys: &str,
+        done: impl Fn(&Written) -> bool,
+    ) {
         for _ in 0..6000 / pause {
             self.press(keys);
             if self.reads_until(pause, &done) {
@@ -391,10 +396,16 @@ impl OnTerminal {
     }
 
     /// Opens the first session of the list that `/resume` shows, and waits until a row says
-    /// `wanted`. The list takes return once it was in sight a second with no early press.
+    /// `wanted`.
     fn open_the_first(&mut self, wanted: &str) {
+        self.press_once_in_sight("\r", wanted);
+    }
+
+    /// Presses `keys` on a list or a question, which takes a key once it was in sight a second with
+    /// no early press, and waits until a row says `wanted`.
+    pub(crate) fn press_once_in_sight(&mut self, keys: &str, wanted: &str) {
         for _ in 0..3 {
-            self.press("\r");
+            self.press(keys);
             while self.written.read_within(1050) {
                 if self.written.has_a_row(wanted) {
                     return;

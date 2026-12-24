@@ -78,7 +78,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 ## Changing the model
 
-In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has.
+In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has. When a session opens and its model's key is gone, `/model` opens first, and nothing is sent until you add a key or pick another model.
 
 New sessions start with the model in `~/.halter/profile.toml`, which `e` opens. Return changes only the model, its prices and the context limits there, and keeps your comments. A session started with `--profile`, `--model` or `--base-url` saves nothing.
 
@@ -108,7 +108,7 @@ It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter
 
 Each conversation in the editor is a session of its own, with a record like any other. The editor lists your earlier sessions and opens them again, those you started in the terminal too, and `halter --resume` opens one from the editor in the terminal. A session opens only in the project it works in, and in one place at a time. It keeps its own model, sandbox and record, and everything you approved is checked again. When its last prompt was cut off, your next message carries it on, and a question that was open is asked again. `halter rewind` takes a session back once it is closed.
 
-The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. Halter does not use the MCP servers an editor offers, since you have not approved them. It names each one with the lines that add it to your policy, or says why your policy can't take it. A server started with `npx`, for example, has to be installed first.
+The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. A picture you attach is sent too when the model reads pictures, and otherwise the editor says why it isn't. A picture the model looks at shows in the editor. Halter reads and writes files itself, inside its sandbox, and never through the editor. Halter does not use the MCP servers an editor offers, since you have not approved them. It names each one with the lines that add it to your policy, or says why your policy can't take it. A server started with `npx`, for example, has to be installed first.
 
 What Halter would ask you in the terminal, it asks in the editor: before a command that your policy or Halter's own list stops, before a command gets a credential marked `ask`, and before a call to a server's tool marked `ask`. The question shows the whole command, why it stopped and what it can reach, and has two answers: run it this once, or don't. Closing it is a no for this one time, and so is an editor that can't ask. The record names the editor with each answer.
 
@@ -140,7 +140,11 @@ A note can have 300 characters. One with a character that would not show on your
 
 ## MCP servers
 
-A server you run on your machine gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). Describe it in your policy file, and name it under each project that may use it:
+A server gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). To add one in the terminal UI, open `/settings`, then MCP servers, then "Add a server", and paste the JSON config from the server's README, its command or its URL. For a config that starts with `npx` or `uvx`, the page shows the command that installs the package at a fixed version, and goes on once it is installed. It then asks for a key that the config leaves out and for the hosts the server reaches, writes the server to your policy file, and shows you the two steps of the review below. Each tool is Off until you give it another permission there.
+
+A key from the config goes into the macOS Keychain, or into `~/.halter/keys.json` on Linux, and the policy file holds only the name of its variable. A variable of that name in the environment that Halter starts in wins over the stored key.
+
+You can also describe a server that runs on your machine in the policy file yourself, and name it under each project that may use it:
 
 ```toml
 [mcp.github]
@@ -279,6 +283,8 @@ The model has a tool, `view`, that shows it a picture (PNG, JPEG, GIF or WebP) o
 
 In the terminal UI, type `@` in a message to send a file with it. A list of the project's files opens and narrows as you type, `return` adds the chosen one, and a path that starts with `~/`, `/` or `../` leads anywhere else. Files that `.gitignore` leaves out and names that start with a dot aren't in the list, but you can type them. Under the message box Halter says what will be sent of each file before you send it. A picture goes along itself, a PDF as its text, and any other file as its path alone, since the model can read it there. A file that is hidden from commands is never opened.
 
+A file that you drop on the terminal goes with the message in the same way. Halter takes a paste for files only when it is nothing but full paths and each leads to a file on this machine, so text you copied never sends one. Ctrl+V adds the picture on the clipboard, or on a Mac the file you copied in the Finder. On Linux it needs `wl-paste` or `xclip`. Over SSH neither can reach your own computer, so copy the file to the remote machine first. Ctrl+S opens the newest picture in your viewer as the model got it, and a click on a step opens that one.
+
 The tool opens what a command could open and nothing more. A separate process with no files, no network and no other programs decodes the file, so a file made to break a decoder gets nowhere.
 
 A picture is sent only when the model reads pictures. Halter takes that from the [models.dev](https://models.dev) list. For a model that isn't there, say it in the profile, under `[model]`:
@@ -294,6 +300,8 @@ A session with `--sandbox outside` gets the tool only when your policy file says
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
 
 Before line 0 of the record is written, Halter checks the sandbox by running commands that must fail: a write outside the workspace, a read of a hidden path, a connection around the proxy. If the sandbox can't start or a check succeeds, the session doesn't start, and the message names the fix. On Linux, install the `bubblewrap` package (0.8 or later). On Ubuntu 24.04 and later, AppArmor stops bubblewrap until `kernel.apparmor_restrict_unprivileged_userns=0` is set or a profile allows it.
+
+Commands can read the files in your project, and those can include a `.env` or a private key. When the terminal UI starts in a project with such files, it lists them and asks. `y` adds them to the project's `hidden` list in your policy file, and `n` adds them to `left_readable`. The question comes back only when a new file like these appears. A link can't be hidden. Halter finds the files by their names and looks at no more than 20,000 files and folders. `halter run` and an editor's session don't ask. They name the files you haven't answered for and go on.
 
 When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. Your `refuse` and `ask` rules still apply, since the gate reads every command in both settings. A rule matches only words Halter can read before the command runs: in the `outside` setting a command whose words are built at run time stops for a decision, and with `--when-asked refuse` or `allow` it runs. Nothing outside keeps a command from editing your policy file either. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
 
@@ -316,6 +324,8 @@ path = "~/code/shop"                  # these lines apply only to this workspace
 writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
 public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
+hidden = [".env", "deploy/prod.pem"]  # files in the project that commands can't read
+left_readable = [".env.test"]         # files with credentials that commands may read, with no warning
 skills_off = ["pdf"]                  # approved skills that stay off here
 loopback = "open"                     # on macOS: let commands reach the machine's own ports (closed by default)
 
@@ -323,6 +333,7 @@ loopback = "open"                     # on macOS: let commands reach the machine
 refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
 ask = [["kubectl", "apply"]]          # always stop for a decision
 refused_hosts = ["uploads.example"]
+local_only = true                     # only models that run on this machine, and no web search
 
 [checkpoints]
 enabled = true                        # keep a snapshot of the workspace before and after every call
@@ -331,7 +342,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints, whether only local models are allowed and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
@@ -340,6 +351,8 @@ Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A
 The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports on macOS set `loopback = "open"` for the project. On Linux a command has a network of its own, and [the page on databases](docs/databases.md) shows how it gets to a port outside.
 
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
+
+`local_only = true` under `[rules]`, in your file or the project's, allows only models that run on this machine, for the reviewer model too. `/model` then hides the hosted ones, and web search is off. A session on a hosted model still opens at the terminal, with `/model` on the screen, and sends nothing until you pick a local one, and `halter run`, `halter resume` and an editor's session stop with an error. Halter asks the model's server first, and refuses a model that Ollama runs on its own servers. What another server does with the conversation it can't see. This covers models and web search only: commands and MCP servers still reach the hosts you approved. `/settings` has a row for it. A prompt that is running when you turn it on ends on the model it has. A hosted reviewer that answers for you has to be changed first.
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
 

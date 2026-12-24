@@ -21,6 +21,7 @@ use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList, Wanted};
 use crate::new_session::added_tools;
+use crate::only_local::check_is_local;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -61,6 +62,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         Wanted::in_a_session(sandbox),
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    check_is_local(policy.only_local, &profile.model)?;
     let stored = stored_keys(sandbox);
     let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
@@ -100,7 +102,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &PersonAt::Nowhere,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
+    warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }

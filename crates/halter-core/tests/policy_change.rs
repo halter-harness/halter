@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::policy::{
-    ChangeError, ChangeOutcome, Policy, PolicyChange, change_policy, read_policy,
+    ChangeError, ChangeOutcome, LocalServer, Policy, PolicyChange, ServerPlace, ServerWorkspace,
+    change_policy, read_policy,
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
@@ -232,6 +233,16 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             "[notes]\npropose = true # at most three\n",
             PolicyChange::NoteProposals(false),
             "[notes]\npropose = false # at most three\n",
+        ),
+        (
+            "[rules] # mine\nask = []\n",
+            PolicyChange::OnlyLocal(true),
+            "[rules] # mine\nask = []\nlocal_only = true\n",
+        ),
+        (
+            "[rules]\nlocal_only = true # at work\n",
+            PolicyChange::OnlyLocal(false),
+            "[rules]\nlocal_only = false # at work\n",
         ),
     ] {
         assert_change(before, change, after).await;
@@ -483,6 +494,113 @@ async fn a_server_that_a_folder_above_has_off_is_named_as_on_in_the_projects_tab
     let after =
         format!("{above}\n[[project]]\npath = \"~/work/shop\"\nmcp_off = []\nmcp = [\"docs\"]\n");
     assert_change(&before, server("docs", true), &after).await;
+}
+
+fn new_server(name: &str, place: ServerPlace) -> PolicyChange {
+    PolicyChange::NewServer {
+        name: name.to_owned(),
+        place,
+    }
+}
+
+/// A program at a made-up place, which gets these credentials and reaches these hosts.
+fn tracker(credentials: &[&str], hosts: &[&str]) -> LocalServer {
+    let owned = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
+    LocalServer {
+        command: owned(&["/opt/tracker/serve", "--say", "a 'b'"]),
+        credentials: owned(credentials),
+        hosts: owned(hosts),
+        workspace: ServerWorkspace::None,
+        read: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_new_server_goes_to_the_end_of_the_file_and_is_on_nowhere() {
+    let before = "# mine\n[mcp.docs]\nurl = \"https://docs.example/\" # the manual\n";
+    let command = "command = [\"/opt/tracker/serve\", \"--say\", \"a 'b'\"]\n";
+    let hosted = ServerPlace::Hosted {
+        url: "https://mcp.example/v1".parse().unwrap(),
+        token: Some("TRACKER_TOKEN".to_owned()),
+    };
+    for (place, lines) in [
+        (
+            ServerPlace::Local(tracker(&["TRACKER_KEY"], &["api.example.com"])),
+            format!("{command}credentials = [\"TRACKER_KEY\"]\nhosts = [\"api.example.com\"]\n"),
+        ),
+        (ServerPlace::Local(tracker(&[], &[])), command.to_owned()),
+        (
+            hosted,
+            "url = \"https://mcp.example/v1\"\ntoken = \"TRACKER_TOKEN\"\n".to_owned(),
+        ),
+    ] {
+        let after = format!("{before}\n[mcp.tracker]\n{lines}");
+        assert_change(before, new_server("tracker", place.clone()), &after).await;
+        let scratch = Scratch::with(&after);
+        let extensions = scratch.read().extensions;
+        assert_eq!(extensions.project_servers, BTreeSet::new());
+        assert_eq!(extensions.servers["tracker"].place, place);
+    }
+}
+
+#[tokio::test]
+async fn a_new_server_takes_the_place_of_no_other_and_never_loses_a_part() {
+    let before = "[mcp.tracker]\nurl = \"https://tracker.example\"\n";
+    let program = || ServerPlace::Local(tracker(&[], &[]));
+    let scratch = Scratch::with(before);
+    let outcome = scratch.change(&new_server("tracker", program())).await;
+    let error = outcome.unwrap_err();
+    assert!(matches!(error, ChangeError::Policy(_)), "{error}");
+    assert_eq!(scratch.text(), before);
+
+    let one_line = "mcp = { docs = { url = \"https://docs.example\" } }\n";
+    assert_left_alone(&Scratch::with(one_line), &new_server("tracker", program())).await;
+    let more = LocalServer {
+        workspace: ServerWorkspace::Read,
+        ..tracker(&[], &[])
+    };
+    let change = new_server("tracker", ServerPlace::Local(more));
+    assert_left_alone(&Scratch::with("# mine\n"), &change).await;
+}
+
+#[tokio::test]
+async fn the_tools_of_a_server_that_has_none_are_written_each_off() {
+    let change = PolicyChange::ToolsOff {
+        server: "docs".to_owned(),
+        tools: ["look", "erase"].map(str::to_owned).into(),
+    };
+    let docs = "[mcp.docs]\nurl = \"https://docs.example\" # the manual\n";
+    let tools = "\n[mcp.docs.tools]\nerase = \"off\"\nlook = \"off\"\n";
+    let rest = "\n[search]\nenabled = false\n";
+    let before = format!("{docs}{rest}");
+    assert_change(&before, change.clone(), &format!("{docs}{tools}{rest}")).await;
+    let on_one_line = "[mcp]\ndocs = { url = \"https://docs.example\"";
+    assert_change(
+        &format!("{on_one_line} }}\n"),
+        change.clone(),
+        &format!("{on_one_line} , tools = {{ erase = \"off\", look = \"off\" }} }}\n"),
+    )
+    .await;
+
+    // Those that are named keep their word and their place.
+    let named = "\n[mcp.docs.tools]\nlook = \"off\" # mine\nread = \"ask\"\n";
+    assert_change(
+        &format!("{docs}{named}{rest}"),
+        change.clone(),
+        &format!("{docs}{named}erase = \"off\"\n{rest}"),
+    )
+    .await;
+    let as_names = "[mcp.docs]\nurl = \"https://docs.example\"\ntools = [\"read\"]\n";
+    assert_left_alone(&Scratch::with(as_names), &change).await;
+
+    // The user gave one of them a word meanwhile.
+    let scratch = Scratch::with(&before);
+    let shown = scratch.read();
+    let theirs = before.replace("# the manual", "\ntools = { look = \"read\" }");
+    fs::write(scratch.file(), &theirs).unwrap();
+    let outcome = scratch.change_shown(&shown, &change).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
+    assert_eq!(scratch.text(), theirs);
 }
 
 #[tokio::test]
@@ -745,5 +863,78 @@ async fn a_host_that_no_new_session_could_use_leaves_the_file_as_it_is() {
         let outcome = scratch.change(&host(bad, true)).await;
         assert!(outcome.is_err(), "{bad:?}: {outcome:?}");
         assert_eq!(scratch.text(), before);
+    }
+}
+
+fn names(files: &[&str]) -> Vec<String> {
+    files.iter().map(|file| (*file).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn files_are_hidden_or_left_readable_in_this_projects_table_alone() {
+    let hide = |files: &[&str]| PolicyChange::HideFiles {
+        files: names(files),
+    };
+    let leave = |files: &[&str]| PolicyChange::LeaveReadable {
+        files: names(files),
+    };
+    let above = "[[project]]\npath = \"~/work\"\nhidden = [\"notes\"]\n";
+    let hidden = format!(
+        "{above}\n[[project]]\npath = \"~/work/shop\"\nhidden = [\".env\", \"deploy/a.pem\"]\n"
+    );
+    assert_change(above, hide(&[".env", "deploy/a.pem"]), &hidden).await;
+    // A file that the list has already is not added twice.
+    let more = hidden.replace("a.pem\"]", "a.pem\", \".npmrc\"]");
+    assert_change(&hidden, hide(&[".env", ".npmrc"]), &more).await;
+    let left = format!("{more}left_readable = [\"web/.env\", \"b.key\"]\n");
+    assert_change(&more, leave(&["web/.env", "b.key"]), &left).await;
+
+    let shop = |scratch: &Scratch, file: &str| scratch.workspace().join(file);
+    let scratch = Scratch::with(&left);
+    let policy = scratch.read();
+    assert_eq!(
+        policy.hidden,
+        [
+            scratch.home().join("work/notes"),
+            shop(&scratch, ".env"),
+            shop(&scratch, "deploy/a.pem"),
+            shop(&scratch, ".npmrc"),
+        ]
+    );
+    assert_eq!(
+        policy.left_readable,
+        [shop(&scratch, "web/.env"), shop(&scratch, "b.key")]
+    );
+    let other = scratch.read_in(&scratch.home().join("work"));
+    assert!(other.left_readable.is_empty(), "{other:?}");
+}
+
+#[tokio::test]
+async fn two_hundred_files_with_any_name_are_hidden_at_once() {
+    let scratch = Scratch::with("# mine\n");
+    let mut files: Vec<String> = (0..199).map(|at| format!("services/{at}/.env")).collect();
+    files.push("a \"quoted\"\n[[project]]\n\u{1b}[2J.pem".to_owned());
+    let hide = PolicyChange::HideFiles {
+        files: files.clone(),
+    };
+    scratch.change(&hide).await.unwrap();
+    let expected: Vec<_> = files
+        .iter()
+        .map(|file| scratch.workspace().join(file))
+        .collect();
+    assert_eq!(scratch.read().hidden, expected);
+    assert!(scratch.text().starts_with("# mine\n"));
+}
+
+#[tokio::test]
+async fn a_file_outside_the_project_can_not_be_named_as_one_of_its_own() {
+    for file in ["../.env", "/etc/shadow", ""] {
+        let scratch = Scratch::with("");
+        let leave = PolicyChange::LeaveReadable {
+            files: names(&[file]),
+        };
+        let outcome = scratch.change(&leave).await;
+        assert!(outcome.is_err(), "{file:?}: {outcome:?}");
+        assert_eq!(scratch.text(), "");
     }
 }

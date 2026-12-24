@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use crate::clock::Clock;
 use crate::grant::Mask;
-use crate::tool::job_file::JobFile;
+use crate::tool::job_file::{FileNews, JobFile, SavedOutput};
 use crate::tool::kept_ends::{KeptEnds, Shown, whole_chars_end};
 use crate::tool::output_file::{NotSaved, OutputFolder};
 use crate::tool::recent_output::RecentOutput;
@@ -35,7 +35,19 @@ struct Printed {
     bytes: u64,
     /// How many of the bytes somebody has taken.
     seen: u64,
+    saved: SavedOutput,
     incomplete: Option<Incomplete>,
+}
+
+/// Where a text is in what a job printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// In output that nobody had taken yet.
+    New,
+    /// Only in the last 1 MB that somebody had taken already.
+    Earlier,
+    /// In neither.
+    Nowhere,
 }
 
 /// From when a job's file lacks some of its output, and why.
@@ -64,8 +76,29 @@ impl JobOutput {
     /// The end of an output that could be the start of a credential is held back until the job
     /// prints more or ends.
     pub fn take_unseen(&self) -> Unseen {
+        self.take_and_look(|_| ()).0
+    }
+
+    /// Takes the same, and says where `text` was just before.
+    pub(crate) fn take_and_find(&self, text: &str) -> (Unseen, Found) {
+        let (unseen, found) = self.take_and_look(|printed| {
+            if printed.recent.holds_after(text, printed.seen) {
+                Found::New
+            } else if printed.recent.holds_after(text, 0) {
+                Found::Earlier
+            } else {
+                Found::Nowhere
+            }
+        });
+        (unseen, found.unwrap_or(Found::Nowhere))
+    }
+
+    /// Takes what nobody has taken yet, with what `look` sees at the same moment.
+    fn take_and_look<T>(&self, look: impl FnOnce(&Printed) -> T) -> (Unseen, Option<T>) {
         let mut unseen = KeptEnds::default();
+        let mut seen = None;
         self.printed.send_modify(|printed| {
+            seen = Some(look(printed));
             unseen = std::mem::take(&mut printed.unseen);
             printed.seen = printed.bytes;
         });
@@ -74,16 +107,22 @@ impl JobOutput {
             left_out,
             end,
         } = unseen.shown();
-        Unseen {
+        let unseen = Unseen {
             text,
             left_out,
             end,
-        }
+        };
+        (unseen, seen)
     }
 
     /// How many bytes the job has printed, as they are shown.
     pub fn bytes(&self) -> u64 {
         self.printed.borrow().bytes
+    }
+
+    /// Which of the output the job's files hold.
+    pub(crate) fn saved(&self) -> SavedOutput {
+        self.printed.borrow().saved
     }
 
     /// From when the job's file is incomplete, or none while it has everything.
@@ -115,18 +154,6 @@ impl JobOutput {
             let _ = printed.changed().await;
         }
     }
-
-    /// Whether `text` is in output that nobody has taken yet, as [`JobOutput::printed_text`] looks
-    /// for it.
-    pub fn has_unseen(&self, text: &str) -> bool {
-        let printed = self.printed.borrow();
-        printed.recent.holds_after(text, printed.seen)
-    }
-
-    /// Whether `text` is in the last 1 MB that the job printed.
-    pub fn has_printed(&self, text: &str) -> bool {
-        self.printed.borrow().recent.holds_after(text, 0)
-    }
 }
 
 /// Where a running job's output goes.
@@ -148,8 +175,11 @@ impl<C: Clock + Clone + 'static> JobPrinter<C> {
         let output = JobOutput {
             printed: Arc::new(watch::Sender::new(Printed::default())),
         };
-        let (failing, stamp) = (output.clone(), clock.clone());
-        let file = JobFile::start(folder, job, move |why| failing.stops_saving(&why, &stamp));
+        let (told, stamp) = (output.clone(), clock.clone());
+        let file = JobFile::start(folder, job, move |news| match news {
+            FileNews::Saved(saved) => told.printed.send_modify(|printed| printed.saved = saved),
+            FileNews::Ended(why) => told.stops_saving(&why, &stamp),
+        });
         if let Err(error) = &file {
             output.stops_saving(&NotSaved::WriteFailed(error.to_string()), &clock);
         }
@@ -339,6 +369,29 @@ mod tests {
         assert_eq!(output.incomplete(), None);
     }
 
+    fn holds(has_older: bool, start_is_gone: bool) -> SavedOutput {
+        SavedOutput {
+            has_older,
+            start_is_gone,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_is_looked_for_in_what_is_taken_and_in_what_was_taken_before() {
+        let session = Session::new();
+        let mut printer = session.printer(OutputLimits::DEFAULT);
+        let output = printer.output();
+        printer.push(b"rea").await;
+        let (unseen, found) = output.take_and_find("ready");
+        assert_eq!((&*unseen.text, found), ("rea", Found::Nowhere));
+        printer.push(b"dy").await;
+        let (unseen, found) = output.take_and_find("ready");
+        assert_eq!((&*unseen.text, found), ("dy", Found::New));
+        let (unseen, found) = output.take_and_find("ready");
+        assert_eq!((&*unseen.text, found), ("", Found::Earlier));
+        printer.finish().await;
+    }
+
     #[tokio::test]
     async fn a_full_file_takes_the_place_of_the_older_one_and_a_new_one_begins() {
         let session = Session::new();
@@ -351,6 +404,7 @@ mod tests {
         printer.finish().await;
 
         assert_eq!(output.incomplete(), None);
+        assert_eq!(output.saved(), holds(true, true));
         assert_eq!(session.file("job-1.old.txt").unwrap(), "KLMNOPQRST");
         assert_eq!(session.file("job-1.txt").unwrap(), "u");
     }
@@ -366,7 +420,23 @@ mod tests {
 
         assert_eq!(session.file("job-1.txt").unwrap(), "1234");
         assert_eq!(session.file("job-1.old.txt"), None);
+        assert_eq!(output.saved(), holds(false, false));
         assert!(output.incomplete().is_some());
+    }
+
+    #[tokio::test]
+    async fn both_files_keep_their_names_when_the_newest_one_can_take_no_more() {
+        let session = Session::new();
+        let mut printer = session.printer(limits(4, 6));
+        let output = printer.output();
+        for piece in ["1234", "56", "7"] {
+            printer.push(piece.as_bytes()).await;
+        }
+        printer.finish().await;
+
+        assert_eq!(output.saved(), holds(true, false));
+        assert_eq!(session.file("job-1.txt").unwrap(), "56");
+        assert_eq!(session.file("job-1.old.txt").unwrap(), "1234");
     }
 
     #[tokio::test]
@@ -451,6 +521,20 @@ mod tests {
         assert!(unseen.end.ends_with("7\nthe error\n"), "{unseen:?}");
         assert_eq!(output.bytes(), 30_001 + 10);
         assert!(output.incomplete().is_some());
+    }
+
+    #[tokio::test]
+    async fn last_words_that_the_file_does_not_get_make_it_incomplete() {
+        for (last, whole) in [("", true), ("the error\n", false)] {
+            let session = Session::new();
+            let mut printer = session.printer(OutputLimits::DEFAULT);
+            let output = printer.output();
+            printer.push(b"up\n").await;
+            printer.push_last(last.as_bytes());
+            printer.finish().await;
+            assert_eq!(output.take_unseen().text, format!("up\n{last}"));
+            assert_eq!(output.incomplete().is_none(), whole, "{last:?}");
+        }
     }
 
     #[tokio::test]

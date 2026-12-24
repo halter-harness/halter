@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::duration_words::duration;
 use crate::job_ending::JobEnding;
+use crate::tool::job_file::{SavedOutput, job_file, older_job_file};
 use crate::tool::job_output::{Incomplete, Unseen};
 
 /// The line about a job that ended while the model did something else. `{job}` is filled in with
@@ -171,11 +172,32 @@ pub(crate) enum Part {
     Again,
 }
 
-/// The output of a job as a result shows it. `files` says where all of it is saved.
+/// Where the output of the job with the number `job` is saved, when its files hold `saved`.
+pub(crate) fn saved_in(job: u32, saved: SavedOutput) -> String {
+    let how_much = if saved.start_is_gone {
+        "the end of it"
+    } else {
+        "all of it"
+    };
+    let older = if saved.has_older {
+        format!("$HALTER_OUTPUTS/{} and then ", older_job_file(job))
+    } else {
+        String::new()
+    };
+    format!("{how_much} in {older}$HALTER_OUTPUTS/{}", job_file(job))
+}
+
+/// [`OUTPUT_FROM_BEFORE_LINE`] for the job with the number `job`.
+pub(crate) fn output_from_before(job: u32) -> String {
+    let files = format!("$HALTER_OUTPUTS/{}", job_file(job));
+    OUTPUT_FROM_BEFORE_LINE.replace("{files}", &files)
+}
+
+/// The output of a job as a result shows it. `saved_in` says where it is saved.
 pub(crate) fn output_text(
     part: Part,
     unseen: &Unseen,
-    files: &str,
+    saved_in: &str,
     incomplete: Option<&Incomplete>,
 ) -> String {
     let mut text = match part {
@@ -183,9 +205,9 @@ pub(crate) fn output_text(
         Part::SinceTheLast if unseen.text.is_empty() => {
             "It has printed nothing since the last result.".to_owned()
         }
-        Part::First => format!("Output so far, all of it in {files}:\n"),
-        Part::SinceTheLast => format!("Output since the last result, all of it in {files}:\n"),
-        Part::Again => format!("No new output. This is what came last, all of it in {files}:\n"),
+        Part::First => format!("Output so far, {saved_in}:\n"),
+        Part::SinceTheLast => format!("Output since the last result, {saved_in}:\n"),
+        Part::Again => format!("No new output. This is what came last, {saved_in}:\n"),
     };
     text.push_str(&unseen.text);
     if unseen.left_out > 0 {
@@ -284,14 +306,48 @@ mod tests {
             why: "the disk is nearly full".to_owned(),
         };
         assert_eq!(
-            output_text(Part::First, &long, "job-1.txt", Some(&incomplete)),
+            output_text(
+                Part::First,
+                &long,
+                "all of it in job-1.txt",
+                Some(&incomplete)
+            ),
             "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\nlast\n[Nothing \
              was saved to its file since 09:30:00 UTC: the disk is nearly full]"
         );
         assert_eq!(
-            output_text(Part::SinceTheLast, &unseen("a\n"), "job-1.txt", None),
+            output_text(
+                Part::SinceTheLast,
+                &unseen("a\n"),
+                "all of it in job-1.txt",
+                None
+            ),
             "Output since the last result, all of it in job-1.txt:\na\n"
         );
+    }
+
+    #[test]
+    fn a_result_names_the_files_that_are_there_and_says_when_the_start_is_gone() {
+        for (has_older, start_is_gone, text) in [
+            (false, false, "all of it in $HALTER_OUTPUTS/job-1.txt"),
+            (
+                true,
+                false,
+                "all of it in $HALTER_OUTPUTS/job-1.old.txt and then $HALTER_OUTPUTS/job-1.txt",
+            ),
+            (
+                true,
+                true,
+                "the end of it in $HALTER_OUTPUTS/job-1.old.txt and then $HALTER_OUTPUTS/job-1.txt",
+            ),
+            (false, true, "the end of it in $HALTER_OUTPUTS/job-1.txt"),
+        ] {
+            let saved = SavedOutput {
+                has_older,
+                start_is_gone,
+            };
+            assert_eq!(saved_in(1, saved), text);
+        }
     }
 
     #[test]

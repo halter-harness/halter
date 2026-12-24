@@ -28,6 +28,7 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::Wanted;
 use crate::note_proposals::note_proposals;
+use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -109,8 +110,10 @@ fn ready_as(
         Wanted::in_a_session(sandbox),
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    check_unless_at_the_terminal(policy.only_local, &profile.model, &person)?;
     let stored = stored_keys(sandbox);
-    let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
+    let model = Adapter::for_a_person(&profile.model, stored.as_ref(), &person)
+        .map_err(Outcome::CannotRun)?;
     let who_answers = when_asked_setting(when_asked, &policy, &person)?;
     let reviewer = reviewer(
         who_answers,
@@ -142,7 +145,7 @@ fn ready_as(
         &person,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));

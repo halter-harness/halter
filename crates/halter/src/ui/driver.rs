@@ -1,6 +1,8 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
@@ -11,14 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use halter_core::changed_profile::{ChangedProfile, profiles_so_far};
+use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
 use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
+use halter_core::key_store::KeyStore;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
+use halter_core::policy::{
+    ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
+};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::saved_model::Saved;
@@ -40,6 +45,8 @@ use tokio::sync::mpsc::Sender;
 use crate::additions::Addition;
 use crate::credentials::Credentials;
 use crate::halter_home::ProfilePlace;
+use crate::halter_home::home_folder;
+use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
@@ -51,11 +58,13 @@ use crate::models_here::models_here;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
+use crate::server_config::ServerConfig;
 use crate::server_review::{ReadServer, Started};
+use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::stored_keys::stored_keys;
+use crate::stored_keys::{key_for, stored_keys};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -75,9 +84,11 @@ use crate::ui::settings_page::{
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
-use crate::ui::state::{Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State};
+use crate::ui::state::{
+    Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+};
 use crate::ui::terminal::{self, Mouse, Screen};
-use crate::ui::{editor, pager, settings};
+use crate::ui::{editor, pager, settings, with_home_as_tilde};
 use crate::web_search_setup::search_problem;
 
 /// What the screen hands the terminal to while it is away, and the file it keeps the user's
@@ -111,8 +122,9 @@ pub(crate) struct Handover {
     pub(crate) skills: Option<SkillsHere>,
     /// The hooks that the open session was given.
     pub(crate) hooks: Vec<Hook>,
-    /// The credentials that the open session's servers and its search get.
-    pub(crate) credentials: Credentials,
+    /// The credentials as the page knows them: the open session's, until the user stores another one
+    /// on the page. The session goes on with its own.
+    pub(crate) credentials: RefCell<Credentials>,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -140,6 +152,22 @@ pub(crate) enum News {
         /// The files.
         files: Vec<ListedFile>,
     },
+    /// The paths that were pasted lead to the files with these names, or not all of them to files.
+    DroppedFound {
+        /// The number of the arrival that asked for them.
+        arrival: u64,
+        /// The names, if they are all there.
+        names: Option<Vec<String>>,
+    },
+    /// What was on the clipboard was taken, or there was no picture.
+    PictureTaken {
+        /// The number of the arrival that asked for it.
+        arrival: u64,
+        /// What it was, or what the user is told.
+        taken: Result<Taken, String>,
+    },
+    /// A picture was opened in the user's viewer, or the user is told this.
+    PictureOpened(Result<(), String>),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -185,6 +213,14 @@ pub(crate) fn run_screen(
                         News::FilesListed { folder, files } => {
                             state.files_listed(folder.as_deref(), files);
                         }
+                        News::DroppedFound { arrival, names } => {
+                            state.dropped_found(arrival, names);
+                        }
+                        News::PictureTaken { arrival, taken } => {
+                            state.picture_taken(arrival, taken);
+                        }
+                        News::PictureOpened(Ok(())) => {}
+                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
@@ -193,6 +229,7 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
+        changed |= state.time_passed(clock.now());
         if let Some(action) = state.due() {
             changed = true;
             // As for a key, below.
@@ -256,6 +293,7 @@ fn do_screen_action(
             let everything = Layout {
                 view: View::Full,
                 spacing: Spacing::Roomy,
+                picture_hint: None,
             };
             let conversation = conversation_lines(
                 &state.items,
@@ -314,7 +352,8 @@ fn do_screen_action(
             },
         },
         ScreenAction::Models(ask) => {
-            do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            let asked = do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            ask_the_session(actions, asked);
         }
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
@@ -322,10 +361,7 @@ fn do_screen_action(
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => {
                 let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
-                if let Some(action) = changed {
-                    // The send fails only once the session has ended, as in `run_screen`.
-                    let _ = actions.blocking_send(action);
-                }
+                ask_the_session(actions, changed);
             }
             None => {
                 state.note = Some(
@@ -349,7 +385,16 @@ fn do_screen_action(
     Ok(())
 }
 
-/// Does what a key asked of the models that Halter can work with.
+/// Asks `action` of the session, if there is one to ask.
+fn ask_the_session(actions: &Sender<Action>, action: Option<Action>) {
+    if let Some(action) = action {
+        // The send fails only once the session has ended, as in `run_screen`.
+        let _ = actions.blocking_send(action);
+    }
+}
+
+/// Does what a key asked of the models that Halter can work with, and returns what the session is
+/// asked for it, if anything.
 fn do_with_models(
     screen: &mut Screen,
     state: &mut State,
@@ -357,7 +402,7 @@ fn do_with_models(
     handover: &Handover,
     now: Timestamp,
     ask: ModelsAsk,
-) -> io::Result<()> {
+) -> io::Result<Option<Action>> {
     match ask {
         ModelsAsk::Show(name) => find_models(state, facts, handover, now, name.as_deref()),
         ModelsAsk::Keep => state.note = Some(kept_for_new_sessions(state, handover)),
@@ -373,8 +418,17 @@ fn do_with_models(
         ModelsAsk::TestKey(of, key) => {
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
+        ModelsAsk::LookAgain => {
+            let in_force = in_force_now(state, facts, handover);
+            if key_came(&in_force, state) {
+                state.takes_new_key();
+                return Ok(None);
+            }
+            let why = why_this_one_waits(in_force.only_local, &in_force, state);
+            return Ok(state.looked_again(why));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Stores the key that its provider has answered about, when it takes it, and shows that
@@ -410,9 +464,21 @@ fn find_models(
         state.show_models(ModelChoices::default(), name);
         return;
     }
-    let setting = facts.in_force.sandbox;
-    let place = handover.profile.as_ref().ok();
-    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, place, now);
+    let in_force = in_force_now(state, facts, handover);
+    if key_came(&in_force, state) {
+        state.takes_new_key();
+    } else {
+        // What held it back can have been that its first line was not here yet.
+        state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
+    }
+    let (choices, problem) = models_here(
+        &handover.runtime,
+        state.lines(),
+        in_force.sandbox,
+        handover.profile.as_ref().ok(),
+        in_force.only_local,
+        now,
+    );
     state.show_models(choices, name);
     if problem.is_some() {
         state.note = problem;
@@ -564,8 +630,10 @@ fn do_with_settings(
         SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
         ask @ (SettingsAsk::Review(_)
         | SettingsAsk::ReadServer(_)
-        | SettingsAsk::StartServer(..)) => {
-            match step_of_a_review(screen, state, facts, handover, clock, ask)? {
+        | SettingsAsk::StartServer(..)
+        | SettingsAsk::FindServer(_)
+        | SettingsAsk::AddServer(..)) => {
+            match step_of_a_review(screen, state, facts, handover, settings, clock, ask)? {
                 Ok(step) => next = step,
                 Err(why) => said = Some(why),
             }
@@ -576,7 +644,7 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = settings.change(&shown, &change, clock);
+            let answer = settings.change_here(&shown, &change, in_force.reviewer.as_ref(), clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
             (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
             in_force = in_force_now(state, facts, handover);
@@ -647,6 +715,8 @@ fn do_with_settings(
             Step::Question(reviewed) => page.ask_about(reviewed),
             Step::First(server) => page.show_server(server),
             Step::Second(started) => page.show_started(started),
+            Step::Found(config, found) => page.show_found(*config, found),
+            Step::Replace(server, names) => page.ask_to_replace(*server, names),
         }
     }
     Ok(changed)
@@ -684,6 +754,10 @@ enum Step {
     First(ReadServer),
     /// What came of starting it.
     Second(Started),
+    /// What came of looking for the server of this config, which is being added.
+    Found(Box<ServerConfig>, Found),
+    /// The question whether keys of this server, which is being added, take the place of others.
+    Replace(Box<NewServer>, Vec<String>),
 }
 
 /// Does what `ask` is for in a review, and returns what comes next, or none when the user stopped
@@ -693,6 +767,7 @@ fn step_of_a_review(
     state: &mut State,
     facts: &Facts,
     handover: &Handover,
+    settings: &PolicySettings,
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Result<Option<Step>, String>> {
@@ -701,10 +776,13 @@ fn step_of_a_review(
         SettingsAsk::Review(it) => {
             shown_whole(screen, state, facts, handover, it)?.map(|shown| shown.map(Step::Question))
         }
-        SettingsAsk::ReadServer(name) => {
-            ReadServer::read(&name, &facts.workspace, &handover.credentials, width)
-                .map(|server| Some(Step::First(server)))
-        }
+        SettingsAsk::ReadServer(name) => ReadServer::read(
+            &name,
+            &facts.workspace,
+            &handover.credentials.borrow(),
+            width,
+        )
+        .map(|server| Some(Step::First(server))),
         SettingsAsk::StartServer(server, with_credentials) => {
             let stopped = format!("{} was stopped. Nothing was approved.", server.name);
             match started(
@@ -716,12 +794,126 @@ fn step_of_a_review(
                 *server,
                 with_credentials,
             )? {
-                Some(started) => started.map(|started| Some(Step::Second(started))),
+                Some(started) => started
+                    .and_then(|started| with_its_tools(started, state, settings, clock))
+                    .map(|started| Some(Step::Second(started))),
                 None => Err(stopped),
             }
         }
+        SettingsAsk::FindServer(config) => {
+            let credentials = handover.credentials.borrow().clone();
+            let found = find(
+                &config,
+                &facts.workspace,
+                settings.sandbox,
+                &ProgramFolders::of_this_user(),
+                &credentials,
+            );
+            match found {
+                Ok(Found::Server(server)) if !server.lacks_something() => added(
+                    server,
+                    &BTreeSet::new(),
+                    state,
+                    handover,
+                    settings,
+                    clock,
+                    width,
+                )
+                .map(Some),
+                found => found.map(|found| Some(Step::Found(config, found))),
+            }
+        }
+        SettingsAsk::AddServer(server, replace) => {
+            added(*server, &replace, state, handover, settings, clock, width).map(Some)
+        }
         _ => Ok(None),
     })
+}
+
+/// Adds `server` to the policy file, with the keys of `replace` in the place of other ones, and
+/// returns the first step of its review in a window of `width` columns, or the question about one
+/// more such key. Fails with a sentence on what is in the way.
+fn added(
+    server: NewServer,
+    replace: &BTreeSet<String>,
+    state: &mut State,
+    handover: &Handover,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+    width: usize,
+) -> Result<Step, String> {
+    // A session whose commands could read the store has none.
+    let store = stored_keys(settings.sandbox);
+    let added = server.add(settings, store.as_ref(), replace, clock);
+    if !server.keys.is_empty() {
+        // The page reads the store again, which holds the server's keys now.
+        handover.credentials.replace(Credentials::of_this_user());
+    }
+    match added? {
+        Added::OtherKeyStored(name) => {
+            let names = replace.iter().cloned().chain([name]).collect();
+            Ok(Step::Replace(Box::new(server), names))
+        }
+        Added::Yes => {
+            state.settings_changed = true;
+            let name = &server.name;
+            ReadServer::read(
+                name,
+                &settings.workspace,
+                &handover.credentials.borrow(),
+                width,
+            )
+            .map(|mut read| {
+                read.notes.splice(..0, server.notes.iter().cloned());
+                Step::First(read)
+            })
+            .map_err(|why| format!("{name} is in policy.toml now. {why}"))
+        }
+    }
+}
+
+/// What came of starting a server, once the policy file has its tools, each new one off, where it
+/// named none but those that Halter wrote there in this review. Fails with a sentence when they
+/// can't be written there.
+fn with_its_tools(
+    started: Started,
+    state: &mut State,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+) -> Result<Started, String> {
+    let Started::Offers(mut server) = started else {
+        return Ok(started);
+    };
+    if !server.names_no_other || server.named == server.read.listed {
+        return Ok(Started::Offers(server));
+    }
+    let name = server.read.name.clone();
+    let not_listed =
+        |why: String| format!("Halter can't list the tools of {name} in policy.toml: {why}.");
+    let changed = || format!("policy.toml was changed while {name} started. Review {name} again.");
+    let shown = settings
+        .read()
+        .map_err(|error| not_listed(error.to_string()))?;
+    let words = shown.extensions.servers.get(&name).map(|it| &it.tools);
+    let words = words
+        .filter(|words| words.keys().eq(&server.read.listed))
+        .ok_or_else(changed)?;
+    let is_off = |tool: &&String| words.get(*tool).is_none_or(|word| *word == ToolWord::Off);
+    let change = PolicyChange::ToolsOff {
+        server: name.clone(),
+        tools: server.named.iter().filter(is_off).cloned().collect(),
+    };
+    match settings
+        .change(&shown, &change, clock)
+        .map_err(not_listed)?
+    {
+        ChangeOutcome::Written(_) => {
+            state.settings_changed = true;
+            server.read.listed.clone_from(&server.named);
+            Ok(Started::Offers(server))
+        }
+        ChangeOutcome::NotWritten(_) => Err(changed()),
+    }
 }
 
 /// Starts the server for its review while the page says so, with its credentials or without. When
@@ -746,8 +938,9 @@ fn started(
         drawn.map(|_| ())
     };
     show(state)?;
+    let credentials = handover.credentials.borrow().clone();
     let starts = async {
-        let mut started = pin!(server.start(&handover.credentials, with_credentials, width));
+        let mut started = pin!(server.start(&credentials, with_credentials, width));
         while !handover.stop_picking.load(Ordering::Relaxed) {
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
@@ -858,7 +1051,8 @@ fn once_approved(
             let name = yes.server.read.name.clone();
             (
                 name,
-                yes.server.approve(&yes.tools, &handover.credentials, clock),
+                yes.server
+                    .approve(&yes.tools, &handover.credentials.borrow(), clock),
             )
         }
         _ => return (ask, None),
@@ -1034,6 +1228,8 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::Approve(_)
         | SettingsAsk::ReadServer(_)
         | SettingsAsk::StartServer(..)
+        | SettingsAsk::FindServer(_)
+        | SettingsAsk::AddServer(..)
         | SettingsAsk::ApproveServer(_)
         | SettingsAsk::ShowInFull(_)
         | SettingsAsk::SwitchHook(_, false)
@@ -1062,7 +1258,7 @@ fn page_file(
     handover: &Handover,
     in_force: &InForce,
 ) -> PolicyFile {
-    let credentials = &handover.credentials;
+    let credentials = &*handover.credentials.borrow();
     PolicyFile {
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
@@ -1088,6 +1284,19 @@ fn page_file(
             )
         }),
         leads_to: settings.leads_to(),
+        keys_go_to: credentials.store().map_or_else(String::new, where_keys_go),
+    }
+}
+
+/// Where `stored` keeps keys, in words that follow "goes into".
+fn where_keys_go(stored: &KeyStore) -> String {
+    let place = stored.place_name();
+    let path = Path::new(&place);
+    if path.is_absolute() {
+        let file = with_home_as_tilde(path, home_folder().as_deref());
+        format!("{file}, which only you can read")
+    } else {
+        place
     }
 }
 
@@ -1143,11 +1352,16 @@ fn switch_here(
             SwitchedHere::told_if(is_here, || state.give_words([(name, *word)].into()))
         }
         PolicyChange::Search(on) => switch_search_here(*on, state, in_force),
+        PolicyChange::OnlyLocal(on) => keep_to_local_models(*on, state, in_force),
         PolicyChange::NoteProposals(on) => switch_proposals_here(*on, state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Host { .. } => SwitchedHere::Not,
+        | PolicyChange::NewServer { .. }
+        | PolicyChange::ToolsOff { .. }
+        | PolicyChange::Host { .. }
+        | PolicyChange::HideFiles { .. }
+        | PolicyChange::LeaveReadable { .. } => SwitchedHere::Not,
     }
 }
 
@@ -1210,6 +1424,47 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
+/// Why the open session takes no prompt while `only_local` holds, or none when it does.
+fn why_this_one_waits(
+    only_local: OnlyLocal,
+    in_force: &InForce,
+    state: &State,
+) -> Option<HeldPrompts> {
+    if let Some(key) = &in_force.no_key {
+        return Some(HeldPrompts::NoKey(key.clone()));
+    }
+    match profile_now(state.lines()) {
+        Some(now) => HeldPrompts::of(&now.model, None, only_local),
+        // The session's first line comes a moment after its screen does.
+        None => only_local.is_on().then(|| HeldPrompts::NotLocal {
+            why: "the session is still starting".to_owned(),
+        }),
+    }
+}
+
+/// Whether the key that the session had to open without is there by now, as when another Halter
+/// saved it.
+fn key_came(in_force: &InForce, state: &State) -> bool {
+    in_force.no_key.is_some()
+        && profile_now(state.lines())
+            .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
+}
+
+/// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
+/// with it, and on a hosted model it takes no prompt until another is picked.
+fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    let only_local = OnlyLocal {
+        by_user: on,
+        ..in_force.only_local
+    };
+    state.keep_to_local_models(on, why_this_one_waits(only_local, in_force, state));
+    if on {
+        switch_search_here(false, state, in_force)
+    } else {
+        SwitchedHere::Not
+    }
+}
+
 /// Switches proposed notes in the open session, which gets them with its next prompt where it runs
 /// without them.
 fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
@@ -1240,9 +1495,14 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
+        | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Host { .. } => None,
+        | PolicyChange::NewServer { .. }
+        | PolicyChange::ToolsOff { .. }
+        | PolicyChange::Host { .. }
+        | PolicyChange::HideFiles { .. }
+        | PolicyChange::LeaveReadable { .. } => None,
     }
 }
 
@@ -1252,6 +1512,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.servers_off = state.servers_off();
     in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
+    in_force.only_local.by_user = state.keeps_to_local(in_force.only_local.by_user);
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
@@ -1291,15 +1552,29 @@ fn opened(
     file: &Path,
     line: Option<usize>,
 ) -> io::Result<Option<String>> {
+    let Handover {
+        editor,
+        open_program,
+        mouse,
+        ..
+    } = handover;
+    open_in_editor(screen, editor, file, line, open_program, *mouse)
+}
+
+/// Gives the terminal to `editor` with `file` open at `line`, where the editor can, and takes it
+/// back with the mouse as asked once that closes. Says why where the editor could not start.
+/// `open_program` lets another thread end it. Fails when the terminal can't be taken back.
+pub(crate) fn open_in_editor(
+    screen: &mut Screen,
+    editor: &str,
+    file: &Path,
+    line: Option<usize>,
+    open_program: &OpenProgram,
+    mouse: Mouse,
+) -> io::Result<Option<String>> {
     terminal::give_back();
-    let opened = editor::open_file(
-        &handover.editor,
-        file,
-        line,
-        io::stdin().as_fd(),
-        &handover.open_program,
-    );
-    terminal::take_back(handover.mouse)?;
+    let opened = editor::open_file(editor, file, line, io::stdin().as_fd(), open_program);
+    terminal::take_back(mouse)?;
     redraw_everything(screen)?;
     Ok(opened
         .err()
@@ -1398,6 +1673,7 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
 
+    use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
@@ -1407,6 +1683,9 @@ mod tests {
     use super::*;
     use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
+    use crate::model_choices::tests::made_up_choices;
+    use crate::stored_keys::MissingKey;
+    use crate::ui::sample::changed_to;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
 
@@ -1436,6 +1715,59 @@ mod tests {
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
         PolicyChange::Hook { hook, on }
+    }
+
+    #[test]
+    fn a_permission_that_the_user_gives_while_a_server_starts_stays() {
+        use crate::server_review::tests::{offering, tool};
+
+        let folder = std::env::temp_dir().join(format!("halter-its-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings::at(&folder.join("policy.toml"), &folder, &folder);
+        let server = "[mcp.tracker]\nurl = \"https://tracker.example\"\n";
+        let mut first = offering(vec![tool("look", 10, "Looks."), tool("send", 10, "Sends.")]);
+        first.names_no_other = true;
+        let mut again = first.clone();
+        again.read.listed = ["look".to_owned()].into();
+        for (before, started, after) in [
+            (
+                "",
+                &first,
+                Some("\n[mcp.tracker.tools]\nlook = \"off\"\nsend = \"off\"\n"),
+            ),
+            ("tools = { look = \"read\" }\n", &first, None),
+            (
+                "tools = { look = \"read\" }\n",
+                &again,
+                Some("tools = { look = \"read\", send = \"off\" }\n"),
+            ),
+            ("", &again, None),
+            ("tools = { send = \"off\" }\n", &again, None),
+        ] {
+            let text = format!("{server}{before}");
+            std::fs::write(&settings.file, &text).unwrap();
+            let mut state = State::new();
+            let started = Started::Offers(Box::new(started.clone()));
+            let listed = with_its_tools(started, &mut state, &settings, &SystemClock);
+            let written = std::fs::read_to_string(&settings.file).unwrap();
+            assert_eq!(
+                state.settings_changed,
+                after.is_some(),
+                "{before}{listed:?}"
+            );
+            match (listed, after) {
+                (Ok(Started::Offers(listed)), Some(after)) => {
+                    assert_eq!(written, format!("{server}{after}"));
+                    assert_eq!(listed.read.listed, listed.named);
+                }
+                (Err(why), None) => {
+                    assert_eq!(written, text);
+                    assert!(why.contains("Review tracker again"), "{why}");
+                }
+                (listed, _) => panic!("{before} leads to {listed:?}"),
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -1677,5 +2009,150 @@ mod tests {
             .write_all(b"x\n")
             .expect("the terminal takes input");
         assert!(wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_session_on_a_hosted_model_takes_no_prompt_while_only_local_ones_are_allowed() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let mut hosted = crate::model_choices::new_profile();
+        hosted.model.id = "example-hosted".to_owned();
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(crate::ui::sample::changed_to(1, "00:00.000", &hosted));
+        let mut session = in_force();
+        session.tools = words_for_the_search(true);
+
+        let switched = switch_here(&PolicyChange::OnlyLocal(true), &mut state, &session, None);
+        let Some(Action::Change(change)) = switched.into_action() else {
+            panic!("the search goes off");
+        };
+        assert_eq!(change.tools, words_for_the_search(false));
+        assert!(state.keeps_to_local(false));
+        press(&mut state, KeyCode::Char('a'));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        let note = "Only local models are allowed, and example-hosted runs elsewhere. /model picks \
+                    another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        // The project's own file still asks for it.
+        session.only_local.by_project = true;
+        switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert!(!state.keeps_to_local(true));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        session.only_local.by_project = false;
+        let nothing = switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert_eq!(nothing, SwitchedHere::Not);
+        let sent = press(&mut state, KeyCode::Enter);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+    }
+
+    #[test]
+    fn a_prompt_that_was_held_back_goes_once_the_model_is_known_to_run_here() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
+        let why = |why: &str| {
+            Some(HeldPrompts::NotLocal {
+                why: why.to_owned(),
+            })
+        };
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.hold_prompts(why("no server answers on port 8000"));
+        let page = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        assert_eq!(state.screen_action.take(), page);
+        press(&mut state, KeyCode::Char('a'));
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        assert_eq!(state.looked_again(why("example runs elsewhere")), None);
+        let note =
+            "Only local models are allowed, and example runs elsewhere. /model picks another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+        assert_eq!(state.screen_action.take(), None);
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        let sent = state.looked_again(None);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_session_says_which_model_it_has() {
+        let only_local = OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let state = State::new();
+        assert!(why_this_one_waits(only_local, &in_force(), &state).is_some());
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &in_force(), &state),
+            None
+        );
+    }
+
+    fn missing_key(can_be_added: bool) -> MissingKey {
+        MissingKey {
+            model: "example-1".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "the profile's key variable MADE_UP is not set".to_owned(),
+            can_be_added,
+        }
+    }
+
+    #[test]
+    fn a_session_without_its_key_takes_no_prompt_and_says_what_helps() {
+        let mut session = in_force();
+        for (can_be_added, note, page) in [
+            (
+                true,
+                "example-1 has no key. /model adds one or picks another.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Add a \
+                 key or pick another model.",
+            ),
+            (
+                false,
+                "example-1 has no key. /model picks another model.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Pick \
+                 another model, or set MADE_UP and start Halter again.",
+            ),
+        ] {
+            session.no_key = Some(missing_key(can_be_added));
+            // Also before the session's first line is here.
+            let held = why_this_one_waits(OnlyLocal::default(), &session, &State::new()).unwrap();
+            assert_eq!(held.note(), note);
+            assert_eq!(held.on_the_page(), page);
+        }
+        session.no_key = None;
+        let mut state = State::new();
+        state.take_event(session_started());
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &session, &state),
+            None
+        );
+    }
+
+    #[test]
+    fn a_key_came_only_to_a_session_that_opened_without_it() {
+        let state = |variable: &str| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            let mut profile = made_up_choices().used[0].profile.clone();
+            profile.model.api_key_env = Some(variable.to_owned());
+            state.take_event(changed_to(1, "00:00.000", &profile));
+            state
+        };
+        let mut session = in_force();
+        session.sandbox = SandboxSetting::Outside;
+        // Every process of a test has this one.
+        assert!(!key_came(&session, &state("PATH")));
+        session.no_key = Some(missing_key(true));
+        assert!(key_came(&session, &state("PATH")));
+        assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
+        assert!(!key_came(&session, &State::new()));
     }
 }
