@@ -190,19 +190,25 @@ def test_a_lost_session_is_kept_and_given_again(bench: Bench, wrong: dict[str, o
     with pytest.raises(NotCounted, match="example-serve-1 is missing"):
         bench.count()
 
+    bench.run()
+    bench.run()
     bench.does()
     assert bench.run() == []
 
     assert bench.count()["right_tool"] == [6, 6]
-    assert (bench.out / "example-serve-1-lost-1" / "said.txt").exists()
+    assert (bench.out / "example-serve-1-lost-3" / "said.txt").exists()
     # A session that died counts as the most it could cost.
     lost = 0.75 if "dies" in wrong else 0.25
-    assert spent_usd(bench.out) == 1.5 + 2 * lost
+    assert spent_usd(bench.out) == 1.5 + 6 * lost
 
 
 def test_no_session_starts_once_the_cap_is_reached(bench: Bench) -> None:
     assert len(bench.run(cap_usd=0.0)) == 6
     assert not list(bench.out.glob("*/work"))
+    bench.run()
+    (bench.out / "example-serve-1").rename(bench.out.parent / "elsewhere")
+
+    assert bench.run(cap_usd=1.0) == ["example-serve-1"]
 
 
 def test_a_session_that_runs_does_not_count_toward_the_cap(bench: Bench) -> None:
@@ -237,15 +243,19 @@ def test_a_session_whose_left_processes_nobody_looked_for_is_missing(bench: Benc
         bench.count()
 
 
-def test_sessions_of_two_builds_or_of_a_dirty_one_are_not_counted(bench: Bench) -> None:
+def test_sessions_of_a_dirty_build_are_not_counted(bench: Bench) -> None:
     bench.does(dirty=True)
     bench.run()
     with pytest.raises(NotCounted, match=f"{'a' * 40}-dirty"):
         bench.count()
 
+
+def test_sessions_of_two_builds_are_not_counted(bench: Bench) -> None:
+    bench.run()
     (bench.out / "example-serve-1").rename(bench.out.parent / "elsewhere")
     bench.does(commit="b" * 40)
     bench.run()
+
     with pytest.raises(NotCounted, match="not of one clean build"):
         bench.count()
 
@@ -260,6 +270,11 @@ def test_nothing_runs_without_the_key_a_free_port_or_in_a_repository(
     with pytest.raises(NotCounted, match="Git repository"):
         bench.run()
     (bench.out / ".git").rmdir()
+    policy = Path(bench.own_home) / "policy.toml"
+    policy.write_text("not a policy")
+    with pytest.raises(NotCounted, match="policy.toml"):
+        bench.run()
+    policy.unlink()
     monkeypatch.delenv("EXAMPLE_API_KEY")
     with pytest.raises(NotCounted, match="EXAMPLE_API_KEY is not set"):
         bench.run()
@@ -299,8 +314,8 @@ def started(name: str, **given: object) -> dict[str, Any]:
     return {"type": "tool_call_started", "call_id": "c", "name": name, "input": given}
 
 
-def reply(text: str = "", stop: str = "tool_use", read: int = 0, new: int = 100) -> dict[str, Any]:
-    usage = {"input_tokens": new, "cache_read_tokens": read, "cache_write_tokens": 0}
+def reply(text: str = "", stop: str = "tool_use", read: int = 0, new: int = 0) -> dict[str, Any]:
+    usage = {"input_tokens": new, "cache_read_tokens": read, "cache_write_tokens": 100}
     blocks = [{"type": "text", "text": text}]
     return {"type": "assistant_message", "blocks": blocks, "stop": stop, "usage": usage}
 
@@ -351,7 +366,9 @@ def test_a_command_that_sleeps_is_listed(command: str, sleeps: bool) -> None:
 
 
 def test_a_reminder_of_a_running_job_is_counted() -> None:
-    lines = [{"type": "guard_message", "guard": kind} for kind in ("running_jobs", "finish_check")]
+    lines = [
+        {"type": "guard_message", "guard": kind} for kind in ("running_jobs", "check", "check")
+    ]
 
     assert read_session(SERVE, lines).reminders == 1
 
@@ -365,7 +382,7 @@ def test_an_answer_before_a_reminder_counts_and_one_beside_a_call_does_not() -> 
     assert not read_session(SERVE, beside_a_call).has_answer
 
 
-@pytest.mark.parametrize(("read", "held"), [(90, True), (89, False)])
+@pytest.mark.parametrize(("read", "held"), [(95, True), (90, True), (89, False)])
 def test_the_cache_held_when_most_of_the_request_came_from_it(
     bench: Bench, read: int, held: bool
 ) -> None:
@@ -388,9 +405,9 @@ def test_the_share_from_the_cache_is_read_after_full_waits_only() -> None:
     lines = [
         reply(),
         *wait(239_999),
-        reply(read=0, new=200),
-        *wait(240_000),
-        reply(read=150, new=50),
+        reply(read=60, new=40),
+        *wait(240_001),
+        reply(read=150),
         reply(read=0),
     ]
 
