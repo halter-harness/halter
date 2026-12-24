@@ -335,7 +335,7 @@ fn do_screen_action(
             let text = scripts_text(&facts.workspace, &files);
             show_in_pager(screen, state, handover, &text)?;
         }
-        ScreenAction::ReadDigest(text) => {
+        ScreenAction::ReadText(text) => {
             let text = state.glyphs.text(plain(&text));
             show_in_pager(screen, state, handover, &text)?;
         }

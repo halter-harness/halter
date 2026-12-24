@@ -41,10 +41,11 @@ use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
+use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
-use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
@@ -78,6 +79,7 @@ use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
+use crate::report_text::{report_text, short_form};
 use crate::rewind::cannot_be_undone;
 use crate::server_config::ServerConfig;
 use crate::server_review::ReadServer;
@@ -102,6 +104,7 @@ use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
+use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
@@ -260,6 +263,10 @@ impl ReplacedBy {
 /// watching it.
 const LONG_PROMPT_SECONDS: u64 = 60;
 
+/// A prompt that ran for longer has the short form of the report below it, since the user may have left
+/// it to work.
+const REPORTED_PROMPT_SECONDS: u64 = 10 * 60;
+
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
 const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
@@ -368,8 +375,9 @@ pub(crate) enum ScreenAction {
     /// Show the bytes of these script files, as the gate's question showed them, in the
     /// user's pager.
     ReadScripts(Vec<ScriptFile>),
-    /// Show what the model reads in place of the older turns, in the user's pager.
-    ReadDigest(String),
+    /// Show a text that the conversation doesn't hold, in the user's pager: what the model reads in
+    /// place of the older turns, or one of the report's.
+    ReadText(String),
     /// Show what a rewind would change in each file, in the user's pager.
     Differences {
         /// Where the rewind goes back to, as in `before prompt 2`.
@@ -542,6 +550,8 @@ pub(crate) enum Page {
     Jobs(Box<JobsPage>),
     /// Whether the session may close, though jobs run.
     Closing(Box<ClosingPage>),
+    /// What happened in the session.
+    Report(Box<ReportPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -722,6 +732,9 @@ pub(crate) struct State {
     picture_rows: Vec<PictureRow>,
     /// Whether a picture can be opened in a viewer here.
     pub(crate) has_viewer: bool,
+    // Each line of the record that the conversation shows, by its `seq`, with the newest item once it
+    // was shown.
+    newest_items: Vec<(u64, usize)>,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
@@ -842,6 +855,10 @@ pub(crate) struct AfterRewind {
 
 impl State {
     /// A state with an empty conversation and an empty writing area.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "it does one thing, with a line for each field"
+    )]
     pub(crate) fn new() -> State {
         State {
             items: Vec::new(),
@@ -921,6 +938,7 @@ impl State {
             clicked_picture: None,
             picture_rows: Vec::new(),
             has_viewer: false,
+            newest_items: Vec::new(),
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
@@ -962,12 +980,7 @@ impl State {
         match event {
             Event::Recorded(line) => self.take_line(line),
             Event::MessageDelta { text, .. } => {
-                self.activity = Activity::Working;
-                match self.items.last_mut() {
-                    Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
-                    _ => self.items.push(Item::Reply { text }),
-                }
-                self.streaming = true;
+                self.text_arrived(text);
             }
             Event::ModelProgress(now) => {
                 if let Activity::Waiting(_, progress) = &mut self.activity {
@@ -1004,7 +1017,13 @@ impl State {
                 }
             }
             Event::Changes(changes) => {
-                if let Some(Page::Changes(page)) = &mut self.page {
+                if let Some(Page::Report(_)) = &self.page {
+                    let changes = changes.as_deref().map_err(untouched_text);
+                    let report = report_text(&self.lines, changes);
+                    if let Some(Page::Report(page)) = &mut self.page {
+                        page.told(report);
+                    }
+                } else if let Some(Page::Changes(page)) = &mut self.page {
                     page.told(changes);
                 }
             }
@@ -1038,7 +1057,8 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
-                | Page::Closing(_),
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None
                 if chosen =>
@@ -1059,7 +1079,8 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
-                | Page::Closing(_),
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None => {}
         }
@@ -1296,6 +1317,7 @@ impl State {
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
         self.is_compacted = false;
         self.items.clear();
+        self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
         self.activity = Activity::Idle;
@@ -1391,7 +1413,7 @@ impl State {
                 prompt_totals,
                 session_totals,
                 ..
-            } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
+            } => self.prompt_ended(record, line, end, *prompt_totals, *session_totals),
             Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
@@ -1435,6 +1457,8 @@ impl State {
             }
             Entry::CheckFinished { .. } => self.check_ended(&line.entry),
         }
+        let newest = self.items.len().saturating_sub(1);
+        self.newest_items.push((line.seq, newest));
     }
 
     /// Says what a web search sends, before the first call that uses the web.
@@ -1632,15 +1656,17 @@ impl State {
         self.items.push(Item::Notice { text });
     }
 
-    /// Closes the prompt that ended at `ts` with its end and totals.
+    /// Closes the prompt that `line` of the session `record` ended, with its end and totals.
     fn prompt_ended(
         &mut self,
-        ts: Timestamp,
+        record: &[Line],
+        line: &Line,
         end: &EndReason,
         prompt_totals: Totals,
         session_totals: Totals,
     ) {
         self.session_totals = Some(session_totals);
+        let ts = line.ts;
         let seconds = seconds_between(self.prompt_started.take().unwrap_or(ts), ts);
         self.end_prompt(Item::End {
             end: end.clone(),
@@ -1658,6 +1684,19 @@ impl State {
                  No session is sent one before you keep it."
             )),
         }
+        if seconds > REPORTED_PROMPT_SECONDS {
+            self.report_shortly(record, line);
+        }
+    }
+
+    /// Puts the short form of the report in the conversation, below a prompt that ended with `last` in
+    /// the session `record`.
+    fn report_shortly(&mut self, record: &[Line], last: &Line) {
+        // The record of a session opened again goes on after it.
+        let earlier = record.partition_point(|line| line.seq < last.seq);
+        let mut lines = record[..earlier].to_vec();
+        lines.push(last.clone());
+        self.notice(short_form(&session_report(&lines, None)));
     }
 
     /// Puts a whole reply in the place of the one that was streamed.
@@ -1877,6 +1916,16 @@ impl State {
         }
     }
 
+    /// Adds `text` to the reply that is streaming, or starts one with it.
+    fn text_arrived(&mut self, text: String) {
+        self.activity = Activity::Working;
+        match self.items.last_mut() {
+            Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
+            _ => self.items.push(Item::Reply { text }),
+        }
+        self.streaming = true;
+    }
+
     /// Removes the reply that was streaming, if there is one. The reply line, if any, takes
     /// its place.
     fn drop_streamed_reply(&mut self) {
@@ -1911,7 +1960,8 @@ impl State {
             | Page::Switch(_)
             | Page::Settings(_)
             | Page::Jobs(_)
-            | Page::Closing(_),
+            | Page::Closing(_)
+            | Page::Report(_),
         ) = &self.page
             && !control
         {
@@ -2012,7 +2062,59 @@ impl State {
             Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Jobs(_)) => self.key_in_jobs(code),
             Some(Page::Closing(_)) => self.key_in_closing(code),
+            Some(Page::Report(_)) => {
+                self.key_in_report(code);
+                None
+            }
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
+        }
+    }
+
+    /// Shows the report, and asks what the snapshots say when the session can compare them now.
+    fn open_report(&mut self) -> Option<Action> {
+        let busy = self.busy_with().is_some();
+        let why = if busy {
+            "Halter compares the files only between prompts"
+        } else {
+            "Halter is still comparing the files"
+        };
+        let report = report_text(&self.lines, Err(why.to_owned()));
+        self.open_page(Page::Report(Box::new(ReportPage::new(report))));
+        (!busy).then_some(Action::ReadChanges)
+    }
+
+    /// Takes a key while the report is shown.
+    fn key_in_report(&mut self, code: KeyCode) {
+        let Some(Page::Report(page)) = &mut self.page else {
+            return;
+        };
+        self.note = None;
+        match page.take_key(code) {
+            report_page::Asked::Nothing => {}
+            report_page::Asked::Close => self.page = None,
+            report_page::Asked::Open(seq) => self.open_conversation_at(seq),
+            report_page::Asked::Read(text) => {
+                self.screen_action = Some(ScreenAction::ReadText(text));
+            }
+            report_page::Asked::NoOneLine => {
+                self.note =
+                    Some("This row comes from no one place in the conversation.".to_owned());
+            }
+        }
+    }
+
+    /// Shows the conversation with what the line `seq` of the record brought at the top, or what stands
+    /// before that when a rewind took it out.
+    fn open_conversation_at(&mut self, seq: u64) {
+        let after = self.newest_items.partition_point(|(line, _)| *line <= seq);
+        let shown = after.checked_sub(1).map(|index| self.newest_items[index]);
+        self.page = None;
+        self.keep_at_top = shown.map(|(_, item)| item);
+        if shown.is_none_or(|(line, _)| line != seq) {
+            self.note = Some(
+                "A rewind took this out of the conversation. It stood after what is at the top now."
+                    .to_owned(),
+            );
         }
     }
 
@@ -2053,7 +2155,8 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
-                | Page::Closing(_),
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
@@ -3104,6 +3207,7 @@ impl State {
                 self.open_page(Page::Changes(Box::default()));
                 return Some(Action::ReadChanges);
             }
+            SlashCommand::Report => return self.open_report(),
             SlashCommand::Settings => {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
@@ -3753,7 +3857,7 @@ impl State {
         if self.writing.is_empty() && self.waits_for_an_arrival().is_none() {
             // The first press may have sent something, and the second meant the same.
             if !self.just_sent {
-                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadDigest);
+                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadText);
             }
             return None;
         }
@@ -5958,7 +6062,7 @@ mod tests {
         let mut state = shown_again(&long_run(40));
         assert!(state.offers_the_digest());
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
-        let Some(ScreenAction::ReadDigest(text)) = state.screen_action.take() else {
+        let Some(ScreenAction::ReadText(text)) = state.screen_action.take() else {
             panic!("the digest is not opened: {:?}", state.screen_action);
         };
         let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
@@ -5980,7 +6084,7 @@ mod tests {
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
         assert!(matches!(
             state.screen_action,
-            Some(ScreenAction::ReadDigest(_))
+            Some(ScreenAction::ReadText(_))
         ));
     }
 
@@ -6396,10 +6500,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 14);
+        assert_eq!(choices.len(), 15);
         assert_eq!(chosen, 0);
 
-        for _ in 0..12 {
+        for _ in 0..13 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -6790,10 +6894,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..14 {
+        for _ in 0..15 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 13);
+        assert_eq!(state.command_list().1, 14);
 
         typed(&mut state, "v");
 
@@ -8822,6 +8926,119 @@ mod tests {
             state.take_key(enter()),
             Some(Action::Send("go on".to_owned()))
         );
+    }
+
+    #[test]
+    fn the_report_reads_the_snapshots_only_between_prompts() {
+        let missing = |state: &State| {
+            let Some(Page::Report(page)) = &state.page else {
+                panic!("the report is shown");
+            };
+            let (lines, _, _) = page.lines(200, &DARK);
+            let lines = lines.iter().map(ToString::to_string);
+            lines
+                .filter_map(|line| Some(line.split_once("are missing, because ")?.1.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let mut busy = working();
+        typed(&mut busy, "/report");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(
+            missing(&busy),
+            ["Halter compares the files only between prompts."]
+        );
+        assert_eq!(busy.take_key(KeyEvent::from(KeyCode::Esc)), None);
+        assert_eq!(busy.page, None);
+
+        let mut state = working();
+        state.take_event(prompt_ended(3, "00:10.000"));
+        typed(&mut state, "/report");
+        assert_eq!(state.take_key(enter()), Some(Action::ReadChanges));
+        assert_eq!(missing(&state), ["Halter is still comparing the files."]);
+        state.take_event(Event::Changes(Err(FilesUntouched::CheckpointsOff)));
+        assert_eq!(missing(&state), ["the session takes no checkpoints."]);
+        state.take_event(Event::Changes(Ok(Box::default())));
+        assert_eq!(missing(&state), [""; 0]);
+        // The first row says that nothing waits, which stands on no line.
+        assert_eq!(state.take_key(enter()), None);
+        assert!(matches!(state.page, Some(Page::Report(_))));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("This row comes from no one place in the conversation.")
+        );
+    }
+
+    #[test]
+    fn a_row_of_the_report_opens_what_its_line_brought() {
+        let record = include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl");
+        let lines: Vec<Line> = record
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let mut at = |seq| {
+            state.note = None;
+            state.open_conversation_at(seq);
+            let item = state.keep_at_top.expect("an item is shown");
+            (state.items[item].clone(), state.note.take())
+        };
+        for (seq, text) in [
+            (1, "make the failing test in tests/test_dates.py pass"),
+            (26, "run the tests once more"),
+        ] {
+            let (item, note) = at(seq);
+            assert!(
+                matches!(&item, Item::Prompt { text: shown, .. } if shown == text),
+                "{item:?}"
+            );
+            assert_eq!(note, None);
+        }
+        // A rewind took this prompt back, which stood after the end of the second one.
+        let (item, note) = at(20);
+        assert!(!matches!(item, Item::Prompt { .. }), "{item:?}");
+        let note = note.expect("it says so");
+        assert!(note.starts_with("A rewind took this out"), "{note}");
+    }
+
+    #[test]
+    fn a_prompt_of_more_than_ten_minutes_has_a_short_report_below_it() {
+        let after = |ended: &str| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+            state.take_event(turn_started(2, "00:00.010"));
+            state.take_event(reply(3, "00:04.000", "Fixed.", 3000));
+            state.take_event(prompt_ended(4, ended));
+            state
+        };
+        let notices = |state: &State| {
+            let texts = state.items.iter().filter_map(|item| match item {
+                Item::Notice { text } => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(notices(&after("10:00.900")), [""; 0]);
+        let live = after("10:01.000");
+        let [short] = &notices(&live)[..] else {
+            panic!("one short report");
+        };
+        let lines: Vec<&str> = short.lines().collect();
+        assert_eq!(lines.len(), 3, "{short}");
+        assert!(
+            lines[0].starts_with("The session so far: 10m 1s"),
+            "{short}"
+        );
+        assert_eq!(lines[1], "Nothing needs a look.");
+        assert_eq!(
+            lines[2],
+            "Type /report for all of it, with the files that changed."
+        );
+        // A session opened again shows the same.
+        let mut again = State::new();
+        again.show_earlier(&live.lines);
+        assert_eq!(notices(&again), notices(&live));
     }
 
     #[test]

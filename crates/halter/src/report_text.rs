@@ -2,21 +2,22 @@
 
 use halter_core::approval::{DecidedBy, Question};
 use halter_core::duration_words::duration;
-use halter_core::event::{EndReason, NotesFailure, ToolStatus};
+use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
 use halter_core::grant::GrantedValues;
 use halter_core::job_ending::JobEnding;
 use halter_core::receipt::RewindKind;
 use halter_core::report::{
     Asked, AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, OpenQuestion,
     ReachedBy, Reaching, RefusedBy, ReportedCheck, ReportedJob, ReportedRun, SessionReport,
-    SinceLastRun, TimeSpent, Verdict,
+    SinceLastRun, TimeSpent, Verdict, session_report,
 };
+use halter_core::rewind::session_changes::SessionChanges;
 use halter_core::web_tools::WebTool;
 
 use crate::meter_line::grouped;
 use crate::receipt_text::counted;
-use crate::text_log::finding_words;
-use crate::ui::file_differences::LinesChanged;
+use crate::text_log::{finding_words, in_one_row};
+use crate::ui::file_differences::{LinesChanged, lines_changed};
 use crate::ui::item_lines::{dollars, why_it_ended};
 use crate::ui::theme::marks;
 
@@ -48,21 +49,102 @@ pub(crate) struct ReportRow {
     pub(crate) quoted: String,
     /// What Halter says of it. Empty for nothing.
     pub(crate) words: String,
+    /// Whether the conversation doesn't show what this quotes, so that the page has to.
+    pub(crate) is_only_here: bool,
 }
 
 /// What the report has besides the facts from the record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BesidesTheRecord {
+struct BesidesTheRecord {
     /// How many lines the session added to its files and removed from them, as far as that can be
     /// told.
-    pub(crate) lines_changed: Option<LinesChanged>,
+    lines_changed: Option<LinesChanged>,
     /// Why the snapshots don't say what changed, or none when they do.
-    pub(crate) no_snapshots: Option<String>,
+    no_snapshots: Option<String>,
+}
+
+/// The report on the session whose whole record is `lines`, with what the snapshots say it changed, or
+/// why they say nothing, in words that go on after "because".
+pub(crate) fn report_text(lines: &[Line], changes: Result<&SessionChanges, String>) -> ReportText {
+    let report = session_report(lines, changes.as_ref().ok().copied());
+    let besides = match changes {
+        Ok(changes) => BesidesTheRecord {
+            lines_changed: lines_changed(&changes.files.files),
+            no_snapshots: None,
+        },
+        Err(why) => BesidesTheRecord {
+            lines_changed: None,
+            no_snapshots: Some(why),
+        },
+    };
+    ReportText::new(&report, &besides)
+}
+
+/// The most characters of a command that the short form shows.
+const MOST_QUOTED_CHARS: usize = 60;
+
+/// The most hosts and the most things to look at that the short form names.
+const MOST_NAMED: usize = 3;
+
+/// A few lines on the session for a user who comes back to it, each a sentence or two.
+pub(crate) fn short_form(report: &SessionReport) -> String {
+    let mut lines = vec![format!("The session so far: {}.", summary(report))];
+    let check = report.check.as_ref().map_or_else(Vec::new, check);
+    lines.extend(
+        check
+            .last()
+            .filter(|row| row.seq.is_some())
+            .map(|run| format!("The check's last run: {}", run.words)),
+    );
+    let mut hosts: Vec<&str> = Vec::new();
+    for host in report
+        .left_machine
+        .calls
+        .iter()
+        .flat_map(|call| &call.hosts)
+    {
+        if !hosts.contains(&host.as_str()) {
+            hosts.push(host);
+        }
+    }
+    if !hosts.is_empty() {
+        lines.push(format!("It reached {}.", first_ones(&hosts)));
+    }
+    let looks = &report.needs_a_look;
+    if looks.is_empty() {
+        lines.push("Nothing needs a look.".to_owned());
+    } else {
+        let needs = if looks.len() == 1 { "needs" } else { "need" };
+        let things = counted(looks.len() as u64, "thing");
+        lines.push(format!("{things} {needs} a look:"));
+        lines.extend(looks.iter().take(MOST_NAMED).map(|found| {
+            let row = looked_at(found);
+            let quoted: String = row.quoted.lines().next().unwrap_or_default().to_owned();
+            let quoted: String = quoted.chars().take(MOST_QUOTED_CHARS).collect();
+            let gap = if quoted.is_empty() { "" } else { "   " };
+            format!("  {quoted}{gap}{}", row.words)
+        }));
+        if looks.len() > MOST_NAMED {
+            lines.push(format!("  and {} more", looks.len() - MOST_NAMED));
+        }
+    }
+    lines.push("Type /report for all of it, with the files that changed.".to_owned());
+    lines.join("\n")
+}
+
+/// The first of `names`, and how many more there are.
+fn first_ones(names: &[&str]) -> String {
+    let more = names.len().saturating_sub(MOST_NAMED);
+    let first = names[..names.len() - more].join(", ");
+    match more {
+        0 => first,
+        _ => format!("{first} and {more} more"),
+    }
 }
 
 impl ReportText {
     /// The words of `report`.
-    pub(crate) fn new(report: &SessionReport, besides: &BesidesTheRecord) -> ReportText {
+    fn new(report: &SessionReport, besides: &BesidesTheRecord) -> ReportText {
         let blocks = [
             ("Waiting for you", waiting(report.waiting.as_ref())),
             ("Asked", report.asked.iter().map(asked).collect()),
@@ -74,7 +156,10 @@ impl ReportText {
             ("Needs a look", needs_a_look(&report.needs_a_look)),
             ("Time", time(report)),
             ("Compacted", compacted(&report.compactions)),
-            ("The model's notes, newest", text(report.notes.as_ref())),
+            (
+                "The model's notes, newest",
+                only_here(text(report.notes.as_ref())),
+            ),
             ("The model's last words", text(report.last_words.as_ref())),
         ];
         let blocks = blocks
@@ -185,7 +270,10 @@ fn prompt_end(end: &EndReason, check: Option<Verdict>) -> String {
 
 fn check(check: &ReportedCheck) -> Vec<ReportRow> {
     let now = match &check.command {
-        Some(command) => ReportRow::default().quoting(command),
+        Some(command) => ReportRow {
+            is_only_here: true,
+            ..ReportRow::default().quoting(command)
+        },
         None => ReportRow::said("It is off now."),
     };
     let last_ended = check.runs.iter().rposition(|run| run.status.is_some());
@@ -320,10 +408,15 @@ fn job(job: &ReportedJob) -> ReportRow {
         ports => format!(" on ports {}", ports.join(", ")),
     };
     let ended = match &job.ending {
-        Some(ending) => ending.words(job.ran_ms),
+        Some(ending) => job_end(ending, job.ran_ms),
         None => "has not ended".to_owned(),
     };
     ReportRow::at(job.seq, format!("Job {}{on} {ended}.", job.job)).quoting(&job.command)
+}
+
+/// How a job ended. A file's name in it starts no row of its own.
+fn job_end(ending: &JobEnding, ran_ms: Option<u64>) -> String {
+    in_one_row(&ending.words(ran_ms))
 }
 
 fn left_the_machine(report: &SessionReport) -> Vec<ReportRow> {
@@ -418,7 +511,7 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
             } else {
                 "It never ran again."
             };
-            let ended = ending.words(*ran_ms);
+            let ended = job_end(ending, *ran_ms);
             ReportRow::at(*seq, format!("Job {job} {ended}. {what}")).quoting(command)
         }
         NeedsALook::SnapshotsFailed {
@@ -532,6 +625,13 @@ fn compacted(at: &[u64]) -> Vec<ReportRow> {
     at.iter().map(|&seq| ReportRow::at(seq, words)).collect()
 }
 
+fn only_here(mut rows: Vec<ReportRow>) -> Vec<ReportRow> {
+    for row in &mut rows {
+        row.is_only_here = true;
+    }
+    rows
+}
+
 fn text(text: Option<&ModelText>) -> Vec<ReportRow> {
     let row = |text: &ModelText| ReportRow::at(text.seq, "").quoting(&text.text);
     text.map(row).into_iter().collect()
@@ -540,9 +640,8 @@ fn text(text: Option<&ModelText>) -> Vec<ReportRow> {
 #[cfg(test)]
 mod tests {
     use halter_core::checkpoints::CheckpointFailure;
-    use halter_core::event::Line;
     use halter_core::model::ModelFailure;
-    use halter_core::report::{ChangedFiles, session_report};
+    use halter_core::report::ChangedFiles;
     use serde_json::json;
 
     use super::*;
@@ -842,6 +941,24 @@ mod tests {
     }
 
     #[test]
+    fn the_check_as_it_is_now_and_the_notes_are_read_on_the_page() {
+        let mut report = report_on(LONG_RUN);
+        report.check.as_mut().unwrap().command = Some("make test".to_owned());
+        let blocks = told(&report).blocks;
+        let only_here = blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .filter(|row| row.is_only_here);
+        assert_eq!(
+            only_here.map(|row| row.quoted.as_str()).collect::<Vec<_>>(),
+            [
+                "make test",
+                "The test wants whole days. Next: run the test."
+            ]
+        );
+    }
+
+    #[test]
     fn what_changed_says_what_it_does_not_know() {
         let mut report = report_on(LONG_RUN);
         report.changed = ChangedFiles {
@@ -1053,6 +1170,65 @@ mod tests {
             ended(JobEnding::CutOff, None).words,
             "Job 2 was cut off when Halter stopped. Nobody can tell how far it got."
         );
+        let reason = "no such folder\nJob 3 is fine".to_owned();
+        assert_eq!(
+            ended(JobEnding::FailedToStart { reason }, None).words,
+            "Job 2 could not start: no such folder\\nJob 3 is fine. It never ran again."
+        );
+    }
+
+    #[test]
+    fn the_short_form_names_the_check_the_hosts_and_the_first_things_to_look_at() {
+        let mut report = report_on(LONG_RUN);
+        let last = "The check's last run: Timed out after 3s. No file changed since.";
+        assert_eq!(
+            short_form(&report),
+            format!(
+                "The session so far: 1m 27s, $0.0040, 6 turns.\n\
+                 {last}\n\
+                 2 things need a look:\n  \
+                 Older turns left the model's view with no notes: the model wrote none.\n  \
+                 Older turns left the model's view with no notes: the call for them was stopped.\n\
+                 Type /report for all of it, with the files that changed."
+            )
+        );
+
+        let reaching = |hosts: &[&str]| Reaching {
+            seq: 1,
+            by: ReachedBy::Command("uv sync".to_owned()),
+            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+            requests_unnamed: 0,
+            credentials: Vec::new(),
+        };
+        report.left_machine.calls = vec![
+            reaching(&["a.example", "b.example"]),
+            reaching(&["a.example", "c.example", "d.example"]),
+        ];
+        let failed = NeedsALook::CommandFailed {
+            call: named(&format!("{}\nsecond line", "x".repeat(70))),
+            exit_code: Some(2),
+        };
+        report.needs_a_look = vec![failed; 5];
+        let short = short_form(&report);
+        let lines: Vec<&str> = short.lines().collect();
+        assert_eq!(
+            lines[2],
+            "It reached a.example, b.example, c.example and 1 more."
+        );
+        assert_eq!(lines[3], "5 things need a look:");
+        let row = format!("  {}   Exit 2, and it never ran again.", "x".repeat(60));
+        assert_eq!(lines[4..7], [&row; 3]);
+        assert_eq!(lines[7], "  and 2 more");
+        report.needs_a_look.truncate(3);
+        report.left_machine.calls.truncate(1);
+        report.left_machine.calls[0]
+            .hosts
+            .push("c.example".to_owned());
+        let short = short_form(&report);
+        assert!(short.contains("It reached a.example, b.example, c.example.\n"));
+        assert!(!short.contains(" more"), "{short}");
+        report.needs_a_look.truncate(1);
+        assert!(short_form(&report).contains("1 thing needs a look:\n"));
     }
 
     #[test]

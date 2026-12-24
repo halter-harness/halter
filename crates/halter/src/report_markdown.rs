@@ -97,6 +97,7 @@ mod tests {
             seq: Some(7),
             quoted: quoted.to_owned(),
             words: words.to_owned(),
+            is_only_here: false,
         })
     }
 
