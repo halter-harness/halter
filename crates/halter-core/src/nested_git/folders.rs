@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
 
 use super::WatchedPlaces;
-use super::leads::{passes_the_reader, way_of};
+use super::leads::{end_of, is_link_to_a_file, passes_the_reader, way_of};
 use super::settings::{SETTINGS_FILES, can_name_a_folder};
 use super::state::read_plain_file;
 
@@ -95,6 +95,16 @@ pub(crate) fn search(workspace: &Path, places: &WatchedPlaces) -> io::Result<Sea
             Err(error) => !is_absence(error),
         })
     };
+    // What worktrees share needs no `HEAD` of its own.
+    for lead in &seen.leads {
+        if lead
+            .file_name()
+            .is_some_and(|name| name == COMMON_FOLDER_FILE)
+            && let Some(end) = way_of(lead).and_then(|way| end_of(&way, places))
+        {
+            seen.git_folders.push(end);
+        }
+    }
     let is_led_on = seen.leads_on || seen.git_folders.iter().any(names_a_folder);
     if !later.is_empty() && is_led_on {
         seen.add(look_down(later.clone(), &looked_for));
@@ -108,7 +118,7 @@ pub(crate) fn search(workspace: &Path, places: &WatchedPlaces) -> io::Result<Sea
             continue;
         };
         let id = id_of(&metadata);
-        if places.can_be_written(&path) && ids.insert(id) {
+        if metadata.is_dir() && places.can_be_written(&path) && ids.insert(id) {
             folders.push(GitFolder { path, id });
         }
     }
@@ -216,10 +226,10 @@ impl Seen {
                 }
                 continue;
             }
-            let is_common = is_git && is_name(&entry.name, COMMON_FOLDER_FILE);
-            let is_lead = is_common || is_git_name(&entry.name);
+            let is_common = is_git && entry.name == COMMON_FOLDER_FILE;
+            let is_lead = is_common || entry.name == GIT_FOLDER;
             if !self.leads_on && (is_lead || entry.kind.is_symlink()) {
-                self.leads_on = looked_for.leads_on(&path);
+                self.leads_on = looked_for.leads_on(&path, is_lead);
             }
             if is_lead {
                 self.leads.push(path);
@@ -231,14 +241,14 @@ impl Seen {
 impl LookedFor<'_> {
     /// Whether `lead`, a link or a file that names a folder, can lead Git to a folder that is
     /// searched only then.
-    fn leads_on(&self, lead: &Path) -> bool {
+    fn leads_on(&self, lead: &Path, is_lead: bool) -> bool {
         if self.later.is_empty() {
             return false;
         }
         let Some(way) = way_of(lead) else {
             return true;
         };
-        if passes_the_reader(&way) {
+        if passes_the_reader(&way) || (is_lead && is_link_to_a_file(lead)) {
             return true;
         }
         let Ok(real) = way.canonicalize() else {
@@ -267,21 +277,22 @@ pub(crate) struct Entry {
     pub(crate) kind: FileType,
 }
 
-/// Whether Git could take a folder that holds `names` for a repository's own, or for the part of
-/// one that worktrees share. It asks for more, and a command can add that later.
+/// Whether Git could take a folder that holds `names` for a repository's own. It asks for more of
+/// what is in them, and a command can add that later.
 fn looks_like_git_folder(names: &[Entry]) -> bool {
-    let holds = |name: &str| names.iter().any(|entry| is_name(&entry.name, name));
-    let head = holds(HEAD);
-    (head && (holds(OBJECTS) || holds(COMMON_FOLDER_FILE))) || (holds(OBJECTS) && holds(REFS))
+    let holds = |name: &str, is_right: fn(&FileType) -> bool| {
+        let mut entries = names.iter();
+        entries.any(|entry| entry.name == name && is_right(&entry.kind))
+    };
+    let folder = |kind: &FileType| !kind.is_file();
+    let file = |kind: &FileType| !kind.is_dir();
+    holds(HEAD, file)
+        && (holds(COMMON_FOLDER_FILE, file) || (holds(OBJECTS, folder) && holds(REFS, folder)))
 }
 
 /// Whether a disk that takes capitals for small letters could find `name` when Git asks for `.git`.
 pub(crate) fn is_git_name(name: &OsStr) -> bool {
-    is_name(name, GIT_FOLDER)
-}
-
-fn is_name(name: &OsStr, wanted: &str) -> bool {
-    name.eq_ignore_ascii_case(wanted)
+    name.eq_ignore_ascii_case(GIT_FOLDER)
 }
 
 /// Whether there is nothing to list, rather than something that nobody can.
@@ -318,13 +329,14 @@ fn list(folder: &Path) -> io::Result<Vec<Entry>> {
 }
 
 /// Adds to `names` the ones of Git that the disk finds in `folder` under another spelling. A Mac's
-/// disk takes some letters for others, as `ſ` for `s`.
+/// disk takes capitals for small letters, and some letters for others, as `ſ` for `s`.
 fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
-    if names.iter().all(|entry| entry.name.is_ascii()) {
-        return;
-    }
+    let has_other_letters = names.iter().any(|entry| !entry.name.is_ascii());
     for name in [GIT_FOLDER, HEAD, OBJECTS, REFS, COMMON_FOLDER_FILE] {
-        if names.iter().any(|entry| is_name(&entry.name, name)) {
+        let is_near = |entry: &Entry| entry.name.eq_ignore_ascii_case(name);
+        if names.iter().any(|entry| entry.name == name)
+            || !(has_other_letters || names.iter().any(is_near))
+        {
             continue;
         }
         if let Ok(metadata) = fs::symlink_metadata(folder.join(name)) {

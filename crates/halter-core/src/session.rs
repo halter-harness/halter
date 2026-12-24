@@ -1485,6 +1485,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
         self.write_cut_off_helpers().await?;
+        self.tell_of_cut_off_check().await?;
         self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
@@ -1502,6 +1503,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
         self.write_cut_off_helpers().await?;
+        self.tell_of_cut_off_check().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
@@ -1642,7 +1644,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } = planned;
         let mut made = self
             .apply_planned(&call_id, &edit, before_sha256, after_sha256)
-            .await;
+            .await?;
         let ends = self
             .run_hooks_after_edit(&call_id, &name, &input, &mut made)
             .await?;
@@ -1724,7 +1726,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 };
                 let (status, mut output) = match self
                     .shell
-                    .edit(&self.edit_request(&edit, &call_id, step), &self.clock)
+                    .edit(&self.edit_request(&edit, &call_id, step))
                     .await
                 {
                     EditReply::NotLanded if in_doubt.hook_after_ended => (
@@ -1771,6 +1773,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     other => (ToolStatus::Unknown, unexpected_reply(&other)),
                 };
                 self.tell_of_cut_off_hooks(&call_id, &name, &mut output);
+                // The hooks after an edit run once the repositories were looked at.
+                if !in_doubt.hook_after_ended {
+                    self.tell_of_unwatched_git(&call_id, &mut output).await?;
+                }
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 closed_late(finished(call_id, status, output), after)
             }
@@ -2943,10 +2949,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<Option<EndReason>, SessionError> {
         let (before_sha256, after_sha256) = match self
             .shell
-            .edit(
-                &self.edit_request(edit, &call_id, EditStep::Plan),
-                &self.clock,
-            )
+            .edit(&self.edit_request(edit, &call_id, EditStep::Plan))
             .await
         {
             EditReply::Planned {
@@ -2975,7 +2978,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(line).await?;
         let mut made = self
             .apply_planned(&call_id, edit, before_sha256, after_sha256)
-            .await;
+            .await?;
         let ends = self
             .run_hooks_after_edit(&call_id, &name, &input, &mut made)
             .await?;
@@ -2997,7 +3000,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         made: &mut EditMade,
     ) -> Result<Option<EndReason>, SessionError> {
-        if made.status == ToolStatus::Failed {
+        if matches!(made.status, ToolStatus::Failed | ToolStatus::Cancelled) {
             return Ok(None);
         }
         self.run_hooks_after(call_id, name, input, made.status, &mut made.output)
@@ -3015,24 +3018,57 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Makes a planned edit whose intent line is on disk.
+    /// Makes a planned edit whose intent line is on disk. What was found in Git repositories after it
+    /// gets its line and is told to the model too. A cancel or the end of the prompt's time before
+    /// the edit keeps it from being made, and the next step ends the prompt.
     async fn apply_planned(
         &mut self,
         call_id: &str,
         edit: &EditInput,
         before_sha256: Option<String>,
         after_sha256: String,
-    ) -> EditMade {
+    ) -> Result<EditMade, SessionError> {
         let began = self.clock.now();
-        let step = EditStep::Apply {
+        let apply = EditStep::Apply {
             before_sha256,
             after_sha256,
         };
-        let (status, output) = match self
-            .shell
-            .edit(&self.edit_request(edit, call_id, step), &self.clock)
-            .await
-        {
+        let request = self.edit_request(edit, call_id, apply);
+        let left = self.limits.time_left(self.prompt_time());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let stop_for = async {
+            tokio::select! {
+                biased;
+                () = only_when_sent(stopped) => Ending::Cancelled,
+                () = self.clock.sleep(left) => Ending::TimedOut(TimeLimit::PromptTime(left)),
+            }
+        };
+        let (edited, asked_to_stop) = until_done(
+            // On the heap, so the future that holds it stays small.
+            Box::pin(self.shell.edit_watched(&request, &self.clock, stop_for)),
+            stop,
+            Watched::nothing(),
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await?;
+        if asked_to_stop {
+            self.inbox.cancel_waiting = true;
+        }
+        let (reply, git) = match edited {
+            Ok(edited) => edited,
+            Err(ending) => {
+                let (status, output) = not_edited(&ending);
+                return Ok(EditMade {
+                    status,
+                    output,
+                    took: self.since(began),
+                });
+            }
+        };
+        let (status, mut output) = match reply {
             EditReply::Made { text } => (ToolStatus::Completed, text),
             EditReply::Refused { text } => (ToolStatus::Failed, text),
             EditReply::Unknown { why } => (
@@ -3041,11 +3077,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ),
             other => (ToolStatus::Unknown, unexpected_reply(&other)),
         };
-        EditMade {
+        if !git.is_empty() {
+            output.push('\n');
+            output.push_str(&git.for_the_model());
+            self.write(Entry::GitChecked {
+                call_id: Some(call_id.to_owned()),
+                findings: git,
+            })
+            .await?;
+        }
+        Ok(EditMade {
             status,
             output,
             took: self.since(began),
-        }
+        })
     }
 
     /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when
@@ -3257,15 +3302,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if !self.shell.watches_git() {
             return Ok(());
         }
-        let findings = GitFindings {
-            not_looked: Some("Halter stopped while it ran".to_owned()),
-            ..GitFindings::default()
-        };
         output.push('\n');
-        output.push_str(&findings.for_the_model());
+        output.push_str(&nobody_looked().for_the_model());
+        self.write_nobody_looked(Some(call_id)).await
+    }
+
+    /// Writes the line that tells the user that nobody took away what the command of `call_id`, or
+    /// of the user's check when it is none, may have added to Git repositories.
+    async fn write_nobody_looked(&mut self, call_id: Option<&str>) -> Result<(), SessionError> {
+        if !self.shell.watches_git() {
+            return Ok(());
+        }
         self.write(Entry::GitChecked {
-            call_id: Some(call_id.to_owned()),
-            findings,
+            call_id: call_id.map(str::to_owned),
+            findings: nobody_looked(),
         })
         .await
     }
@@ -3610,6 +3660,32 @@ async fn in_time<T>(
         () = clock.sleep(left) => None,
         done = work => Some(done),
     }
+}
+
+/// What to say when Halter was stopped before it could look at the repositories after a command.
+fn nobody_looked() -> GitFindings {
+    GitFindings {
+        not_looked: Some("Halter stopped while it ran".to_owned()),
+        ..GitFindings::default()
+    }
+}
+
+/// How an edit ends that was not made, since `ending` came before it.
+fn not_edited(ending: &Ending) -> (ToolStatus, String) {
+    let status = match ending {
+        Ending::Cancelled | Ending::Abandoned(_) => ToolStatus::Cancelled,
+        Ending::Exited(_)
+        | Ending::Signalled(_)
+        | Ending::TimedOut(_)
+        | Ending::DiskFilled(_)
+        | Ending::ClosedFileOpened(_)
+        | Ending::CouldNotStart(_) => ToolStatus::Failed,
+    };
+    let why = match ending {
+        Ending::CouldNotStart(problem) => problem.as_str(),
+        _ => "the prompt was stopped or its time ran out first",
+    };
+    (status, format!("the edit was not made: {why}"))
 }
 
 /// Resolves once a stop was sent. The sender going away stops nothing.

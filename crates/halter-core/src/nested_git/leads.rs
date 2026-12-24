@@ -27,9 +27,24 @@ pub(crate) fn may_be_followed(lead: &Path, places: &WatchedPlaces) -> bool {
     if fs::symlink_metadata(lead).is_ok_and(|found| found.is_file() && found.len() == 0) {
         return true;
     }
+    if is_link_to_a_file(lead) {
+        return false;
+    }
     way_of(lead)
         .and_then(|way| end_of(&way, places))
         .is_some_and(|end| end.iter().any(is_git_name) || !places.can_be_written(&end))
+}
+
+/// Whether `lead` is a link to a file. Git goes on from there by what the file says.
+pub(crate) fn is_link_to_a_file(lead: &Path) -> bool {
+    let is_link = fs::symlink_metadata(lead).is_ok_and(|found| found.is_symlink());
+    is_link && fs::metadata(lead).is_ok_and(|end| !end.is_dir())
+}
+
+/// Where `lead` ends, for a comparison: none when that can change or can't be said.
+pub(crate) fn end_of_lead(lead: &Path, places: &WatchedPlaces) -> Option<PathBuf> {
+    let end = way_of(lead).and_then(|way| end_of(&way, places));
+    end.filter(|_| !is_link_to_a_file(lead))
 }
 
 /// The path that `lead` names, taken from its folder. None when it can't be read for certain.
@@ -63,7 +78,7 @@ fn named_in(file: &Path, start: &str) -> Option<PathBuf> {
 /// Where `way`, an absolute path, ends for every program, also when nothing is there yet. None when
 /// that can change, as through a link that a command can write, or is another place for each
 /// program.
-fn end_of(way: &Path, places: &WatchedPlaces) -> Option<PathBuf> {
+pub(crate) fn end_of(way: &Path, places: &WatchedPlaces) -> Option<PathBuf> {
     let mut end = PathBuf::new();
     for part in way.components() {
         match part {

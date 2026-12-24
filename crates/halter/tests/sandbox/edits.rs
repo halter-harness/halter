@@ -8,7 +8,7 @@ use halter_core::tool::edit::EditInput;
 use halter_core::tool::edit_step::{EditReply, EditRequest, EditStep};
 use halter_core::tool::shell::Shell;
 
-use crate::support::{SECRET, Scratch, clock, within_3_seconds};
+use crate::support::{SECRET, Scratch, within_3_seconds};
 
 fn request(scratch: &Scratch, path: &Path, old_text: &str, new_text: &str) -> EditRequest {
     EditRequest {
@@ -26,7 +26,7 @@ fn request(scratch: &Scratch, path: &Path, old_text: &str, new_text: &str) -> Ed
 
 /// Plans the edit, then makes it if the plan went through, and returns the last reply.
 async fn edit(shell: &Shell, mut request: EditRequest) -> EditReply {
-    let planned = within_3_seconds(shell.edit(&request, &clock())).await;
+    let planned = within_3_seconds(shell.edit(&request)).await;
     let EditReply::Planned {
         before_sha256,
         after_sha256,
@@ -38,7 +38,7 @@ async fn edit(shell: &Shell, mut request: EditRequest) -> EditReply {
         before_sha256,
         after_sha256,
     };
-    within_3_seconds(shell.edit(&request, &clock())).await
+    within_3_seconds(shell.edit(&request)).await
 }
 
 fn is_made(reply: &EditReply) -> bool {
@@ -143,7 +143,7 @@ async fn an_interrupted_edit_is_found_and_made_in_the_sandbox() {
     let EditReply::Planned {
         before_sha256,
         after_sha256,
-    } = within_3_seconds(shell.edit(&request, &clock())).await
+    } = within_3_seconds(shell.edit(&request)).await
     else {
         panic!("the edit should plan");
     };
@@ -152,7 +152,7 @@ async fn an_interrupted_edit_is_found_and_made_in_the_sandbox() {
         after_sha256: Some(after_sha256.clone()),
     };
     assert_eq!(
-        within_3_seconds(shell.edit(&request, &clock())).await,
+        within_3_seconds(shell.edit(&request)).await,
         EditReply::NotLanded
     );
 
@@ -161,12 +161,10 @@ async fn an_interrupted_edit_is_found_and_made_in_the_sandbox() {
         before_sha256,
         after_sha256,
     };
-    assert!(is_made(
-        &within_3_seconds(shell.edit(&request, &clock())).await
-    ));
+    assert!(is_made(&within_3_seconds(shell.edit(&request)).await));
     request.step = landing;
     assert_eq!(
-        within_3_seconds(shell.edit(&request, &clock())).await,
+        within_3_seconds(shell.edit(&request)).await,
         EditReply::Landed
     );
 }

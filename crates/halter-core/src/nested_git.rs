@@ -73,6 +73,9 @@ pub struct GitFindings {
 /// The most repositories, and the most names of one, that a text lists.
 const MOST_LISTED: usize = 5;
 
+/// The most names of one repository that are kept for the record.
+const MOST_KEPT: usize = 50;
+
 impl GitFindings {
     /// Whether there is nothing to tell.
     pub fn is_empty(&self) -> bool {
@@ -85,6 +88,11 @@ impl GitFindings {
     pub(crate) fn shown(mut self, mask: &Mask) -> GitFindings {
         for finding in self.undone.iter_mut().chain(&mut self.left) {
             finding.folder = plain_name(&mask.text(&finding.folder));
+            let more = finding.names.len().saturating_sub(MOST_KEPT);
+            if more > 0 {
+                finding.names.truncate(MOST_KEPT);
+                finding.names.push(format!("{more} more"));
+            }
             for name in &mut finding.names {
                 *name = plain_name(&mask.text(name));
             }
@@ -104,7 +112,8 @@ impl GitFindings {
         if !self.undone.is_empty() {
             sentences.push(format!(
                 "Halter removed new Git settings or hooks: {}. Git could start a program from them \
-                 outside the sandbox. To keep one, set it up again outside Halter.",
+                 outside the sandbox. To keep one, set it up again outside Halter. A new file is \
+                 still beside its place, with .halter-removed in its name.",
                 listed(&self.undone)
             ));
         }
@@ -191,7 +200,7 @@ mod tests {
         assert_eq!(
             findings.for_the_user(),
             "Halter removed new Git settings or hooks: core.fsmonitor, hooks/pre-commit in \
-             vendor/lib; alias.x in other. Git could start a program from them outside the sandbox. To keep one, set it up again outside Halter."
+             vendor/lib; alias.x in other. Git could start a program from them outside the sandbox. To keep one, set it up again outside Halter. A new file is still beside its place, with .halter-removed in its name."
         );
     }
 

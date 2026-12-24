@@ -1,7 +1,7 @@
 //! The settings and hooks of the repositories as they stood before a command, and what puts back
 //! what it changed about them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::folders::{FolderId, GitFolder, Search, is_absence, is_git_name, names_in, search};
-use super::leads::{LinkIn, is_own_worktree, links_out, may_be_followed};
+use super::leads::{LinkIn, end_of_lead, is_own_worktree, links_out, may_be_followed};
 use super::settings::{SETTINGS_FILES, without_new_programs, worktrees};
 use super::{GitFinding, GitFindings, WatchedPlaces};
 
@@ -22,6 +22,10 @@ const PRIVATE: u32 = 0o600;
 const RUNS: u32 = 0o111;
 
 pub(crate) const HOOKS: &str = "hooks";
+
+/// What stands in the name of a file that Halter took out of Git's sight. Git runs no hook with
+/// such a name.
+const ASIDE: &str = ".halter-removed";
 
 /// The end of the names of the examples that Git puts beside hooks and never runs.
 const EXAMPLE_ENDING: &str = ".sample";
@@ -98,6 +102,22 @@ struct Repository {
     links: Vec<LinkIn>,
 }
 
+/// What a `.git` that is no folder, or a `commondir`, says and where that ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LeadState {
+    says: FileState,
+    end: Option<OsString>,
+}
+
+impl LeadState {
+    fn read(lead: &Path, places: &WatchedPlaces) -> LeadState {
+        LeadState {
+            says: FileState::of_hook(lead),
+            end: end_of_lead(lead, places).map(PathBuf::into_os_string),
+        }
+    }
+}
+
 /// The repositories as they stood at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repositories {
@@ -105,7 +125,7 @@ pub struct Repositories {
     /// The links of the workspace's own repository, whose settings and hooks the sandbox closes.
     own_links: Vec<LinkIn>,
     /// Each `.git` that is no folder and each `commondir`, by its path.
-    leads: Vec<(OsString, FileState)>,
+    leads: Vec<(OsString, LeadState)>,
     /// The folders whose names could not be read.
     unlisted: Vec<OsString>,
 }
@@ -121,7 +141,7 @@ impl Repositories {
             unlisted,
         } = found;
         let state_of = |lead: PathBuf| {
-            let state = FileState::of_hook(&lead);
+            let state = LeadState::read(&lead, places);
             (lead.into_os_string(), state)
         };
         Ok(Repositories {
@@ -167,11 +187,17 @@ impl Repositories {
             }
         };
         // First, since whether a repository may write a worktree depends on the file there.
+        let old_leads: BTreeMap<&OsStr, &LeadState> = self
+            .leads
+            .iter()
+            .map(|(path, old)| (path.as_os_str(), old))
+            .collect();
         for lead in leads {
+            let old = old_leads.get(lead.as_os_str()).copied();
             // A `commondir` lies in the repository's own folder.
             let is_in_the_project = lead.file_name().is_some_and(is_git_name);
             let git = lead.parent().filter(|_| !is_in_the_project);
-            tell(git.unwrap_or(&lead), self.undo_lead(&lead, places));
+            tell(git.unwrap_or(&lead), undo_lead(&lead, old, places));
         }
         if let Some(own) = own {
             let mut outcome = Outcome::default();
@@ -201,19 +227,23 @@ impl Repositories {
         }
         Ok(findings)
     }
+}
 
-    /// Puts `lead` back as it was, or away when it is new, if Git may not follow it.
-    fn undo_lead(&self, lead: &Path, places: &WatchedPlaces) -> Outcome {
-        let mut outcome = Outcome::default();
-        let old = self.leads.iter().find(|(path, _)| *path == *lead);
-        let old = old.map_or(&FileState::Missing, |(_, old)| old);
-        if FileState::of_hook(lead) != *old && !may_be_followed(lead, places) {
-            let name = lead.file_name().unwrap_or_default().to_string_lossy();
-            let shown = format!("the {name} file that leads elsewhere");
-            outcome.add(vec![shown], &put_hook(lead, old));
-        }
-        outcome
+/// Puts `lead` back as it was, or away when it is new, if Git may not follow it.
+fn undo_lead(lead: &Path, old: Option<&LeadState>, places: &WatchedPlaces) -> Outcome {
+    let mut outcome = Outcome::default();
+    let is_fine = || Some(&LeadState::read(lead, places)) == old || may_be_followed(lead, places);
+    if is_fine() {
+        return outcome;
     }
+    let mut done = put_hook(lead, old.map_or(&FileState::Missing, |old| &old.says));
+    // What it said before can lead elsewhere now.
+    if done.is_ok() && old.is_some() && !is_fine() {
+        done = remove(lead);
+    }
+    let name = lead.file_name().unwrap_or_default().to_string_lossy();
+    outcome.add(vec![format!("the {name} file that leads elsewhere")], &done);
+    outcome
 }
 
 /// What to call the repository with the folder `git`: the folder it is for, inside `workspace` when
@@ -288,7 +318,13 @@ impl Repository {
             };
             let done = added.text.map_or_else(
                 || Err(ErrorKind::InvalidData.into()),
-                |(text, mode)| replace_file(&path.join(name), &text, mode),
+                |(text, mode)| {
+                    // One that nobody looked at before can be the user's own.
+                    if before.is_none() {
+                        set_aside(&path.join(name))?;
+                    }
+                    replace_file(&path.join(name), &text, mode)
+                },
             );
             outcome.add(added.removed, &done);
         }
@@ -310,6 +346,7 @@ fn real_folder(git: &Path, value: &str) -> Option<OsString> {
 
 /// Takes away the links in the folder `git` that are in `now` and not in `old`.
 fn undo_links(git: &Path, now: &[LinkIn], old: &[LinkIn], outcome: &mut Outcome) {
+    let old: BTreeSet<&LinkIn> = old.iter().collect();
     for link in now.iter().filter(|link| !old.contains(link)) {
         let (path, _) = link;
         let shown = format!("the link {}", path.to_string_lossy());
@@ -482,9 +519,10 @@ impl Hooks {
                 outcome.add(vec![HOOKS.to_owned()], &done);
             }
             Hooks::Folder(files) => {
+                let old_files: BTreeMap<_, _> =
+                    old_files.iter().map(|(name, old)| (name, old)).collect();
                 for (name, new) in files {
-                    let was = old_files.iter().find(|(old, _)| old == name);
-                    let old = was.map_or(&FileState::Missing, |(_, old)| old);
+                    let old = old_files.get(name).copied().unwrap_or(&FileState::Missing);
                     if !new.runs_as(old) {
                         let shown = format!("{HOOKS}/{}", name.to_string_lossy());
                         outcome.add(vec![shown], &put_hook(&path.join(name), old));
@@ -496,7 +534,8 @@ impl Hooks {
 }
 
 fn is_example(name: &OsStr) -> bool {
-    name.as_encoded_bytes().ends_with(EXAMPLE_ENDING.as_bytes())
+    let is_aside = || name.to_string_lossy().contains(ASIDE);
+    name.as_encoded_bytes().ends_with(EXAMPLE_ENDING.as_bytes()) || is_aside()
 }
 
 /// Makes the hook at `path` what `state` says. Fails for one whose contents nobody could read then.
@@ -506,9 +545,29 @@ fn put_hook(path: &Path, state: &FileState) -> io::Result<()> {
         FileState::Link(target) => {
             remove(path).and_then(|()| std::os::unix::fs::symlink(target, path))
         }
-        FileState::Missing => remove(path),
+        FileState::Missing => set_aside(path),
         FileState::Unread { .. } => Err(ErrorKind::InvalidData.into()),
     }
+}
+
+/// Takes what is at `path` out of Git's sight. A file is kept beside its place under another name,
+/// since it can be the user's: they may have had it before the folder was a repository's.
+fn set_aside(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path).is_ok_and(|found| found.is_file()) {
+        return remove(path);
+    }
+    open_folder_of(path)?;
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(ASIDE);
+    let mut number = 0_u64;
+    let mut aside = path.with_file_name(&name);
+    while fs::symlink_metadata(&aside).is_ok() {
+        number += 1;
+        let mut numbered = name.clone();
+        numbered.push(format!("-{number}"));
+        aside = path.with_file_name(numbered);
+    }
+    fs::rename(path, aside)
 }
 
 /// Removes what is at `path`. A command can take the permission to off the folder around it.

@@ -296,6 +296,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let lines = read_lines(&folder, &number.to_string()).unwrap_or_default();
             let call_id = call_of_helper(&self.log.lines, number);
             self.tell_of_git(call_id.as_deref(), &lines).await?;
+            if was_running_a_call(&lines) {
+                self.write_nobody_looked(call_id.as_deref()).await?;
+            }
             self.write_helper_ended(number, HelperOutcome::CutOff, reckoning)
                 .await?;
         }
@@ -456,6 +459,16 @@ fn left_by(folder: &Path, number: u32) -> Reckoning {
             network: None,
         },
     }
+}
+
+/// Whether the record `lines` of a helper ends during one of its calls.
+fn was_running_a_call(lines: &[Line]) -> bool {
+    let last = lines.iter().rev().find_map(|line| match line.entry {
+        Entry::ToolCallStarted { .. } => Some(true),
+        Entry::ToolCallFinished { .. } => Some(false),
+        _ => None,
+    });
+    last == Some(true)
 }
 
 /// The call that asked the helper number `number`, if one did.

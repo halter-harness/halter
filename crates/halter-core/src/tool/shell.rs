@@ -51,7 +51,7 @@ use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
-use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EditStep, EntryRequest, answer};
+use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
 use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
@@ -63,6 +63,7 @@ use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
 pub(crate) use crate::tool::shell::start_lock::STARTING;
 use crate::tool::shell::start_lock::Starting;
+use git_watch::GitWatch;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -253,7 +254,7 @@ pub struct Shell {
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
     /// Where to look for Git repositories around each command, or none when that is not done.
-    git_watch: Option<WatchedPlaces>,
+    git_watch: Option<GitWatch>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
     /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
@@ -425,7 +426,7 @@ impl Shell {
     /// in `places` and that could start a program outside the sandbox. A job is not watched.
     #[must_use]
     pub fn watching_git(mut self, places: WatchedPlaces) -> Shell {
-        self.git_watch = Some(places);
+        self.git_watch = Some(GitWatch::over(places));
         self
     }
 
@@ -604,7 +605,11 @@ impl Shell {
         let mut stop = Box::pin(stop);
         let looked = Box::pin(self.look_at_git(stop.as_mut(), clock)).await;
         let (ending, duration, git) = match looked {
-            Err(ending) => (ending, Duration::ZERO, GitFindings::default()),
+            Err(ending) => {
+                // They were for this command and no other.
+                self.granted_next.clear();
+                (ending, Duration::ZERO, GitFindings::default())
+            }
             Ok(before) => {
                 let stop = async {
                     tokio::select! {
@@ -835,6 +840,27 @@ impl Shell {
         save_files(&mut self.outputs, &self.mask, files, seq)
     }
 
+    /// Makes an edit, with a watch over Git around it as around a command: a file with any name can
+    /// hold the settings of a repository. Returns what came of the edit, and what was found after
+    /// it.
+    ///
+    /// Fails with the reason when `stop` ends the look before the edit, or that look fails, and then
+    /// the edit was not made. After that `stop` changes nothing.
+    pub(crate) async fn edit_watched(
+        &self,
+        request: &EditRequest,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+    ) -> Result<(EditReply, GitFindings), Ending> {
+        let before = self.look_at_git(stop, clock).await?;
+        let reply = self.edit(request).await;
+        let findings = match before {
+            Some(before) => self.undo_in_git(before, clock).await,
+            None => GitFindings::default(),
+        };
+        Ok((reply, findings))
+    }
+
     /// Takes one step of an edit where this shell's commands run: in this process for a plain
     /// shell, and in the sandbox otherwise, so the sandbox's file rules hold for the edit as
     /// they do for a command.
@@ -842,46 +868,7 @@ impl Shell {
     /// A caller can rely on what `answer` promises. In the sandbox a step can also come back
     /// `Refused` when the sandbox could not start, and `Unknown` when it ended a write or a
     /// landing check without a reply.
-    ///
-    /// A shell that watches Git does so around every write as around a command, since a file with
-    /// any name can hold the settings of a repository. An edit from which something was taken away
-    /// is refused, with what and why. A look that fails or takes too long
-    /// refuses the edit before it is made.
-    pub async fn edit(&self, request: &EditRequest, clock: &impl Clock) -> EditReply {
-        let is_write = matches!(request.step, EditStep::Apply { .. });
-        if self.git_watch.is_none() || !is_write {
-            return self.edit_unwatched(request).await;
-        }
-        let before = match self.look_at_git(pending(), clock).await {
-            Ok(before) => before.unwrap_or_default(),
-            Err(ending) => return sandboxed_edit::not_started(request, &model_text(&ending, "")),
-        };
-        let reply = self.edit_unwatched(request).await;
-        let findings = self.undo_in_git(before, clock).await;
-        if findings.is_empty() {
-            return reply;
-        }
-        let told = findings.for_the_model();
-        if !findings.undone.is_empty() {
-            return EditReply::Refused { text: told };
-        }
-        let with_it = |mut text: String| {
-            push_line(&mut text, &told);
-            text
-        };
-        match reply {
-            EditReply::Made { text } => EditReply::Made {
-                text: with_it(text),
-            },
-            EditReply::Refused { text } => EditReply::Refused {
-                text: with_it(text),
-            },
-            EditReply::Unknown { why } => EditReply::Unknown { why: with_it(why) },
-            other @ (EditReply::Planned { .. } | EditReply::NotLanded | EditReply::Landed) => other,
-        }
-    }
-
-    async fn edit_unwatched(&self, request: &EditRequest) -> EditReply {
+    pub async fn edit(&self, request: &EditRequest) -> EditReply {
         match &self.launch {
             Launch::Plain => answer(request),
             // Bubblewrap makes this check itself, in `start_edit`.
@@ -1904,6 +1891,34 @@ mod tests {
 
     fn behind_the_gate(command: &str, input: &[u8]) -> (Option<i32>, String) {
         behind_the_gate_with(command, input, None)
+    }
+
+    #[tokio::test]
+    async fn a_credential_goes_to_no_later_command_when_the_one_it_was_for_does_not_start() {
+        let folder = std::env::temp_dir().join(format!("halter-grant-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let outputs = OutputFolder::new(
+            &folder,
+            OutputLimits {
+                per_call: 1000,
+                per_session: 1000,
+            },
+        );
+        // Outside a sandbox nobody can look at the repositories, so no command starts.
+        let mut shell =
+            Shell::new(folder.clone(), Vec::new(), outputs).watching_git(WatchedPlaces::default());
+        shell.grant_next(vec![("CI_TOKEN".into(), "made-up".into())]);
+        let clock = crate::clock::ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
+        let (live, _pieces) = LiveOutput::channel(1);
+        let limit = TimeLimit::Command(Duration::from_secs(1));
+        let run = shell.run("true", 1, limit, &clock, pending(), live).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            matches!(run.ending, Ending::CouldNotStart(_)),
+            "{:?}",
+            run.ending
+        );
+        assert_eq!(shell.granted_next, []);
     }
 
     #[test]

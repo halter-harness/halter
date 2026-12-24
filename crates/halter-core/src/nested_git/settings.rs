@@ -5,6 +5,8 @@
 //! settings that are known to start none, and by lines written the way Git writes them. All else
 //! counts as able to start one.
 
+use std::collections::BTreeSet;
+
 /// The files in a repository's own folder that Git reads settings from.
 pub(crate) const SETTINGS_FILES: [&str; 2] = ["config", "config.worktree"];
 
@@ -12,7 +14,7 @@ pub(crate) const SETTINGS_FILES: [&str; 2] = ["config", "config.worktree"];
 const UNUSUAL_LINES: &str = "unusual lines in config";
 
 /// A setting, with the names that Git reads in any letter case in small letters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Setting {
     section: String,
     /// The name in quotes, as in `[remote "origin"]`.
@@ -26,8 +28,9 @@ enum LineKind {
     /// Nothing, a comment or the head of a section.
     Nothing,
     Setting(Setting),
-    /// Something else, which Git may read otherwise than this does.
-    Unusual,
+    /// Something else, which Git may read otherwise than this does, with the section it is in when
+    /// that is certain.
+    Unusual(Option<(String, Option<String>)>),
 }
 
 struct ConfigLine<'a> {
@@ -48,7 +51,7 @@ pub(crate) struct Cleaned {
 /// the file held before the command. None when there are none.
 ///
 /// Such a setting that the command changed is back as it was. When a line can't be read for certain,
-/// all of `before` is back. `is_good_worktree` says whether the folder that a `core.worktree` names
+/// and is not one of those that were there in the same order before, all of `before` is back. `is_good_worktree` says whether the folder that a `core.worktree` names
 /// is one that the repository may write. It is asked about one that was there before too, since the
 /// folder can be another one now.
 pub(crate) fn without_new_programs(
@@ -58,21 +61,18 @@ pub(crate) fn without_new_programs(
 ) -> Option<Cleaned> {
     let old = lines(before);
     let new = lines(after);
-    let has_unusual = new.iter().any(|line| line.kind == LineKind::Unusual);
-    if has_unusual && before == after {
-        return None;
-    }
-    if has_unusual {
+    if !unusual(&old).eq(unusual(&new)) {
         return Some(Cleaned {
             text: before.to_vec(),
             removed: vec![UNUSUAL_LINES.to_owned()],
         });
     }
-    let was_there = |setting: &Setting| settings(&old).any(|old| old == setting);
+    let before: BTreeSet<&Setting> = settings(&old).collect();
+    let was_there = |setting: &Setting| before.contains(setting);
     let (dropped, kept): (Vec<_>, Vec<_>) = new.iter().partition(|line| match &line.kind {
         LineKind::Setting(setting) if is_worktree(setting) => !is_good_worktree(&setting.value),
         LineKind::Setting(setting) => !starts_no_program(setting) && !was_there(setting),
-        LineKind::Nothing | LineKind::Unusual => false,
+        LineKind::Nothing | LineKind::Unusual(_) => false,
     });
     if dropped.is_empty() {
         return None;
@@ -81,49 +81,57 @@ pub(crate) fn without_new_programs(
     for line in &kept {
         text.extend_from_slice(line.bytes);
     }
-    let mut removed = Vec::new();
-    for line in dropped {
+    let dropped: Vec<&Setting> = settings(dropped).collect();
+    let names: BTreeSet<_> = dropped.iter().map(|setting| name_of(setting)).collect();
+    let is_kept: BTreeSet<&Setting> = settings(kept).collect();
+    // The good ones with those names that were there before and are gone.
+    for line in &old {
         let LineKind::Setting(setting) = &line.kind else {
             continue;
         };
-        let name = shown(setting);
-        if !removed.contains(&name) {
-            removed.push(name);
-            let is_good = |old: &Setting| !is_worktree(old) || is_good_worktree(&old.value);
-            put_back(&mut text, setting, &old, &kept, &is_good);
+        let is_good = !is_worktree(setting) || is_good_worktree(&setting.value);
+        if names.contains(&name_of(setting)) && !is_kept.contains(setting) && is_good {
+            put_back(&mut text, setting, line.bytes);
         }
     }
-    Some(Cleaned { text, removed })
+    let mut told = BTreeSet::new();
+    let removed = dropped
+        .into_iter()
+        .filter(|setting| told.insert(name_of(setting)));
+    Some(Cleaned {
+        text,
+        removed: removed.map(shown).collect(),
+    })
 }
 
-/// Adds to `text` the good settings of `old` with the name of `changed` that are not among `kept`.
-fn put_back(
-    text: &mut Vec<u8>,
-    changed: &Setting,
-    old: &[ConfigLine<'_>],
-    kept: &[&ConfigLine<'_>],
-    is_good: &dyn Fn(&Setting) -> bool,
-) {
-    for line in old {
-        let LineKind::Setting(setting) = &line.kind else {
-            continue;
-        };
-        let is_kept = kept
-            .iter()
-            .any(|kept| matches!(&kept.kind, LineKind::Setting(kept) if kept == setting));
-        if !has_same_name(setting, changed) || is_kept || !is_good(setting) {
-            continue;
-        }
-        if !text.ends_with(b"\n") {
-            text.push(b'\n');
-        }
-        let head = match &setting.subsection {
-            Some(subsection) => format!("[{} \"{subsection}\"]\n", setting.section),
-            None => format!("[{}]\n", setting.section),
-        };
-        text.extend_from_slice(head.as_bytes());
-        text.extend_from_slice(line.bytes);
+/// Adds `setting` to `text` as the line `bytes` that it was, below a head of its own.
+fn put_back(text: &mut Vec<u8>, setting: &Setting, bytes: &[u8]) {
+    if !text.ends_with(b"\n") {
+        text.push(b'\n');
     }
+    let head = match &setting.subsection {
+        Some(subsection) => format!("[{} \"{subsection}\"]\n", setting.section),
+        None => format!("[{}]\n", setting.section),
+    };
+    text.extend_from_slice(head.as_bytes());
+    text.extend_from_slice(bytes);
+}
+
+type Name<'a> = (&'a str, Option<&'a str>, &'a str);
+
+fn name_of(setting: &Setting) -> Name<'_> {
+    let subsection = setting.subsection.as_deref();
+    (&setting.section, subsection, &setting.key)
+}
+
+/// The lines that can't be read for certain, each with its section.
+fn unusual<'a>(
+    lines: &'a [ConfigLine<'_>],
+) -> impl Iterator<Item = (&'a [u8], &'a Option<(String, Option<String>)>)> {
+    lines.iter().filter_map(|line| match &line.kind {
+        LineKind::Unusual(section) => Some((line.bytes, section)),
+        LineKind::Nothing | LineKind::Setting(_) => None,
+    })
 }
 
 /// The values of `core.worktree` in `text`.
@@ -138,7 +146,7 @@ pub(crate) fn worktrees(text: &[u8]) -> Vec<String> {
 pub(crate) fn can_name_a_folder(text: &[u8]) -> bool {
     lines(text).iter().any(|line| match &line.kind {
         LineKind::Nothing => false,
-        LineKind::Unusual => true,
+        LineKind::Unusual(_) => true,
         LineKind::Setting(setting) => {
             let value = setting.value.as_str();
             match (setting.section.as_str(), setting.key.as_str()) {
@@ -159,14 +167,12 @@ fn is_elsewhere(address: &str) -> bool {
     }
 }
 
-fn has_same_name(one: &Setting, other: &Setting) -> bool {
-    (&one.section, &one.subsection, &one.key) == (&other.section, &other.subsection, &other.key)
-}
-
-fn settings<'a>(lines: &'a [ConfigLine<'_>]) -> impl Iterator<Item = &'a Setting> {
-    lines.iter().filter_map(|line| match &line.kind {
+fn settings<'a>(
+    lines: impl IntoIterator<Item = &'a ConfigLine<'a>>,
+) -> impl Iterator<Item = &'a Setting> {
+    lines.into_iter().filter_map(|line| match &line.kind {
         LineKind::Setting(setting) => Some(setting),
-        LineKind::Nothing | LineKind::Unusual => None,
+        LineKind::Nothing | LineKind::Unusual(_) => None,
     })
 }
 
@@ -178,26 +184,31 @@ fn shown(setting: &Setting) -> String {
 }
 
 /// The lines of a config file, each with its line end.
+///
+/// After one that can't be read for certain, nobody knows the section until the next head, and a
+/// line that a backslash joins to it can't be read either.
 fn lines(text: &[u8]) -> Vec<ConfigLine<'_>> {
     let mut section: Option<(String, Option<String>)> = None;
+    let mut is_joined = false;
     text.split_inclusive(|&byte| byte == b'\n')
         .map(|bytes| {
-            let kind = match read_line(bytes) {
-                Some(Written::Nothing) => LineKind::Nothing,
-                Some(Written::Head { name, subsection }) => {
+            let written = read_line(bytes).filter(|_| !is_joined);
+            is_joined = bytes.trim_ascii_end().ends_with(b"\\");
+            let kind = match (written, &section) {
+                (Some(Written::Nothing), _) => LineKind::Nothing,
+                (Some(Written::Head { name, subsection }), _) => {
                     section = Some((name, subsection));
                     LineKind::Nothing
                 }
-                Some(Written::Entry { key, value }) => match &section {
-                    Some((section, subsection)) => LineKind::Setting(Setting {
+                (Some(Written::Entry { key, value }), Some((section, subsection))) => {
+                    LineKind::Setting(Setting {
                         section: section.clone(),
                         subsection: subsection.clone(),
                         key,
                         value,
-                    }),
-                    None => LineKind::Unusual,
-                },
-                None => LineKind::Unusual,
+                    })
+                }
+                (Some(Written::Entry { .. }) | None, _) => LineKind::Unusual(section.take()),
             };
             ConfigLine { bytes, kind }
         })
@@ -509,9 +520,37 @@ mod tests {
     }
 
     #[test]
-    fn unusual_lines_that_were_there_before_stay() {
-        let unusual = "[core] fsmonitor = the-users\n";
-        assert_eq!(cleaned(unusual, unusual), None);
+    fn unusual_lines_that_were_there_before_stay_with_what_is_harmless() {
+        let before =
+            format!("{CLONED}[alias]\n\tl = log \\\n\t--oneline\n[a \"x\\\"y\"]\n\tb = c\n");
+        let harmless = format!("{before}[branch \"b\"]\n\tremote = origin\n");
+        assert_eq!(cleaned(&before, &before), None);
+        assert_eq!(cleaned(&before, &harmless), None);
+        let (text, removed) =
+            cleaned(&before, &format!("{harmless}[core]\n\tpager = p\n")).unwrap();
+        assert_eq!(removed, ["core.pager"]);
+        assert_eq!(text, format!("{harmless}[core]\n"));
+        // Each is read otherwise in another place.
+        for after in [
+            before.replace("[alias]", "[core]"),
+            before.replace("\\\n\t--oneline", "\\\n\tx = y\n\t--oneline"),
+            before.replace("\tb = c", "\tname = !p\n\tb = c"),
+        ] {
+            let expected = Some((before.clone(), vec![UNUSUAL_LINES.to_owned()]));
+            assert_eq!(cleaned(&before, &after), expected, "{after}");
+        }
+    }
+
+    #[test]
+    fn very_many_settings_take_no_longer_than_reading_them() {
+        let lines: Vec<String> = (0..40_000)
+            .map(|number| format!("\ta{number} = !p\n"))
+            .collect();
+        let many = lines.concat();
+        let before = format!("[alias]\n{}", many.replace("!p", "status"));
+        let (text, removed) = cleaned(&before, &format!("[alias]\n{many}")).unwrap();
+        assert_eq!(removed.len(), 40_000);
+        assert!(!text.contains('!'));
     }
 
     #[test]

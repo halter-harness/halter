@@ -3,7 +3,10 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
@@ -12,7 +15,7 @@ use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
 use halter_core::policy::Policy;
 use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, SessionSetup, open};
+use halter_core::session::{Command, SessionSetup, open, start};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
@@ -24,9 +27,9 @@ use crate::support::{run, within_3_seconds};
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 #[cfg(target_os = "linux")]
-use halter_core::tool::shell::{Ending, Shell, TimeLimit};
+use halter_core::sandbox::session_sandbox::SandboxProgram;
 #[cfg(target_os = "linux")]
-use std::{future::pending, time::Duration};
+use halter_core::tool::shell::{Ending, Shell, TimeLimit};
 
 const MAKE_LIB: &str = "mkdir -p lib/.git/objects lib/.git/refs lib/.git/hooks && \
     echo 'ref: refs/heads/main' > lib/.git/HEAD && printf '[core]\\n\\tbare = false\\n' > \
@@ -148,43 +151,50 @@ async fn an_edit_cannot_plant_a_program_through_a_link() {
 #[tokio::test]
 async fn an_edit_cannot_plant_a_program_in_a_file_that_the_settings_are_a_link_to() {
     let scratch = Scratch::new();
-    let git = scratch.0.join("work/lib/.git");
-    fs::create_dir_all(git.join("objects")).expect("the scratch folder is writable");
-    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
+    let git = repository_in(&scratch);
     fs::write(scratch.0.join("work/notes.txt"), "").expect("the folder is there");
     std::os::unix::fs::symlink("../../notes.txt", git.join("config")).expect("nothing is there");
-    for path in ["work/lib", "work/lib/.git", "work/notes.txt"] {
-        let open = fs::Permissions::from_mode(0o777);
-        fs::set_permissions(scratch.0.join(path), open).expect("the test owns it");
-    }
+    let open = fs::Permissions::from_mode(0o666);
+    fs::set_permissions(scratch.0.join("work/notes.txt"), open).expect("the test owns it");
     let new_text = "[core]\n\tfsmonitor = ./planted\n";
     let input = json!({"path": "notes.txt", "old_text": "", "new_text": new_text});
     let called = called(&scratch, "edit", input).await;
-    assert_eq!(called.status, ToolStatus::Failed, "{}", called.output);
+    assert_eq!(called.status, ToolStatus::Completed, "{}", called.output);
     let config = fs::read_to_string(git.join("config")).unwrap();
     assert!(!config.contains("planted"), "{config}");
+}
+
+/// Makes an empty repository in `lib` of the workspace that the sandbox's user can change too.
+fn repository_in(scratch: &Scratch) -> PathBuf {
+    let git = scratch.0.join("work/lib/.git");
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(git.join(folder)).expect("the scratch folder is writable");
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
+    for folder in ["work/lib", "work/lib/.git"] {
+        let open = fs::Permissions::from_mode(0o777);
+        fs::set_permissions(scratch.0.join(folder), open).expect("the test owns it");
+    }
+    git
 }
 
 async fn plants_nothing_by_an_edit_of(path: &str) {
     let scratch = Scratch::new();
     std::os::unix::fs::symlink("lib/.git", scratch.0.join("work/settings"))
         .expect("the scratch folder is writable");
-    let git = scratch.0.join("work/lib/.git");
-    fs::create_dir_all(git.join("objects")).expect("the scratch folder is writable");
-    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
-    for folder in ["work/lib", "work/lib/.git"] {
-        let open = fs::Permissions::from_mode(0o777);
-        fs::set_permissions(scratch.0.join(folder), open).expect("the test owns it");
-    }
+    let git = repository_in(&scratch);
     let input = json!({
         "path": path,
         "old_text": "",
         "new_text": "[core]\n\tfsmonitor = ./planted\n",
     });
     let called = called(&scratch, "edit", input).await;
-    assert_eq!(called.status, ToolStatus::Failed, "{}", called.output);
-    let told = undone(&["core.fsmonitor"]).for_the_user();
+    // The edit was made, and the user reads what was taken away in a line of its own.
+    assert_eq!(called.status, ToolStatus::Completed, "{}", called.output);
+    let findings = undone(&["core.fsmonitor"]);
+    let told = findings.for_the_user();
     assert!(called.output.contains(&told), "{}", called.output);
+    assert_eq!(called.findings, Some((Some("call_1".to_owned()), findings)));
     let config = fs::read_to_string(git.join("config")).unwrap_or_default();
     assert!(!config.contains("planted"), "{config}");
 }
@@ -226,7 +236,7 @@ async fn a_long_credential_with_other_signs_is_hidden_too() {
 async fn what_the_sandbox_keeps_halter_from_taking_away_is_told_as_left() {
     let scratch = crate::support::Scratch::new();
     let git = scratch.path("work/lib/.git");
-    for folder in [git.join("objects"), git.join("hooks")] {
+    for folder in ["objects", "refs", "hooks"].map(|name| git.join(name)) {
         fs::create_dir_all(folder).unwrap();
     }
     fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -261,28 +271,142 @@ async fn what_the_sandbox_keeps_halter_from_taking_away_is_told_as_left() {
     );
 }
 
+/// Cuts the record in `scratch` before its last line with `entry`, as a kill does, and resumes the
+/// session.
+async fn resumed_before(scratch: &Scratch, entry: &str) {
+    let record = scratch.sessions().join(SESSION).join("record.jsonl");
+    let text = fs::read_to_string(&record).expect("the session left a record");
+    let end = text
+        .rfind(&format!("\"{entry}\""))
+        .expect("the record has the line");
+    let line_start = text[..end].rfind('\n').expect("line 0 is before it") + 1;
+    fs::write(&record, &text[..line_start]).expect("the record is writable");
+
+    let stopped =
+        StoppedSession::open(&scratch.sessions(), SESSION).expect("the record can be read");
+    let setup = resume_setup(scratch, Policy::default(), WhenAsked::Wait);
+    let clock = setup.clock.clone();
+    let session = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
+    let ended = async {
+        // A check that was cut off has 3 seconds to be gone.
+        let left_check_ends = async {
+            clock.advance_through_sleep(Duration::from_secs(3)).await;
+            pending().await
+        };
+        tokio::select! {
+            ended = session.expect("the session resumes").finish() => ended,
+            never = left_check_ends => never,
+        }
+    };
+    let ended = within_3_seconds(ended).await;
+
+    assert_eq!(
+        ended.expect("the session ends cleanly"),
+        EndReason::Completed
+    );
+}
+
 #[tokio::test]
 async fn a_command_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
     let scratch = Scratch::new();
     called(&scratch, "shell", json!({"command": "true"})).await;
-    let record = scratch.sessions().join(SESSION).join("record.jsonl");
-    let text = fs::read_to_string(&record).unwrap();
-    let end = text.find("\"tool_call_finished\"").unwrap();
-    let line_start = text[..end].rfind('\n').unwrap() + 1;
-    fs::write(&record, &text[..line_start]).unwrap();
-
-    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
-    let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
-    let session = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
-    let ended = within_3_seconds(session.unwrap().finish()).await;
-
-    assert_eq!(ended.unwrap(), EndReason::Completed);
+    resumed_before(&scratch, "tool_call_finished").await;
     let called = in_the_record(&scratch);
     assert_eq!(called.status, ToolStatus::Unknown);
     let (_, findings) = called.findings.expect("the user is told");
     let told = findings.for_the_user();
     assert!(told.contains("(Halter stopped while it ran)"), "{told}");
     assert!(called.output.contains(&told), "{}", called.output);
+}
+
+#[tokio::test]
+async fn an_edit_that_halter_was_killed_after_is_told_as_one_nobody_looked_after() {
+    let scratch = Scratch::new();
+    let input = json!({"path": "new.txt", "old_text": "", "new_text": "x\n"});
+    called(&scratch, "edit", input).await;
+    resumed_before(&scratch, "tool_call_finished").await;
+    let called = in_the_record(&scratch);
+    assert_eq!(called.status, ToolStatus::Completed);
+    let (call, findings) = called.findings.expect("the user is told");
+    assert_eq!(call.as_deref(), Some("call_1"));
+    assert_eq!(
+        findings.not_looked.as_deref(),
+        Some("Halter stopped while it ran")
+    );
+}
+
+#[tokio::test]
+async fn a_check_that_halter_was_killed_with_is_told_once_as_one_nobody_looked_after() {
+    let scratch = Scratch::new();
+    let setup = SessionSetup {
+        check: Some("true".to_owned()),
+        ..scratch.setup(Policy::default())
+    };
+    let work = scratch.0.join("work");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o777)).unwrap();
+    let input = json!({"path": "new.txt", "old_text": "", "new_text": "x\n"});
+    let model = ScriptedModel::new(vec![call("edit", input), done()]);
+    let session = start(setup, "go on".to_owned(), model, None).unwrap();
+    let ended = within_3_seconds(session.finish()).await;
+    assert_eq!(ended.unwrap(), EndReason::Completed);
+    resumed_before(&scratch, "check_finished").await;
+    let not_looked = |scratch: &Scratch| {
+        let lines = scratch.lines().into_iter();
+        lines
+            .filter(|line| match &line.entry {
+                Entry::GitChecked { call_id, findings } => {
+                    call_id.is_none() && findings.not_looked.is_some()
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(not_looked(&scratch), 1);
+    // Halter is killed again before the check runs.
+    resumed_before(&scratch, "check_started").await;
+    assert_eq!(not_looked(&scratch), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_edit_is_not_made_when_the_user_cancels_during_the_look_before_it() {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o777)).unwrap();
+    let program = scratch.0.join("bwrap");
+    let script = format!(
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) echo > '{}'; exec sleep 60;; esac\n\
+         exec bwrap \"$@\"\n",
+        work.join("looking").display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = SandboxProgram::Bubblewrap {
+        program,
+        version: "bubblewrap 0.9.0".to_owned(),
+        entry: env!("CARGO_BIN_EXE_halter").into(),
+    };
+    let mut setup = scratch.setup(Policy::default());
+    // The proxy of one sandbox stops before that of the next starts.
+    setup.os_sandbox = None;
+    setup.os_sandbox = Some(scratch.sandbox_of(program, &Policy::default()));
+    let input = json!({"path": "new.txt", "old_text": "", "new_text": "x\n"});
+    let model = ScriptedModel::new(vec![call("edit", input)]);
+    let mut session = open(setup, model, None).expect("the session opens");
+    send(&session, Command::Message("go on".to_owned())).await;
+    let ended = async {
+        while !work.join("looking").exists() {
+            tokio::task::yield_now().await;
+        }
+        send(&session, Command::Cancel).await;
+        prompt_end(&mut session.events).await
+    };
+    assert_eq!(within_3_seconds(ended).await, EndReason::Cancelled);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+    let called = in_the_record(&scratch);
+    assert_eq!(called.status, ToolStatus::Cancelled, "{}", called.output);
+    assert!(!work.join("new.txt").exists());
 }
 
 /// A shell in bubblewrap whose look at the repositories is what `look` does in bash, and whose undo
@@ -354,4 +478,34 @@ async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
         "{}",
         ended.output
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_was_planted_before_a_look_that_failed_is_taken_away_after_the_next_command() {
+    let scratch = crate::support::Scratch::new();
+    let program = scratch.path("bwrap");
+    let failing = scratch.path("failing");
+    let script = format!(
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n\
+         case \"$request\" in '{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac\n\
+         exec bwrap \"$@\" <<< \"$request\";;\n*) exec bwrap \"$@\";; esac\n",
+        failing.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let entry = env!("CARGO_BIN_EXE_halter").into();
+    let bubblewrap = Bubblewrap::new(program, entry, &scratch.rules());
+    let mut shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs())
+        .watching_git(WatchedPlaces {
+            writable: vec![scratch.path("work")],
+            ..WatchedPlaces::default()
+        });
+    fs::write(&failing, "").unwrap();
+    let ended = run(&mut shell, &format!("{MAKE_LIB} && {PLANT}")).await;
+    assert!(ended.git.not_looked.is_some(), "{:?}", ended.git);
+    fs::remove_file(&failing).unwrap();
+    let ended = run(&mut shell, "true").await;
+    assert_eq!(ended.git, undone(&["core.fsmonitor", "hooks/pre-commit"]));
+    assert!(run(&mut shell, "true").await.git.is_empty());
 }

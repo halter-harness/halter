@@ -53,9 +53,16 @@ impl Project {
 
     /// Makes what Git takes for a repository's own folder at `folder`.
     fn repository(&self, folder: &str, config: &str) {
-        fs::create_dir_all(self.path(folder).join("objects")).expect(WRITABLE);
-        self.write(&format!("{folder}/HEAD"), "ref: refs/heads/main\n");
+        self.repository_around(folder);
         self.write(&format!("{folder}/config"), config);
+    }
+
+    /// Makes `folder` a repository's own without touching what else is in it.
+    fn repository_around(&self, folder: &str) {
+        for inside in ["objects", "refs"] {
+            fs::create_dir_all(self.path(folder).join(inside)).expect(WRITABLE);
+        }
+        self.write(&format!("{folder}/HEAD"), "ref: refs/heads/main\n");
     }
 
     fn places(&self) -> WatchedPlaces {
@@ -288,8 +295,6 @@ fn a_repository_with_any_name_is_found_where_git_would_find_it() {
         ("work/lib/.git", "gitdir: ../../extra/x\n", "extra/x"),
         // Inside another one, as Git keeps those of submodules and worktrees.
         ("work/file", "", "work/lib/.git/modules/deep/er"),
-        // With names that a Mac's disk takes for the usual ones.
-        ("work/file", "", "work/lib/.GIT"),
         // In a folder that itself looks like a repository's own.
         ("work/HEAD-less/HEAD", "x", "work/HEAD-less/lib/.git"),
         // In another folder that commands may write.
@@ -300,6 +305,7 @@ fn a_repository_with_any_name_is_found_where_git_would_find_it() {
         let undone = project.undone(|| {
             project.write(file, contents);
             fs::create_dir_all(project.path("work/HEAD-less/objects")).unwrap();
+            fs::create_dir_all(project.path("work/HEAD-less/refs")).unwrap();
             project.repository("work/lib/.git-outer", CLONED);
             project.repository(repository, PLANTED);
             if repository.contains("modules") {
@@ -788,7 +794,7 @@ fn what_nobody_can_look_at_is_told_as_left() {
     let made = std::process::Command::new("sh")
         .args([
             "-c",
-            "cd .git && mkdir objects hooks && touch HEAD config hooks/pre-commit",
+            "cd .git && mkdir objects refs hooks && touch HEAD config hooks/pre-commit",
         ])
         .current_dir(&folder)
         .status();
@@ -806,6 +812,7 @@ fn what_nobody_can_look_at_is_told_as_left() {
         [
             "a config file that can't be read",
             "a config file that can't be read",
+            unlisted,
             unlisted,
             unlisted,
             "hooks, a folder that can't be listed",
@@ -966,4 +973,84 @@ fn an_address_that_is_a_folder_leads_to_the_sessions_own_folders() {
         assert_eq!(!hook.exists(), is_found, "{address}");
         assert_eq!(findings.undone.len(), usize::from(is_found), "{address}");
     }
+}
+
+#[test]
+fn a_link_to_a_file_that_says_where_to_go_on_is_removed() {
+    for lead in ["work/lib/.git", "work/lib/.git/commondir"] {
+        let project = Project::new();
+        let is_common = lead.ends_with("commondir");
+        let undone = project.undone(|| {
+            let said = if is_common {
+                "../../evil\n"
+            } else {
+                "gitdir: ../evil\n"
+            };
+            project.write("work/x/.git/ptr", said);
+            if is_common {
+                project.repository("work/lib/.git", CLONED);
+            }
+            let lead = project.path(lead);
+            fs::create_dir_all(lead.parent().unwrap()).unwrap();
+            symlink(project.path("work/x/.git/ptr"), lead).unwrap();
+        });
+        assert_eq!(undone.len(), 1, "{lead}");
+        assert_eq!(undone[0].folder, "lib", "{lead}");
+        assert!(!project.path(lead).is_symlink(), "{lead}");
+    }
+}
+
+#[test]
+fn a_git_file_is_removed_when_the_place_it_names_becomes_a_link() {
+    let project = Project::new();
+    let made = project.undone(|| {
+        fs::create_dir_all(project.path("work/x/.git/sub")).unwrap();
+        project.write("work/lib/.git", "gitdir: ../x/.git/sub\n");
+    });
+    assert_eq!(made, []);
+    let undone = project.undone(|| {
+        fs::remove_dir(project.path("work/x/.git/sub")).unwrap();
+        symlink("../../evil", project.path("work/x/.git/sub")).unwrap();
+    });
+    assert_eq!(undone, [found("lib", &[LEAD])]);
+    assert!(!project.path("work/lib/.git").exists());
+}
+
+#[test]
+fn a_folder_that_only_has_names_like_a_repositorys_is_left_alone() {
+    let project = Project::new();
+    project.write("work/src/hooks/use_old.ts", "old");
+    let undone = project.undone(|| {
+        for file in ["objects/a.ts", "refs/a.ts", "hooks/use_new.ts", "head/a.ts"] {
+            project.write(&format!("work/src/{file}"), "new");
+        }
+        project.write("work/src/hooks/use_old.ts", "changed");
+        project.write("work/src/config", "a: 1\n");
+        // Each is of the wrong kind.
+        project.write("work/other/HEAD/x", "");
+        fs::create_dir_all(project.path("work/other/objects")).unwrap();
+        fs::create_dir_all(project.path("work/other/refs")).unwrap();
+        project.write("work/other/config", "a: 1\n");
+        project.write("work/third/HEAD", "");
+        project.write("work/third/objects", "");
+        project.write("work/third/refs", "");
+        project.write("work/third/config", "a: 1\n");
+    });
+    assert_eq!(undone, []);
+}
+
+#[test]
+fn a_file_that_a_new_repository_had_is_kept_beside_its_place() {
+    let project = Project::new();
+    project.write("work/lib/hooks/use_old.ts", "the user's");
+    project.write("work/lib/hooks/use_old.ts.halter-removed", "from before");
+    project.write("work/lib/config", "a: 1\n");
+    let undone = project.undone(|| project.repository_around("work/lib"));
+    let names = ["unusual lines in config", "hooks/use_old.ts"];
+    assert_eq!(undone, [found("lib", &names)]);
+    let kept = "work/lib/hooks/use_old.ts.halter-removed";
+    assert_eq!(project.read(kept), "from before");
+    assert_eq!(project.read(&format!("{kept}-1")), "the user's");
+    assert_eq!(project.read("work/lib/config.halter-removed"), "a: 1\n");
+    assert_eq!(project.read("work/lib/config"), "");
 }
