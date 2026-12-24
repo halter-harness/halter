@@ -15,6 +15,7 @@ use halter_core::sha256::sha256_hex;
 use halter_core::skills::{SKILLS_FOLDER, waiting_copy};
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
 use crate::own_runtime::wait_here;
@@ -34,6 +35,8 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) workspace_access: WorkspaceAccess,
     /// Whether the session may get a copy of the user's skills for commands to read.
     pub(crate) may_have_skills: bool,
+    /// The credentials that the session's servers and its search get.
+    pub(crate) credentials: &'a Credentials,
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
@@ -60,19 +63,27 @@ pub(crate) fn checked_sandbox(
             refuse_extension_credentials(granted, policy)?;
             let sandbox = session_sandbox(places, policy, hidden_env)?
                 .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
-                .map_err(|error| Outcome::CannotRun(error.to_string()))?
-                .hiding(&hidden_values(granted, policy), std::env::vars_os());
+                .map_err(|error| Outcome::CannotRun(error.to_string()))?;
+            let sandbox = hiding_credentials(sandbox, granted, policy, places.credentials);
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
     }
 }
 
-/// The variables whose values are hidden wherever a session tells of what ran: the credentials
-/// in `granted`, and those of the servers and the search, which one of them can answer with.
-pub(crate) fn hidden_values(granted: &[String], policy: &Policy) -> Vec<String> {
-    let of_extensions = policy.extensions.credentials();
-    granted.iter().chain(of_extensions).cloned().collect()
+/// The `sandbox` of a session, which hides some values wherever it tells of what ran: those of the
+/// credentials in `granted`, and of those of the servers and the search, which one of them can
+/// answer with.
+pub(crate) fn hiding_credentials(
+    sandbox: SessionSandbox,
+    granted: &[String],
+    policy: &Policy,
+    credentials: &Credentials,
+) -> SessionSandbox {
+    let of_extensions: Vec<String> = policy.extensions.credentials().cloned().collect();
+    let environment = credentials.environment(&of_extensions);
+    let names: Vec<String> = granted.iter().cloned().chain(of_extensions).collect();
+    sandbox.hiding(&names, environment)
 }
 
 /// Fails when `granted` names a credential of a server or the search. A command that has it could

@@ -6858,6 +6858,10 @@ mod tests {
         state.show_provider("DeepSeek");
         assert_eq!(state.due(), None);
         state.take_key(press(KeyCode::Esc));
+        assert!(
+            matches!(state.page, Some(Page::Models(_))),
+            "all models again"
+        );
         state.take_key(press(KeyCode::Esc));
         assert_eq!(state.due(), None);
         assert_eq!(state.page, None);
