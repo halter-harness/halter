@@ -94,6 +94,7 @@ use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
+use crate::ui::running_jobs::running_jobs;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::settings_page::{
@@ -978,7 +979,7 @@ impl State {
             .is_some();
         let keeps_model = chosen && self.after_the_rewind.take().is_some();
         match &mut self.page {
-            Some(Page::Rewind(page)) => page.cannot(to, why),
+            Some(Page::Rewind(page)) => page.cannot(to, why, running_jobs(&self.lines)),
             Some(Page::Switch(page)) => page.cannot(to, why),
             Some(
                 Page::Keys
@@ -3981,6 +3982,8 @@ mod tests {
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
+    use halter_core::rewind::RewindRefused;
+    use halter_core::rewind_plan::Include;
     use ratatui::crossterm::event::KeyEventState;
     use serde_json::json;
 
@@ -7268,7 +7271,10 @@ mod tests {
     const TO_PROMPT_2: RewindTo = RewindTo {
         target: 8,
         kind: RewindKind::FilesAndConversation,
-        include_interrupted: false,
+        include: Include {
+            interrupted: false,
+            job_changes: false,
+        },
     };
 
     /// A session with two prompts that ended, with the rewind page open on the newest place.
@@ -8472,7 +8478,10 @@ mod tests {
         state.take_event(would(left_by_a_cut_off_command()));
 
         let with = RewindTo {
-            include_interrupted: true,
+            include: Include {
+                interrupted: true,
+                job_changes: false,
+            },
             ..TO_PROMPT_2
         };
         let i = press(KeyCode::Char('i'));
@@ -8497,6 +8506,7 @@ mod tests {
     #[test]
     fn d_reads_what_changes_in_each_file_and_then_shows_it() {
         let file = RestoredPath {
+            beside_jobs: Vec::new(),
             path: "src/dates.py".to_owned(),
             action: RestoreAction::ContentsPutBack,
         };
