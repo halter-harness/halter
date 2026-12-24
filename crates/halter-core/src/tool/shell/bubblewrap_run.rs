@@ -232,6 +232,8 @@ impl Running {
                     ending
                 }
                 Ok(ending) => {
+                    // The sandbox can last a moment longer than its command.
+                    let ending = self.sandbox.reported_end().unwrap_or(ending);
                     self.sandbox.stop(clock).await;
                     ending
                 }
@@ -287,8 +289,7 @@ impl Sandbox {
         let mut report = String::from_utf8_lossy(&self.reported).into_owned();
         report.push_str(&read_all(&mut self.status, clock).await);
         match EntryReport::read(&report) {
-            EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
-            EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+            EntryReport::Ended(status) => ended_with(status),
             EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
             EntryReport::Started => abandoned(),
             // Nothing inside ever ran, so what bubblewrap wrote says why.
@@ -299,6 +300,15 @@ impl Sandbox {
                     message => Ending::CouldNotStart(message.to_owned()),
                 }
             }
+        }
+    }
+
+    /// How the command ended, when the sandbox has said that by now.
+    fn reported_end(&mut self) -> Option<Ending> {
+        while matches!(self.status.try_read_buf(&mut self.reported), Ok(1..)) {}
+        match EntryReport::read(&String::from_utf8_lossy(&self.reported)) {
+            EntryReport::Ended(status) => Some(ended_with(status)),
+            EntryReport::NotStarted | EntryReport::Started | EntryReport::Failed(_) => None,
         }
     }
 
@@ -320,6 +330,13 @@ impl Sandbox {
         let _ = self.bubblewrap.start_kill();
         // The kill cannot be ignored, so this returns at once, and it reaps bubblewrap.
         let _ = self.bubblewrap.wait().await;
+    }
+}
+
+fn ended_with(status: EntryStatus) -> Ending {
+    match status {
+        EntryStatus::Exited(code) => Ending::Exited(code),
+        EntryStatus::Signalled(signal) => Ending::Signalled(signal),
     }
 }
 

@@ -76,7 +76,7 @@ pub(crate) struct Line {
 
 /// Where the pauses stand.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     /// Everything runs.
     Off,
     /// A pause begins or ends.
@@ -116,6 +116,14 @@ impl Line {
     /// Waits for a request or the end of the pipe, for at most `time`, and says whether one is there.
     fn wait_for_request(&self, time: PollTimeout) -> Result<bool, Errno> {
         Ok(poll(&mut [self.request_to_poll()], time)? > 0)
+    }
+
+    /// Whether everything is paused, from before Halter hears of it until all of it goes on again,
+    /// or this process ends since bash did. It never waits.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_paused(&self) -> bool {
+        // It is held for good while this process ends.
+        !matches!(self.phase.try_lock().as_deref(), Ok(Phase::Off))
     }
 
     fn request_to_poll(&self) -> PollFd<'_> {
@@ -480,7 +488,7 @@ fn signal(pid: Pid, signal: Signal) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, PipeReader, PipeWriter};
     use std::os::fd::OwnedFd;
     use std::process::Command;
@@ -491,13 +499,13 @@ mod tests {
     const LONG: Duration = Duration::from_secs(1000);
 
     /// A pause in which bash is stopped with the rest.
-    const HELD: Phase = Phase::On {
+    pub(crate) const HELD: Phase = Phase::On {
         bash_was_held: true,
         move_is_told: false,
     };
 
     /// A line in this phase, and Halter's ends of its pipes.
-    pub(super) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
+    pub(crate) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
         let (requests, halter) = io::pipe().unwrap();
         let (answers, inside) = io::pipe().unwrap();
         let line = Line {

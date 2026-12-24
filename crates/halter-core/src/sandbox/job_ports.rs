@@ -388,15 +388,15 @@ mod tests {
 
     use super::*;
 
-    /// A folder for the sockets, in a new folder of its own.
+    /// A folder for the sockets that no other test uses.
     fn scratch() -> PathBuf {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
-            "halter-job-ports-{}-{}",
+            "halter-job-ports-{}-{}.ports",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        std::env::temp_dir().join(name).join("s1.ports")
+        std::env::temp_dir().join(name)
     }
 
     fn free_port() -> u16 {
@@ -541,6 +541,5 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
         drop(folder);
         assert!(!path.exists());
-        fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 }

@@ -20,13 +20,14 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
 use crate::pass_on::WayOut;
 use crate::proxy_bridge::start_bridge;
-use crate::sandbox_pause::{PauseNumbers, PausePipes, Processes};
+use crate::sandbox_pause::{Line, PauseNumbers, PausePipes, Processes};
 use crate::served_ports::ServedPorts;
 use crate::shown_ports::ShownPorts;
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
@@ -94,12 +95,19 @@ pub(crate) fn sandbox_entry(
             return ExitCode::FAILURE;
         }
     };
-    let line = match run(command, grace, ways, &mut status, stop, pause) {
+    let way_out = WayOut::default();
+    let line = match run(command, grace, ways, &way_out, &mut status, stop, pause) {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(&problem),
     };
     // Nothing is left to tell if Halter has gone, and its side then reads no status.
     let _ = status.write_all(line.as_bytes());
+    if !way_out.is_clear() {
+        // The rest ends with this process. When it ends now, its connections do too, and then no
+        // more can come.
+        signal_everything(Signal::SIGKILL);
+        way_out.wait_until_clear(LAST_BYTES);
+    }
     ExitCode::SUCCESS
 }
 
@@ -132,13 +140,14 @@ fn run(
     command: &str,
     grace: Duration,
     ways: WaysThrough,
+    way_out: &WayOut,
     status: &mut File,
     stop: File,
     pause: Option<PausePipes>,
 ) -> Result<EntryStatus, String> {
     let takes_connections = ways.job_ports;
-    let way_out = WayOut::default();
-    ways.open(&way_out)?;
+    let line = pause.as_ref().map(PausePipes::line);
+    ways.open(way_out, line.clone())?;
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
     status
@@ -152,7 +161,6 @@ fn run(
     }
     let bash = start_bash(command)?;
     thread::spawn(move || stop_when_asked(stop, grace));
-    let line = pause.as_ref().map(PausePipes::line);
     if pause.is_some() || takes_connections {
         open_more_files();
     }
@@ -164,19 +172,13 @@ fn run(
     if let Some(line) = line {
         line.close_since_bash_ended();
     }
-    if !way_out.is_clear() {
-        // The rest ends with this process. When it ends now, its connections do too, and then no
-        // more can come.
-        signal_everything(Signal::SIGKILL);
-        way_out.wait_until_clear(LAST_BYTES);
-    }
     ended
 }
 
 impl WaysThrough {
     /// Opens them on threads that end with this process. The ports are taken before this returns, so
     /// a command started after it can connect at once and can't take the proxy's port first.
-    fn open(self, way_out: &WayOut) -> Result<(), String> {
+    fn open(self, way_out: &WayOut, line: Option<Arc<Line>>) -> Result<(), String> {
         if let Some(port) = self.bridge_port {
             start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE), way_out.clone())
                 .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
@@ -192,7 +194,7 @@ impl WaysThrough {
         if self.job_ports {
             let shown = ShownPorts::new(own);
             let way_out = way_out.clone();
-            thread::spawn(move || shown.serve(&way_out));
+            thread::spawn(move || shown.serve(&way_out, line.as_deref()));
         }
         Ok(())
     }

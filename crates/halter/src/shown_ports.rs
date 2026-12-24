@@ -16,6 +16,7 @@ use std::time::Instant;
 use halter_core::sandbox::bubblewrap::PORTS_INSIDE;
 
 use crate::pass_on::{WayOut, pass_on};
+use crate::sandbox_pause::Line;
 use crate::served_ports::{LOOK_PAUSE, lead, wait_for_a_client};
 
 /// The ports of jobs that are open in this sandbox.
@@ -32,13 +33,13 @@ impl ShownPorts {
             own,
             open: BTreeMap::new(),
         };
-        shown.look();
+        shown.show_only(answering());
         shown
     }
 
     /// Leads each connection to its job, and opens and closes ports as jobs begin and stop to
-    /// answer.
-    pub(crate) fn serve(mut self, way_out: &WayOut) {
+    /// answer. While `line` says that this sandbox is paused, none is opened or closed.
+    pub(crate) fn serve(mut self, way_out: &WayOut, line: Option<&Line>) {
         // This runs in its own process, outside the clock Halter passes around.
         let mut next_look = Instant::now() + LOOK_PAUSE;
         loop {
@@ -59,13 +60,23 @@ impl ShownPorts {
             }
             if Instant::now() >= next_look {
                 next_look = Instant::now() + LOOK_PAUSE;
-                self.look();
+                self.look(answering(), line);
             }
         }
     }
 
-    fn look(&mut self) {
-        let answering: BTreeSet<u16> = answering().difference(&self.own).copied().collect();
+    /// Opens and closes ports as the look that found `answering` says.
+    fn look(&mut self, answering: BTreeSet<u16>, line: Option<&Line>) {
+        // In a pause Halter shows no port to a sandbox that starts then. The programs in this one
+        // need theirs as soon as they go on. This is asked after the look, since the pause can have
+        // begun before it.
+        if !line.is_some_and(Line::is_paused) {
+            self.show_only(answering);
+        }
+    }
+
+    fn show_only(&mut self, mut answering: BTreeSet<u16>) {
+        answering.retain(|port| !self.own.contains(port));
         self.open.retain(|port, _| answering.contains(port));
         for port in answering {
             if !self.open.contains_key(&port)
@@ -104,4 +115,44 @@ fn listen_on(port: u16) -> io::Result<Vec<TcpListener>> {
         listener.set_nonblocking(true)?;
     }
     Ok(listeners)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpStream;
+
+    use super::*;
+    use crate::sandbox_pause::Phase;
+    use crate::sandbox_pause::tests::{HELD, line};
+
+    #[test]
+    fn a_port_stays_open_in_a_paused_sandbox_and_closes_after_the_pause() {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let reaches = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok();
+        let mut shown = ShownPorts {
+            own: BTreeSet::new(),
+            open: BTreeMap::new(),
+        };
+        shown.look(BTreeSet::from([port]), None);
+        assert!(reaches());
+
+        let (paused, _halter, _answers) = line(HELD);
+        shown.look(BTreeSet::new(), Some(&paused));
+        assert!(reaches());
+        let (goes_on, _halter, _answers) = line(Phase::Off);
+        shown.look(BTreeSet::new(), Some(&goes_on));
+        assert!(!reaches());
+    }
+
+    #[test]
+    fn a_job_is_not_led_to_its_own_ports() {
+        let mut shown = ShownPorts {
+            own: BTreeSet::from([5173]),
+            open: BTreeMap::new(),
+        };
+        shown.look(BTreeSet::from([5173]), None);
+        assert!(shown.open.is_empty());
+    }
 }

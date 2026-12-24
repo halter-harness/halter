@@ -28,6 +28,7 @@ use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE}
 use crate::inherited_files::{close_inherited, take_status_pipe};
 #[cfg(target_os = "linux")]
 use crate::pass_on::WayOut;
+#[cfg(target_os = "linux")]
 use crate::proxy_bridge::start_bridge;
 #[cfg(target_os = "macos")]
 use crate::seatbelt_entry::{end_everything, listen_for_stop};
