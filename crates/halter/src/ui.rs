@@ -112,7 +112,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
@@ -343,6 +343,7 @@ impl Shown {
             provider: model.provider,
             base_url: model.base_url,
             api_key_env: model.api_key_env,
+            file_sha256: model.file_sha256,
             effort: model.effort,
             last_used: now,
         }
@@ -803,7 +804,7 @@ fn ready_again(
     );
     in_force.hooks = session_hooks(&setup.hooks);
     in_force.reviewer = settings_of(reviewer.as_ref());
-    in_force.no_key = model.missing_key().cloned();
+    in_force.missing = model.missing().cloned();
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
@@ -836,7 +837,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
-    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -922,7 +923,7 @@ fn in_force(
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
         reviewer: None,
-        no_key: None,
+        missing: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
@@ -1000,7 +1001,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .collect(),
             hooks: session_hooks(&setup.hooks),
             reviewer: settings_of(reviewer.as_ref()),
-            no_key: model.missing_key().cloned(),
+            missing: model.missing().cloned(),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -1027,7 +1028,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
-    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -1117,7 +1118,8 @@ fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, 
     let model = shown.model.clone();
     let setting = shown.facts.in_force.sandbox;
     tokio::task::spawn_blocking(move || {
-        Adapter::new(&model, stored_keys(setting).as_ref()).map_err(Outcome::CannotRun)?;
+        let session = ForSession::of(&session_id, setting);
+        Adapter::new(&model, &session).map_err(Outcome::CannotRun)?;
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
@@ -1354,7 +1356,7 @@ async fn started_again(
         let (additions, model_from, says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
             Anew::WithItsKey => {
-                let says = vec!["This session has its new key now.".to_owned()];
+                let says = vec!["This session can go on now.".to_owned()];
                 (BTreeSet::new(), model_from, says)
             }
             Anew::OnAnotherModel(other) => {
@@ -1504,7 +1506,7 @@ fn stop_program(open_program: &foreground::OpenProgram) {
 fn carry_on_command(activity: Activity, session_id: &str, session_dir: Option<&Path>) -> String {
     let command = match activity {
         Activity::CutOff => format!("halter --resume {session_id}"),
-        Activity::Idle | Activity::Working | Activity::Waiting(_) => {
+        Activity::Idle | Activity::Working | Activity::Waiting(..) => {
             format!("halter resume {session_id} \"...\"")
         }
     };

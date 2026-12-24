@@ -129,6 +129,7 @@ fn address(model: &ModelSettings) -> Option<KeyAddress> {
         Provider::Anthropic => model.base_url.as_deref().unwrap_or(ANTHROPIC_BASE_URL),
         Provider::OpenaiResponses => model.base_url.as_deref().unwrap_or(OPENAI_BASE_URL),
         Provider::OpenaiCompatible => model.base_url.as_deref()?,
+        Provider::Local => return None,
     };
     KeyAddress::of(url).ok()
 }

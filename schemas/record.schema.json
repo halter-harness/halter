@@ -3610,6 +3610,24 @@
           ]
         },
         {
+          "description": "The program that runs the model on this machine did not start, or ended twice.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local_model_stopped"
+            },
+            "message": {
+              "description": "Why, or the last words of the program.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
           "description": "The reply could not be understood.",
           "type": "object",
           "properties": {
@@ -3657,6 +3675,10 @@
               "type": "null"
             }
           ]
+        },
+        "file_sha256": {
+          "description": "The SHA-256 checksum of the model's file, or of its first part, in small letters. Only a\nmodel that Halter runs has one, in place of an endpoint and a key.",
+          "type": "string"
         },
         "id": {
           "description": "The model id the provider knows it by.",
@@ -4314,6 +4336,11 @@
           "description": "Any server that speaks OpenAI's Responses format, OpenAI's own API included.",
           "type": "string",
           "const": "openai-responses"
+        },
+        {
+          "description": "A model file on this machine, which Halter runs itself.",
+          "type": "string",
+          "const": "local"
         }
       ]
     },

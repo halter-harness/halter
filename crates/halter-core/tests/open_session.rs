@@ -275,6 +275,7 @@ impl Opened {
                     }
                 }
                 Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
                 | Event::ToolOutput { .. }
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)

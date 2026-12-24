@@ -97,6 +97,48 @@ fn an_openai_responses_profile_may_leave_out_its_endpoint() {
 }
 
 #[test]
+fn a_local_profile_names_a_file_in_place_of_a_server() {
+    let file = "0a".repeat(32);
+    let local = format!(
+        "schema_version = 1\n[model]\nprovider = \"local\"\nid = \"example-8b\"\n\
+         file_sha256 = \"{file}\"\nwindow_tokens = 65536\n"
+    );
+    let profile = read(&local).unwrap();
+    assert_eq!(profile.model.provider, Provider::Local);
+    assert_eq!(profile.model.file_sha256.as_deref(), Some(file.as_str()));
+
+    let refused = |text: &str| read(text).unwrap_err().to_string();
+    let no_checksum = "a local profile must give the SHA-256 checksum of its model's file in \
+                       file_sha256";
+    for other in ["0A".repeat(32), "0a".repeat(31), "0g".repeat(32)] {
+        assert_eq!(refused(&local.replace(&file, &other)), no_checksum);
+    }
+    let without = local.replace(&format!("file_sha256 = \"{file}\"\n"), "");
+    assert_eq!(refused(&without), no_checksum);
+    for server in [
+        "base_url = \"http://localhost:8080/v1\"",
+        "api_key_env = \"MADE_UP\"",
+    ] {
+        assert_eq!(
+            refused(&format!("{local}{server}\n")),
+            "a local profile takes no base_url and no api_key_env, since Halter runs the model"
+        );
+    }
+    assert_eq!(
+        refused(&local.replace("window_tokens = 65536\n", "")),
+        "a local profile must give window_tokens in [model]"
+    );
+    let of_a_server = example_with(
+        "effort = \"high\"",
+        &format!("effort = \"high\"\nfile_sha256 = \"{file}\""),
+    );
+    assert_eq!(
+        refused(&of_a_server),
+        "file_sha256 is only for a profile whose provider is local"
+    );
+}
+
+#[test]
 fn a_whole_number_price_reads_as_a_price() {
     let text = example_with("output = 2.00", "output = 2");
     let prices = read(&text).unwrap().price_usd_per_million_tokens.unwrap();

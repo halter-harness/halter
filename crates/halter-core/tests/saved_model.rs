@@ -143,6 +143,23 @@ finish_check = true
 }
 
 #[test]
+fn a_local_model_is_saved_with_its_file_which_goes_with_it() {
+    let folder = Folder::with(PROFILE);
+    let mut local = claude();
+    local.model.provider = Provider::Local;
+    local.model.api_key_env = None;
+    local.model.effort = None;
+    local.model.file_sha256 = Some("a".repeat(64));
+    local.model.window_tokens = Some(65_536);
+    let saved = Profile::from_toml(&folder.save(&local, None))
+        .unwrap()
+        .model;
+    assert_eq!(saved.file_sha256, local.model.file_sha256);
+    let after = Profile::from_toml(&folder.save(&claude(), Some(1_000_000)));
+    assert_eq!(after.unwrap().model.file_sha256, None);
+}
+
+#[test]
 fn another_effort_of_the_saved_model_changes_only_that() {
     let folder = Folder::with(PROFILE);
     let mut to = Profile::from_toml(PROFILE).unwrap();
