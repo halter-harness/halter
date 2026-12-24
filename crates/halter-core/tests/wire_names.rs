@@ -622,9 +622,10 @@ fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
     for (place, name) in [
         (SkillPlace::Workspace, "workspace"),
         (SkillPlace::Home, "home"),
+        (SkillPlace::Halter, "halter"),
     ] {
         match place {
-            SkillPlace::Workspace | SkillPlace::Home => {}
+            SkillPlace::Workspace | SkillPlace::Home | SkillPlace::Halter => {}
         }
         assert_eq!(written(&place), json!(name));
     }

@@ -117,6 +117,7 @@ use halter_core::profile::ModelSettings;
 use crate::exit::Outcome;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
+use crate::skills_review::ToShow;
 use crate::when_asked_choice::WhenAskedChoice;
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
@@ -383,6 +384,12 @@ enum SkillsCommand {
         /// Only the skill of this name, also when you approved it before.
         name: Option<String>,
     },
+    /// Read a skill that comes with Halter, such as browser-check, and say whether Halter may use
+    /// it. It needs a terminal.
+    Add {
+        /// The skill's name.
+        name: String,
+    },
 }
 
 /// What `halter rewind` takes.
@@ -589,7 +596,11 @@ fn main() -> ExitCode {
             Some(Command::Skills(args)) => match args.command {
                 None => skills_list::list_skills(&args.workspace),
                 Some(SkillsCommand::Review { name }) => {
-                    skills_review::review_skills(&args.workspace, name.as_deref())
+                    let to_show = name.as_deref().map_or(ToShow::Waiting, ToShow::Named);
+                    skills_review::review_skills(&args.workspace, to_show)
+                }
+                Some(SkillsCommand::Add { name }) => {
+                    skills_review::review_skills(&args.workspace, ToShow::BuiltIn(&name))
                 }
             },
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
