@@ -60,7 +60,7 @@ impl SkillsHere {
     /// approved last.
     pub(crate) fn turn_on(&self, name: &str, on: &[&OfferedSkill]) -> Result<NewHere, String> {
         let pins = Pins::read(&pins_path()?).map_err(|error| error.to_string())?;
-        let found = find_skills(&self.workspace, home_folder().as_deref());
+        let found = find_skills(&self.workspace, home_folder().as_deref()).with_built_in();
         let skill = self.approved(name, found, &pins)?;
         let listed = on.iter().map(|on| (&*on.name, &*on.description));
         let listed = listed.chain([(&*skill.name, &*skill.description)]);
@@ -96,7 +96,7 @@ impl SkillsHere {
                 }
                 Standing::Unusable(why) => why,
                 // Nothing comes before the first one, and none was named as off.
-                Standing::BehindTheProjects | Standing::PastTheLimit | Standing::Off(_) => continue,
+                Standing::BehindAnother | Standing::PastTheLimit | Standing::Off(_) => continue,
             };
         }
         // A folder or a file can be named after a credential.
