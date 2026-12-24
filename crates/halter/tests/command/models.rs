@@ -246,20 +246,19 @@ fn no_model_is_removed_while_a_session_runs_one() {
 #[test]
 fn a_model_is_got_only_after_a_yes_from_someone_who_saw_it() {
     let known = Known::new();
-    let why = known.refused(&["get", "example"]);
+    let file = known.of_another_tool.display().to_string();
+    let why = ["example", &file].map(|name| known.refused(&["get", name]));
+    if !RUNS_MODELS {
+        let none = "halter: Halter runs no models here: llama.cpp has no program for this machine";
+        assert_eq!(why, [none, none]);
+        return;
+    }
     assert_eq!(
-        why,
+        why[0],
         "halter: example is neither a file nor the name of a model on Hugging Face, such as \
          owner/name"
     );
-    let file = known.of_another_tool.display().to_string();
-    let why = known.refused(&["get", &file]);
-    let start = if RUNS_MODELS {
-        format!("halter: {file}: ")
-    } else {
-        "halter: Halter runs no models here: ".to_owned()
-    };
-    assert!(why.starts_with(&start), "{why}");
+    assert!(why[1].starts_with(&format!("halter: {file}: ")), "{why:?}");
 }
 
 /// A model file with one weight, which says that it takes conversations of 64K tokens.
