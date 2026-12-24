@@ -3,10 +3,14 @@
 
 use std::collections::BTreeSet;
 
+use crate::checkpoint_store::difference::in_either as sorted_places;
 use crate::checkpoint_store::repository_state::RepositoryState;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason, SnapshotNote};
 use crate::receipt::{NotTracked, RepositoryChange, RepositoryPlace};
 use crate::workspace_path::WorkspacePath;
+
+/// The most places that are named as not known yet. In a large workspace they can be thousands.
+const NAMED_NOT_KNOWN: usize = 100;
 
 /// What the snapshot `then` or the snapshot `now` leaves out. Of the files over the size limit
 /// only those that changed in between, and none that is `told` of elsewhere. Those that found the
@@ -21,6 +25,10 @@ pub(crate) fn not_tracked(
         more_paths: then.unnamed.max(now.unnamed),
         ..NotTracked::default()
     };
+    let not_known = sorted_places(&then.not_known, &now.not_known);
+    let named = not_known.iter().take(NAMED_NOT_KNOWN);
+    found.not_known = named.map(ToString::to_string).collect();
+    found.more_paths += (not_known.len() - found.not_known.len()) as u64;
     for entry in in_either {
         let list = match entry.reason {
             LeftOutReason::IgnoredFolder => &mut found.ignored_folders,
@@ -99,6 +107,7 @@ mod tests {
         SnapshotNote {
             left_out,
             unnamed: 0,
+            not_known: Vec::new(),
             modes: FileModes::new(0o644),
             repository: None,
         }
@@ -143,9 +152,26 @@ mod tests {
                 unreadable_files: vec!["locked".to_owned()],
                 nested_repositories: vec!["vendor/lib".to_owned()],
                 outside_folders: Vec::new(),
+                not_known: Vec::new(),
                 more_paths: 0,
             }
         );
+    }
+
+    #[test]
+    fn places_that_were_not_known_yet_are_told_up_to_a_number() {
+        let of = |places: Vec<String>| SnapshotNote {
+            not_known: places.iter().map(|place| path(place)).collect(),
+            ..note(&[])
+        };
+        let then = of(vec!["src".to_owned(), "tests/deep".to_owned()]);
+        let now = of(vec!["src/later".to_owned(), "tests".to_owned()]);
+        let found = not_tracked(&then, &now, &BTreeSet::new());
+        assert_eq!(found.not_known, ["src", "tests"]);
+        assert_eq!(found.more_paths, 0);
+        let many = of((100..203).map(|number| number.to_string()).collect());
+        let found = not_tracked(&many, &note(&[]), &BTreeSet::new());
+        assert_eq!((found.not_known.len(), found.more_paths), (100, 3));
     }
 
     #[test]

@@ -55,7 +55,7 @@ fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
 }
 
 /// Waits for the first start's page, whose words come once Halter has looked around.
-fn start_without_a_profile(scratch: &Scratch, env: &[(&str, &str)]) -> OnTerminal {
+pub(crate) fn start_without_a_profile(scratch: &Scratch, env: &[(&str, &str)]) -> OnTerminal {
     let mut halter = OnTerminal::start_with_env(scratch, &[], env);
     halter
         .written
