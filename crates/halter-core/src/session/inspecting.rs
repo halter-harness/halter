@@ -89,7 +89,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let work = Arc::new(work);
         let limit = LIMIT.min(self.limits.time_left(self.prompt_time()));
         let start = self
-            .prepared(inspector, Said::Work(Arc::clone(&work)), limit)
+            .prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1)
             .map_err(|why| SessionError::InspectorNotStarted { why })?;
         let helper = start.number;
         let (HelperRun { end, lines }, _) = self.run_helper(inspector, None, start).await?;
