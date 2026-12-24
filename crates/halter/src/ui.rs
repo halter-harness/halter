@@ -8,6 +8,7 @@ mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
 mod clipboard_picture;
+mod closing_page;
 mod code_colours;
 mod columns;
 mod credential_question;
@@ -28,11 +29,14 @@ mod git_branch;
 mod glyphs;
 mod inline_text;
 pub(crate) mod item_lines;
+mod job_output;
 mod job_words;
+mod jobs_page;
 mod key_hints;
 mod key_list;
 mod key_names;
 mod layout;
+mod listed_jobs;
 mod model_facts;
 pub(crate) mod model_page;
 mod named_files;
@@ -47,7 +51,6 @@ mod reply_text;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
-mod running_jobs;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -128,6 +131,7 @@ use crate::halter_home::{
 };
 use crate::held_prompts::HeldPrompts;
 use crate::hub_work::HubWork;
+use crate::keep_awake::AwakeAtWork;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -1826,10 +1830,15 @@ async fn run_both(
     let mut next = None;
     let mut leaving = false;
     let mut used = false;
+    // Told here and not by the screen, which hears nothing while a pager or an editor is open.
+    let mut awake = AwakeAtWork::default();
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
-                Some(event) => tell(&news, News::Session(Box::new(event))),
+                Some(event) => {
+                    awake.hears(&event);
+                    tell(&news, News::Session(Box::new(event)));
+                }
                 None => break,
             },
             done = files.next() => match done {
@@ -1873,7 +1882,7 @@ async fn run_both(
             },
         }
     }
-    drop(news);
+    drop((news, awake));
     let finished = handle.finish().await.map_err(Outcome::from);
     // Until the screen's thread has ended, the session's outcome is all that is known.
     let session_outcome = match &finished {
@@ -1981,6 +1990,7 @@ fn in_place_of(
             | Action::ReadChanges
             | Action::Change(_)
             | Action::Rewind(_)
+            | Action::StopJob(_)
             | Action::Compact(_)
             | Action::WriteNotesFor(_)
             | Action::Quit,
@@ -2117,6 +2127,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::ReadChanges => Command::ReadChanges,
         Action::Change(change) => Command::Change(change),
         Action::Rewind(to) => Command::Rewind(to),
+        Action::StopJob(job) => Command::StopJob(job),
         Action::Compact(keep) => Command::Compact { keep },
         Action::WriteNotesFor(change) => Command::WriteNotesFor(change),
         // A session that takes this one's place closes it.
@@ -2195,6 +2206,7 @@ mod tests {
             (Action::ReadDifferences(to), Command::ReadDifferences(to)),
             (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
+            (Action::StopJob(2), Command::StopJob(2)),
             (Action::Change(change.clone()), Command::Change(change)),
             (
                 Action::Compact(Some("the parser".to_owned())),

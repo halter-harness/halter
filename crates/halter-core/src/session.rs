@@ -332,6 +332,11 @@ pub enum Command {
     /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
     /// prompt runs.
     Rewind(RewindTo),
+    /// Stop everything in the background job with this number. Its `job_ended` line, which says that
+    /// the user stopped it, answers it once nothing of it is left. It works at any time, and also
+    /// ends a wait for that job. One that is paused for a command the user approved is stopped as
+    /// soon as that command has ended. It is dropped when no such job runs.
+    StopJob(u32),
 }
 
 /// Why a session could not start or carry on.
@@ -3970,6 +3975,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::StopJob(job)) => self.jobs.stop_for_the_user(job),
                 Some(Command::WriteNotesFor(change)) => {
                     return Some(WhileIdle::NotesFor(change));
                 }
@@ -4008,8 +4014,11 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                     continue;
                 }
-                // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. } | Command::WriteNotesFor(_)) => continue,
+                // No question is open before the prompt is carried on. And a session that was just
+                // opened again has no job, since none outlives its process.
+                Some(Command::Decide { .. } | Command::WriteNotesFor(_) | Command::StopJob(_)) => {
+                    continue;
+                }
                 Some(Command::Close) | None => return None,
             };
             return Some(WithCutOff::Choice(choice));
@@ -4036,6 +4045,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
+            }
+            Command::StopJob(job) => {
+                self.jobs.stop_for_the_user(job);
+                None
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
             Command::Change(change) => Some(Arrival::Line(changed(change))),

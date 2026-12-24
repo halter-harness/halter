@@ -28,6 +28,7 @@ use crate::editor_questions::questions;
 use crate::exit::Outcome;
 use crate::file_picker::file_picker;
 use crate::halter_home::sessions_dir;
+use crate::keep_awake::AwakeAtWork;
 use crate::new_session::{ReadyToStart, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
@@ -177,6 +178,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
     // The session's folder holds the copy of its skills once it has started.
     let (skills, uncallable) = skill_commands(&ready.offered, &copy, &ready.granted);
     notices.extend(uncallable);
+    let mut awake = AwakeAtWork::default();
     Ok(OpenedSession {
         folder: ready.sessions_dir.join(&ready.id),
         reads_picture: reads_picture(ready.picker),
@@ -195,6 +197,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
             ready.person.is_certain(),
         ),
         tidy,
+        hears: Box::new(move |event| awake.hears(event)),
     })
 }
 

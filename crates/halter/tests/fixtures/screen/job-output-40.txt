@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      GET /page/97 200
+      GET /page/98 200
+      GET /page/99 200
+      ↑ ↓ scroll
+      fn→ go to the newest line
+      s stop the job
+      esc back to the jobs
+
+   esc go back  2 jobs   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
