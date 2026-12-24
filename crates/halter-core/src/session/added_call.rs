@@ -293,6 +293,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -306,7 +307,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             WhenAsked::Review => self.fallback_answer(call_id, &findings).await?,
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files: Vec::new(),

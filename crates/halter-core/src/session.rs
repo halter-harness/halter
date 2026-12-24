@@ -1001,7 +1001,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         },
         workspace: parts.workspace,
         prompt: last_prompt,
-        prompt_started: Timestamp::UNIX_EPOCH,
+        prompt_started: Duration::ZERO,
         opened: parts.clock.now(),
         clock: parts.clock,
         started: parts.started,
@@ -1164,7 +1164,9 @@ pub(crate) struct Session<C, M> {
     person: PersonAt,
     inbox: Inbox<C>,
     prompt: u32,
-    prompt_started: Timestamp,
+    /// When the prompt started, by the time the machine was awake. It moves on by each time that
+    /// does not count.
+    prompt_started: Duration,
     /// When this process took the session on.
     opened: Timestamp,
     /// When line 0 was written. A script file changed since was changed in this session.
@@ -1394,7 +1396,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
         self.prompt = number;
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
         self.inbox.cancel_waiting = false;
         self.write(Entry::PromptStarted {
@@ -1491,7 +1493,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Step::EndPrompt { end, .. } if self.owes_a_check(&end) => {
                 let prompt = self.prompt;
                 self.write(kept.during(prompt)).await?;
-                self.prompt_started = self.clock.now();
+                self.prompt_started = self.clock.awake();
                 self.run_turns(last_turn(&self.log.lines) + 1).await
             }
             Step::EndPrompt { prompt, end } => {
@@ -1520,7 +1522,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Takes the step a resume worked out and carries the prompt on from there.
     async fn carry_on(&mut self, step: Step) -> Result<EndReason, SessionError> {
         // The prompt's time starts again in each process.
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         match step {
             Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
@@ -2204,7 +2206,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed,
                 } => {
-                    let from = self.clock.now();
+                    let spent = self.prompt_time();
                     let decided = match &call.checked {
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.gate.when_asked == WhenAsked::Ask =>
@@ -2229,7 +2231,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                             });
                         }
                     };
-                    self.leave_out_of_prompt_time(self.since(from));
+                    self.go_on_from_prompt_time(spent);
                     asked = Asked::AnsweredOnResume {
                         findings,
                         script_files,
@@ -2285,6 +2287,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -2301,7 +2304,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files,
@@ -2744,9 +2747,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let allowed = match decision {
             Decision::Allowed => self.allow_hosts(hosts),
             Decision::Refused => Vec::new(),
@@ -3353,16 +3357,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// How long the prompt has run. Time in which the machine slept is not in it.
     fn prompt_time(&self) -> Duration {
-        self.since(self.prompt_started)
+        self.clock.awake().saturating_sub(self.prompt_started)
     }
 
-    /// Moves the prompt's start on by `waited`, so time spent on a question does not count.
-    fn leave_out_of_prompt_time(&mut self, waited: Duration) {
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+    /// Goes on from `spent`, the prompt's time when a question was asked, so that the wait for its
+    /// answer does not count.
+    fn go_on_from_prompt_time(&mut self, spent: Duration) {
+        self.prompt_started = self.clock.awake().saturating_sub(spent);
     }
 
     /// The time since `then`. A clock stepped back counts as no time.

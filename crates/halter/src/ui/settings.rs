@@ -1,4 +1,4 @@
-//! The look the user chose, kept in `ui.toml` in Halter's home folder so the next session
+//! The look the user chose and whether the bell rings, kept in `ui.toml` in Halter's home folder so the next session
 //! opens the same way.
 
 use std::fs;
@@ -19,6 +19,18 @@ pub(crate) enum Setting {
     Spacing(Spacing),
     /// The theme from /theme.
     Theme(ThemeName),
+    /// The bell from /bell.
+    Bell(Bell),
+}
+
+/// Whether the terminal's bell rings when Halter waits for the user or a long prompt ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Bell {
+    /// It rings.
+    #[default]
+    On,
+    /// It never rings.
+    Off,
 }
 
 /// The settings kept from earlier sessions. One that is missing is left to the screen.
@@ -30,6 +42,8 @@ pub(crate) struct Settings {
     pub(crate) spacing: Option<Spacing>,
     /// The theme to draw in.
     pub(crate) theme: Option<ThemeName>,
+    /// Whether the bell rings.
+    pub(crate) bell: Option<Bell>,
 }
 
 /// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
@@ -57,6 +71,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     let view = known("view", &VIEW_NAMES).map(|index| VIEWS[index]);
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
+    let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
     let problem = (!problems.is_empty())
         .then(|| format!("{} is not used: {}", path.display(), problems.join("; ")));
     (
@@ -64,6 +79,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
             view,
             spacing,
             theme,
+            bell,
         },
         problem,
     )
@@ -81,6 +97,7 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
         Setting::View(view) => ("view", view.name()),
         Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
         Setting::Theme(theme) => ("theme", theme.name()),
+        Setting::Bell(bell) => ("bell", bell_name(bell)),
     };
     table.insert(key.to_owned(), Value::String(name.to_owned()));
     write_whole(path, &table.to_string())
@@ -98,6 +115,16 @@ const THEMES: [ThemeName; 4] = [
     ThemeName::Terminal,
 ];
 const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
+
+const BELLS: [Bell; 2] = [Bell::On, Bell::Off];
+const BELL_NAMES: [&str; 2] = ["on", "off"];
+
+pub(crate) fn bell_name(bell: Bell) -> &'static str {
+    match bell {
+        Bell::On => BELL_NAMES[0],
+        Bell::Off => BELL_NAMES[1],
+    }
+}
 
 pub(crate) fn spacing_name(spacing: Spacing) -> &'static str {
     match spacing {
@@ -169,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remembered_view_and_spacing_come_back() {
+    fn what_was_remembered_comes_back() {
         let folder = folder("back");
         let path = folder.path().join("home").join("ui.toml");
 
@@ -177,6 +204,7 @@ mod tests {
         remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
         remember(&path, Setting::View(View::Full)).unwrap();
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
+        remember(&path, Setting::Bell(Bell::Off)).unwrap();
 
         assert_eq!(
             read(&path),
@@ -185,6 +213,7 @@ mod tests {
                     view: Some(View::Full),
                     spacing: Some(Spacing::Compact),
                     theme: Some(ThemeName::Light),
+                    bell: Some(Bell::Off),
                 },
                 None
             )
@@ -221,6 +250,7 @@ mod tests {
                 view: None,
                 spacing: Some(Spacing::Compact),
                 theme: None,
+                bell: None,
             }
         );
         let problem = problem.unwrap();

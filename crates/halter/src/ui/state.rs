@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
+use halter_core::approval::{NoAnswerReason, ReviewAnswer};
 use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
@@ -39,6 +40,7 @@ use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
+use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_targets::rewind_targets;
@@ -52,6 +54,7 @@ use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
+use halter_core::when_asked::WhenAsked;
 use halter_models::KnownProvider;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -97,7 +100,7 @@ use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::running_jobs::running_jobs;
 use crate::ui::selection::{ScreenText, Selection, Spot};
-use crate::ui::settings::{Setting, Settings};
+use crate::ui::settings::{Bell, Setting, Settings};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
@@ -246,6 +249,10 @@ impl ReplacedBy {
         }
     }
 }
+
+/// A prompt that ran for longer rings the bell when it ends, since the user may have stopped
+/// watching it.
+const LONG_PROMPT_SECONDS: u64 = 60;
 
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
@@ -652,6 +659,8 @@ pub(crate) struct State {
     pub(crate) glyphs: Glyphs,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
+    /// Whether the terminal's bell rings, from /bell.
+    pub(crate) bell: Bell,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
     /// The first line of the page shown, for a window too short to show all of it. The screen
@@ -866,6 +875,7 @@ impl State {
             focus: Focus::default(),
             glyphs: Glyphs::default(),
             spacing: None,
+            bell: Bell::On,
             page: None,
             page_top: 0,
             page_fits: true,
@@ -1077,6 +1087,8 @@ impl State {
         if !lines.is_empty() {
             self.session_totals = Some(session_totals(lines));
         }
+        // Prompts that ended and questions that were asked before have nothing to ring for.
+        self.screen_action = None;
         // The session asks about hosts again when a command reaches them, so only a question
         // about a command or a call is still open.
         let question = self
@@ -1267,8 +1279,6 @@ impl State {
         let boundary = self.boundary.take();
         self.show_path(lines);
         self.boundary = boundary;
-        // A prompt that ended long ago has nothing to ring for.
-        self.screen_action = None;
         if let Some(cut_off) = &mut self.cut_off {
             cut_off.open = true;
         }
@@ -1367,6 +1377,7 @@ impl State {
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => self.ask(record, call_id, question),
+            Entry::ApprovalReviewed { answer, .. } => self.question_reviewed(*answer),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
             Entry::ApprovalDecided { .. } => self.question = None,
@@ -1385,8 +1396,7 @@ impl State {
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
             Entry::SessionChanged(change) => self.profile_changed(record, line.seq, change),
-            Entry::ApprovalReviewed { .. }
-            | Entry::RewindStarted { .. }
+            Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
             | Entry::CheckStarted { .. } => {}
         }
@@ -1487,12 +1497,15 @@ impl State {
         session_totals: Totals,
     ) {
         self.session_totals = Some(session_totals);
-        let end = Item::End {
+        let seconds = seconds_between(self.prompt_started.take().unwrap_or(ts), ts);
+        self.end_prompt(Item::End {
             end: end.clone(),
             totals: prompt_totals,
-            seconds: seconds_between(self.prompt_started.take().unwrap_or(ts), ts),
-        };
-        self.end_prompt(end);
+            seconds,
+        });
+        if seconds > LONG_PROMPT_SECONDS || self.focus == Focus::Out {
+            self.ring();
+        }
         match std::mem::take(&mut self.notes_proposed) {
             0 => {}
             1 => self.notice(ONE_NOTE_PROPOSED.to_owned()),
@@ -2161,6 +2174,7 @@ impl State {
             theme: self.theme,
             spacing: self.spacing,
             view: self.view,
+            bell: self.bell,
         }
     }
 
@@ -2559,6 +2573,28 @@ impl State {
             boundary.as_ref(),
         ));
         self.page = None;
+        if self.waits_for_the_user(record, question) {
+            self.ring();
+        }
+    }
+
+    /// Takes in what the reviewer said about the open question. The user has the question now if
+    /// it gave no answer, unless they answered first or stopped the prompt.
+    fn question_reviewed(&mut self, answer: ReviewAnswer) {
+        match answer {
+            ReviewAnswer::None {
+                reason: NoAnswerReason::Dropped,
+            }
+            | ReviewAnswer::Allow
+            | ReviewAnswer::Deny => {}
+            ReviewAnswer::None {
+                reason:
+                    NoAnswerReason::TimedOut
+                    | NoAnswerReason::ModelFailed
+                    | NoAnswerReason::NotAnAnswer
+                    | NoAnswerReason::QuoteNotFound,
+            } => self.ring(),
+        }
     }
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
@@ -2866,6 +2902,10 @@ impl State {
                 self.spacing = Some(spacing);
                 self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
             }
+            SlashCommand::Bell(bell) => {
+                self.bell = bell;
+                self.screen_action = Some(ScreenAction::Remember(Setting::Bell(bell)));
+            }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
@@ -3169,6 +3209,7 @@ impl State {
             view: self.view,
             theme: self.theme,
             spacing: self.spacing,
+            bell: self.bell,
             colour_support: self.colour_support,
             background: self.background,
             glyphs: self.glyphs,
@@ -3714,7 +3755,27 @@ impl State {
         }
     }
 
-    /// Ends the prompt with `end`, and rings the bell when the user is in another window.
+    /// Rings the terminal's bell, unless the user turned it off.
+    fn ring(&mut self) {
+        match self.bell {
+            Bell::On => self.screen_action = Some(ScreenAction::Bell),
+            Bell::Off => {}
+        }
+    }
+
+    /// Whether a `question` just asked in the session `record` waits for the user. A setting can answer it instead, and so can the reviewer.
+    fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
+        let set = self.boundary.as_ref().and_then(|it| it.when_asked);
+        match (question, set) {
+            (Question::Hosts { .. }, _)
+            | (_, None | Some(WhenAsked::Ask))
+            | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
+            (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
+            (_, Some(WhenAsked::Allow | WhenAsked::Refuse | WhenAsked::Wait)) => false,
+        }
+    }
+
+    /// Ends the prompt with `end`.
     fn end_prompt(&mut self, end: Item) {
         // A prompt that ends early records the messages it did not read just before its last
         // line, so they join the conversation here and not after the next prompt.
@@ -3722,10 +3783,6 @@ impl State {
         self.stop_armed = false;
         self.items.push(end);
         self.activity = Activity::Idle;
-        match self.focus {
-            Focus::In => {}
-            Focus::Out => self.screen_action = Some(ScreenAction::Bell),
-        }
     }
 
     /// Moves the messages the session has recorded into the conversation, since the model call
@@ -3764,6 +3821,7 @@ impl State {
     pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
         self.view = settings.view.unwrap_or_default();
         self.spacing = settings.spacing;
+        self.bell = settings.bell.unwrap_or_default();
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
@@ -6072,6 +6130,129 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_of_more_than_a_minute_rings_the_bell_when_it_ends() {
+        for (ends_at, rings) in [("01:00.900", None), ("01:01.000", Some(ScreenAction::Bell))] {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+
+            state.take_event(prompt_ended(2, ends_at));
+
+            assert_eq!(state.screen_action, rings, "{ends_at}");
+        }
+    }
+
+    #[test]
+    fn a_bell_turned_off_never_rings_and_stays_off_for_the_next_session() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        typed(&mut state, "/bell off");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::Bell(Bell::Off)))
+        );
+        assert_eq!(state.appearance().bell, Bell::Off);
+
+        state.focus = Focus::Out;
+        state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+        state.take_event(prompt_ended(2, "05:00.000"));
+
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_session_opened_again_does_not_ring_for_what_happened_before() {
+        let mut live = working();
+        live.take_event(prompt_ended(3, "05:00.000"));
+        live.take_event(prompt_started(4, "05:01.000", "and the leap years?"));
+        stop_a_command(&mut live);
+        let mut state = State::new();
+
+        state.show_earlier(&live.lines);
+
+        assert_eq!(state.screen_action, None);
+    }
+
+    /// A state whose session answers questions by the setting `when_asked`.
+    fn answered_by(when_asked: WhenAsked) -> State {
+        let mut state = working();
+        let mut boundary = os_boundary();
+        boundary.when_asked = Some(when_asked);
+        state.boundary = Some(boundary);
+        state
+    }
+
+    #[test]
+    fn a_question_rings_the_bell_only_when_the_user_has_to_answer_it() {
+        for (when_asked, rings) in [
+            (WhenAsked::Ask, Some(ScreenAction::Bell)),
+            (WhenAsked::Review, None),
+            (WhenAsked::Allow, None),
+            (WhenAsked::Refuse, None),
+            (WhenAsked::Wait, None),
+        ] {
+            let mut state = answered_by(when_asked);
+            stop_a_command(&mut state);
+            assert_eq!(state.screen_action, rings, "{when_asked:?}");
+        }
+        // The reviewer is asked about commands only.
+        for question in [
+            serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]}),
+            serde_json::json!({
+                "kind": "tool_call", "name": "web_fetch", "findings": [{"finding": "tool_asks"}]
+            }),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            let fields = serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            });
+            state.take_event(line(3, "00:02.000", "approval_requested", fields));
+            assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
+        }
+    }
+
+    fn reviewed(seq: u64, mut answer: serde_json::Value) -> Event {
+        answer["call_id"] = "call_7".into();
+        answer["profile"] = "reviewer.toml".into();
+        answer["model"] = "example-model-2".into();
+        answer["usage"] = serde_json::json!({
+            "input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 1
+        });
+        answer["cost_usd"] = serde_json::Value::Null;
+        answer["took_ms"] = 900.into();
+        line(seq, "00:03.000", "approval_reviewed", answer)
+    }
+
+    #[test]
+    fn a_question_the_reviewer_leaves_to_the_user_rings_the_bell() {
+        for (answer, rings) in [
+            (serde_json::json!({"answer": "deny"}), None),
+            (
+                serde_json::json!({"answer": "none", "reason": "dropped"}),
+                None,
+            ),
+            (
+                serde_json::json!({"answer": "none", "reason": "timed_out"}),
+                Some(ScreenAction::Bell),
+            ),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            stop_a_command(&mut state);
+            state.take_event(reviewed(5, answer.clone()));
+            assert_eq!(state.screen_action, rings, "{answer}");
+        }
+
+        // After three denials in a row the reviewer is no longer asked.
+        let mut state = answered_by(WhenAsked::Review);
+        for seq in 3..6 {
+            state.take_event(reviewed(seq, serde_json::json!({"answer": "deny"})));
+        }
+        stop_a_command(&mut state);
+        assert_eq!(state.screen_action, Some(ScreenAction::Bell));
+    }
+
+    #[test]
     fn tab_completes_a_command_and_then_its_choice() {
         let mut state = State::new();
 
@@ -6195,6 +6376,7 @@ mod tests {
                 view: Some(View::Full),
                 spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
+                bell: Some(Bell::Off),
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -6204,6 +6386,7 @@ mod tests {
         assert_eq!(state.view, View::Full);
         assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.theme, ThemeName::Light);
+        assert_eq!(state.bell, Bell::Off);
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
 
         state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
@@ -6583,6 +6766,7 @@ mod tests {
                 }
             }),
         ));
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
         let question = state.question.as_mut().unwrap();
         question.shown_at = Some(at("00:02.000"));
         question.seen_all = true;
@@ -6809,6 +6993,7 @@ mod tests {
     #[test]
     fn v_shows_the_script_files_in_the_pager_and_leaves_the_question_open() {
         let mut state = questioned();
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
         assert_eq!(
             state.take_key_at(press(KeyCode::Char('v')), at("00:03.000")),
             None
@@ -8358,6 +8543,7 @@ mod tests {
         state.view = View::Outline;
         state.theme = ThemeName::Light;
         state.spacing = Some(Spacing::Compact);
+        state.bell = Bell::Off;
         state.colour_support = ColourSupport::Sixteen;
         state.background = Shade::Light;
         state.glyphs = Glyphs::Plain;
@@ -8381,6 +8567,7 @@ mod tests {
             (next.background, next.glyphs, next.focus, next.clicks),
             (Shade::Light, Glyphs::Plain, Focus::Out, false)
         );
+        assert_eq!(next.bell, Bell::Off);
         assert_eq!((next.items.len(), next.prompt_count()), (0, 0));
         assert!(next.meter.is_none() && next.session_totals.is_none());
         let sent = Some(Action::Send("and the time zones".to_owned()));

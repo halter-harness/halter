@@ -37,7 +37,7 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
-use crate::ui::settings::spacing_name;
+use crate::ui::settings::{Bell, bell_name, spacing_name};
 use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
@@ -279,6 +279,8 @@ pub(crate) struct Appearance {
     pub(crate) spacing: Option<Spacing>,
     /// How much of each step is shown.
     pub(crate) view: View,
+    /// Whether the bell rings.
+    pub(crate) bell: Bell,
 }
 
 /// What a key asks for.
@@ -1511,6 +1513,7 @@ impl Sheet {
             Sheet::Appearance => "Appearance",
             Sheet::Look("/theme") => "Theme",
             Sheet::Look("/spacing") => "Spacing",
+            Sheet::Look("/bell") => "Bell",
             Sheet::Look(_) => "View",
         };
         title.to_owned()
@@ -1665,8 +1668,8 @@ fn settings_rows(
             name: "Appearance".to_owned(),
             value: format!("{} theme, {spacing}", capitalized(look.theme.name())),
             about: vec![
-                "The theme, the spacing and how much of each step you see. /theme, /spacing and \
-                 /view change the same settings."
+                "The theme, the spacing, how much of each step you see and the bell. /theme, \
+                 /spacing, /view and /bell change the same settings."
                     .to_owned(),
             ],
             does: "open appearance".to_owned(),
@@ -1908,6 +1911,16 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
             "How much of each step the conversation shows.",
             "/view",
         ),
+        Row {
+            does: "choose whether the bell rings".to_owned(),
+            ..row(
+                "Bell",
+                capitalized(bell_name(look.bell)),
+                "The terminal's bell rings when Halter waits for your answer, and when a prompt \
+                 of more than a minute ends. Many terminals show it as a badge.",
+                "/bell",
+            )
+        },
     ]
 }
 
@@ -1921,6 +1934,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
             };
             let holds = run == SlashCommand::Theme(look.theme)
                 || run == SlashCommand::View(look.view)
+                || run == SlashCommand::Bell(look.bell)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(&choice.label),
@@ -2171,6 +2185,7 @@ pub(crate) mod tests {
         theme: ThemeName::Dark,
         spacing: None,
         view: View::Folded,
+        bell: Bell::On,
     };
 
     pub(crate) fn at(milliseconds: i64) -> Timestamp {
@@ -2391,6 +2406,7 @@ pub(crate) mod tests {
         let compact = Appearance {
             spacing: Some(Spacing::Compact),
             view: View::Full,
+            bell: Bell::Off,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
@@ -2398,6 +2414,7 @@ pub(crate) mod tests {
             (0, SlashCommand::Theme(ThemeName::Auto)),
             (1, SlashCommand::Spacing(Spacing::Roomy)),
             (2, SlashCommand::View(View::Folded)),
+            (3, SlashCommand::Bell(Bell::On)),
         ] {
             let mut page = on_checkpoints(file(""), in_force());
             let mut press = |code| page.take_key(code, compact);
