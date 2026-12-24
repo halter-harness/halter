@@ -131,8 +131,8 @@ impl ProcessLister {
     }
 }
 
-/// Reads the system's list.
-async fn every_process() -> io::Result<ProcessList> {
+/// Reads the system's list. It is empty when the program that prints it fails.
+pub(crate) async fn every_process() -> io::Result<ProcessList> {
     let mut ps = Command::new(PS);
     ps.args(["-A", "-o", "pid="])
         .env_clear()
@@ -147,7 +147,11 @@ async fn every_process() -> io::Result<ProcessList> {
     };
     let reader = child.id().ok_or(ErrorKind::NotFound)?;
     let output = child.wait_with_output().await?;
-    let numbers = read_numbers(&String::from_utf8_lossy(&output.stdout));
+    let numbers = if output.status.success() {
+        read_numbers(&String::from_utf8_lossy(&output.stdout))
+    } else {
+        Vec::new()
+    };
     Ok(ProcessList { reader, numbers })
 }
 

@@ -13,16 +13,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use rustix::fs::{Access, access};
 use rustix::io::Errno;
 
 use crate::workspace_path::WorkspacePath;
 use crate::workspace_watch::disks::Disks;
 use crate::workspace_watch::reports::Reports;
-use crate::workspace_watch::{FolderId, WORKSPACE_GONE};
+use crate::workspace_watch::{FolderId, WORKSPACE_GONE, can_look_into};
 
 /// How many bytes of events are read at once. One takes up to 272.
 const READ_AT_ONCE: usize = 64 * 1024;
@@ -40,6 +40,9 @@ pub(super) struct Watcher {
     stop_reading: Option<io::PipeWriter>,
     is_stopped: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    /// How long after a marker an earlier change can still be told of. The queue holds the events
+    /// of all disks in their order.
+    pub(super) lag: Duration,
 }
 
 impl Watcher {
@@ -85,6 +88,7 @@ impl Watcher {
             stop_reading: Some(stop_reading),
             is_stopped,
             threads: Vec::new(),
+            lag: Duration::ZERO,
         };
         let reader = thread::Builder::new().name("workspace-events".to_owned());
         let reports = Arc::clone(reports);
@@ -223,7 +227,7 @@ struct Folders {
 impl Folders {
     /// Watches every folder, then works through the events until no more come.
     fn listen(mut self, events: &Receiver<Event>) {
-        self.is_open = self.can_look_into_the_workspace();
+        self.is_open = can_look_into(&self.workspace);
         self.watch_all_below(None);
         self.hand_over_not_watched();
         self.reports.is_watching();
@@ -267,7 +271,7 @@ impl Folders {
                 .intersects(ReadFlags::MOVE_SELF | ReadFlags::IGNORED)
             {
                 self.reports.failed(WORKSPACE_GONE.to_owned());
-            } else if self.can_look_into_the_workspace() == self.is_open {
+            } else if can_look_into(&self.workspace) == self.is_open {
                 self.watch_opened(None);
             } else {
                 self.start_over();
@@ -311,10 +315,6 @@ impl Folders {
         }
     }
 
-    fn can_look_into_the_workspace(&self) -> bool {
-        access(&self.workspace, Access::READ_OK | Access::EXEC_OK).is_ok()
-    }
-
     /// Watches everything anew, because Linux dropped events or the whole workspace opened or closed.
     fn start_over(&mut self) {
         let reports = Arc::clone(&self.reports);
@@ -328,7 +328,7 @@ impl Folders {
         self.closed.clear();
         self.not_watched.clear();
         self.not_watched_is_new = true;
-        self.is_open = self.can_look_into_the_workspace();
+        self.is_open = can_look_into(&self.workspace);
         self.watch_all_below(None);
         for watch in before.keys() {
             if !self.by_watch.contains_key(watch) {

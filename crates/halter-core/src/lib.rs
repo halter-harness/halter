@@ -142,6 +142,5 @@ pub mod web_tools;
 pub mod when_asked;
 mod workspace_loss;
 pub mod workspace_path;
-#[cfg(target_os = "linux")]
 pub mod workspace_watch;
 mod wrapper_command;
