@@ -110,10 +110,10 @@ fn set_up(scratch: &Scratch, does: &str) -> LlamaSetup {
         model: LocalModel {
             id: "example-8b".to_owned(),
             files: vec![file],
+            template: None,
         },
         program: ProgramSource::at(&nowhere, archive).expect("it is a site"),
         window_tokens: 65_536,
-        template: None,
         home: home(scratch),
         sandbox: sandbox_with_perl(scratch),
         session: "made-up-session".to_owned(),
@@ -204,7 +204,7 @@ async fn the_first_call_starts_the_model_and_the_next_ones_use_it() {
     let scratch = Scratch::new();
     let clock = clock();
     let mut setup = set_up(&scratch, "serve");
-    setup.template = Some("a template".to_owned());
+    setup.model.template = Some("a template".to_owned());
     // What a killed session left behind.
     fs::create_dir(home(&scratch).join("llama.cpp/run")).unwrap();
     fs::write(socket(&scratch), "").unwrap();
@@ -453,6 +453,7 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
     list.local.push(LocalModel {
         id: "example-8b".to_owned(),
         files: vec![known],
+        template: Some("of the maker".to_owned()),
     });
     let list = toml::to_string(&list).expect("it is written as Halter writes it");
     fs::write(home(scratch).join("models.toml"), list).expect("the home folder is writable");
@@ -490,7 +491,10 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
     // It costs nothing and runs here, so neither the cost cap nor the policy file stops it.
     let (printed, went_well) = run_a_prompt(&scratch, ("", ""));
     assert!(went_well, "{printed}");
-    assert!(printed.contains("example-8b 65536 none"), "{printed}");
+    assert!(
+        printed.contains("example-8b 65536 of the maker"),
+        "{printed}"
+    );
     let left = std::process::Command::new("pgrep")
         .arg("-f")
         .arg(format!("^/usr/bin/perl .*{}", socket(&scratch).display()))

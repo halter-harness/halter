@@ -210,10 +210,10 @@ mod tests {
                     sha256: digit.repeat(64),
                     changed: "2026-01-02T03:04:05Z".parse().unwrap(),
                 }],
+                template: None,
             },
             program: ProgramSource::new(archive).unwrap(),
             window_tokens: 65_536,
-            template: None,
             home: "/made/up".into(),
             sandbox: SandboxProgram::Seatbelt {
                 entry: "/made/up/halter".into(),

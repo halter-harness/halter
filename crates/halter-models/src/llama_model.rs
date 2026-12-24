@@ -47,8 +47,6 @@ pub struct LlamaSetup {
     pub program: ProgramSource,
     /// The size of the context window in tokens.
     pub window_tokens: u64,
-    /// The chat template to use in place of the file's own.
-    pub template: Option<String>,
     /// Halter's home folder, with the list that has the model. The program and the one folder it
     /// may write to are in a folder of their own there. One model runs at a time in all sessions
     /// that share this home.
@@ -136,7 +134,7 @@ impl LlamaSetup {
         // One conversation gets the whole window.
         arguments
             .extend(["--parallel", "1", "--offline", "--no-ui", "--no-slots"].map(OsString::from));
-        if let Some(template) = &self.template {
+        if let Some(template) = &self.model.template {
             let path = run.folder().join("template.jinja");
             fs::write(&path, template)?;
             arguments.extend(["--chat-template-file".into(), path.into()]);

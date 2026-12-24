@@ -176,6 +176,7 @@ fn local(home: &Home, id: &str, digits: &[&str]) -> LocalModel {
     LocalModel {
         id: id.to_owned(),
         files: digits.iter().map(file).collect(),
+        template: None,
     }
 }
 
@@ -215,6 +216,23 @@ async fn a_local_model_that_no_file_can_be_told_by_is_not_added() {
         assert!(matches!(added, Err(ModelListError::BadLocalModel(id)) if id == "example"));
     }
     assert_eq!(ModelList::read(home.path()).unwrap(), ModelList::default());
+}
+
+#[tokio::test]
+async fn a_local_model_keeps_its_template_and_never_an_empty_one() {
+    let home = Home::new();
+    let mut model = local(&home, "example", &["a"]);
+    model.template = Some("{% for message in messages %}\n\"\"\"{{ message }}\n".to_owned());
+    ModelList::add_local_model(home.path(), model.clone(), &clock())
+        .await
+        .unwrap();
+    model.template = Some(" \n".to_owned());
+    let added = ModelList::add_local_model(home.path(), model.clone(), &clock()).await;
+    assert!(matches!(added, Err(ModelListError::EmptyTemplate(id)) if id == "example"));
+    let kept = ModelList::read(home.path()).unwrap().local[0]
+        .template
+        .clone();
+    assert!(kept.unwrap().contains("\"\"\"{{ message }}\n"));
 }
 
 #[test]
