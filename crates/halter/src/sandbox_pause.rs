@@ -115,7 +115,8 @@ impl Line {
     /// Answers a request for a pause, which leaves everything as `phase` says. Returns false when
     /// Halter reads no more.
     fn answer(&self, answer: PauseAnswer, phase: Phase) -> bool {
-        *self.phase() = phase;
+        let mut current = self.phase();
+        *current = phase;
         (&self.answers).write_all(&[answer.byte()]).is_ok()
     }
 
