@@ -1300,6 +1300,7 @@ mod tests {
             status: 17,
             stop: 18,
             info: 19,
+            pause: None,
         };
         let arguments = bubblewrap.start(0, pipes).unwrap().arguments().to_vec();
         assert!(arguments.windows(3).any(|three| three

@@ -25,6 +25,7 @@ use crate::clock::Clock;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::first_process::wait_until_gone;
+use crate::sandbox::pause_pipes::PausePipes;
 use crate::tool::output_file::OUTPUTS_VARIABLE;
 
 /// What a sandboxed command needs besides the command itself.
@@ -69,11 +70,13 @@ pub(super) struct Pipes {
     stop: PipeWriter,
     info: Receiver,
     info_writer: PipeWriter,
+    /// Those over which Halter has everything inside paused, for a sandbox that may be.
+    pause: Option<PausePipes>,
 }
 
 impl Pipes {
-    /// Makes the pipes, or says why the command could not start.
-    pub(super) fn new() -> Result<Pipes, Ending> {
+    /// Makes the pipes besides `pause`, or says why the command could not start.
+    pub(super) fn new(pause: Option<PausePipes>) -> Result<Pipes, Ending> {
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let receiver = |reader: io::PipeReader| {
             Receiver::from_owned_fd(reader.into()).map_err(could_not_start)
@@ -94,6 +97,7 @@ impl Pipes {
             stop,
             info: receiver(info)?,
             info_writer,
+            pause,
         })
     }
 
@@ -103,6 +107,7 @@ impl Pipes {
             status: self.status_writer.as_raw_fd(),
             stop: self.stop_reader.as_raw_fd(),
             info: self.info_writer.as_raw_fd(),
+            pause: self.pause.as_ref().map(PausePipes::numbers),
         }
     }
 }
@@ -112,7 +117,7 @@ impl Pipes {
 ///
 /// bubblewrap starts with only the clean environment, since the halter binary inside starts
 /// with bubblewrap's environment. The halter binary inside closes every file bubblewrap
-/// passed on but the status and stop pipes before bash starts. bubblewrap is killed when the
+/// passed on but the pipes it is told of before bash starts. bubblewrap is killed when the
 /// returned value is dropped, and when the thread that called this ends.
 ///
 /// The caller holds the lock on starting processes from the pipes' making to here.
@@ -134,10 +139,13 @@ pub(super) fn start(
         stop,
         info,
         info_writer,
+        pause,
     } = pipes;
     // Passed at the numbers they have here, which `start` names, so nothing is moved onto a
     // number in the new process that the standard library may be using there.
-    let passed: Vec<OwnedFd> = vec![status_writer.into(), stop_reader.into(), info_writer.into()];
+    let mut passed: Vec<OwnedFd> =
+        vec![status_writer.into(), stop_reader.into(), info_writer.into()];
+    passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
     let mut bubblewrap = Command::new(sandboxed.bubblewrap.program());
     bubblewrap
         .args(start.arguments())

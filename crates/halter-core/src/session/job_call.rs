@@ -1,5 +1,6 @@
 //! The calls to the job tool: each starts a background job, waits for one or stops one.
 
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::ops::ControlFlow;
 use std::pin::pin;
@@ -18,10 +19,10 @@ use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
-    JobState, Returned, named, on_a_new_line, output_from_before, output_text, saved_in,
-    state_text, still_running,
+    JobState, Returned, moved_reason, named, not_paused_text, on_a_new_line, output_from_before,
+    output_text, paused_line, saved_in, state_text, still_running,
 };
-use crate::jobs::job_output_file;
+use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
@@ -224,6 +225,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Waits until the job with the number `job` has ended or has printed `until`, for at most
     /// `limit`. Without a limit nothing but a cancel or the end of the prompt's time cuts it short.
+    /// The job is stopped when something moves in another one that is paused for its start.
     /// A line about another job, a message and a changed setting that come meanwhile are written at
     /// once.
     async fn follow(
@@ -247,32 +249,51 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let clock = self.clock.clone();
         let mut time = pin!(clock.sleep(time));
+        let mut paused_moves = pin!(self.inbox.jobs.moved());
+        // From then on only its end counts, since the others stay paused until none of it is left.
+        let mut stopped_for = None;
+        let mut is_cancelled = false;
         while self.inbox.jobs.runs(job) {
             tokio::select! {
                 biased;
+                moved = &mut paused_moves, if stopped_for.is_none() => {
+                    stopped_for = Some(moved);
+                    self.inbox.jobs.stop(job, JobEnding::PausedJobMoved { paused_job: moved });
+                }
                 arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel if stopped_for.is_some() => is_cancelled = true,
                     Arrival::Cancel => return Ok(Followed::ToACancel),
                     Arrival::Message(kept) => {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
-                        if limit.is_some() {
+                        if limit.is_some() && stopped_for.is_none() {
                             return Ok(Followed::ToAMessage);
                         }
                     }
                     Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
-                () = &mut found => return Ok(Followed::ToTheText),
-                () = &mut time => return Ok(out_of_time),
+                () = &mut found, if stopped_for.is_none() => return Ok(Followed::ToTheText),
+                () = &mut time, if stopped_for.is_none() => return Ok(out_of_time),
                 () = self.log.send_one() => {}
             }
         }
-        Ok(Followed::ToItsEnd)
+        if let Some(moved) = stopped_for {
+            let (_, state) = self.state_of(job);
+            if !matches!(state, JobState::Ended(JobEnding::PausedJobMoved { .. }, _)) {
+                self.inbox.jobs.note_moved_too_late(moved);
+            }
+        }
+        Ok(if is_cancelled {
+            Followed::ToACancel
+        } else {
+            Followed::ToItsEnd
+        })
     }
 
     /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
-    /// job stands and what it printed since the last result. The person is asked about the hosts
-    /// that it was refused since then.
+    /// job stands and what it printed since the last result. Jobs that were paused for the call go
+    /// on. The person is asked about the hosts that it was refused since then.
     async fn finish_job_call(
         &mut self,
         call: JobCall,
@@ -280,6 +301,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         began: Timestamp,
     ) -> Result<Option<EndReason>, SessionError> {
         let lasted = self.since(began);
+        let paused = self.end_pause().await;
         let JobCall {
             call_id,
             input,
@@ -306,7 +328,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 JobEnding::Exited {
                     exit_code: code, ..
                 } => exit_code = *code,
-                JobEnding::FailedToStart { .. } if was_started_here => status = ToolStatus::Failed,
+                JobEnding::FailedToStart { .. } | JobEnding::PausedJobMoved { .. }
+                    if was_started_here =>
+                {
+                    status = ToolStatus::Failed;
+                }
                 _ => {}
             }
         }
@@ -328,6 +354,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else if !matches!(state, JobState::Ended(JobEnding::FailedToStart { .. }, _)) {
             text.push('\n');
             text.push_str(&output_from_before(job));
+        }
+        if let Some(paused) = paused {
+            on_a_new_line(&mut text);
+            text.push_str(&paused);
         }
         if let Some(hosts) = hosts {
             on_a_new_line(&mut text);
@@ -391,6 +421,51 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             text.push_str(&allowed_hosts_line(&allowed));
         }
         Ok((Some(text), cancelled))
+    }
+
+    /// Stops everything in the running jobs, so that none of them changes a file under the command of
+    /// `call_id`. [`Session::end_pause`] ends that. Breaks with how the prompt goes on when a
+    /// job was in the way or the user stopped the prompt meanwhile: then the call has its result,
+    /// and its command must not run.
+    pub(super) async fn pause_jobs_for(
+        &mut self,
+        call_id: &str,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        let paused = self.inbox.jobs.pause().await;
+        // A pause can take seconds, in which nobody looked at what the user sent.
+        self.write_arrived().await?;
+        if self.inbox.take_cancel() {
+            self.inbox.jobs.go_on();
+            let over = self.end_before(call_id.to_owned(), EndReason::Cancelled);
+            return Ok(ControlFlow::Break(over.await?));
+        }
+        let Err(NotPaused { job, obstacle }) = paused else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let text = not_paused_text(&self.state_of(job).0, obstacle);
+        self.write(finished(call_id.to_owned(), ToolStatus::Failed, text))
+            .await?;
+        Ok(ControlFlow::Break(None))
+    }
+
+    /// Waits until something moves in a job that is paused for a command, and gives the reason why
+    /// that command has to stop. It never resolves when no job is paused.
+    pub(super) fn paused_job_moves(&self) -> impl Future<Output = String> + Send + use<C, M> {
+        let moved = self.inbox.jobs.moved();
+        let running = self.inbox.jobs.running();
+        let names: BTreeMap<u32, String> = running.map(|job| (job, self.state_of(job).0)).collect();
+        async move { moved_reason(&names[&moved.await]) }
+    }
+
+    /// Lets the jobs go on that were paused for a command that has ended, and returns the lines about
+    /// them for its result, or none when none was. They say so when something moved in one of them
+    /// that the command was not stopped for.
+    pub(super) async fn end_pause(&mut self) -> Option<String> {
+        let moved = self.inbox.jobs.has_moved().await;
+        let moved = moved.map(|job| self.state_of(job).0);
+        let paused = self.inbox.jobs.go_on();
+        let names: Vec<String> = paused.iter().map(|job| self.state_of(*job).0).collect();
+        (!names.is_empty()).then(|| paused_line(&names, moved.as_deref()))
     }
 
     /// Whether a prompt whose last reply would end it as completed goes on because of a job. It does
