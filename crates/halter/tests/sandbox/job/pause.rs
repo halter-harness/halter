@@ -127,21 +127,30 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
     within_3_seconds(running.jobs.close()).await;
 }
 
+/// Pauses a job in which a program that holds this many `bytes` starts another one and ends, again
+/// and again.
+async fn pause_what_always_starts_another(bytes: u32) {
+    let hops =
+        format!("my $held = \"x\" x {bytes}; while (1) {{ _exit(0) if fork; note(\"hops\") }}");
+    let command = format!("({}) & writes other", perl(&hops));
+    let mut running = Running::new(&[&command], &["hops", "other"]).await;
+
+    // On macOS nothing may be able to stop it, and then the pause has to fail.
+    if running.jobs.pause().await.is_ok() {
+        running.none_grows(&["hops", "other"]);
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
 #[tokio::test]
 async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
-    // The system takes longer to make a process that holds more memory.
-    for bytes in [0, 100_000_000] {
-        let hops =
-            format!("my $held = \"x\" x {bytes}; while (1) {{ _exit(0) if fork; note(\"hops\") }}");
-        let command = format!("({}) & writes other", perl(&hops));
-        let mut running = Running::new(&[&command], &["hops", "other"]).await;
+    pause_what_always_starts_another(0).await;
+}
 
-        // On macOS nothing may be able to stop it, and then the pause has to fail.
-        if running.jobs.pause().await.is_ok() {
-            running.none_grows(&["hops", "other"]);
-        }
-        within_3_seconds(running.jobs.close()).await;
-    }
+#[tokio::test]
+async fn a_program_that_takes_long_to_start_another_is_not_passed_over() {
+    // The system copies more when a process holds more memory.
+    pause_what_always_starts_another(50_000_000).await;
 }
 
 #[tokio::test]

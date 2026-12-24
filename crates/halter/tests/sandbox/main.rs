@@ -25,6 +25,7 @@ mod model;
 mod reader;
 mod restore;
 mod rewind_plan;
+mod scratch_folder;
 mod scripts;
 mod search_service;
 mod server;

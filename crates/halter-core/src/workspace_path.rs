@@ -60,6 +60,14 @@ impl WorkspacePath {
             .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 
+    /// The path of `part` in `folder`, which is none for the workspace itself.
+    pub(crate) fn below(folder: Option<&WorkspacePath>, part: &OsStr) -> WorkspacePath {
+        match folder {
+            Some(folder) => folder.join(part),
+            None => WorkspacePath(part.as_bytes().to_vec()),
+        }
+    }
+
     /// The path of `name` in this folder.
     pub(crate) fn join(&self, name: &OsStr) -> WorkspacePath {
         WorkspacePath([&self.0, &b"/"[..], name.as_bytes()].concat())
