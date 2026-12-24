@@ -1,9 +1,10 @@
 """halter-second-grades: grade a finished job's tries again, at the first "done" and at the end.
 
-It writes two folders that Harbor's regrade reads. One holds every graded try as it ended, so the
+It writes two folders for Harbor. One holds every graded try as it ended, so the
 same state is graded twice and shows how far a grade can be trusted. The other holds the tries
 whose work changed after the first "done", as it stood then. Both are made the same way and graded
-by the same command, so the two grades of a try differ only by its patch.
+by the same command, so the two grades of a try differ only by its work. A task that is graded
+in its own container has copies of that container in place of patches, on the machine that ran it.
 """
 
 import argparse
@@ -12,21 +13,31 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from harbor.models.task.task import Task
+
+from halter_harness.container_copies import (
+    GRADINGS_OF_AN_END,
+    ContainerCopy,
+    copies_job,
+    write_copy_tasks,
+)
 from halter_harness.first_state import (
     GRADED_PATCH,
     MOST_PATCH_BYTES,
     RESULT,
     Changed,
+    Copied,
     NotSaved,
     first_state,
 )
-from halter_harness.held_tasks import held_tasks
-from halter_harness.job_files import TRIALS_AT_ONCE
+from halter_harness.held_tasks import graded_by, held_tasks
+from halter_harness.job_files import TRIALS_AT_ONCE, run_command
 from halter_harness.job_folder import JobRefused, Trial, read_job
+from halter_harness.kept_work import KeptAs
 from halter_harness.trial_files import unreadable_reason, write_new_file
 
 END_JOB = "{job}-end"
@@ -67,6 +78,24 @@ class Prepared:
     left_out: list[str]
 
 
+@dataclass(frozen=True)
+class _Again:
+    """A finished job whose tries are to be graded again."""
+
+    job_folder: Path
+    tasks: Path
+    held: Mapping[str, Task]
+    """The tasks of its graded tries, by name."""
+    unfinished: Path
+    """Where everything is written, before the folder gets its name `sources`."""
+    sources: Path
+    graded: Sequence[Trial]
+
+    def regraded(self, part: str) -> str:
+        """The name of the job that grades one part."""
+        return {END: END_JOB, FIRST: FIRST_JOB}[part].format(job=self.job_folder.name)
+
+
 def prepare_second_grades(job_folder: Path, tasks: Path) -> Prepared:
     """Write the folders to grade again, in `second-grades/<job>` beside the jobs folder.
 
@@ -80,65 +109,100 @@ def prepare_second_grades(job_folder: Path, tasks: Path) -> Prepared:
     graded = [trial for trial in job.trials if trial.reward is not None]
     if not graded:
         raise Refused(f"{job_folder}: holds no graded try")
-    _, unusable = held_tasks(tasks, {trial.task_name: trial.task_digest for trial in graded})
+    held, unusable = held_tasks(tasks, {trial.task_name: trial.task_digest for trial in graded})
     if unusable:
         raise Refused("\n".join(unusable))
+    ways = {graded_by(task) for task in held.values()}
+    if len(ways) != 1 or None in ways:
+        raise Refused(f"{job_folder}: not every task is graded by its patch or by its container")
     sources = job_folder.parent.parent / SOURCES / job.name
     if sources.exists():
         raise Refused(f"{sources} exists, so this job was prepared before")
     # Not in the jobs folder, where everything is taken for a job that Harbor ran.
     unfinished = sources.with_name(f"{job.name}-unfinished")
+    again = _Again(job_folder, tasks, held, unfinished, sources, graded)
     try:
         if unfinished.exists():
             shutil.rmtree(unfinished)
-        written, left_out = _write(job_folder, unfinished, graded)
+        if ways == {KeptAs.PATCH}:
+            prepared = _prepare_patches(again)
+        else:
+            prepared = _prepare_copies(again)
         unfinished.rename(sources)
     except OSError as error:
         raise Refused(f"{unfinished} can't be written: {error}") from error
-    names = {END: END_JOB, FIRST: FIRST_JOB}
-    gradings = [
-        SecondGrading(
-            source=sources / part,
-            tries=tries,
-            command=_command(sources / part, names[part].format(job=job.name), job_folder, tasks),
-        )
-        for part, tries in written.items()
-        if tries
-    ]
-    return Prepared(gradings, left_out)
+    except ValueError as error:
+        raise Refused(f"{job_folder / CONFIG} is not one Harbor takes: {error}") from error
+    return prepared
 
 
-def _write(job_folder: Path, folder: Path, graded: list[Trial]) -> tuple[dict[str, int], list[str]]:
-    """Write both parts, and return how many tries each holds and why others are left out."""
+def _prepare_patches(again: _Again) -> Prepared:
+    """Write each try for Harbor's regrade, once with its last patch and once with its first."""
     written = {END: 0, FIRST: 0}
     left_out = []
     for part in written:
-        (folder / part).mkdir(parents=True)
-        shutil.copyfile(job_folder / CONFIG, folder / part / CONFIG)
-    for trial in graded:
+        (again.unfinished / part).mkdir(parents=True)
+        shutil.copyfile(again.job_folder / CONFIG, again.unfinished / part / CONFIG)
+    for trial in again.graded:
         trial_folder = trial.agent_dir.parent
         state = first_state(trial_folder)
         try:
-            _write_try(trial_folder, folder / END / trial.trial_name, None)
+            _write_try(trial_folder, again.unfinished / END / trial.trial_name, None)
             written[END] += 1
             if isinstance(state, Changed):
-                _write_try(trial_folder, folder / FIRST / trial.trial_name, state.patch)
+                _write_try(trial_folder, again.unfinished / FIRST / trial.trial_name, state.patch)
                 written[FIRST] += 1
         except _Unusable as error:
             left_out.append(f"{trial.trial_name}: {error}")
             continue
         if isinstance(state, NotSaved):
             left_out.append(f"{trial.trial_name}: no first grade: {state.reason}")
-    return written, left_out
-
-
-def _command(source: Path, regraded: str, job_folder: Path, tasks: Path) -> list[str]:
-    """Harbor's command that grades a folder of tries into the job `regraded`."""
-    return [
-        "harbor", "job", "regrade", str(source), "--task-path", str(tasks),
-        "--job-name", regraded, "--jobs-dir", str(job_folder.parent),
-        "--env", "docker", "--n-concurrent", str(TRIALS_AT_ONCE["docker"]),
+    gradings = [
+        SecondGrading(
+            source=again.sources / part,
+            tries=tries,
+            command=[
+                "harbor", "job", "regrade", str(again.sources / part),
+                "--task-path", str(again.tasks), "--job-name", again.regraded(part),
+                "--jobs-dir", str(again.job_folder.parent),
+                "--env", "docker", "--n-concurrent", str(TRIALS_AT_ONCE["docker"]),
+            ],
+        )
+        for part, tries in written.items()
+        if tries
     ]  # fmt: skip
+    return Prepared(gradings, left_out)
+
+
+def _prepare_copies(again: _Again) -> Prepared:
+    """Write a task for each copy of a try's container, and a job file for each part."""
+    copies: dict[str, list[tuple[ContainerCopy, Task]]] = {END: [], FIRST: []}
+    left_out = []
+    for trial in again.graded:
+        state = first_state(trial.agent_dir.parent)
+        if not isinstance(state, Copied):
+            reason = state.reason if isinstance(state, NotSaved) else "it kept no container"
+            left_out.append(f"{trial.trial_name}: {reason}")
+            continue
+        task = again.held[trial.task_name]
+        copies[END].append((ContainerCopy(trial.trial_name, state.end), task))
+        if state.changed:
+            copies[FIRST].append((ContainerCopy(trial.trial_name, state.first), task))
+    gradings = []
+    again.unfinished.mkdir(parents=True)
+    for part, times in ((END, GRADINGS_OF_AN_END), (FIRST, 1)):
+        if not copies[part]:
+            continue
+        source = again.sources / part
+        write_copy_tasks(again.unfinished / part, copies[part])
+        only_copies = [copy for copy, _ in copies[part]]
+        job = copies_job(
+            again.job_folder / CONFIG, again.regraded(part), source, only_copies, times
+        )
+        (again.unfinished / f"{part}.json").write_text(job)
+        command = run_command(again.sources / f"{part}.json")
+        gradings.append(SecondGrading(source, len(copies[part]), command))
+    return Prepared(gradings, left_out)
 
 
 def _write_try(trial_folder: Path, copy: Path, patch: bytes | None) -> None:

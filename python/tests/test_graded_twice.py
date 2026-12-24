@@ -4,7 +4,7 @@ import hashlib
 import json
 import shutil
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ from made_up_experiment import (
     write_record,
 )
 from test_job_folder import MadeUpTrial, write_job
-from test_second_grades import PATCH, save
+from test_second_grades import PATCH, image, save, tell_of_copies
 
 from halter_harness.check_experiments import check_experiments
 from halter_harness.graded_twice import main
@@ -37,8 +37,10 @@ class Grades:
     """
 
     live: int = 1
-    first: int | None = None
+    first: int | str | None = None
     end: int | str = 1
+    end_again: int | str | None = None
+    """The second grade of a copied container's end, when it is not the first one again."""
 
 
 SAME = Grades()
@@ -74,10 +76,12 @@ def write_run(
     grades: dict[tuple[str, str], list[Grades]],
     arms: list[str],
     tasks: Sequence[tuple[str, str]] = tuple(DEV_TASKS),
+    copied: Sequence[str] = (),
 ) -> list[Path]:
     """Write the run's job of each benchmark and the jobs that graded its tries again.
 
-    Tasks and arms not in `grades` pass twice and stay the same.
+    Tasks and arms not in `grades` pass twice and stay the same. The tries of a benchmark in
+    `copied` kept copies of their containers in place of patches.
     """
     jobs = []
     for bench in sorted({task_bench for task_bench, _ in tasks}):
@@ -92,8 +96,17 @@ def write_run(
         (job / "config.json").write_text("{}")
         for trial, arm, graded in tries:
             write_record(job / trial.name / "agent", record_with_a_first_done(COMMIT_OF_ARM[arm]))
-            first = b"end\n" if graded.first is None else b"first\n"
-            save(job / trial.name, first=first, done_seq=2)
+            if bench in copied:
+                first = "end" if graded.first is None else "first"
+                tell_of_copies(job / trial.name, first, "end", done_seq=2)
+            else:
+                patch = b"end\n" if graded.first is None else b"first\n"
+                save(job / trial.name, first=patch, done_seq=2)
+        if bench in copied:
+            write_grades_of_copies(job, "end", tries)
+            write_grades_of_copies(job, "first", [one for one in tries if one[2].first is not None])
+            jobs.append(job)
+            continue
         write_regrade(job, "end", {trial.name: graded.end for trial, _, graded in tries}, tries)
         firsts = {t.name: graded.first for t, _, graded in tries if graded.first is not None}
         if firsts:
@@ -124,6 +137,28 @@ def write_regrade(
         patch = regrade / f"again-{name}" / PATCH
         patch.parent.mkdir(parents=True)
         patch.write_bytes(f"{part}\n".encode())
+
+
+def write_grades_of_copies(
+    job: Path, part: str, tries: list[tuple[MadeUpTrial, str, Grades]]
+) -> None:
+    """Write the job that grades the copies of a job's containers: an end twice, a first once."""
+    trials = []
+    for trial, _, graded in tries:
+        again = graded.end if graded.end_again is None else graded.end_again
+        for number, grade in enumerate([graded.end, again] if part == "end" else [graded.first]):
+            trials.append(
+                MadeUpTrial(
+                    name=f"{trial.task}__{part}-{trial.name}-{number}",
+                    task=trial.task,
+                    agent="nop",
+                    rewards=None if isinstance(grade, str) else {"reward": grade or 0},
+                    exception=grade if isinstance(grade, str) else None,
+                    task_folder=f"{trial.name}@{image(part).removeprefix('sha256:')}",
+                )
+            )
+    if trials:
+        write_job(job.parent, trials, name=f"{job.name}-{part}")
 
 
 @dataclass
@@ -179,7 +214,7 @@ def test_a_run_gives_what_each_arm_gained_after_the_first_done(
         "bench-a",
         "bench-b",
     ]
-    assert result["same_state"] == {"tries": 20, "differing": []}
+    assert result["same_state"] == {"tries": 20, "differing": [], "copies_unlike_live": []}
     assert result["decision"] == {
         "outcome": "goes-on",
         "ranges_above_zero": False,
@@ -190,6 +225,112 @@ def test_a_run_gives_what_each_arm_gained_after_the_first_done(
     assert result["manifests"]["addition"]["commit"] == COMMIT_OF_ARM["candidate"]
     assert result["manifests"]["alternative"]["commit"] == COMMIT_OF_ARM["baseline"]
     assert check_experiments(run.experiment.parent) == []
+
+
+def make_copied_run(root: Path, grades: dict[tuple[str, str], list[Grades]]) -> Run:
+    """A run whose second benchmark is graded in its containers."""
+    jobs = write_run(root, grades, list(ARM_OF), copied=["bench-b"])
+    return Run(make_repo(root, twice_plan()), jobs)
+
+
+def test_tries_graded_from_copies_count_like_those_graded_from_patches(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("patches", "copies"):
+        (tmp_path / name).mkdir()
+    from_patches = make_run(tmp_path / "patches", GAINING).result()
+    run = make_copied_run(tmp_path / "copies", GAINING)
+    from_copies = run.result()
+
+    assert from_copies["arms"] == from_patches["arms"]
+    assert from_copies["decision"] == from_patches["decision"]
+    assert from_copies["same_state"] == {"tries": 20, "differing": [], "copies_unlike_live": []}
+    again = {
+        row["benchmark"]: {one.get("end_again_reward") for one in row["tries"]}
+        for row in from_copies["task_rows"]
+        if row["task"] in ("a2", "b1")
+    }
+    assert again == {"bench-a": {None}, "bench-b": {1}}
+    assert "holds no running processes" not in capsys.readouterr().out
+    assert check_experiments(run.experiment.parent) == []
+
+
+def test_a_try_whose_copies_miss_what_the_run_had_is_named_and_does_not_stop_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    needs_a_server = Grades(live=1, first=0, end=0)
+    result = make_copied_run(tmp_path, {("b1", "addition"): [needs_a_server] * 2}).result()
+
+    named = ["b1__candidate-0", "b1__candidate-1"]
+    assert result["same_state"] == {"tries": 20, "differing": [], "copies_unlike_live": named}
+    told = capsys.readouterr().out
+    assert "holds no running processes" in told
+    assert ", ".join(named) in told
+
+
+def test_copies_of_one_end_that_are_graded_differently_too_often_refuse_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unsteady = Grades(live=1, end=1, end_again=0)
+    run = make_copied_run(tmp_path, {("b1", "addition"): [unsteady, SAME]})
+
+    assert run.count() == 1
+    assert "grading twice is not ready: 1 of 20 tries" in capsys.readouterr().err
+
+
+def change_task_folder(trial: Path, change: Callable[[str], str]) -> None:
+    result = json.loads((trial / "result.json").read_text())
+    task = result["config"]["task"]
+    task["path"] = change(task["path"])
+    (trial / "result.json").write_text(json.dumps(result))
+
+
+def change_agent(trial: Path) -> None:
+    result = json.loads((trial / "result.json").read_text())
+    result["agent_info"]["name"] = "oracle"
+    (trial / "result.json").write_text(json.dumps(result))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            lambda trial: change_task_folder(trial, lambda path: path[:-64] + "0" * 64),
+            "graded another copy than b1__candidate-0 kept",
+        ),
+        (
+            lambda trial: change_task_folder(trial, lambda path: path.replace("-0@", "-1@")),
+            "grades b1__candidate-0 1 times, not 2",
+        ),
+        (
+            lambda trial: change_task_folder(trial, lambda path: path.replace("-0@", "-1@")),
+            "grades b1__candidate-1 3 times, not 2",
+        ),
+        (change_agent, "ran oracle on the copy of b1__candidate-0 before it was graded"),
+    ],
+)
+def test_a_grading_of_another_copy_is_refused(
+    tmp_path: Path,
+    change: Callable[[Path], None],
+    reason: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = make_copied_run(tmp_path, {})
+    change(run.jobs[1].with_name("job-bench-b-end") / "b1__end-b1__candidate-0-0")
+
+    assert run.count() == 1
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("grading", ["first", "end", "end_again"])
+def test_a_try_with_one_of_its_gradings_lost_is_lost(
+    tmp_path: Path, grading: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lost = replace(FIXED, **{grading: "EnvironmentStartTimeoutError"})
+    run = make_copied_run(tmp_path, {("b1", "addition"): [lost, SAME]})
+
+    assert run.count() == 1
+    assert "the addition lost 1 of its 10 planned tries" in capsys.readouterr().err
 
 
 def test_the_cost_by_the_first_done_leaves_out_what_came_after(tmp_path: Path) -> None:
@@ -268,6 +409,18 @@ def test_a_second_grading_of_another_patch_is_refused(
 
     assert run.count() == 1
     assert "graded another patch than a1__candidate-0 saved" in capsys.readouterr().err
+
+
+def test_a_second_grading_by_another_version_of_the_task_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = make_run(tmp_path, GAINING)
+    folder = run.jobs[0].with_name("job-bench-a-end") / "again-a1__candidate-0"
+    lock = folder / "lock.json"
+    lock.write_text(lock.read_text().replace(digest_of("a1"), digest_of("a2")))
+
+    assert run.count() == 1
+    assert "graded a1__candidate-0 with another task digest" in capsys.readouterr().err
 
 
 def test_a_try_without_its_second_grade_is_refused(

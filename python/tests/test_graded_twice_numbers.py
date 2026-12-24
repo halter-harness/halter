@@ -8,6 +8,7 @@ from halter_harness.graded_twice_numbers import (
     GradedTwiceSettings,
     graded_twice_numbers,
     grades_differ_too_often,
+    same_state,
 )
 
 
@@ -100,3 +101,13 @@ def test_one_task_gives_no_range() -> None:
 @pytest.mark.parametrize(("tries", "too_often"), [(50, False), (49, True)])
 def test_one_differing_grade_in_fifty_is_the_most_that_counts(tries: int, too_often: bool) -> None:
     assert grades_differ_too_often({"tries": tries, "differing": ["t1"]}) == too_often
+
+
+def test_a_copy_is_unlike_the_run_only_when_both_its_grades_are() -> None:
+    graded = [
+        {"trial_name": "steady", "live_reward": 1, "end_reward": 1, "end_again_reward": 1},
+        {"trial_name": "unlike", "live_reward": 1, "end_reward": 0, "end_again_reward": 0},
+        {"trial_name": "unsteady", "live_reward": 1, "end_reward": 0, "end_again_reward": 1},
+    ]
+    compared = same_state([{"tries": graded}])
+    assert compared == {"tries": 3, "differing": ["unsteady"], "copies_unlike_live": ["unlike"]}
