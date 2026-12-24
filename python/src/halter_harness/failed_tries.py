@@ -11,7 +11,7 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -42,13 +42,17 @@ _JOINS = re.compile(r"[._/]|::|[a-z][A-Z]|^--")
 _NOT_WANTED = re.compile(
     r"""^\d            # a time, a version or an address
     | (?:Error|Exception|Failure|Mismatch)$
-    | (?:^|[._/:])[tT]est | [._]test(?:\b|_)    # a test, its file or its library
-    | ^/(?:app|usr|root|tmp|opt|home|nix)/      # a file on the grader's machine
+    | (?:^|[._/:])[tT]ests?(?![a-z]) | [._]test\b    # a test, its file or its library
     | ^self\. | ^assert | (?:^|\.)to(?:Be|Contain|Equal|Have|Match|StrictEqual|Throw)\w*$
     | \.(?:py|go|rs|ts|tsx|js|mjs|jsx)$
     """,
     re.VERBOSE,
 )
+# What stands before the path of an address, and the colour codes of a terminal.
+_HOST = re.compile(r"\b[a-z]+://[^\s/\"']+")
+_COLOUR = re.compile(r"\x1b\[[\d;]*m")
+# The ways a test ends that say nothing against the work.
+_NOT_FAILING = ("passed", "skipped", "pending")
 
 
 class ListFailed(Exception):
@@ -58,9 +62,9 @@ class ListFailed(Exception):
 def failed_tries(job_folders: Sequence[Path]) -> dict[str, Any]:
     """List the failed tries of finished jobs, by task and then by trial.
 
-    Raises ListFailed with every reason when a job can't be read. A lost try has no grade and is
-    only counted. A try whose session record or test report can't be read is still listed, with the
-    reason under `unread`.
+    Raises ListFailed with every reason when a job can't be read or two have the same name. A lost
+    try has no grade and is only counted. A try whose session record or test report can't be read
+    is still listed, with the reason under `unread`.
     """
     jobs = _read_jobs(job_folders)
     trials = [trial for job in jobs for trial in job.trials]
@@ -85,7 +89,11 @@ def _read_jobs(folders: Sequence[Path]) -> list[Job]:
         raise ListFailed(
             "\n".join(f"{job.folder}: {why}" for job in refused for why in job.reasons)
         )
-    return [job for job in read if isinstance(job, Job)]
+    jobs = [job for job in read if isinstance(job, Job)]
+    twice = sorted(name for name, count in Counter(job.name for job in jobs).items() if count > 1)
+    if twice:
+        raise ListFailed("\n".join(f"job {name} is named twice" for name in twice))
+    return jobs
 
 
 def _job_counts(job: Job) -> dict[str, Any]:
@@ -177,19 +185,25 @@ def _is_test(test: Any) -> bool:
 
 def _test_counts(tests: list[dict[str, Any]], commands: tuple[str, ...] | None) -> dict[str, Any]:
     """How close a try came, and what is known of each test that failed."""
-    statuses = [test["status"] for test in tests]
+    failing = [test for test in tests if test["status"] not in _NOT_FAILING]
     return {
-        "passed": statuses.count("passed"),
-        "failed": statuses.count("failed"),
+        "passed": sum(test["status"] == "passed" for test in tests),
+        "failed": len(failing),
         "total": len(tests),
-        "failing": [_failing_test(test, commands) for test in tests if test["status"] == "failed"],
+        "failing": [_failing_test(test, commands) for test in failing],
     }
 
 
 def _failing_test(test: dict[str, Any], commands: tuple[str, ...] | None) -> dict[str, Any]:
     """One failing test, with the names it mentions split by whether a tool call held them."""
-    said = next((test[key] for key in ("message", "trace") if isinstance(test.get(key), str)), "")
-    entry: dict[str, Any] = {"name": test["name"], "message": _both_ends(said)}
+    # Some graders write what was wrong only in the trace, below a message that is always the same.
+    parts = [test[key] for key in ("message", "trace") if isinstance(test.get(key), str)]
+    said = "\n".join(part for part in parts if part)
+    entry: dict[str, Any] = {
+        "name": test["name"],
+        "status": test["status"],
+        "message": _both_ends(said),
+    }
     if commands is not None:
         names = names_in(f"{test['name']}\n{said}")
         entry["names_in_calls"] = [name for name in names if _held(name, commands)]
@@ -216,9 +230,9 @@ def names_in(text: str) -> list[str]:
     Names of tests, their files, their libraries and their errors are left out, since they say
     nothing of what the test wanted.
     """
-    # A test that shows a string shows its line ends as two characters, which would join a name.
-    lines = text.replace("\\n", "\n")
-    names = dict.fromkeys(match.removesuffix("()") for match in _NAME.findall(lines))
+    # A test that shows a string shows a line end or a tab as two characters, which join a name.
+    plain = re.sub(r"\\[nrt]", " ", _HOST.sub(" ", _COLOUR.sub("", text)))
+    names = dict.fromkeys(match.removesuffix("()") for match in _NAME.findall(plain))
     wanted = [name for name in names if _JOINS.search(name) and not _NOT_WANTED.search(name)]
     return wanted[:MOST_NAMES]
 

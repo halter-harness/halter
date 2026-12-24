@@ -85,6 +85,7 @@ def test_a_failed_try_says_what_failed_how_close_it_was_and_how_it_ended(tmp_pat
             "failing": [
                 {
                     "name": "listing",
+                    "status": "failed",
                     "message": "GET /api/users/list gave 404",
                     "names_in_calls": [],
                     "names_in_no_call": ["/api/users/list"],
@@ -108,11 +109,25 @@ def test_a_name_that_any_call_held_counts_as_held(tmp_path: Path) -> None:
     assert failing["names_in_no_call"] == ["maxTries"]
 
 
-def test_the_name_of_a_test_and_its_trace_are_read_when_it_has_no_message(tmp_path: Path) -> None:
-    traced = {**entry_of("Limits.setLimit is kept"), "trace": "retry_limit was 3"}
-    (failing,) = one_failed_try(tmp_path, [traced])["tests"]["failing"]
-    assert failing["message"] == "retry_limit was 3"
-    assert failing["names_in_no_call"] == ["Limits.setLimit", "retry_limit"]
+def test_names_are_read_from_a_tests_name_its_message_and_its_trace(tmp_path: Path) -> None:
+    traced = {**entry_of("Limits.setLimit is kept", "maxTries"), "trace": "retry_limit was 3"}
+    silent = {**entry_of("plain", ""), "trace": "it broke"}
+    both, only_trace = one_failed_try(tmp_path, [traced, silent])["tests"]["failing"]
+    assert both["message"] == "maxTries\nretry_limit was 3"
+    assert both["names_in_no_call"] == ["Limits.setLimit", "maxTries", "retry_limit"]
+    assert only_trace["message"] == "it broke"
+
+
+def test_a_name_with_other_letters_than_english_ones_is_found_in_a_call(tmp_path: Path) -> None:
+    failing = one_failed_try(tmp_path, [entry_of("a", "größe_limit")], "grep größe_limit x")
+    assert failing["tests"]["failing"][0]["names_in_calls"] == ["größe_limit"]
+
+
+def test_a_test_that_was_cut_off_counts_as_failing(tmp_path: Path) -> None:
+    entries = [entry_of("a", status="passed"), entry_of("b", status="other")]
+    tests = one_failed_try(tmp_path, entries + [entry_of("c", status="pending")])["tests"]
+    assert (tests["passed"], tests["failed"], tests["total"]) == (1, 1, 3)
+    assert [(one["name"], one["status"]) for one in tests["failing"]] == [("b", "other")]
 
 
 def test_a_test_that_says_nothing_has_an_empty_message(tmp_path: Path) -> None:
@@ -183,7 +198,9 @@ def test_without_a_trace_no_name_is_said_to_be_missing_from_the_calls(tmp_path: 
     job = write_job(tmp_path, [trial])
     write_report(job / trial.name, [entry_of("limits", "retry_limit was 3")])
     (failed,) = failed_tries([job])["failed_tries"]
-    assert failed["tests"]["failing"] == [{"name": "limits", "message": "retry_limit was 3"}]
+    assert failed["tests"]["failing"] == [
+        {"name": "limits", "status": "failed", "message": "retry_limit was 3"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -230,6 +247,12 @@ def test_a_report_that_links_out_of_the_trial_is_not_read(tmp_path: Path) -> Non
         ("12:30:01 at 127.0.0.1 took 0.25s", []),
         ("AssertionError in tests.users.test_list at tests/users.py:12", []),
         ("TestListUsers in /app/users/list.go and lib/list.go", []),
+        ("client_test.TestList in ansi_test", []),
+        ("GET http://localhost:8000/api/users gave 404", ["/api/users"]),
+        ("/app/output/result.json is missing", ["/app/output/result.json"]),
+        ("/api/testimonials with use_testnet", ["/api/testimonials", "use_testnet"]),
+        ("\x1b[31mretry_limit\x1b[0m", ["retry_limit"]),
+        (r"first\tmax_tries", ["max_tries"]),
         ("self.fail assertEqual expect(a).toEqual", []),
     ],
 )
@@ -259,6 +282,25 @@ def test_an_unfinished_job_lists_nothing_and_says_why(
     printed = capsys.readouterr()
     assert printed.out == ""
     assert f"{job}: the job has not finished" in printed.err
+
+
+def test_two_jobs_of_one_name_are_refused(tmp_path: Path) -> None:
+    job = write_job(tmp_path, [made_up_try()])
+    with pytest.raises(ListFailed, match="job example-job is named twice"):
+        failed_tries([job, job])
+
+
+@pytest.mark.parametrize("planted", ["[" * 200_000, "9" * 5_000])
+def test_files_that_a_command_filled_with_junk_stop_nothing(tmp_path: Path, planted: str) -> None:
+    trial = made_up_try()
+    job = write_job(tmp_path, [trial])
+    record = write_record(job / trial.name / "agent", record_lines(COMMIT))
+    record.write_text(planted + "\n" + record.read_text())
+    write_report(job / trial.name, []).write_text(planted)
+    write_trace(job / trial.name)
+    (job / trial.name / "agent" / "trajectory.json").write_text(planted)
+    (failed,) = failed_tries([job])["failed_tries"]
+    assert len(failed["unread"]) == 3
 
 
 def test_the_command_prints_the_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
