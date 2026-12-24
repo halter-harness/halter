@@ -48,7 +48,7 @@ pub(super) fn stop_all(seen: &[Other]) {
 /// Nothing has to be held on macOS. It has no timer that sends a signal of a program's choice, so a
 /// stopped process stays stopped while everything else in the sandbox is.
 #[derive(Default)]
-pub(super) struct Holds;
+pub(super) struct Holds {}
 
 impl Holds {
     /// They are all kept, as every process stays stopped without this.
@@ -68,6 +68,10 @@ impl Holds {
     pub(super) fn let_go(&mut self) {}
 
     /// Does nothing.
+    #[expect(
+        clippy::unused_self,
+        reason = "on Linux it lets go of what still ran before, and both have one caller"
+    )]
     pub(super) fn let_go_of_the_rest(self) {}
 }
 
@@ -76,9 +80,9 @@ fn state_of(pid: Pid) -> Option<State> {
     let number = proc_pidinfo::Pid(pid.as_raw().unsigned_abs());
     match proc_pidinfo::<ProcBSDShortInfo>(number) {
         Ok(Some(info)) if info.pbsi_status == STOPPED => Some(State::Stopped),
-        Ok(Some(_)) | Err(_) => Some(State::Running),
         // The library leaves the reason in the thread's last error.
         Ok(None) if Errno::last() == Errno::ESRCH => None,
-        Ok(None) => Some(State::Running),
+        // One that can't be seen may run.
+        Ok(_) | Err(_) => Some(State::Running),
     }
 }

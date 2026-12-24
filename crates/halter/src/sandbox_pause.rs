@@ -5,7 +5,9 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -88,6 +90,7 @@ impl PauseNumbers {
 
 impl PausePipes {
     /// The numbers of the open files.
+    #[cfg(target_os = "linux")]
     pub(crate) fn numbers(&self) -> [RawFd; 2] {
         [self.requests.as_raw_fd(), self.answers.as_raw_fd()]
     }
