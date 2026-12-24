@@ -14,6 +14,7 @@ mod job_call;
 mod masked_line;
 mod rewinding;
 mod session_jobs;
+mod side_by_side;
 mod viewed_call;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -55,6 +56,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
+use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -1000,7 +1002,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             lines: parts.lines,
             events,
             unsent: VecDeque::new(),
-            hook_changes: None,
+            hook_changes: Vec::new(),
         },
         id: parts.id,
         grants: sandbox
@@ -1241,8 +1243,8 @@ struct Log {
     /// Events not yet passed to the client, oldest first. A step that runs while the client
     /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
     unsent: VecDeque<Event>,
-    /// Where to tell of each hook the user switches while a helper runs, which has them too.
-    hook_changes: Option<UnboundedSender<Vec<SwitchedHook>>>,
+    /// Where to tell each helper that runs of the hooks the user switches, since it has them too.
+    hook_changes: Vec<UnboundedSender<Vec<SwitchedHook>>>,
 }
 
 impl Log {
@@ -1256,11 +1258,12 @@ impl Log {
     /// Writes a line to the record and queues its event, without waiting for the client.
     fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
         let line = self.record.append(clock.now(), entry)?;
-        if let (Some(helper), Entry::SessionChanged(change)) = (&self.hook_changes, &line.entry)
+        if let Entry::SessionChanged(change) = &line.entry
             && !change.hooks.is_empty()
         {
             // It fails only once the helper has ended.
-            let _ = helper.send(change.hooks.clone());
+            self.hook_changes
+                .retain(|helper| helper.send(change.hooks.clone()).is_ok());
         }
         self.lines.push(line.clone());
         self.unsent.push_back(Event::Recorded(line));
@@ -1773,11 +1776,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 closed_late(finished(call_id, status, output), after)
             }
             Checked::Other { .. } => {
+                let only_read = name == EXPLORE && in_doubt.cannot_write_workspace;
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 let mut text = format!(
                     "{CUT_OFF_BY_A_STOP} {}",
-                    if name == VIEW {
+                    if name == VIEW || only_read {
                         SAFE_TO_REPEAT
                     } else {
                         MAY_HAVE_BEEN_DONE
@@ -1980,14 +1984,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Some((profile.context?, profile.model.window_tokens?))
     }
 
-    /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
-    /// closed as not run, so every call has a result.
+    /// Runs a reply's calls one at a time, in order, but for explorers that are asked one after the
+    /// other, which run side by side. Once one ends the prompt, the rest are closed as not run, so
+    /// every call has a result.
     async fn run_calls(
         &mut self,
         calls: Vec<StartingCall>,
     ) -> Result<Option<EndReason>, SessionError> {
         let mut ends = None;
-        for StartingCall { call, asked } in calls {
+        let mut calls = VecDeque::from(calls);
+        while let Some(StartingCall { call, asked }) = calls.pop_front() {
             self.write_arrived().await?;
             let asked = self.answered_early(&call.id, asked);
             // A decision the resume carries is written before anything else, so a prompt that
@@ -2009,7 +2015,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 self.write(not_run(call.id)).await?;
                 continue;
             }
-            ends = self.run_call(call, asked).await?;
+            let starting = StartingCall { call, asked };
+            let side_by_side = self.side_by_side(&starting, &mut calls);
+            ends = if side_by_side.is_empty() {
+                self.run_call(starting.call, starting.asked).await?
+            } else {
+                self.run_side_by_side(side_by_side).await?
+            };
         }
         Ok(ends)
     }

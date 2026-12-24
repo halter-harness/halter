@@ -14,6 +14,7 @@ mod edit_entry;
 mod editor_questions;
 mod environment_names;
 mod exit;
+mod explorer_setup;
 mod extensions_setup;
 mod file_picker;
 mod gate_environment;

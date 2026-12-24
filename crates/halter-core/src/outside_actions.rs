@@ -58,7 +58,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let extensions = manifest.and_then(|manifest| manifest.extensions.as_ref());
     let mut words = Words::at_start(extensions.map_or(&[], |extensions| &extensions.servers));
     let mut questions = Questions::default();
-    let mut running = None;
+    let mut running = Running::new();
     let mut calling: Option<(&str, OutsideCall)> = None;
     let mut last_call = (0, false);
     let mut jobs = RunningJobs::default();
@@ -96,7 +96,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 {
                     add_command(&mut reach, boundary, workspace, session);
                     let action = started(line.seq, command, grants, allowed_when_asked);
-                    begin(&mut reach, &mut running, Some(call_id), action);
+                    begin(&mut reach, &mut running, RunBy::Call(call_id), action);
                 }
                 if let Some(server) = server
                     && words.on(name) != Some(ToolWord::Read)
@@ -116,8 +116,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 let ended = calling.take_if(|(id, _)| id == call_id);
                 let named = ended.and_then(|(_, call)| answered(call, *status, *duration_ms));
                 reach.outside_calls.extend(named);
-                let used = network.as_deref();
-                end(&mut reach, &mut running, Some(call_id), *status, used);
+                let (by, used) = (RunBy::Call(call_id), network.as_deref());
+                end(&mut reach, &mut running, by, *status, used);
             }
             Entry::JobStarted { .. } | Entry::JobEnded { .. } => {
                 let ended = jobs.read(line, last_call, boundary);
@@ -135,7 +135,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     for job in jobs.0.into_values() {
         add_job(&mut reach, job, target, workspace, session);
     }
-    reach.actions.extend(running.map(|(_, action)| action));
+    let still_open = running.into_iter().map(|(_, action)| action);
+    reach.actions.extend(still_open);
     // A job that ended is named with the call that started it.
     reach.actions.sort_by_key(|action| action.call_seq);
     reach.outside_calls.extend(calling.map(|(_, call)| call));
@@ -250,50 +251,72 @@ fn read_check_or_helper(
             reach.calls += 1;
             add_command(reach, boundary, workspace, session);
             let action = started(seq, command.clone(), Vec::new(), false);
-            begin(reach, running, None, action);
+            begin(reach, running, RunBy::Check, action);
         }
         Entry::CheckFinished {
             status, network, ..
-        } => end(reach, running, None, *status, network.as_deref()),
+        } => end(reach, running, RunBy::Check, *status, network.as_deref()),
         Entry::HelperStarted { helper, .. } => {
             // How many commands it ran is not known here, so it counts as one.
             add_command(reach, boundary, workspace, session);
             // Its commands stand in its own record, so it is named in their place.
             let action = started(seq, format!("helper {helper}"), Vec::new(), false);
-            begin(reach, running, None, action);
+            begin(reach, running, RunBy::Helper(*helper), action);
         }
         Entry::HelperEnded {
-            outcome, network, ..
-        } => end(reach, running, None, outcome.status(), network.as_deref()),
+            helper,
+            outcome,
+            network,
+            ..
+        } => end(
+            reach,
+            running,
+            RunBy::Helper(*helper),
+            outcome.status(),
+            network.as_deref(),
+        ),
         _ => {}
     }
 }
 
-/// The command that runs: its call's id, or none for a run of the user's check or a helper, and what
-/// is known of it.
-type Running<'a> = Option<(Option<&'a str>, OutsideAction)>;
+/// What runs commands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunBy<'a> {
+    /// The call with this id.
+    Call(&'a str),
+    /// The user's check.
+    Check,
+    /// The helper with this number.
+    Helper(u32),
+}
 
-/// Makes `action` the command that runs. Commands run one at a time, so one that is still open was
-/// a run of the check that Halter died with.
+/// What runs commands now, and what is known of each.
+type Running<'a> = Vec<(RunBy<'a>, OutsideAction)>;
+
+/// Adds `action` to what runs. Only helpers run side by side, so anything else that is still open
+/// was a run of the check that Halter died with.
 fn begin<'a>(
     reach: &mut OutsideReach,
     running: &mut Running<'a>,
-    call_id: Option<&'a str>,
+    by: RunBy<'a>,
     action: OutsideAction,
 ) {
-    let cut_off = running.replace((call_id, action));
+    let is_helper = |by: RunBy<'_>| matches!(by, RunBy::Helper(_));
+    let cut_off = running.extract_if(.., |(other, _)| !(is_helper(by) && is_helper(*other)));
     reach.actions.extend(cut_off.map(|(_, action)| action));
+    running.push((by, action));
 }
 
-/// Takes in the end of the command of `call_id`, if that is the one that runs.
+/// Takes in the end of what `by` ran, if that is still open.
 fn end(
     reach: &mut OutsideReach,
     running: &mut Running<'_>,
-    call_id: Option<&str>,
+    by: RunBy<'_>,
     status: ToolStatus,
     network: Option<&NetworkUse>,
 ) {
-    if let Some((_, action)) = running.take_if(|(id, _)| *id == call_id) {
+    if let Some(at) = running.iter().position(|(other, _)| *other == by) {
+        let (_, action) = running.remove(at);
         let action = finished(action, status, network);
         reach.actions.extend(worth_naming(action));
     }
@@ -994,6 +1017,31 @@ mod tests {
                 "used": {"turns": 1, "usage": {"input_tokens": 1, "cache_read_tokens": 0,
                     "cache_write_tokens": 0, "output_tokens": 1}, "cost_usd": null}})
         };
+        // Those that run side by side end in any order.
+        let overlapping = reach(vec![
+            starts(1),
+            starts(2),
+            starts(3),
+            ends(3, "ended", &["pypi.org"]),
+            ends(1, "ended", &["example.com"]),
+        ]);
+        let reached = |seq: u64, host: &str| OutsideAction {
+            hosts: vec![host.to_owned()],
+            ..action(seq, &format!("helper {seq}"))
+        };
+        let never_ended = OutsideAction {
+            cut_off: true,
+            ..action(2, "helper 2")
+        };
+        assert_eq!(
+            overlapping.actions,
+            [
+                reached(1, "example.com"),
+                never_ended,
+                reached(3, "pypi.org")
+            ]
+        );
+
         let lines = vec![
             starts(1),
             ends(1, "ended", &["pypi.org"]),
