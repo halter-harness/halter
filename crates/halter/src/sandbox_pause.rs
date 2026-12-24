@@ -107,11 +107,11 @@ impl Requests {
 
     /// Whether everything is paused and Halter has not asked for the end of that. A pause that is
     /// beginning or ending gets `limit` to do so first.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn keep_everything_paused(&self, limit: Duration) -> bool {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + limit;
-        while Instant::now() < end {
+        loop {
             let phase = self.phase();
             match *phase {
                 Phase::Off => return false,
@@ -119,9 +119,11 @@ impl Requests {
                 Phase::On | Phase::Changing => {}
             }
             drop(phase);
+            if Instant::now() >= end {
+                return false;
+            }
             thread::sleep(BETWEEN_LOOKS);
         }
-        false
     }
 }
 
@@ -319,4 +321,73 @@ enum State {
 fn signal(pid: Pid, signal: Signal) {
     // The one error is ESRCH: the process has ended.
     let _ = kill(pid, signal);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::os::fd::OwnedFd;
+
+    use super::*;
+
+    /// Long enough that a test which waits for all of it is seen to hang.
+    const LONG: Duration = Duration::from_secs(1000);
+
+    /// Requests in this phase, and the end of the pipe that Halter has.
+    fn requests(phase: Phase) -> (Requests, File) {
+        let (pipe, halter) = io::pipe().unwrap();
+        let requests = Requests {
+            pipe: File::from(OwnedFd::from(pipe)),
+            phase: Mutex::new(phase),
+        };
+        (requests, File::from(OwnedFd::from(halter)))
+    }
+
+    #[test]
+    fn a_pause_that_halter_did_not_end_is_kept() {
+        let (requests, _halter) = requests(Phase::On);
+
+        assert!(requests.keep_everything_paused(LONG));
+    }
+
+    #[test]
+    fn a_pause_that_halter_asked_to_end_is_not_kept_though_nobody_has_read_that_yet() {
+        let (requests, mut halter) = requests(Phase::On);
+        halter.write_all(&[GO_ON]).unwrap();
+
+        assert!(!requests.keep_everything_paused(Duration::ZERO));
+        thread::scope(|threads| {
+            let kept = threads.spawn(|| requests.keep_everything_paused(LONG));
+            assert_eq!(requests.next(), Some(GO_ON));
+            *requests.phase() = Phase::Off;
+            assert!(!kept.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_pause_that_begins_or_ends_is_waited_for_up_to_the_limit() {
+        let (requests, _halter) = requests(Phase::Changing);
+
+        assert!(!requests.keep_everything_paused(Duration::ZERO));
+        thread::scope(|threads| {
+            let kept = threads.spawn(|| requests.keep_everything_paused(LONG));
+            *requests.phase() = Phase::On;
+            assert!(kept.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_request_changes_the_phase_as_it_is_read() {
+        let (requests, mut halter) = requests(Phase::On);
+        halter.write_all(&[GO_ON]).unwrap();
+        assert!(requests.is_waiting());
+
+        assert_eq!(requests.next(), Some(GO_ON));
+
+        assert!(*requests.phase() == Phase::Changing);
+        assert!(!requests.is_waiting());
+        drop(halter);
+        assert!(requests.is_waiting());
+        assert_eq!(requests.next(), None);
+    }
 }

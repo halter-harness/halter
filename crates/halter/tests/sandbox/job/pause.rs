@@ -114,14 +114,16 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
 }
 
 #[tokio::test]
-async fn a_paused_job_can_be_stopped() {
-    let mut running = Running::new(&["writes other"], &["other"]).await;
+async fn a_paused_job_that_is_stopped_can_still_end_as_it_wants_to() {
+    let ends_well = "trap 'echo x > ended_well; exit' TERM; writes other";
+    let mut running = Running::new(&[ends_well], &["other"]).await;
     within_3_seconds(running.jobs.pause()).await.unwrap();
 
     running.jobs.stop(1, JobEnding::StoppedByUser);
     let ended = within_3_seconds(running.jobs.next_ended()).await.unwrap();
 
     assert_eq!(ended.ending, JobEnding::StoppedByUser);
+    assert!(running.file("ended_well").exists());
     assert_eq!(running.jobs.pause().await, Ok(Vec::new()));
 }
 
