@@ -10,12 +10,14 @@ use std::time::Duration;
 use halter_core::job_ending::JobEnding;
 use halter_core::newest_job_output::job_output_size;
 use halter_core::sandbox::stand_in::is_stand_in;
+use halter_core::unseen_characters::with_unseen_written_out;
 use jiff::Timestamp;
 use nix::sys::signal::Signal;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::text_log::in_one_row;
 use crate::ui::checkpoint_words::size;
 use crate::ui::file_differences::said;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
@@ -277,9 +279,10 @@ impl JobsPage {
     ) -> Vec<Line<'static>> {
         let bold = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
         let quiet = Style::new().fg(theme.quiet);
+        let command = with_unseen_written_out(job.command.trim());
         let mut lines = said(&format!("Output of job {}", job.number), width, bold);
         lines.push(Line::default());
-        lines.extend(said(job.command.trim(), width, Style::new().fg(theme.text)));
+        lines.extend(said(&command, width, Style::new().fg(theme.text)));
         let mut about = self.state(job);
         if let Some(time) = time(job, now) {
             about = match &job.end {
@@ -530,7 +533,7 @@ impl Columns {
 /// The first line of a command, with a mark where more follow.
 fn first_line(command: &str) -> String {
     let mut lines = command.trim().lines();
-    let first = plain(lines.next().unwrap_or_default());
+    let first = in_one_row(lines.next().unwrap_or_default());
     match lines.next() {
         Some(_) => format!("{first} {}", marks::FOLDED),
         None => first,
@@ -643,6 +646,17 @@ mod tests {
         assert_eq!(page.chosen, 1);
         let page = JobsPage::new(vec![job(1, ended()), job(2, ended())]);
         assert_eq!(page.chosen, 1);
+    }
+
+    #[test]
+    fn a_command_hides_no_character_from_the_user() {
+        let mut hiding = job(1, None);
+        hiding.command = "echo \u{202e}txt".to_owned();
+        let mut page = JobsPage::new(vec![hiding]);
+        for _ in ["in the list", "above its output"] {
+            assert!(text(&mut page, 0).contains("echo \\u{202e}txt"));
+            page.take_key(KeyCode::Enter);
+        }
     }
 
     #[test]
