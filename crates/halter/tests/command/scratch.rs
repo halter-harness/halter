@@ -124,7 +124,6 @@ impl Scratch {
     }
 
     /// Keeps the profile's sessions under 40,000 tokens.
-    #[cfg(feature = "crash-points")]
     pub(crate) fn compact_early(&self) {
         let path = self.0.join("profile.toml");
         let profile = fs::read_to_string(&path).unwrap();
