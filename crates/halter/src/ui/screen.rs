@@ -4414,6 +4414,7 @@ pub(crate) mod tests {
         state.take_event(job_ended(11, "43:11.000", 1, &ending, 1, 1));
         let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
         assert!(shown.contains("1 job is running and will be stopped. Close?"));
+        assert!(shown.contains("stop the job and close"), "{shown}");
         state.take_event(job_ended(12, "43:11.000", 4, &ending, 1, 1));
         let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
         assert!(
