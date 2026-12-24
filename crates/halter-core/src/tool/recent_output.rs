@@ -64,7 +64,7 @@ mod tests {
         assert!(!recent.holds_after("first", 0));
         assert!(recent.bytes.len() <= 2 * RECENT_BYTES);
         recent.push(b"middle");
-        recent.push(&[b'.'; 1_000_000]);
+        recent.push(&vec![b'.'; 1_000_000]);
         assert!(recent.holds_after("middle", 0), "a megabyte is kept");
 
         recent.push(b"last");
