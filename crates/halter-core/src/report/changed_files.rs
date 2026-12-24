@@ -95,7 +95,7 @@ fn is_in_snapshots(file: &str, not_tracked: &NotTracked) -> bool {
 }
 
 /// The files of the edits that worked, on a branch that a rewind left too.
-fn edited_files(lines: &[Line]) -> BTreeSet<String> {
+pub(crate) fn edited_files(lines: &[Line]) -> BTreeSet<String> {
     let all: Vec<&Line> = lines.iter().collect();
     let edits = past_calls(&all).into_values().filter_map(|call| {
         let Block::ToolCall { name, input, .. } = call.block else {

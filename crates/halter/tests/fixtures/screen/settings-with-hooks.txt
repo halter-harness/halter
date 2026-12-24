@@ -2,8 +2,6 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      Settings
-
       This project    Now
       MCP servers     None
       Skills          None
@@ -20,6 +18,8 @@
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off
+      Advisor         Off
+
 
       Scripts of yours that Halter runs before or after a call. One before a call can block it.
 
@@ -36,9 +36,9 @@
 
 
 
-
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
 
 
 

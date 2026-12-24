@@ -439,6 +439,7 @@ fn reached(call: &Reaching) -> ReportRow {
         ReachedBy::Server(server) => format!("{} {}", server.name, server.tool),
         ReachedBy::Web(WebTool::Search) => "web search".to_owned(),
         ReachedBy::Web(WebTool::Fetch) => "web fetch".to_owned(),
+        ReachedBy::Advisor(model) => format!("advisor {model}"),
     };
     let mut hosts = call.hosts.clone();
     if call.requests_unnamed > 0 {
@@ -453,7 +454,11 @@ fn reached(call: &Reaching) -> ReportRow {
         parts.push(format!("It was given {}.", call.credentials.join(", ")));
     }
     if parts.is_empty() {
-        parts.push("Sent.".to_owned());
+        let sent = match call.by {
+            ReachedBy::Advisor(_) => "Got the user's messages, what ran and the diff.",
+            ReachedBy::Command(_) | ReachedBy::Server(_) | ReachedBy::Web(_) => "Sent.",
+        };
+        parts.push(sent.to_owned());
     }
     ReportRow::at(call.seq, parts.join(" ")).quoting(by)
 }
@@ -837,6 +842,18 @@ mod tests {
         assert_eq!(all.quoted, "web fetch");
         assert_eq!(call(&[], 1, &[]).words, "Reached 1 request.");
         assert_eq!(call(&[], 0, &["KEY"]).words, "It was given KEY.");
+        let asked = reached(&Reaching {
+            seq: 3,
+            by: ReachedBy::Advisor("example-model-2".to_owned()),
+            hosts: Vec::new(),
+            requests_unnamed: 0,
+            credentials: Vec::new(),
+        });
+        assert_eq!(asked.quoted, "advisor example-model-2");
+        assert_eq!(
+            asked.words,
+            "Got the user's messages, what ran and the diff."
+        );
     }
 
     #[test]

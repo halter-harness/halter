@@ -256,7 +256,7 @@ fn read_check_or_helper(
         Entry::CheckFinished {
             status, network, ..
         } => end(reach, running, RunBy::Check, *status, network.as_deref()),
-        Entry::HelperStarted { helper, .. } => {
+        Entry::HelperStarted { helper, role, .. } if role.runs_commands() => {
             // How many commands it ran is not known here, so it counts as one.
             add_command(reach, boundary, workspace, session);
             // Its commands stand in its own record, so it is named in their place.
@@ -1064,6 +1064,14 @@ mod tests {
         assert_eq!((reach.calls, reach.commands), (0, 3));
         assert_eq!(reach.folders.len(), 3);
         assert!(reach.network_known);
+
+        // An advisor runs no command, whether its question had an answer or not.
+        let mut asks = starts(1);
+        asks["role"] = json!("advisor");
+        let asked =
+            super::outside_reach(&record(vec![asks.clone()]), 0, Path::new("/work/project"));
+        assert_eq!((asked.commands, asked.actions), (0, Vec::new()));
+        assert!(asked.network_known);
 
         let lines = record(vec![starts(1)]);
         let workspace = Path::new("/work/project");

@@ -7,6 +7,7 @@
 )]
 
 mod acp;
+mod advisor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod attacks;
 mod checkpoints_off;

@@ -240,7 +240,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// A snapshot of the workspace as it is now, or why it failed. None when the session takes no
     /// checkpoints.
-    async fn snapshot_now(
+    pub(super) async fn snapshot_now(
         &mut self,
     ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
         self.wait_for_first_snapshot().await?;
@@ -322,7 +322,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    fn rewound_session(&self) -> RewoundSession<'_> {
+    pub(super) fn rewound_session(&self) -> RewoundSession<'_> {
         RewoundSession {
             lines: &self.log.lines,
             id: &self.id,

@@ -10,8 +10,8 @@ use super::{InForce, OnReturn, Question, Row, Sheet};
 pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
     let turns_on = !policy.only_local.by_user;
     let mut about = vec![
-        "Allows only models that run on this machine, for the reviewer too, and turns web search \
-         off. Commands and MCP servers still reach the hosts you approved."
+        "Allows only models that run on this machine, for the reviewer and the advisor \
+         too, and turns web search off. Commands and MCP servers still reach the hosts you approved."
             .to_owned(),
     ];
     about.push(if policy.only_local.by_project {

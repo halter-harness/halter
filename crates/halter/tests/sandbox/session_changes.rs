@@ -3,13 +3,15 @@
 use std::ffi::OsString;
 use std::fs;
 
+use halter_core::advisor::{ASK_ADVISOR, advisor_tool};
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::clock::ManualClock;
-use halter_core::event::{Entry, Line};
-use halter_core::model::{Block, StopReason};
+use halter_core::event::{EndReason, Entry, Line};
+use halter_core::helper::SharedModel;
+use halter_core::model::{Block, Message, StopReason};
 use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RewindKind,
@@ -25,7 +27,7 @@ use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
-use crate::failed_snapshot::{TOKEN, failing_store, hidden_failure};
+use crate::failed_snapshot::{TOKEN, failing_store, hanging_store, hidden_failure};
 use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::store::halter;
 use crate::support::within_3_seconds;
@@ -274,4 +276,124 @@ async fn a_credential_is_hidden_in_why_the_changes_cannot_be_told() {
 
     let failure = hidden_failure();
     assert_eq!(told, Err(FilesUntouched::SnapshotFailed { failure }));
+}
+
+/// A session with `checkpoints` whose model runs `command`, if any, and then asks the advisor, and
+/// that advisor.
+fn asking_after(
+    scratch: &Scratch,
+    checkpoints: CheckpointStore,
+    command: Option<&str>,
+) -> (OpenSessionHandle, ScriptedModel) {
+    let call = |id: &str, name: &str, input| Block::ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        input,
+    };
+    let runs = command.map(|command| call("call_1", "shell", json!({"command": command})));
+    let asks = call("call_2", ASK_ADVISOR, json!({"question": "Is that all?"}));
+    let calls = runs.into_iter().chain([asks]);
+    let replies = calls.map(|call| reply(StopReason::ToolUse, vec![call]));
+    let model = ScriptedModel::new(replies.chain([done()]).collect());
+    let advisor = ScriptedModel::new(vec![done()]);
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    setup.checkpoints = CheckpointSetup::On(Box::new(checkpoints));
+    let shared = SharedModel::new(advisor.clone());
+    setup.added_tools = vec![advisor_tool(setup.profile.clone(), shared)];
+    let session = open(setup, model, None).expect("the session opens");
+    (session, advisor)
+}
+
+/// What the advisor read.
+fn read_by(advisor: &ScriptedModel) -> String {
+    let requests = advisor.requests();
+    let [Message::User { text, .. }] = requests[0].messages.as_slice() else {
+        panic!("it gets one message");
+    };
+    text.clone()
+}
+
+#[tokio::test]
+async fn the_advisor_gets_a_diff_of_the_sessions_changes_without_what_the_project_ignores() {
+    let scratch = Scratch::new();
+    let write = |name: &str, contents: &str| {
+        fs::write(scratch.0.join("work").join(name), contents).expect("the workspace is writable");
+    };
+    write("list.txt", "pears\n");
+    write(".gitignore", "*.env\n");
+    write("made-up.env", "OLD=1\n");
+    let store = real_store(&scratch, &clock()).await;
+    let command = format!("echo {TOKEN} >> list.txt; echo x > new.txt; echo NEW=2 > made-up.env");
+    let (mut session, advisor) = asking_after(&scratch, store, Some(&command));
+    let words = format!("use {TOKEN}");
+    send(&session, Command::Message(words)).await;
+    within_3_seconds(prompt_end(&mut session.events)).await;
+    close(session).await;
+
+    let text = read_by(&advisor);
+    let changed = "<what_changed>\n\
+        --- a/list.txt\n+++ b/list.txt\n@@ -1 +1,2 @@\n pears\n+[CI_TOKEN]\n\
+        --- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n\
+        Changed files that are left out, since the project ignores them: 1\n</what_changed>";
+    assert!(text.contains(changed), "{text}");
+    assert!(!text.contains(TOKEN), "{text}");
+}
+
+#[tokio::test]
+async fn a_file_that_was_ignored_until_the_session_took_the_rule_away_is_only_named() {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    fs::create_dir(work.join("app")).expect("the workspace is writable");
+    for (name, contents) in [
+        ("app/.gitignore", "*.env\n"),
+        ("app/made-up.env", "KEY=1\n"),
+        ("list.txt", "pears\n"),
+    ] {
+        fs::write(work.join(name), contents).expect("the workspace is writable");
+    }
+    let store = real_store(&scratch, &clock()).await;
+    let command = "mv app backend; echo plums >> list.txt";
+    let (mut session, advisor) = asking_after(&scratch, store, Some(command));
+    prompt(&mut session).await;
+    close(session).await;
+
+    let text = read_by(&advisor);
+    assert!(!text.contains("KEY=1"), "{text}");
+    assert!(
+        text.contains("is not shown:\n    app/made-up.env\n"),
+        "{text}"
+    );
+    assert!(text.contains("+plums"), "{text}");
+}
+
+#[tokio::test]
+async fn a_cancel_ends_the_wait_for_what_the_advisor_is_to_read() {
+    for work in [
+        "",
+        "*'\"job\":\"snapshot\"'*) echo '{\"answer\":{\"Ok\":\"0a\"}}';;",
+    ] {
+        let scratch = Scratch::new();
+        let store = hanging_store(&scratch.0, scratch.0.join("work"), work).await;
+        let (mut session, advisor) = asking_after(&scratch, store, None);
+        send(&session, Command::Message("go on".to_owned())).await;
+        within_3_seconds(async {
+            while let Some(event) = session.events.recv().await {
+                let asks = |entry: &Entry| matches!(entry, Entry::ToolCallStarted { name, .. } if name == ASK_ADVISOR);
+                if matches!(&event, Event::Recorded(line) if asks(&line.entry)) {
+                    break;
+                }
+            }
+        })
+        .await;
+        send(&session, Command::Cancel).await;
+        let end = within_3_seconds(prompt_end(&mut session.events)).await;
+        close(session).await;
+
+        assert_eq!(end, EndReason::Cancelled);
+        assert_eq!(advisor.requests().len(), 0);
+    }
 }

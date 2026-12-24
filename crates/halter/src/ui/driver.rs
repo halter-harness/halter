@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+use halter_core::advisor::ASK_ADVISOR;
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
@@ -1475,6 +1476,9 @@ fn switch_here(
         PolicyChange::Explorers(on) => {
             switch_own_tool_here(EXPLORE, Addition::Explorers, *on, state, in_force)
         }
+        PolicyChange::Advisor(on) => {
+            switch_own_tool_here(ASK_ADVISOR, Addition::Advisor, *on, state, in_force)
+        }
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -1574,19 +1578,28 @@ fn model_came(in_force: &InForce, state: &State) -> bool {
         })
 }
 
-/// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
-/// with it, and on a hosted model it takes no prompt until another is picked.
+/// Keeps the open session to models that run on this machine, or no longer. Its web search and its
+/// advisor, which may be anywhere, go off with it, and on a hosted model it takes no prompt until another is picked.
 fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
     let only_local = OnlyLocal {
         by_user: on,
         ..in_force.only_local
     };
     state.keep_to_local_models(on, why_this_one_waits(only_local, in_force, state));
-    if on {
-        switch_search_here(false, state, in_force)
-    } else {
-        SwitchedHere::Not
+    if !on {
+        return SwitchedHere::Not;
     }
+    if !in_force.can_ask_the_advisor() {
+        join(Addition::Advisor, false, state, in_force);
+        return switch_search_here(false, state, in_force);
+    }
+    let mut words = words_for_a_tool(ASK_ADVISOR, false);
+    if in_force.has_the_search() {
+        words.extend(words_for_the_search(false));
+    } else {
+        join(Addition::WebSearch, false, state, in_force);
+    }
+    SwitchedHere::Told(state.give_words(words))
 }
 
 /// Switches Halter's own `tool` in the open session, which gets it as `addition` with its next
@@ -1622,7 +1635,8 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::Skill { on, .. }
         | PolicyChange::Search(on)
         | PolicyChange::NoteProposals(on)
-        | PolicyChange::Explorers(on) => (!on).then_some("Off"),
+        | PolicyChange::Explorers(on)
+        | PolicyChange::Advisor(on) => (!on).then_some("Off"),
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
@@ -2092,6 +2106,8 @@ mod tests {
         with_proposals.tools = words_for_a_tool(PROPOSE_NOTE, true);
         let mut with_explorers = session.clone();
         with_explorers.tools = words_for_a_tool(EXPLORE, true);
+        let mut with_an_advisor = session.clone();
+        with_an_advisor.tools = words_for_a_tool(ASK_ADVISOR, true);
         for (change, session, is_switched) in [
             (server("github", false), &session, true),
             (server("docs", true), &session, true),
@@ -2105,6 +2121,8 @@ mod tests {
             (PolicyChange::NoteProposals(false), &session, false),
             (PolicyChange::Explorers(false), &with_explorers, true),
             (PolicyChange::Explorers(false), &session, false),
+            (PolicyChange::Advisor(false), &with_an_advisor, true),
+            (PolicyChange::Advisor(false), &session, false),
             (hook("/opt/guard.sh", true), &session, true),
             (hook("/opt/other.sh", true), &session, false),
             (skill(false), &session, false),
@@ -2136,13 +2154,14 @@ mod tests {
                 PolicyChange::Search(on),
                 PolicyChange::NoteProposals(on),
                 PolicyChange::Explorers(on),
+                PolicyChange::Advisor(on),
             ] {
                 let switched = switch_here(&change, &mut state, &session, None);
                 assert_eq!(switched, then, "{change:?}");
                 let there = switch_here(&change, &mut State::new(), &outside, None);
                 assert_eq!(there, SwitchedHere::Not, "{change:?}");
             }
-            assert_eq!(state.joining().len(), if on { 4 } else { 0 });
+            assert_eq!(state.joining().len(), if on { 5 } else { 0 });
         }
     }
 
@@ -2264,6 +2283,7 @@ mod tests {
             (PolicyChange::NoteProposals(false), Some("Off")),
             (PolicyChange::NoteProposals(true), None),
             (PolicyChange::Explorers(false), Some("Off")),
+            (PolicyChange::Advisor(false), Some("Off")),
             (hook("/opt/guard.sh", false), Some("Off")),
             (hook("/opt/guard.sh", true), Some("On")),
             (PolicyChange::Checkpoints(false), None),
@@ -2361,6 +2381,20 @@ mod tests {
         let note = "Only local models are allowed, and example-hosted runs elsewhere. /model picks \
                     another.";
         assert_eq!(state.note.as_deref(), Some(note));
+
+        // An advisor can be anywhere, so it goes off too, with the search or alone.
+        let advisor_off = words_for_a_tool(ASK_ADVISOR, false);
+        session.tools.extend(words_for_a_tool(ASK_ADVISOR, true));
+        let mut both_off = words_for_the_search(false);
+        both_off.extend(advisor_off.clone());
+        for expected in [both_off, advisor_off] {
+            let switched = switch_here(&PolicyChange::OnlyLocal(true), &mut state, &session, None);
+            let Some(Action::Change(change)) = switched.into_action() else {
+                panic!("the advisor goes off");
+            };
+            assert_eq!(change.tools, expected);
+            session.tools = words_for_a_tool(ASK_ADVISOR, true);
+        }
 
         // The project's own file still asks for it.
         session.only_local.by_project = true;

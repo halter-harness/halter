@@ -16,7 +16,10 @@ pub(super) fn note_proposals(in_file: bool, in_force: &InForce) -> ToolSwitch {
         brings: "proposed notes",
         lets: "propose notes",
         about: "Lets the model propose notes about the project. You keep or discard each one in \
-                /notes, and no session is sent it before you keep it.",
+                /notes, and no session is sent it before you keep it."
+            .to_owned(),
+        needs_sandbox: true,
+        cannot_be_on: None,
         in_file,
         why_not_here: why_not_here(in_force),
         change: PolicyChange::NoteProposals,

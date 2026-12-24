@@ -41,6 +41,9 @@ pub enum PolicyChange {
     NoteProposals(bool),
     /// Whether the model may ask explorers about the code.
     Explorers(bool),
+    /// Whether the model may ask the advisor that the user's file names. The change fails where it
+    /// names none.
+    Advisor(bool),
     /// Whether the user's file allows only models that run on this machine.
     OnlyLocal(bool),
     /// A new server under a name that the file doesn't use yet. No project has it on and none of its
@@ -136,6 +139,10 @@ impl PolicyChange {
                 Some(PolicyChange::NoteProposals(extensions.notes.propose))
             }
             PolicyChange::Explorers(_) => Some(PolicyChange::Explorers(policy.explore)),
+            PolicyChange::Advisor(_) => {
+                let advisor = policy.advisor.as_ref()?;
+                Some(PolicyChange::Advisor(advisor.enabled))
+            }
             PolicyChange::OnlyLocal(_) => Some(PolicyChange::OnlyLocal(policy.only_local.by_user)),
             PolicyChange::NewServer { name, .. } => {
                 let server = extensions.servers.get(name)?;
@@ -289,7 +296,18 @@ pub async fn change_policy(
     let value = change.as_in(&current, workspace);
     let same_reviewer =
         *change != PolicyChange::WhenAsked(WhenAsked::Review) || current.review == shown.review;
-    if value != change.as_in(shown, workspace) || value.as_ref() == Some(change) || !same_reviewer {
+    let profile = |policy: &Policy| {
+        policy
+            .advisor
+            .as_ref()
+            .map(|advisor| advisor.profile.clone())
+    };
+    let same_advisor =
+        *change != PolicyChange::Advisor(true) || profile(&current) == profile(shown);
+    if value != change.as_in(shown, workspace)
+        || value.as_ref() == Some(change)
+        || !(same_reviewer && same_advisor)
+    {
         return Ok(ChangeOutcome::NotWritten(current));
     }
     let is_made =

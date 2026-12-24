@@ -18,13 +18,16 @@ use halter_core::resume::StoppedSession;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionError;
 
+use crate::advisor_setup::advisor;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::explorer_setup::explorer;
 use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::remove_session_temp;
+use crate::price_list;
 use crate::resume::{prepare, who_answers};
+use crate::run::utc_day;
 use crate::sandbox_choice::setting_of;
 use crate::session_hooks::hooks_for_a_session;
 use crate::ui::settings_page::InForce;
@@ -41,6 +44,8 @@ pub(crate) enum Addition {
     ProposedNotes,
     /// The tool with which the model asks explorers.
     Explorers,
+    /// The tool with which the model asks the advisor.
+    Advisor,
     /// The MCP server of this name.
     Server(String),
 }
@@ -52,6 +57,7 @@ impl Addition {
             Addition::WebSearch => "the web search",
             Addition::ProposedNotes => "proposed notes",
             Addition::Explorers => "explorers",
+            Addition::Advisor => "the advisor",
             Addition::Server(name) => name,
         }
     }
@@ -255,6 +261,18 @@ fn added(
                 let profile = &manifest.profile;
                 let tool = explorer(policy, profile, model, sandbox, &session, person)?;
                 let off = || Outcome::CannotRun("explorers are off".to_owned());
+                let tool = tool.ok_or_else(off)?;
+                added
+                    .tools
+                    .extend(Some(tool).filter(|tool| !is_told_of(tool)));
+            }
+            Addition::Advisor => {
+                let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
+                let now = SystemClock.now();
+                let list_for = |provider| price_list::newest_in_home(provider, now);
+                let tool = advisor(policy, person, &utc_day(now), &session, list_for);
+                let tool = tool.map_err(Outcome::CannotRun)?;
+                let off = || Outcome::CannotRun("the advisor is off".to_owned());
                 let tool = tool.ok_or_else(off)?;
                 added
                     .tools

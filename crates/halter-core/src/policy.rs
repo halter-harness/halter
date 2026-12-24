@@ -81,6 +81,8 @@ pub struct Policy {
     pub when_asked: Option<WhenAsked>,
     /// The reviewer the user's file names, if any.
     pub review: Option<ReviewSettings>,
+    /// The advisor the user's file names, if any.
+    pub advisor: Option<AdvisorSettings>,
     /// What the user's file says about checkpoints of the workspace.
     pub checkpoints: CheckpointSettings,
     /// How many minutes a session with a person at it waits for a model that can't be reached, or
@@ -149,6 +151,16 @@ pub struct ReviewSettings {
     pub profile: PathBuf,
     /// Whether the files a questioned command runs are sent to the reviewer with it.
     pub send_files: bool,
+}
+
+/// The stronger model that a session's model can ask for advice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvisorSettings {
+    /// The advisor's profile file, with `~` expanded. It lies where the reviewer's may lie, so the
+    /// agent cannot change which model gets the user's code.
+    pub profile: PathBuf,
+    /// Whether sessions get it.
+    pub enabled: bool,
 }
 
 /// Whether Halter takes checkpoints of the workspace, and what it keeps of them.
@@ -304,6 +316,7 @@ struct UserFile {
     sandbox: Option<SandboxSetting>,
     when_asked: Option<WhenAsked>,
     review: Option<ReviewTable>,
+    advisor: Option<AdvisorTable>,
     wait_for_model_minutes: Option<u32>,
     #[serde(default)]
     checkpoints: CheckpointsTable,
@@ -342,6 +355,14 @@ struct ReviewTable {
     profile: String,
     #[serde(default = "sends_files")]
     send_files: bool,
+}
+
+/// The advisor, which is on once there is a table unless it says otherwise.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvisorTable {
+    profile: String,
+    enabled: Option<bool>,
 }
 
 /// Script files go to the reviewer unless the user's file says not to.
@@ -672,23 +693,42 @@ fn apply_user_file(
     }
     policy.extensions.project_servers = switches.servers_on();
     if let Some(review) = file.review {
-        let profile =
-            expand(&review.profile, home).map_err(|problem| bad("review.profile", problem))?;
-        if !outside_writable_folders(&profile, workspace, &policy.writable) {
-            return Err(bad(
-                "review.profile",
-                "it lies in the workspace or a writable folder, where a command could change \
-                 which model answers, or its place cannot be known"
-                    .to_owned(),
-            ));
-        }
+        let profile = profile_out_of_reach(&review.profile, workspace, home, policy)
+            .map_err(|problem| bad("review.profile", problem))?;
         policy.review = Some(ReviewSettings {
             profile,
             send_files: review.send_files,
         });
     }
+    if let Some(advisor) = file.advisor {
+        let profile = profile_out_of_reach(&advisor.profile, workspace, home, policy)
+            .map_err(|problem| bad("advisor.profile", problem))?;
+        policy.advisor = Some(AdvisorSettings {
+            profile,
+            enabled: advisor.enabled.unwrap_or(true),
+        });
+    }
     policy.only_local.by_user = file.rules.local_only;
     add_rules(file.rules, path, &mut policy.rules)
+}
+
+/// The place of the profile that a table names as `named`, or what is wrong with it. No command may be
+/// able to write there.
+fn profile_out_of_reach(
+    named: &str,
+    workspace: &Path,
+    home: Option<&Path>,
+    policy: &Policy,
+) -> Result<PathBuf, String> {
+    let profile = expand(named, home)?;
+    if !outside_writable_folders(&profile, workspace, &policy.writable) {
+        return Err(
+            "it lies in the workspace or a writable folder, where a command could change \
+             which model answers, or its place cannot be known"
+                .to_owned(),
+        );
+    }
+    Ok(profile)
 }
 
 /// Adds the servers, the hooks, the search and the notes of the user's file. The hooks and the
