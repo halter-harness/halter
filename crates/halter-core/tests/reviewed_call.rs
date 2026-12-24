@@ -278,18 +278,17 @@ impl Running {
 
     /// Reads lines until one matches.
     async fn line_where(&mut self, wanted: impl Fn(&Entry) -> bool) -> Line {
-        within(async {
-            loop {
-                let event = self.handle.events.recv().await.expect("the line comes");
-                if let Event::Recorded(line) = event {
-                    self.lines.push(line.clone());
-                    if wanted(&line.entry) {
-                        return line;
-                    }
+        loop {
+            let event = within(self.handle.events.recv())
+                .await
+                .expect("the line comes");
+            if let Event::Recorded(line) = event {
+                self.lines.push(line.clone());
+                if wanted(&line.entry) {
+                    return line;
                 }
             }
-        })
-        .await
+        }
     }
 
     async fn send(&self, command: Command) {
@@ -302,15 +301,12 @@ impl Running {
 
     /// Reads every line until the session stops, and returns the lines and how it stopped.
     async fn stop(mut self) -> (Result<EndReason, SessionError>, Vec<Line>) {
-        let end = within(async {
-            while let Some(event) = self.handle.events.recv().await {
-                if let Event::Recorded(line) = event {
-                    self.lines.push(line);
-                }
+        while let Some(event) = within(self.handle.events.recv()).await {
+            if let Event::Recorded(line) = event {
+                self.lines.push(line);
             }
-            self.handle.finish().await
-        })
-        .await;
+        }
+        let end = within(self.handle.finish()).await;
         (end, self.lines)
     }
 
@@ -325,6 +321,8 @@ impl Running {
     }
 }
 
+/// Fails the test instead of hanging it. A session is waited for event by event, so that a long one
+/// doesn't run out of time on a busy machine.
 async fn within<T>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(PATIENCE, work)
         .await
@@ -836,11 +834,8 @@ async fn resume_reviewed_within(
         Some(reviewer),
     )
     .expect("the session resumes");
-    within(async {
-        while handle.events.recv().await.is_some() {}
-        handle.finish().await
-    })
-    .await
+    while within(handle.events.recv()).await.is_some() {}
+    within(handle.finish()).await
 }
 
 #[tokio::test]
