@@ -4,7 +4,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,9 +36,6 @@ const NOTHING_CHANGES: Duration = Duration::from_millis(10);
 
 /// How long to wait between two tries to get the pipes for the lists.
 const BETWEEN_TRIES: Duration = Duration::from_millis(1);
-
-/// A program of the system's that does nothing.
-const ENDS_AT_ONCE: &str = "/usr/bin/true";
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -320,38 +316,24 @@ fn follow_the_killed(left: &mut Vec<Pid>, newest: (u32, Instant), end: Instant) 
     }
 }
 
-/// Kills every other process in the sandbox that asking for each number finds in half of the time until
-/// `end`. In the other half it follows those that start others, again and again from a new process,
-/// since one that is just being made can be missed.
+/// Kills every other process in the sandbox that asking for each number finds until `end`.
+///
+/// The first time, which takes half of the time at most, they all get it at one moment. After that, each
+/// new one is killed as soon as it is found and followed from there. A program that always starts its
+/// successor would be gone from its number once all the others were asked for.
 fn kill_without_a_list(end: Instant) {
     // This runs in its own process, outside the clock Halter passes around.
     let now = Instant::now();
     let halfway = now + end.saturating_duration_since(now) / 2;
-    let mut left = kill_each(&look_for_every_other(halfway).collect::<Vec<_>>());
+    let killed = kill_each(&look_for_every_other(halfway).collect::<Vec<_>>());
     while Instant::now() < end {
-        match start_the_newest() {
-            Some(newest) => follow_the_killed(&mut left, newest, end),
-            // The job may have used up all the processes that can run at once. Then asking for each
-            // number again is all that is left, and one that is gone leaves room.
-            None => left = kill_each(&look_for_every_other(end).collect::<Vec<_>>()),
+        // One that got the signal before may still be ending. What it was starting has its own number.
+        for new in look_for_every_other(end).filter(|other| !killed.contains(&other.pid)) {
+            signal(new.pid, Signal::SIGKILL);
+            let newest = (new.pid.as_raw().unsigned_abs(), Instant::now());
+            follow_the_killed(&mut vec![new.pid], newest, end);
         }
     }
-}
-
-/// Starts a process and ends it, and gives its number with a moment before that. What starts later gets
-/// the numbers after it, as with the process that reads a list. None when no process can start.
-fn start_the_newest() -> Option<(u32, Instant)> {
-    // This runs in its own process, outside the clock Halter passes around.
-    let then = Instant::now();
-    let mut process = Command::new(ENDS_AT_ONCE)
-        .stdin(Stdio::null())
-        .spawn()
-        .ok()?;
-    // Another one in the sandbox can have stopped it, and then it would never end by itself. The kill
-    // fails only when it is gone already.
-    let _ = process.kill();
-    process.wait().ok()?;
-    Some((process.id(), then))
 }
 
 /// Every other process in the sandbox, found by asking for each number there is until `end`.
@@ -497,6 +479,7 @@ fn look_at(pid: Pid) -> Option<(Other, bool)> {
 mod tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
+    use std::process::Command;
 
     use nix::sys::wait::{WaitPidFlag, waitpid};
 
