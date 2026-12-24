@@ -9,6 +9,7 @@ use halter_core::model_list::{LocalFile, LocalModel, ModelList, UnfinishedFile, 
 use halter_core::profile::Profile;
 use halter_core::sha256::sha256_hex;
 
+use crate::dialog::Dialog;
 use crate::scratch::{Scratch, last_error_line, output};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -305,5 +306,11 @@ fn a_file_of_the_disk_is_shown_and_waits_for_someone_at_a_terminal() {
     let said_ahead = "halter: --yes counts only for a model from a maker or an uploader that \
                       Halter knows, and anybody else's needs a yes at a terminal";
     assert_eq!(known.refused(&["get", file, "--yes"]), said_ahead);
+
+    let mut asked = Dialog::start(known.scratch.halter(&["models", "get", file]));
+    asked.page_up_to("Use it? [y/N] ");
+    let (status, end) = asked.end_with("n");
+    assert_eq!(status, 0);
+    assert!(end.ends_with("halter: nothing was added\n"), "{end}");
     assert_eq!(known.list().local.len(), 2);
 }

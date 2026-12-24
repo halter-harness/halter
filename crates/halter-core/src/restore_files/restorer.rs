@@ -304,7 +304,7 @@ impl Restorer {
         };
         let mut so_far: Option<WorkspacePath> = None;
         for part in folder.parts() {
-            let here = below(so_far.as_ref(), part);
+            let here = WorkspacePath::below(so_far.as_ref(), part);
             match mkdirat(&open, part, Mode::from_bits_truncate(0o777)) {
                 Ok(()) => {
                     self.changed_folders.insert(so_far);
@@ -376,14 +376,6 @@ struct NameOnDisk {
 /// that leads to the file without being listed is another spelling of the one listed name.
 fn is_same_entry(removed: NameOnDisk, staying: NameOnDisk) -> bool {
     removed.id == staying.id && !(removed.is_listed && staying.is_listed)
-}
-
-/// The path of `part` below `folder`, which is none for the workspace's top.
-fn below(folder: Option<&WorkspacePath>, part: &OsStr) -> WorkspacePath {
-    match folder {
-        Some(folder) => folder.join(part),
-        None => WorkspacePath::new(part.as_bytes()).expect("a part of a sound path is sound"),
-    }
 }
 
 /// Where the new contents of `path` are written first: beside it, under a name that is the same
