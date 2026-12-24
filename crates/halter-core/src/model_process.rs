@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, PipeWriter};
+use std::io;
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use crate::clock::Clock;
 use crate::grant::Mask;
 use crate::sandbox::kept_output::KeptOutput;
 use crate::sandbox::model_sandbox::{in_bubblewrap, under_seatbelt};
+use crate::sandbox::program_run::status_pipe;
 use crate::sandbox::session_sandbox::SandboxProgram;
 use crate::tool::shell::entry_process::EntryProcess;
 
@@ -290,11 +291,6 @@ impl ModelProcess {
         // with its own end.
         self.errors.end(clock).await;
     }
-}
-
-fn status_pipe() -> io::Result<(Receiver, PipeWriter)> {
-    let (reader, writer) = io::pipe()?;
-    Ok((Receiver::from_owned_fd(reader.into())?, writer))
 }
 
 /// What the hidden mode writes until its end of the pipe closes, which the start of the program
