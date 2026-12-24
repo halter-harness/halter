@@ -6,7 +6,6 @@ pub mod restoration;
 mod sandboxed_edit;
 mod start_lock;
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
@@ -25,7 +24,6 @@ use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
@@ -43,10 +41,11 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
-use crate::sandbox::job_ports::JobPorts;
+use crate::sandbox::job_ports::{AnsweringPorts, JobPorts};
+use crate::sandbox::own_ports::MemberPipes;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
-use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::seatbelt::{PassedPipes, SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
@@ -242,13 +241,18 @@ pub struct Shell {
     watched: Option<Vec<PathBuf>>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
+    /// The ports of background jobs that the next command, and only that one, reaches on macOS.
+    job_ports_open_next: Vec<u16>,
 }
 
 /// What the program inside a job's sandbox gets besides what it gets for a command.
 struct ForAJob {
     pause: PausePipes,
-    /// The listeners for the ports that the job serves.
-    ports: Option<OwnedFd>,
+    /// The listeners for the ports that the job serves on Linux.
+    listeners: Option<OwnedFd>,
+    /// The pipes with Halter's questions about who is in the job's sandbox, for one that serves
+    /// ports on macOS.
+    members: Option<MemberPipes>,
 }
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
@@ -268,6 +272,7 @@ impl fmt::Debug for Shell {
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("ports", &self.ports)
+            .field("job_ports_open_next", &self.job_ports_open_next)
             .finish()
     }
 }
@@ -310,6 +315,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -337,6 +343,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -353,6 +360,12 @@ impl Shell {
         self.granted_next = variables;
     }
 
+    /// Lets the next command that `run` starts, and no later one, reach these `ports` that background
+    /// jobs serve on macOS. On Linux a command reaches them without this.
+    pub(crate) fn open_job_ports_next(&mut self, ports: Vec<u16>) {
+        self.job_ports_open_next = ports;
+    }
+
     /// This shell, for a job that serves `ports`.
     #[must_use]
     pub(crate) fn serving(mut self, ports: Option<JobPorts>) -> Shell {
@@ -360,10 +373,10 @@ impl Shell {
         self
     }
 
-    /// Which of the ports that the job in this shell serves answer, now and while it runs, or none
-    /// when it serves none. Call it before [`Shell::run_job`].
-    pub(crate) fn answering_ports(&self) -> Option<watch::Receiver<BTreeSet<u16>>> {
-        self.ports.as_ref().map(|ports| ports.served.answers())
+    /// The way to learn which of the ports that the job in this shell serves answer, or none when it
+    /// serves none. Call it before [`Shell::run_job`].
+    pub(crate) fn answering_ports(&self) -> Option<AnsweringPorts> {
+        self.ports.as_ref().map(JobPorts::answering)
     }
 
     /// This shell, whose commands may write only in `folders`.
@@ -466,6 +479,7 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -588,6 +602,7 @@ impl Shell {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
+        let job_ports = std::mem::take(&mut self.job_ports_open_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -598,7 +613,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted, job.map(|job| job.pause)) {
+                match self.start(command, &granted, &job_ports, job) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -696,11 +711,16 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
-        let (mut served, ports) = match self.ports.take() {
-            Some(JobPorts { served, inside }) => (Some(served), Some(inside)),
-            None => (None, None),
+        let (mut served, listeners, members) = match self.ports.take() {
+            Some(JobPorts::LedThrough(led)) => (Some(led.served), Some(led.inside), None),
+            Some(JobPorts::OnTheComputer(_, members)) => (None, None, Some(members)),
+            None => (None, None, None),
         };
-        let job = ForAJob { pause, ports };
+        let job = ForAJob {
+            pause,
+            listeners,
+            members,
+        };
         // On the heap, so the future that holds it stays small.
         let run = Box::pin(self.launch(command, clock, stop, Some(job), output));
         let show_ports = async {
@@ -926,9 +946,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
-    /// system's processes.
-    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
+    /// writes how bash ended on. That mode gets the pipes of `job` too, and with them a way to ask
+    /// for the system's processes.
+    fn bash(&self, job_ports: &[u16], job: Option<ForAJob>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -941,20 +961,28 @@ impl Shell {
                 // Each is passed at the number it has here, which the arguments name, so nothing is
                 // moved onto a number in the new process that the standard library may be using
                 // there.
-                let (lister, lists) = match &pause {
+                let (lister, lists) = match &job {
                     Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
                     None => Ok((None, None)),
                 }
                 .map_err(could_not_start)?;
-                let arguments = seatbelt.arguments(
-                    GRACE.as_millis(),
-                    writer.as_raw_fd(),
-                    pause.as_ref().map(PausePipes::numbers),
-                    lists.as_ref().map(ListPipes::numbers),
-                );
+                let (pause, members) = match job {
+                    Some(job) => (Some(job.pause), job.members),
+                    None => (None, None),
+                };
+                let numbers = PassedPipes {
+                    status: writer.as_raw_fd(),
+                    pause: pause.as_ref().map(PausePipes::numbers),
+                    lists: lists.as_ref().map(ListPipes::numbers),
+                    members: members.as_ref().map(MemberPipes::numbers),
+                };
+                let arguments = seatbelt
+                    .reaching(job_ports)
+                    .arguments(GRACE.as_millis(), numbers);
                 let mut passed: Vec<OwnedFd> = vec![writer.into()];
                 passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
                 passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
+                passed.extend(members.into_iter().flat_map(MemberPipes::into_files));
                 bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
@@ -984,7 +1012,8 @@ impl Shell {
         &self,
         command: &str,
         granted: &[(OsString, OsString)],
-        pause: Option<PausePipes>,
+        job_ports: &[u16],
+        job: Option<ForAJob>,
     ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -997,7 +1026,7 @@ impl Shell {
             command: mut bash,
             status,
             lister,
-        } = self.bash(pause)?;
+        } = self.bash(job_ports, job)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")

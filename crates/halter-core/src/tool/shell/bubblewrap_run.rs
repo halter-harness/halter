@@ -89,7 +89,9 @@ impl Pipes {
         let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
         let (info, info_writer) = io::pipe().map_err(could_not_start)?;
         let (pause, ports) = match for_a_job {
-            Some(ForAJob { pause, ports }) => (Some(pause), ports),
+            Some(ForAJob {
+                pause, listeners, ..
+            }) => (Some(pause), listeners),
             None => (None, None),
         };
         Ok(Pipes {

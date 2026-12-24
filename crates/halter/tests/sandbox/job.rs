@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::network_use::HostRefusal;
+use halter_core::sandbox::session_sandbox::JobShellPorts;
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::shell::{Ending, Shell, ShellRun};
 use tokio::sync::oneshot;
@@ -34,7 +35,7 @@ fn numbered_job_shell(place: &Place, job: u32) -> Shell {
         .session(&search_path)
         .job_shell(
             job,
-            &[],
+            JobShellPorts::default(),
             place.paths.workspace.clone(),
             place.scratch.outputs(),
         )
@@ -242,7 +243,12 @@ async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
     let session = place.session(&search_path);
     let shell = |number| {
         session
-            .job_shell(number, &[], place.path("work"), place.scratch.outputs())
+            .job_shell(
+                number,
+                JobShellPorts::default(),
+                place.path("work"),
+                place.scratch.outputs(),
+            )
             .unwrap()
     };
     let [mut first, mut second] = [1, 2].map(shell);

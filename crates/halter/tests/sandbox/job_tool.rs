@@ -28,7 +28,6 @@ use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resu
 use crate::support::within_3_seconds;
 
 mod pause;
-#[cfg(target_os = "linux")]
 mod ports;
 
 /// How long a start waits for a job that runs on.
