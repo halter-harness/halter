@@ -150,10 +150,9 @@ fn ready_as(
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
-    if let Some(sandbox) = &os_sandbox {
-        notices.extend(grant_warning(sandbox.grants()));
-    }
     let in_sandbox = os_sandbox.as_ref();
+    let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
+    notices.extend(granted.unwrap_or_default());
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     notices.extend(no_checkpoints);
@@ -183,6 +182,7 @@ fn ready_as(
         hooks: added.hooks,
         person,
         job_tool: false,
+        check: None,
     };
     Ok(ReadyToStart {
         setup,

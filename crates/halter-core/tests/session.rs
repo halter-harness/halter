@@ -1,5 +1,7 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+#[path = "session/checking.rs"]
+mod checking;
 #[path = "session/compacting.rs"]
 mod compacting;
 
@@ -138,6 +140,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         hooks: Vec::new(),
         person: PersonAt::Terminal,
         job_tool: false,
+        check: None,
     }
 }
 
@@ -282,6 +285,7 @@ impl Running {
                     | Event::RewindPreview { .. }
                     | Event::RewindDifferences { .. }
                     | Event::Changes(_)
+                    | Event::NotesDone
                     | Event::RewindRefused { .. } => None,
                 })
                 .collect();
@@ -2191,6 +2195,7 @@ fn resume_setup(limits: Limits) -> ResumeSetup<ManualClock> {
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }
@@ -2507,6 +2512,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             | Event::RewindPreview { .. }
             | Event::RewindDifferences { .. }
             | Event::Changes(_)
+            | Event::NotesDone
             | Event::RewindRefused { .. } => {}
         }
     }
@@ -2541,6 +2547,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {}
             }
         }

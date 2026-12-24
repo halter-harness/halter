@@ -504,6 +504,39 @@ fn a_granted_value_is_masked_in_every_result() {
 }
 
 #[test]
+fn the_check_gets_no_credential_and_what_it_finds_of_one_is_masked() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo \"$CI_TOKEN\" > left", "grants": ["CI_TOKEN"]}),
+        ),
+        text("Done."),
+        tool_call("call_2", "shell", &json!({"command": "touch fixed"})),
+        text("Fixed."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let check = "echo \"token=$CI_TOKEN\"; cat left; test -f fixed";
+    let run = run_granted(&scratch, &["--when-asked", "allow", "--check", check]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let gave = "exit code 1\ntoken=\n[CI_TOKEN]\n";
+    let lines = scratch.lines();
+    let second = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::CheckFinished { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .nth(1);
+    assert_eq!(second, Some(gave));
+    let told = server.requests()[2].body.to_string();
+    assert!(told.contains("[CI_TOKEN]"), "{told}");
+    assert!(!told.contains(TOKEN), "{told}");
+}
+
+#[test]
 fn a_call_that_lists_a_grant_needs_a_decision() {
     let server = ModelServer::start(vec![
         tool_call(

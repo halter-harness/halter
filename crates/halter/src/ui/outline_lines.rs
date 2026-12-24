@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
+use crate::ui::reply_text::unmarked;
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::step_lines::{CUT_OFF, Unended, cut, reason, took};
 use crate::ui::theme::{Theme, marks};
@@ -19,12 +20,12 @@ const GAP: usize = 2;
 /// still shows.
 const REASON_WIDTH: usize = 40;
 
-/// A reply's line: its first line, cut where it goes on.
+/// A reply's line: its first line without its marks, cut where it goes on.
 pub(crate) fn reply_line(text: &str, width: usize, theme: &Theme) -> Line<'static> {
     step_line(
         marks::REPLY,
         theme.teal,
-        &first_line(text),
+        &unmarked(&first_line(text), theme),
         Vec::new(),
         width,
         theme,
@@ -321,6 +322,17 @@ mod tests {
         let line = reply_line("Fixed.\nAll 6 tests pass.", 60, &DARK).to_string();
 
         assert_eq!(line.trim_end(), "   ●  Fixed.…");
+    }
+
+    #[test]
+    fn a_replys_line_leaves_out_the_marks_that_format_it() {
+        for (reply, shown) in [
+            ("## **Fixed** `a.rs`", "Fixed a.rs"),
+            ("*Done*<br>all\nx", "Done all…"),
+        ] {
+            let line = reply_line(reply, 60, &DARK).to_string();
+            assert_eq!(line.trim_end(), format!("   ●  {shown}"));
+        }
     }
 
     #[test]

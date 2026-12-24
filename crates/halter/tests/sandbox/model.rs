@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,12 +49,16 @@ fn sandbox() -> SandboxProgram {
     }
 }
 
-/// A run of the perl `script` with the model file `outside/model.gguf`, which holds `weights`. A
-/// socket's path has to be short, so the folder to write to has a short one of its own.
+/// A run of the perl `script` with the model file `outside/model.gguf`, which holds `weights`.
 fn run_of(scratch: &Scratch, script: &str, more: &[&Path]) -> ModelRun {
+    run_in(&scratch.path("temp"), scratch, script, more)
+}
+
+/// Does what [`run_of`] does, with `folder` as the one to write to.
+fn run_in(folder: &Path, scratch: &Scratch, script: &str, more: &[&Path]) -> ModelRun {
     let model = scratch.path("outside/model.gguf");
     fs::write(&model, "weights").expect("the scratch folder is writable");
-    let run = ModelRun::new(&perl(), &[model], &scratch.path("temp")).expect("each path is there");
+    let run = ModelRun::new(&perl(), &[model], folder).expect("each path is there");
     let model = run.first_file().expect("the run has a file");
     let paths = [model.into(), run.socket().into()];
     let arguments = ["-e".into(), script.into()].into_iter().chain(paths);
@@ -69,10 +73,10 @@ async fn start(scratch: &Scratch, run: &ModelRun) -> Result<ModelProcess, ModelS
 }
 
 /// What the program sends to the first who connects to its socket. It has to be there already.
-async fn answer(process: &mut ModelProcess, socket: PathBuf) -> String {
+async fn answer(process: &mut ModelProcess, socket: &Path) -> String {
     let connected = async {
         loop {
-            if let Ok(stream) = UnixStream::connect(&socket) {
+            if let Ok(stream) = UnixStream::connect(socket) {
                 return stream;
             }
             tokio::task::yield_now().await;
@@ -169,7 +173,7 @@ async fn a_model_program_reaches_its_model_its_folder_and_its_socket_and_nothing
     let _others = std::os::unix::net::UnixListener::bind(work.join("s"));
     let run = run_of(&scratch, &tries, &[&key, &work]);
     let mut process = start(&scratch, &run).await.unwrap();
-    let said = answer(&mut process, run.socket()).await;
+    let said = answer(&mut process, &run.socket()).await;
     assert_eq!(said, "model folder null HOME,TMPDIR");
 
     assert!(runs_with(&run.socket()));
@@ -199,11 +203,24 @@ async fn a_model_program_does_not_learn_which_machine_this_is() {
 }
 
 #[tokio::test]
+async fn a_program_is_reached_however_long_the_path_of_its_folder_is() {
+    let scratch = Scratch::new();
+    let deep = scratch.path("temp").join("d".repeat(120));
+    fs::create_dir(&deep).unwrap();
+    // The sandbox maps root to another user, who must still be able to write there.
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o777)).unwrap();
+    let run = run_in(&deep, &scratch, &format!("my $said = 'up'; {SERVE}"), &[]);
+    let mut process = start(&scratch, &run).await.unwrap();
+    let way = run.way_to_the_socket().unwrap();
+    assert_eq!(answer(&mut process, way.path()).await, "up");
+}
+
+#[tokio::test]
 async fn a_program_that_is_dropped_ends() {
     let scratch = Scratch::new();
     let run = run_of(&scratch, &format!("my $said = 'up'; {SERVE}"), &[]);
     let mut process = start(&scratch, &run).await.unwrap();
-    assert_eq!(answer(&mut process, run.socket()).await, "up");
+    assert_eq!(answer(&mut process, &run.socket()).await, "up");
     drop(process);
     let ended = async {
         while UnixStream::connect(run.socket()).is_ok() {
@@ -297,11 +314,6 @@ fn a_run_refuses_paths_that_cannot_work_and_a_folder_with_the_program_or_the_mod
         refused(&perl(), &circle, &folder),
         "too many links lead to it"
     );
-
-    let deep = folder.join("d".repeat(100));
-    fs::create_dir(&deep).unwrap();
-    let said = refused(&perl(), &[], &deep);
-    assert!(said.ends_with("is too long for a socket"), "{said}");
 
     let inside = folder.join("program");
     fs::write(&inside, "").unwrap();

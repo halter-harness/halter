@@ -19,9 +19,10 @@ use crate::tool_word::ToolWord;
 /// What a session did after one of its lines that reaches further than its workspace's files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutsideReach {
-    /// How many calls ran. A background job that was running at the line counts as one more.
+    /// How many calls and runs of the user's check there were. A background job that was running at
+    /// the line counts as one more.
     pub(crate) calls: u32,
-    /// How many of them ran a command. One that started a job did.
+    /// How many of them were commands, the check's runs and the calls that started a job among them.
     pub(crate) commands: u32,
     /// The commands that reached a host, held a credential, ran after a question or were cut
     /// off, in the record's order.
@@ -56,8 +57,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let extensions = manifest.and_then(|manifest| manifest.extensions.as_ref());
     let mut words = Words::at_start(extensions.map_or(&[], |extensions| &extensions.servers));
     let mut questions = Questions::default();
-    // Calls run one at a time, so a command that a line has started ends before the next one.
-    let mut running: Option<(&str, OutsideAction)> = None;
+    let mut running = None;
     let mut calling: Option<(&str, OutsideCall)> = None;
     let mut last_call = (0, false);
     let mut jobs = RunningJobs::default();
@@ -93,11 +93,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     command, grants, ..
                 } = check(name, input)
                 {
-                    reach.commands += 1;
-                    reach.network_known &= goes_through_the_proxy(boundary);
-                    add_folders(&mut reach, boundary, workspace, session);
+                    add_command(&mut reach, boundary, workspace, session);
                     let action = started(line.seq, command, grants, allowed_when_asked);
-                    running = Some((call_id, action));
+                    begin(&mut reach, &mut running, Some(call_id), action);
                 }
                 if let Some(server) = server
                     && words.on(name) != Some(ToolWord::Read)
@@ -114,15 +112,11 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
             } => {
                 // A call that was allowed can still end before it starts.
                 questions.allowed = None;
-                if let Some((_, call)) = calling.take_if(|(id, _)| id == call_id) {
-                    let named = outcome(*status, *duration_ms)
-                        .map(|outcome| OutsideCall { outcome, ..call });
-                    reach.outside_calls.extend(named);
-                }
-                if let Some((_, action)) = running.take_if(|(id, _)| id == call_id) {
-                    let action = finished(action, *status, network.as_deref());
-                    reach.actions.extend(worth_naming(action));
-                }
+                let ended = calling.take_if(|(id, _)| id == call_id);
+                let named = ended.and_then(|(_, call)| answered(call, *status, *duration_ms));
+                reach.outside_calls.extend(named);
+                let used = network.as_deref();
+                end(&mut reach, &mut running, Some(call_id), *status, used);
             }
             Entry::JobStarted { .. } | Entry::JobEnded { .. } => {
                 let ended = jobs.read(line, last_call, boundary);
@@ -130,6 +124,15 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     add_job(&mut reach, job, target, workspace, session);
                 }
             }
+            Entry::CheckStarted { command, .. } if line.seq > target => {
+                reach.calls += 1;
+                add_command(&mut reach, boundary, workspace, session);
+                let action = started(line.seq, command.clone(), Vec::new(), false);
+                begin(&mut reach, &mut running, None, action);
+            }
+            Entry::CheckFinished {
+                status, network, ..
+            } => end(&mut reach, &mut running, None, *status, network.as_deref()),
             _ => {}
         }
     }
@@ -238,6 +241,36 @@ fn add_job(
     reach.actions.extend(worth_naming(job.action));
 }
 
+/// The command that runs: its call's id, or none for a run of the user's check, and what is known of
+/// it.
+type Running<'a> = Option<(Option<&'a str>, OutsideAction)>;
+
+/// Makes `action` the command that runs. Commands run one at a time, so one that is still open was
+/// a run of the check that Halter died with.
+fn begin<'a>(
+    reach: &mut OutsideReach,
+    running: &mut Running<'a>,
+    call_id: Option<&'a str>,
+    action: OutsideAction,
+) {
+    let cut_off = running.replace((call_id, action));
+    reach.actions.extend(cut_off.map(|(_, action)| action));
+}
+
+/// Takes in the end of the command of `call_id`, if that is the one that runs.
+fn end(
+    reach: &mut OutsideReach,
+    running: &mut Running<'_>,
+    call_id: Option<&str>,
+    status: ToolStatus,
+    network: Option<&NetworkUse>,
+) {
+    if let Some((_, action)) = running.take_if(|(id, _)| *id == call_id) {
+        let action = finished(action, status, network);
+        reach.actions.extend(worth_naming(action));
+    }
+}
+
 /// A command that the line `call_seq` started, with nothing known yet of how it ended.
 fn started(
     call_seq: u64,
@@ -265,6 +298,16 @@ fn sent(call_seq: u64, server: &CalledServer, allowed_when_asked: bool) -> Outsi
         allowed_when_asked,
         outcome: CallOutcome::NoAnswer,
     }
+}
+
+/// `call` with how it came out, or none when it was never sent.
+fn answered(
+    call: OutsideCall,
+    status: ToolStatus,
+    duration_ms: Option<u64>,
+) -> Option<OutsideCall> {
+    let outcome = outcome(status, duration_ms)?;
+    Some(OutsideCall { outcome, ..call })
 }
 
 /// `action` with what the line that ends its call says.
@@ -357,6 +400,18 @@ fn goes_through_the_proxy(boundary: Option<&Boundary>) -> bool {
         SandboxSetting::Os => true,
         SandboxSetting::Outside => false,
     })
+}
+
+/// Counts one more command of the session with the id `session`, and adds what it could reach.
+fn add_command(
+    reach: &mut OutsideReach,
+    boundary: Option<&Boundary>,
+    workspace: &Path,
+    session: &str,
+) {
+    reach.commands += 1;
+    reach.network_known &= goes_through_the_proxy(boundary);
+    add_folders(reach, boundary, workspace, session);
 }
 
 /// Adds the folders outside the workspace that commands of the session with the id `session`
@@ -839,6 +894,64 @@ mod tests {
             ..action(1, "make")
         };
         assert_eq!(reach.actions, [cut_off]);
+    }
+
+    fn check_started() -> Value {
+        json!({"type": "check_started", "command": "make test"})
+    }
+
+    fn check_finished(status: &str, reached: &[&str]) -> Value {
+        json!({"type": "check_finished", "status": status, "output": "", "exit_code": 0,
+            "duration_ms": 1, "bytes_left_out": 0,
+            "network": {"reached": reached, "refused": []}})
+    }
+
+    #[test]
+    fn a_run_of_the_users_check_counts_as_a_command() {
+        let reach = reach(vec![
+            check_started(),
+            check_finished("completed", &["pypi.org"]),
+            check_started(),
+            check_finished("completed", &[]),
+        ]);
+        let reached = OutsideAction {
+            hosts: vec!["pypi.org".to_owned()],
+            ..action(1, "make test")
+        };
+        assert_eq!(reach.actions, [reached]);
+        assert_eq!((reach.calls, reach.commands), (2, 2));
+        assert_eq!(reach.folders.len(), 3);
+        assert!(reach.network_known);
+    }
+
+    #[test]
+    fn a_check_with_no_end_is_cut_off_also_when_more_ran_after_it() {
+        let cut_off = |seq| OutsideAction {
+            cut_off: true,
+            ..action(seq, "make test")
+        };
+        let again = reach(vec![
+            check_started(),
+            check_started(),
+            check_finished("completed", &[]),
+        ]);
+        assert_eq!(again.actions, [cut_off(1)]);
+        let then_a_command = reach(vec![check_started(), ran("c1", "ls", &[])]);
+        assert_eq!(then_a_command.actions, [cut_off(1)]);
+        let at_the_end = reach(vec![ran("c1", "ls", &[]), check_started()]);
+        assert_eq!(at_the_end.actions, [cut_off(3)]);
+    }
+
+    #[test]
+    fn a_check_without_a_sandbox_leaves_the_hosts_unknown_and_an_earlier_one_is_left_out() {
+        let outside = first_line()["boundary"].clone();
+        let mut outside = outside;
+        outside["sandbox"] = json!("outside");
+        let entries = vec![resumed(Some(&outside)), check_started()];
+        let lines = record(entries);
+        let workspace = Path::new("/work/project");
+        assert!(!outside_reach(&lines, 0, workspace).network_known);
+        assert_eq!(outside_reach(&lines, 2, workspace).calls, 0);
     }
 
     #[test]

@@ -207,6 +207,7 @@ impl Open {
 fn with_jobs(setup: SessionSetup<ManualClock>) -> SessionSetup<ManualClock> {
     SessionSetup {
         job_tool: true,
+        check: None,
         ..setup
     }
 }

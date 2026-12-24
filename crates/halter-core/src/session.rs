@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod checking;
 mod compacting;
 mod file_keeper;
 mod hook_run;
@@ -39,7 +40,7 @@ use crate::call_gate::{
     CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
     refused_command, refused_tool_call, scripts_changed,
 };
-use crate::changed_profile::profile_now;
+use crate::changed_profile::{ChangedProfile, profile_now};
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::store_summary::StoreSummary;
@@ -101,6 +102,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
 use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
 use crate::workspace_loss::workspace_losses;
@@ -175,6 +177,9 @@ pub struct SessionSetup<C> {
     /// Whether the model is offered the tool that runs commands in the background. The `outside`
     /// setting leaves it out, since nothing there holds a job.
     pub job_tool: bool,
+    /// The command that tells good work from bad, if the user named one. Only `start` uses it: a
+    /// session that stays open is given one with a `Change`.
+    pub check: Option<String>,
 }
 
 /// What a session tells its client.
@@ -205,7 +210,7 @@ pub enum Event {
     /// dropped rather than holding the command up, and the next piece that arrives says how
     /// many bytes were skipped.
     ToolOutput {
-        /// The `seq` of the call's `tool_call_started` line.
+        /// The `seq` of the call's `tool_call_started` line, or of the `check_started` line.
         call_seq: u64,
         /// The output that arrived.
         text: String,
@@ -241,6 +246,8 @@ pub enum Event {
     /// What the session has changed in its workspace, as `Command::ReadChanges` asked, or why
     /// that can't be told.
     Changes(Result<Box<SessionChanges>, FilesUntouched>),
+    /// The notes that `Command::WriteNotesFor` asked for are written, or there are none to come.
+    NotesDone,
     /// Why a rewind that a command asked for was not done, or can't be.
     RewindRefused {
         /// The rewind.
@@ -295,6 +302,15 @@ pub enum Command {
         /// What the model is asked to keep in its notes, in the user's words.
         keep: Option<String>,
     },
+    /// Have the model write its notes for the change to this profile that is about to come, when the
+    /// change will take older turns out of the model's view. A compaction after it then uses them. A
+    /// `NotesDone` answers it, once the `notes_written` line of a call is on disk. There is no call
+    /// when the change takes no turn out, when notes wait to be used already, when the conversation is
+    /// too long for the model of now or when a cap on the cost is reached.
+    ///
+    /// It is dropped while a prompt runs or was cut off. A cancel stops the call, and any other command
+    /// that comes meanwhile waits for its end.
+    WriteNotesFor(Box<ChangedProfile>),
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
     PreviewRewind(RewindTo),
@@ -503,7 +519,7 @@ impl Drop for OpenSessionHandle {
 ///
 /// When called outside a Tokio runtime, as `tokio::spawn` does.
 pub fn start<C, M>(
-    setup: SessionSetup<C>,
+    mut setup: SessionSetup<C>,
     prompt: String,
     model: M,
     reviewer: Option<Reviewer<M>>,
@@ -512,10 +528,11 @@ where
     C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
+    let check = setup.check.take();
     let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
-        let ended = session.run_prompt(1, prompt.into()).await;
+        let ended = session.run_first_prompt(prompt, check).await;
         session.close_jobs(ended).await
     }))
 }
@@ -972,7 +989,10 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
                 outputs,
                 parts.clock.clone(),
             ),
-            commands,
+            commands: Commands {
+                channel: commands,
+                held: VecDeque::new(),
+            },
             open: true,
             cancel_waiting: false,
             closing: false,
@@ -1285,6 +1305,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 WhileIdle::Changes => self.tell_changes().await?,
                 WhileIdle::Line(entry) => self.write(entry).await?,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
+                WhileIdle::NotesFor(change) => self.write_notes_for(&change).await?,
             }
         }
     }
@@ -1338,6 +1359,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(taken)
     }
 
+    /// Sets the user's check, if they named one, and runs the session's first prompt.
+    async fn run_first_prompt(
+        &mut self,
+        prompt: String,
+        check: Option<String>,
+    ) -> Result<EndReason, SessionError> {
+        self.set_check(check).await?;
+        self.run_prompt(1, prompt.into()).await
+    }
+
     /// Runs the prompt with this number until something ends it, and returns why it ended.
     async fn run_prompt(
         &mut self,
@@ -1357,14 +1388,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.run_turns(1).await
     }
 
-    /// Writes the `session_resumed` line, finishes a rewind that was cut off, then takes the step
-    /// a resume worked out and carries the prompt on from there.
+    /// Writes the `session_resumed` line, sets the user's check if they named another, finishes a
+    /// rewind that was cut off, then takes the step a resume worked out and carries the prompt on
+    /// from there.
     pub(crate) async fn resume(
         &mut self,
         resumed: Entry,
         step: Step,
+        check: Option<String>,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
+        self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
         self.carry_on(step).await
@@ -1386,10 +1420,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             match choice {
                 None => return Ok(()),
                 Some(Choice::CarryOn) => match step {
-                    Step::EndPrompt { prompt, end } => self.end_at_last_line(prompt, end).await?,
-                    Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
-                        self.carry_on(step).await?
+                    Step::EndPrompt { prompt, end } if !self.owes_a_check(&end) => {
+                        self.end_at_last_line(prompt, end).await?
                     }
+                    Step::EndPrompt { .. }
+                    | Step::NewPrompt { .. }
+                    | Step::CallModel { .. }
+                    | Step::CloseCalls { .. } => self.carry_on(step).await?,
                 },
                 Some(Choice::CarryOnWith(kept)) => self.carry_on_with(step, kept).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
@@ -1422,14 +1459,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Carries on from `step` with one more message from the person. A prompt with work left
-    /// takes the message in. One that had ended in all but its last line ends first, however it
-    /// ended, and the message starts the next prompt, so no message goes unanswered.
+    /// takes the message in, and so does one whose check has not run on the work yet. One that had
+    /// ended in all but its last line ends first, however it ended, and the message starts the next
+    /// prompt, so no message goes unanswered.
     async fn carry_on_with(
         &mut self,
         step: Step,
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
         match step {
+            Step::EndPrompt { end, .. } if self.owes_a_check(&end) => {
+                let prompt = self.prompt;
+                self.write(kept.during(prompt)).await?;
+                self.prompt_started = self.clock.now();
+                self.run_turns(last_turn(&self.log.lines) + 1).await
+            }
             Step::EndPrompt { prompt, end } => {
                 self.end_at_last_line(prompt, end).await?;
                 self.run_prompt(self.prompt + 1, kept).await
@@ -1461,12 +1505,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
                 self.prompt = prompt;
-                // A process stopped between the final reply and the finish check's message
-                // leaves the check due, and this process asks it.
-                if end == EndReason::Completed && self.ask_to_check_finish().await? {
-                    return self.run_turns(last_turn(&self.log.lines) + 1).await;
+                // A process stopped after the final reply can leave the user's check or the finish
+                // check due, and this process sees to it.
+                let end = match end {
+                    EndReason::Completed => self.end_of_work().await?,
+                    end => Some(end),
+                };
+                match end {
+                    Some(end) => self.end_unless_checked(end).await,
+                    None => self.run_turns(last_turn(&self.log.lines) + 1).await,
                 }
-                self.end_unless_checked(end).await
             }
             Step::CallModel { prompt, turn } => {
                 self.prompt = prompt;
@@ -1523,10 +1571,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Ends the prompt a resume would carry on from `step`, and runs nothing more of it. Each
     /// call left open gets its result: one that was running is closed as a resume closes it, but
     /// an edit that was never made is not made, and the calls after it are not run. A prompt
-    /// whose last step was already written ends the way it would have been carried on to.
+    /// whose last step was already written ends the way it would have been carried on to, but a
+    /// check that was due does not run.
     async fn stop_at(&mut self, step: Step) -> Result<EndReason, SessionError> {
+        self.wait_for_left_check().await;
         let end = match step {
-            Step::EndPrompt { end, .. } => end,
+            Step::EndPrompt { end, .. } => self.end_without_a_run(end),
             Step::NewPrompt { .. } | Step::CallModel { .. } => EndReason::Cancelled,
             Step::CloseCalls {
                 in_doubt,
@@ -1660,19 +1710,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(None)
     }
 
-    /// Runs turns from `turn` on until something ends the prompt.
+    /// Runs turns from `turn` on until something ends the prompt. A check that the model has not
+    /// been told of runs once before the next turn.
     async fn run_turns(&mut self, mut turn: u32) -> Result<EndReason, SessionError> {
+        self.wait_for_left_check().await;
         loop {
             self.rest_servers_off().await;
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.
             if let Some(cap) = self.limits.reached(&self.used()) {
                 return self.end_unless_checked(cap).await;
             }
-            match self.run_turn(turn).await? {
-                Some(EndReason::Completed)
-                    if self.goes_on_for_a_job().await? || self.ask_to_check_finish().await? => {}
-                Some(reason) => return self.end_unless_checked(reason).await,
-                None => {}
+            if let Some(end) = self.introduce_check().await? {
+                return self.end_unless_checked(end).await;
+            }
+            let end = match self.run_turn(turn).await? {
+                Some(EndReason::Completed) if self.goes_on_for_a_job().await? => None,
+                Some(EndReason::Completed) => self.end_of_work().await?,
+                end => end,
+            };
+            if let Some(end) = end {
+                return self.end_unless_checked(end).await;
             }
             turn += 1;
         }
@@ -1705,7 +1762,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// The end of a prompt that `reason` ends: `reason`, or completed while the prompt waits on
     /// the answer to the finish check. The work stood finished before the check, so a failed
     /// call, a cap or a reply cut short must not turn it into a lost try. A cancel still ends it
-    /// as cancelled, and the user's own check has the last word.
+    /// as cancelled, and with a check of the user's nothing but its pass ends work as completed.
     fn end_or_checked(&self, reason: EndReason) -> EndReason {
         let stands = match &reason {
             EndReason::Cancelled | EndReason::CheckFailed | EndReason::CheckNotRun => true,
@@ -1721,7 +1778,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
             }
         };
-        if stands { reason } else { EndReason::Completed }
+        if stands || check_now(&self.log.lines).is_some() {
+            reason
+        } else {
+            EndReason::Completed
+        }
     }
 
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
@@ -1822,12 +1883,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(batch) = batch_before_turn(&self.log.lines, &settings, window) else {
             return Ok(());
         };
-        self.write(Entry::ContextCleared {
-            through_seq: batch.through_seq,
-            results: batch.results,
-            bytes: batch.bytes,
-        })
-        .await
+        self.write(batch.line()).await
     }
 
     /// The clearing settings and window of the profile in force, when it clears old output.
@@ -1993,7 +2049,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut before = None;
         let losses = self.losses_to_ask_about(command);
         if !losses.is_empty() {
-            before = match self.checkpoint_before(call_id).await? {
+            before = match self.checkpoint_before(Some(call_id)).await? {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
@@ -2023,7 +2079,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(shown)
         };
         if before.is_none() {
-            before = match self.checkpoint_before(call_id).await? {
+            before = match self.checkpoint_before(Some(call_id)).await? {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
@@ -2578,15 +2634,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         command: &str,
         limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
-        let left = self.limits.time_left(self.prompt_time());
-        // When both run out together, the prompt's time is out too, so the calls after this one
-        // must not run.
-        let limit = if left <= limit {
-            TimeLimit::PromptTime(left)
-        } else {
-            TimeLimit::Command(limit)
-        };
-        let mut run = self.run_command(command, limit).await?;
+        let mut run = self.run_command(command, self.limit_within(limit)).await?;
         let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
@@ -2613,7 +2661,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .run_hooks_after(&call_id, name, input, run.status(), &mut run.output)
                 .await?;
         }
-        let after = self.checkpoint_after(&call_id).await?;
+        let after = self.checkpoint_after(Some(&call_id)).await?;
         if after.stopped {
             ends = Some(EndReason::Cancelled);
         }
@@ -2714,6 +2762,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .allow_only_hosts(&recorded_allowed_hosts(&self.log.lines));
     }
 
+    /// The `limit` of a command, or the time the prompt has left when that is no longer. When both
+    /// run out together, the prompt's time is out too, so nothing more of it may run.
+    fn limit_within(&self, limit: Duration) -> TimeLimit {
+        let left = self.limits.time_left(self.prompt_time());
+        if left <= limit {
+            TimeLimit::PromptTime(left)
+        } else {
+            TimeLimit::Command(limit)
+        }
+    }
+
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
     /// written at once. A cancel the command ended too soon to see is left for the next step.
     async fn run_command(
@@ -2792,7 +2851,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let before = match self.checkpoint_before(&call_id).await? {
+        let before = match self.checkpoint_before(Some(&call_id)).await? {
             Before::Ready(snapshot) => snapshot,
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
@@ -2806,7 +2865,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let ends = self
             .run_hooks_after_edit(&call_id, &name, &input, &mut made)
             .await?;
-        let after = self.checkpoint_after(&call_id).await?;
+        let after = self.checkpoint_after(Some(&call_id)).await?;
         self.write(edit_finished(call_id, made, after.snapshot))
             .await?;
         Ok(if after.stopped {
@@ -2875,10 +2934,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Takes the snapshot just before the call `call_id` starts, once the process's first one
-    /// has ended. Each failure gets its line, and the call goes on without a snapshot. The
+    /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when it
+    /// is none, once the process's first one has ended. Each failure gets its line, and the call goes on without a snapshot. The
     /// prompt's time runs meanwhile.
-    async fn checkpoint_before(&mut self, call_id: &str) -> Result<Before, SessionError> {
+    async fn checkpoint_before(&mut self, call_id: Option<&str>) -> Result<Before, SessionError> {
         let left = self.limits.time_left(self.prompt_time());
         let Session {
             checkpoints,
@@ -2922,10 +2981,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(Before::Ready(snapshot))
     }
 
-    /// Takes the snapshot just after the call `call_id` ended, whatever ended it, so a rewind
+    /// Takes the snapshot just after the call `call_id` ended, or a run of the user's check when it
+    /// is none, whatever ended it, so a rewind
     /// can undo a call that was stopped too. Only one more cancel stops it, or the end of the
     /// prompt's time and of [`SNAPSHOT_GRACE`]. A failure gets its line.
-    async fn checkpoint_after(&mut self, call_id: &str) -> Result<After, SessionError> {
+    async fn checkpoint_after(&mut self, call_id: Option<&str>) -> Result<After, SessionError> {
         // A cancel that came while the call ran is not meant for its snapshot. It stays for the
         // next step.
         self.write_arrived().await?;
@@ -2992,12 +3052,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(Some(first_failure)) => first_failure,
             Some(None) => {
                 let late = Some(Err(CheckpointFailure::TimedOut));
-                return self.snapshot_or_line(call_id, late).await;
+                return self.snapshot_or_line(Some(call_id), late).await;
             }
             None => {
                 self.inbox.cancel_waiting = true;
                 let stopped = Some(Err(CheckpointFailure::Stopped));
-                return self.snapshot_or_line(call_id, stopped).await;
+                return self.snapshot_or_line(Some(call_id), stopped).await;
             }
         };
         if let Some(failure) = first_failure {
@@ -3007,7 +3067,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             })
             .await?;
         }
-        let after = self.checkpoint_after(call_id).await?;
+        let after = self.checkpoint_after(Some(call_id)).await?;
         if after.stopped {
             self.inbox.cancel_waiting = true;
         }
@@ -3054,7 +3114,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// written.
     async fn snapshot_or_line(
         &mut self,
-        call_id: &str,
+        call_id: Option<&str>,
         taken: Option<Result<String, CheckpointFailure>>,
     ) -> Result<Option<String>, SessionError> {
         match taken {
@@ -3062,7 +3122,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
                 self.write(Entry::CheckpointFailed {
-                    call_id: Some(call_id.to_owned()),
+                    call_id: call_id.map(str::to_owned),
                     failure,
                 })
                 .await?;
@@ -3470,12 +3530,11 @@ async fn unless_cancelled<T>(
     }
 }
 
-/// The commands channel, as the loop reads it.
 /// Everything that can happen beside the session's own work: what the client sends, and the end of a
 /// job.
 struct Inbox<C> {
     jobs: SessionJobs<C>,
-    commands: Receiver<Command>,
+    commands: Commands,
     // False once every sender is gone, after which no command can come.
     open: bool,
     /// A cancel, or a close, taken from the channel and not acted on yet.
@@ -3486,6 +3545,13 @@ struct Inbox<C> {
     open_question: Option<OpenQuestion>,
     /// A compaction that the user asked for, until the next turn.
     asked_to_compact: Option<AskedToCompact>,
+}
+
+/// The commands for the session, in the order they came.
+struct Commands {
+    channel: Receiver<Command>,
+    /// Those that came while the model wrote notes with no prompt running, oldest first.
+    held: VecDeque<Command>,
 }
 
 /// What came with the ask for a compaction.
@@ -3545,6 +3611,8 @@ enum WhileIdle {
     /// The line of a setting that the person changed, or of a job that ended.
     Line(Entry),
     Rewind(RewindTo),
+    /// The notes for a change of profile that is about to come.
+    NotesFor(Box<ChangedProfile>),
 }
 
 /// What can come in while a prompt that was cut off waits.
@@ -3710,7 +3778,45 @@ enum Reviewed {
     Cancelled,
 }
 
+impl Commands {
+    /// The next one, or none once every sender is gone. Dropping the future loses none.
+    async fn receive(&mut self) -> Option<Command> {
+        match self.held.pop_front() {
+            Some(command) => Some(command),
+            None => self.channel.recv().await,
+        }
+    }
+
+    /// The next one that is there already.
+    fn receive_now(&mut self) -> Option<Command> {
+        let held = self.held.pop_front();
+        held.or_else(|| self.channel.try_recv().ok())
+    }
+}
+
 impl<C: Clock + Clone + 'static> Inbox<C> {
+    /// Whether a command can still come. One that was held outlives the last sender.
+    fn has_more(&self) -> bool {
+        self.open || !self.commands.held.is_empty()
+    }
+
+    /// Resolves with a cancel or a close that comes while no prompt runs, and never once no command
+    /// can come. Every other command is held for `receive`.
+    async fn stopped_while_idle(&mut self) {
+        while self.open {
+            match self.commands.channel.recv().await {
+                Some(Command::Cancel) => return,
+                Some(Command::Close) => {
+                    self.closing = true;
+                    return;
+                }
+                Some(command) => self.commands.held.push_back(command),
+                None => self.open = false,
+            }
+        }
+        pending::<()>().await;
+    }
+
     /// Resolves with the next cancel, message or line while a prompt runs, and never once no command
     /// can come and no job runs. A close counts as a cancel.
     async fn next(&mut self) -> Arrival {
@@ -3729,10 +3835,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         if self.take_cancel() {
             return Some(Arrival::Cancel);
         }
-        while self.open {
+        while self.has_more() {
             tokio::select! {
                 biased;
-                command = self.commands.recv() => match command {
+                command = self.commands.receive() => match command {
                     Some(command) => {
                         if let Some(arrival) = self.arrival(command) {
                             return Some(arrival);
@@ -3751,7 +3857,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// ended. A cancel among them waits for `take_cancel`.
     fn take_lines(&mut self, prompt: u32) -> Vec<Entry> {
         let mut lines = Vec::new();
-        while let Ok(command) = self.commands.try_recv() {
+        while let Some(command) = self.commands.receive_now() {
             match self.arrival(command) {
                 Some(Arrival::Message(kept)) => lines.push(kept.during(prompt)),
                 Some(Arrival::Line(entry)) => lines.push(entry),
@@ -3781,10 +3887,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits, while no prompt runs, for the next prompt's text or a rewind. Returns none once the
     /// session is to end: after a close, or once every sender is gone. A cancel is dropped.
     async fn next_while_idle(&mut self) -> Option<WhileIdle> {
-        while self.open && !self.closing {
+        while self.has_more() && !self.closing {
             let command = tokio::select! {
                 biased;
-                command = self.commands.recv() => command,
+                command = self.commands.receive() => command,
                 line = self.jobs.next_line() => return Some(WhileIdle::Line(line)),
             };
             match command {
@@ -3797,6 +3903,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::WriteNotesFor(change)) => {
+                    return Some(WhileIdle::NotesFor(change));
+                }
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                 }
@@ -3810,10 +3919,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits for the person to say what happens to a prompt that was cut off. Returns none once
     /// the session is to end with nothing chosen: after a close, or once every sender is gone.
     async fn next_choice(&mut self) -> Option<WithCutOff> {
-        while self.open {
+        while self.has_more() {
             let command = tokio::select! {
                 biased;
-                command = self.commands.recv() => command,
+                command = self.commands.receive() => command,
                 line = self.jobs.next_line() => return Some(WithCutOff::Line(line)),
             };
             let choice = match command {
@@ -3833,7 +3942,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     continue;
                 }
                 // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. }) => continue,
+                Some(Command::Decide { .. } | Command::WriteNotesFor(_)) => continue,
                 Some(Command::Close) | None => return None,
             };
             return Some(WithCutOff::Choice(choice));
@@ -3851,6 +3960,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             | Command::PreviewRewind(_)
             | Command::ReadDifferences(_)
             | Command::ReadChanges
+            | Command::WriteNotesFor(_)
             | Command::Rewind(_) => None,
             Command::Compact { keep } => {
                 self.asked_to_compact = Some(AskedToCompact { keep });

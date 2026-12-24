@@ -1,6 +1,9 @@
 //! Tests of a snapshot: what it holds, what it leaves out and says so, and that an unchanged
 //! workspace gives the same one.
 
+#[path = "snapshot/changed_files.rs"]
+mod changed_files;
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes};

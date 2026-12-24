@@ -152,6 +152,11 @@ impl FileModes {
         self.others.remove(path);
     }
 
+    /// Forgets the bits of every file whose path `is_gone` picks.
+    pub(crate) fn forget_all(&mut self, is_gone: impl Fn(&WorkspacePath) -> bool) {
+        self.others.retain(|path, _| !is_gone(path));
+    }
+
     /// Everyone who may read a file that can be executed may execute it.
     fn usual_for(&self, can_execute: bool) -> u32 {
         if can_execute {

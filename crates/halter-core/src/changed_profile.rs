@@ -34,9 +34,19 @@ impl ChangedProfile {
         }
     }
 
+    /// The change as a session that goes by `now` makes it. A change to another model gets limits
+    /// that fit that one's window, since they may have been written for the one before.
+    pub(crate) fn applied_over(&self, now: &Profile) -> ChangedProfile {
+        if is_same_model(now, &self.settings) {
+            self.clone()
+        } else {
+            self.fitted()
+        }
+    }
+
     /// The same change with limits that fit the window of its model, when that is known. A reply
     /// may hold a quarter of it at most.
-    pub(crate) fn fitted(&self) -> ChangedProfile {
+    fn fitted(&self) -> ChangedProfile {
         let mut settings = self.settings.clone();
         settings.fit_to_window();
         ChangedProfile::new(settings, self.defaults.clone())
