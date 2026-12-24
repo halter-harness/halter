@@ -8,7 +8,9 @@ use std::fs::{self, Metadata, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::thread::{self, available_parallelism};
 
 use super::WatchedPlaces;
 use super::state::read_plain_file;
@@ -20,6 +22,12 @@ const COMMON_FOLDER_FILE: &str = "commondir";
 
 /// The folders in a repository's own that hold those of its submodules and linked worktrees.
 const HOLD_MORE: [&str; 2] = ["modules", "worktrees"];
+
+/// The most threads that look in folders at the same time. More hardly help.
+const MOST_THREADS: usize = 8;
+
+/// The fewest folders for which a thread is started.
+const WORTH_A_THREAD: usize = 64;
 
 /// A folder's identity on its disk, which it keeps when it is moved there.
 pub(crate) type FolderId = (u64, u64);
@@ -43,37 +51,97 @@ pub(crate) fn git_folders(workspace: &Path, places: &WatchedPlaces) -> Vec<GitFo
         seen: own.iter().map(id_of).collect(),
         folders: Vec::new(),
     };
-    let mut to_list: Vec<PathBuf> = places.also_searched.clone();
-    to_list.push(workspace.to_owned());
-    while let Some(folder) = to_list.pop() {
-        // A folder that is gone or out of reach holds nothing that a command made.
-        let Ok(names) = names_in(&folder) else {
-            continue;
-        };
-        let is_workspace = folder == workspace;
-        if looks_like_git_folder(&names) {
-            found.add(folder.clone());
-            // Git takes no path through a `.git` for a part of a project, so no more than these
-            // can count. A folder with another name can hold more of the project.
-            if folder.file_name().is_some_and(is_git_name) {
-                to_list.extend(HOLD_MORE.iter().map(|name| folder.join(name)));
-                continue;
-            }
-        }
-        for entry in names {
-            let path = folder.join(&entry.name);
-            let is_git = is_git_name(&entry.name);
-            if is_git && is_workspace {
-                continue;
-            }
-            if entry.is_folder {
-                to_list.push(path);
-            } else if is_git {
-                found.add_named_by(&path, &folder);
+    // Folder by folder down the tree, so that several threads share each depth.
+    let mut depth: Vec<PathBuf> = places.also_searched.clone();
+    depth.push(workspace.to_owned());
+    while !depth.is_empty() {
+        let seen = look_in_all(&depth, workspace);
+        depth = seen.folders;
+        for lead in seen.leads {
+            match lead {
+                Lead::Folder(path) => found.add(path),
+                Lead::Pointer { dot_git, folder } => found.add_named_by(&dot_git, &folder),
             }
         }
     }
     found.folders
+}
+
+/// What leads to a repository's own folder.
+enum Lead {
+    /// It is the folder itself.
+    Folder(PathBuf),
+    /// It is the `.git` in `folder` that is a file or a link.
+    Pointer { dot_git: PathBuf, folder: PathBuf },
+}
+
+/// What was seen in some folders.
+#[derive(Default)]
+struct Seen {
+    leads: Vec<Lead>,
+    /// The folders in them that are to be looked in next.
+    folders: Vec<PathBuf>,
+}
+
+/// Looks in all of `folders`, on several threads when there are many.
+fn look_in_all(folders: &[PathBuf], workspace: &Path) -> Seen {
+    let threads = available_parallelism().map_or(1, usize::from);
+    let share = folders.len().div_ceil(threads.min(MOST_THREADS));
+    let look = |folders: &[PathBuf]| {
+        let mut seen = Seen::default();
+        for folder in folders {
+            seen.look_in(folder, workspace);
+        }
+        seen
+    };
+    if share < WORTH_A_THREAD {
+        return look(folders);
+    }
+    thread::scope(|scope| {
+        let looks: Vec<_> = folders
+            .chunks(share)
+            .map(|folders| scope.spawn(move || look(folders)))
+            .collect();
+        looks.into_iter().fold(Seen::default(), |mut all, part| {
+            let part = part.join().unwrap_or_else(|panic| resume_unwind(panic));
+            all.leads.extend(part.leads);
+            all.folders.extend(part.folders);
+            all
+        })
+    })
+}
+
+impl Seen {
+    fn look_in(&mut self, folder: &Path, workspace: &Path) {
+        // A folder that is gone or out of reach holds nothing that a command made.
+        let Ok(names) = names_in(folder) else {
+            return;
+        };
+        if looks_like_git_folder(&names) {
+            self.leads.push(Lead::Folder(folder.to_owned()));
+            // Git takes no path through a `.git` for a part of a project, so no more than these
+            // can count. A folder with another name can hold more of the project.
+            if folder.file_name().is_some_and(is_git_name) {
+                let more = HOLD_MORE.iter().map(|name| folder.join(name));
+                self.folders.extend(more);
+                return;
+            }
+        }
+        for entry in names {
+            let is_git = is_git_name(&entry.name);
+            if is_git && folder == workspace {
+                continue;
+            }
+            if entry.is_folder {
+                self.folders.push(folder.join(&entry.name));
+            } else if is_git {
+                self.leads.push(Lead::Pointer {
+                    dot_git: folder.join(&entry.name),
+                    folder: folder.to_owned(),
+                });
+            }
+        }
+    }
 }
 
 /// Whether a disk that takes capitals for small letters could find `name` when Git asks for `.git`.

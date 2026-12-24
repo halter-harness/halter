@@ -247,6 +247,26 @@ fn hooks_that_are_a_link_to_another_folder_are_put_back() {
 }
 
 #[test]
+fn every_repository_among_very_many_folders_is_found() {
+    let project = Project::new();
+    let folders = 2000;
+    let undone = project.undone(|| {
+        for number in 0..folders {
+            let name = format!("work/many/{number}");
+            fs::create_dir_all(project.path(&name)).unwrap();
+            if number % 500 == 7 {
+                project.repository(&format!("{name}/.git"), PLANTED);
+            }
+        }
+    });
+    let mut expected = [7, 507, 1007, 1507].map(|number| format!("many/{number}"));
+    let mut told: Vec<_> = undone.into_iter().map(|found| found.folder).collect();
+    expected.sort();
+    told.sort();
+    assert_eq!(told, expected);
+}
+
+#[test]
 fn a_repository_with_any_name_is_found_where_git_would_find_it() {
     let places = [
         // Where a file, a link and a chain of both lead.
