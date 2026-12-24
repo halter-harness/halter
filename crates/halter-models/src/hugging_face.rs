@@ -19,8 +19,10 @@ use crate::limited_body::{BodyError, limited_body};
 use crate::setup_error::SetupError;
 
 pub use files::{HeaderError, HubFiles};
+pub(crate) use link::is_model_file;
 pub use link::{ModelLink, SearchText};
 pub use versions::{ModelVersion, RepositoryFile};
+pub(crate) use versions::{is_companion, part_of};
 
 /// The site itself.
 const SITE: &str = "https://huggingface.co";
