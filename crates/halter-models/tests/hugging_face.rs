@@ -142,7 +142,9 @@ async fn read(answer: Value) -> Result<ModelPage, HubError> {
 fn link(typed: &str) -> ModelLink {
     match SearchText::of(typed) {
         SearchText::Link(link) => link,
-        other @ (SearchText::Words(_) | SearchText::OtherLink) => panic!("{typed} is {other:?}"),
+        other @ (SearchText::Words(_) | SearchText::OtherVersion | SearchText::OtherLink) => {
+            panic!("{typed} is {other:?}")
+        }
     }
 }
 
@@ -204,7 +206,7 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
             listed("eagle3-example-8b-Q8_0.gguf", 700, 'd'),
             listed("mmproj/example-8b-F16.gguf", 600, 'd'),
             listed("example-8b-imatrix_IQ2_M.gguf", 4_000, 'f'),
-            listed("example.GGUF", 6_000, 'e'),
+            listed("example-Q4 checked.GGUF", 6_000, 'e'),
         ],
     );
     let page = read(answer).await.unwrap();
@@ -312,27 +314,21 @@ async fn an_answer_that_lacks_an_exact_version_is_not_read() {
 }
 
 #[tokio::test]
-async fn a_link_leads_to_its_version_and_leaves_only_its_file() {
+async fn a_link_to_a_file_leaves_only_the_version_with_it() {
     let id = "example-lab/example-8b-GGUF";
     let files = [
         listed("Q4/example 8b-Q4_0.gguf", 1, 'a'),
         listed("example-8b-Q8_0.gguf", 2, 'b'),
     ];
     let answer = page_answer(id, &files).to_string();
-    let of_branch = format!("/api/models/{id}/revision/refs%2Fpr%2F7?blobs=true");
-    let site = MadeUpSite::start(vec![
-        (path_of(id), 200, answer.clone()),
-        (of_branch.clone(), 200, answer),
-    ])
-    .await;
-    let named = format!("https://huggingface.co/{id}/blob/refs%2Fpr%2F7/Q4/example%208b-Q4_0.gguf");
+    let site = MadeUpSite::start(vec![(path_of(id), 200, answer)]).await;
+    let named = format!("https://huggingface.co/{id}/blob/main/Q4/example%208b-Q4_0.gguf");
     let page = site.site.page(&link(&named), WAIT).await.unwrap();
     assert_eq!(page.versions.len(), 1);
     assert_eq!(
         page.versions[0].files,
         [file("Q4/example 8b-Q4_0.gguf", 1, 'a')]
     );
-    assert_eq!(site.asked(), [of_branch]);
 
     // The main branch, a folder and the model's own page show every version.
     for typed in [
@@ -387,6 +383,16 @@ async fn a_search_that_could_read_no_model_says_why() {
 }
 
 #[test]
+fn a_version_that_anybody_can_propose_is_never_read_as_the_owners() {
+    for version in ["refs%2Fpr%2F7", COMMIT, "dev", "refs/pr/7", "mai%6e"] {
+        for kind in ["tree", "blob", "resolve", "raw"] {
+            let typed = format!("huggingface.co/example-lab/example-8b/{kind}/{version}/a.gguf");
+            assert_eq!(SearchText::of(&typed), SearchText::OtherVersion, "{typed}");
+        }
+    }
+}
+
+#[test]
 fn what_is_no_link_to_a_model_is_searched_for_or_called_another_link() {
     for words in [
         "nemotron 8b",
@@ -406,7 +412,7 @@ fn what_is_no_link_to_a_model_is_searched_for_or_called_another_link() {
         "https://huggingface.co/example-lab",
         "huggingface.co",
         "https://huggingface.co/example-lab/bad%2Fname",
-        "https://huggingface.co/example-lab/example-8b/blob/%FF/a.gguf",
+        "https://huggingface.co/example-lab/example-8b/blob/main/%FF.gguf",
         "https://huggingface.co/example-lab/example-8b/blob/main/a%0Ab.gguf",
         "https://huggingface.co/example-lab/example-8b/blob/main/a%2.gguf",
     ] {

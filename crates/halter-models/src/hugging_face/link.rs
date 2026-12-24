@@ -19,6 +19,9 @@ pub enum SearchText {
     Words(String),
     /// A link to a model on Hugging Face, or to one of its files.
     Link(ModelLink),
+    /// A link to a version of a model's repository other than its main one. Anybody can propose such a
+    /// version, and the site shows it under the owner's name, so Halter reads none.
+    OtherVersion,
     /// A link to something else.
     OtherLink,
 }
@@ -33,39 +36,16 @@ impl SearchText {
         if !has_scheme && !HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
             return SearchText::Words(typed.to_owned());
         }
-        let link = if has_scheme {
-            ModelLink::of(typed)
+        let found = if has_scheme {
+            SearchText::behind(typed)
         } else {
-            ModelLink::of(&format!("https://{typed}"))
+            SearchText::behind(&format!("https://{typed}"))
         };
-        link.map_or(SearchText::OtherLink, SearchText::Link)
-    }
-}
-
-/// The place of a model on Hugging Face, and of one of its files where a link names one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelLink {
-    owner: String,
-    name: String,
-    revision: Option<String>,
-    file: Option<String>,
-}
-
-impl ModelLink {
-    /// The model called `id`, such as `example-lab/example-8b`, or none when nothing can be called
-    /// that.
-    pub fn named(id: &str) -> Option<ModelLink> {
-        let (owner, name) = id.split_once('/')?;
-        (is_name(owner) && is_name(name)).then(|| ModelLink {
-            owner: owner.to_owned(),
-            name: name.to_owned(),
-            revision: None,
-            file: None,
-        })
+        found.unwrap_or(SearchText::OtherLink)
     }
 
-    /// The model that `address` leads to, or none when it is no page of a model.
-    fn of(address: &str) -> Option<ModelLink> {
+    /// What `address` leads to on the site, or none when it is no page of a model.
+    fn behind(address: &str) -> Option<SearchText> {
         let url = Url::parse(address).ok()?;
         if !matches!(url.scheme(), "http" | "https") || !HOSTS.contains(&url.host_str()?) {
             return None;
@@ -77,13 +57,35 @@ impl ModelLink {
         }
         let mut link = ModelLink::named(&format!("{owner}/{name}"))?;
         if matches!(steps.next(), Some("tree" | "blob" | "resolve" | "raw")) {
-            let revision = steps.next().map_or(Some("main".to_owned()), decoded)?;
-            link.revision = Some(revision).filter(|revision| revision != "main");
+            if steps.next().is_some_and(|version| version != "main") {
+                return Some(SearchText::OtherVersion);
+            }
             let file: Vec<_> = steps.map(decoded).collect::<Option<_>>()?;
             // A folder is no file, and its page shows the model's files as well.
             link.file = Some(file.join("/")).filter(|file| is_model_file(file));
         }
-        Some(link)
+        Some(SearchText::Link(link))
+    }
+}
+
+/// The place of a model on Hugging Face, and of one of its files where a link names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelLink {
+    owner: String,
+    name: String,
+    file: Option<String>,
+}
+
+impl ModelLink {
+    /// The model called `id`, such as `example-lab/example-8b`, or none when nothing can be called
+    /// that.
+    pub fn named(id: &str) -> Option<ModelLink> {
+        let (owner, name) = id.split_once('/')?;
+        (is_name(owner) && is_name(name)).then(|| ModelLink {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+            file: None,
+        })
     }
 
     /// Whose model it is.
@@ -94,11 +96,6 @@ impl ModelLink {
     /// The model's name without its owner's.
     pub(super) fn name(&self) -> &str {
         &self.name
-    }
-
-    /// The version of the repository that the link names, unless it is the newest.
-    pub(super) fn revision(&self) -> Option<&str> {
-        self.revision.as_deref()
     }
 
     /// The file in the repository that the link names.

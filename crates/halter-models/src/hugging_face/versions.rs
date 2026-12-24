@@ -18,7 +18,8 @@ const CALIBRATION: &str = "imatrix";
 /// One size of a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelVersion {
-    /// How its numbers were made smaller, such as `Q4_K_M`, when its name tells.
+    /// How its numbers were made smaller, such as `Q4_K_M`, when its name tells. It is
+    /// made of letters, digits and `_`.
     pub quantization: Option<String>,
     /// Its files in order. There is more than one when the model is split.
     pub files: Vec<RepositoryFile>,
@@ -145,5 +146,7 @@ fn is_quantization(word: &str) -> bool {
     let word = word.to_ascii_uppercase();
     let kinds = ["IQ", "TQ", "Q", "BF", "FP", "F", "MXFP"];
     let digits = kinds.iter().find_map(|kind| word.strip_prefix(kind));
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     digits.is_some_and(|digits| digits.starts_with(|first: char| first.is_ascii_digit()))
+        && word.bytes().all(is_plain)
 }

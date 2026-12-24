@@ -46,6 +46,7 @@ const CHAT_TASKS: [&str; 4] = [
 
 /// A repository with an open model in the GGUF format. Apart from the commit, the sizes, the
 /// checksums and the count of downloads, all of it is the word of whoever uploaded it.
+/// It is always the main version of the repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPage {
     /// Its name with that of its uploader, such as `example-lab/example-8b-GGUF`. Both are made of
@@ -182,9 +183,7 @@ impl HuggingFace {
     }
 
     async fn read(&self, link: &ModelLink, until: Instant) -> Result<ModelPage, HubError> {
-        let mut path = vec!["api", "models", link.owner(), link.name()];
-        path.extend(link.revision().iter().flat_map(|name| ["revision", *name]));
-        let mut url = self.url(&path);
+        let mut url = self.url(&["api", "models", link.owner(), link.name()]);
         url.query_pairs_mut().append_pair("blobs", "true");
         let answer = self.get(url, until).await?;
         let mut page = page_of(&answer).ok_or(HubError::Unreadable)?;
