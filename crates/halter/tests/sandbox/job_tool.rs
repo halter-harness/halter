@@ -28,15 +28,10 @@ use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resu
 use crate::support::within_3_seconds;
 
 mod pause;
-mod ports;
 mod rewind;
 
 /// How long a start waits for a job that runs on.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
-
-/// How long a start waits for a job whose ports don't answer.
-#[cfg(target_os = "linux")]
-const PORTS_LOOK: Duration = Duration::from_secs(30);
 
 /// A job that prints `up`, waits until something is written to the file `gate`, prints that and
 /// ends with exit code 3.
@@ -562,7 +557,7 @@ async fn calls_that_fit_no_job_start_nothing_and_say_why() {
     );
     assert_eq!(
         results[1],
-        rejected("the input does not fit the job tool: start takes command, and may take ports")
+        rejected("the input does not fit the job tool: start takes command and nothing else")
     );
     assert_eq!(
         results[3],

@@ -690,6 +690,9 @@ fn what_the_store_can_no_longer_tell_is_told_as_not_known() {
     fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
         .expect("the store is removed");
 
+    // A new store within the same second would otherwise hold a snapshot with the same id.
+    fs::write(scratch.path().join("workspace/later.txt"), "").expect("the workspace is writable");
+
     rewound(
         &scratch,
         &["--to", &before_prompt(&scratch, 1), "--conversation"],

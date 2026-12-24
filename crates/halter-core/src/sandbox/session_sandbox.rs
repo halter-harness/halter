@@ -32,8 +32,6 @@ use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_wi
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
-use crate::sandbox::job_ports::{JobPorts, PortFolder};
-use crate::sandbox::own_ports::OwnPorts;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
@@ -93,8 +91,6 @@ pub struct SessionSandbox {
     grants: Grants,
     granted: GrantedValues,
     file_reader: FileReader,
-    /// Where the ports of its jobs are, for a session that has jobs. None on macOS.
-    job_ports: Option<Arc<PortFolder>>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -109,30 +105,6 @@ pub enum SessionSandboxError {
     /// The proxy could not start.
     #[error("cannot start the proxy: {0}")]
     Proxy(io::Error),
-}
-
-/// The ports that matter to one job.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct JobShellPorts<'a> {
-    /// Those that it serves.
-    pub serves: &'a [u16],
-    /// Those of other jobs that it reaches on macOS, for as long as it runs. On Linux it reaches all
-    /// of them, each while it answers.
-    pub reaches: &'a [u16],
-}
-
-/// Why the shell of a job cannot be made.
-#[derive(Debug, thiserror::Error)]
-pub enum JobShellError {
-    /// Its proxy could not start.
-    #[error("its proxy did not start: {0}")]
-    Proxy(io::Error),
-    /// A port that it names cannot be had.
-    #[error("{0}")]
-    Port(io::Error),
-    /// The session's sandbox leads to no port of a job.
-    #[error("a job in this session can't serve a port")]
-    NoPorts,
 }
 
 /// A server on this machine whose sandbox is to be made.
@@ -271,35 +243,7 @@ impl SessionSandbox {
             grants: Grants::default(),
             granted: GrantedValues::default(),
             file_reader,
-            job_ports: None,
         })
-    }
-
-    /// This sandbox for a session that offers background jobs. On Linux its commands and its jobs
-    /// reach the ports that a job serves, from a command that starts now on.
-    #[must_use]
-    pub(crate) fn with_jobs(mut self) -> SessionSandbox {
-        if let Launcher::Bubblewrap(bubblewrap) = self.launcher {
-            let folder = PortFolder::new(beside(&self.rules.temp, ".ports"));
-            self.launcher = Launcher::Bubblewrap(bubblewrap.reaching_job_ports(folder.answering()));
-            self.job_ports = Some(Arc::new(folder));
-        }
-        self
-    }
-
-    /// Closes the ports that jobs serve to commands and to other jobs, until
-    /// [`SessionSandbox::open_job_ports`].
-    pub(crate) fn close_job_ports(&self) {
-        if let Some(folder) = &self.job_ports {
-            folder.close();
-        }
-    }
-
-    /// Opens the ports that jobs serve again.
-    pub(crate) fn open_job_ports(&self) {
-        if let Some(folder) = &self.job_ports {
-            folder.open();
-        }
     }
 
     /// This sandbox with the credentials named in `names` granted, with their values from
@@ -475,65 +419,39 @@ impl SessionSandbox {
     ///   ends as [`Ending::ClosedFileOpened`](crate::tool::shell::Ending) when one may be open.
     /// - It has a proxy of its own, so what it reaches is told apart from what commands reach. A
     ///   host that the user allows for the session is open to it at once.
-    /// - Its server on one of `ports` is reached from the computer itself, and from the commands and
-    ///   the other jobs of the session, on macOS from those jobs that `ports` says so of. No other
-    ///   port of it is. On Linux nothing else can listen on them on the computer from now on.
     ///
     /// Use it for this one job. Its proxy runs until the shell is dropped.
     ///
     /// # Errors
     ///
-    /// Fails when the proxy cannot start or one of the ports cannot be had, and says which it was.
+    /// Fails when the proxy cannot start.
     pub fn job_shell(
         &self,
         job: u32,
-        ports: JobShellPorts<'_>,
         workspace: PathBuf,
         outputs: OutputFolder,
-    ) -> Result<Shell, JobShellError> {
-        let JobShellPorts { serves, reaches } = ports;
+    ) -> io::Result<Shell> {
         let rules = self.rules.for_job();
         let environment = self.environment.clone();
-        let (shell, proxy, ports) = match &self.launcher {
+        let (shell, proxy) = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
-                let ports = match &self.job_ports {
-                    _ if serves.is_empty() => None,
-                    Some(folder) => {
-                        let led = folder.listen(serves).map_err(JobShellError::Port)?;
-                        Some(JobPorts::LedThrough(led))
-                    }
-                    None => return Err(JobShellError::NoPorts),
-                };
                 let socket = job_proxy_socket(&self.rules.temp, job);
-                let proxy = self
-                    .proxy
-                    .another_at_socket(&socket)
-                    .map_err(JobShellError::Proxy)?;
+                let proxy = self.proxy.another_at_socket(&socket)?;
                 let bubblewrap = bubblewrap.for_job(self.home.clone(), socket);
                 let shell = Shell::in_bubblewrap(bubblewrap, environment.passed, outputs);
-                (shell, proxy, ports)
+                (shell, proxy)
             }
             Launcher::Seatbelt(seatbelt) => {
-                let (proxy, port) = self.proxy.another_on_port().map_err(JobShellError::Proxy)?;
+                let (proxy, port) = self.proxy.another_on_port()?;
                 let network = Network {
                     proxy_port: Some(port),
                     loopback: self.loopback == LoopbackPorts::Open,
                 };
-                let seatbelt = seatbelt
-                    .for_job(&rules, network)
-                    .reaching(reaches)
-                    .serving(serves);
-                let ports = if serves.is_empty() {
-                    None
-                } else {
-                    let (own, inside) = OwnPorts::new(serves).map_err(JobShellError::Port)?;
-                    Some(JobPorts::OnTheComputer(Arc::new(own), inside))
-                };
+                let seatbelt = seatbelt.for_job(&rules, network);
                 let environment = environment.through_proxy(port).passed;
                 (
                     Shell::in_seatbelt(workspace, seatbelt, environment, outputs),
                     proxy,
-                    ports,
                 )
             }
         };
@@ -541,8 +459,7 @@ impl SessionSandbox {
             .keeping_open(Arc::new(proxy))
             .masking(self.mask().clone())
             .writing_only_in(rules.all_writable().map(Path::to_path_buf).collect())
-            .watching(&rules)
-            .serving(ports))
+            .watching(&rules))
     }
 
     /// The rules on which files a command can reach.
@@ -1380,7 +1297,6 @@ mod tests {
             panic!("the launcher is not bubblewrap");
         };
         let pipes = crate::sandbox::bubblewrap::PassedPipes {
-            serves_ports: false,
             status: 17,
             stop: 18,
             info: 19,

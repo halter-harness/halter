@@ -79,6 +79,7 @@ fn is_in_snapshots(file: &str, not_tracked: &NotTracked) -> bool {
         unreadable_files,
         nested_repositories,
         outside_folders: _,
+        not_known,
         more_paths: _,
     } = not_tracked;
     let is_outside = file.starts_with('/') || file.starts_with("../");
@@ -87,6 +88,7 @@ fn is_in_snapshots(file: &str, not_tracked: &NotTracked) -> bool {
         changed_large_files,
         unreadable_files,
         nested_repositories,
+        not_known,
     ]
     .into_iter()
     .flatten()
@@ -109,4 +111,19 @@ fn edited_files(lines: &[Line]) -> BTreeSet<String> {
         }
     });
     edits.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_where_nobody_had_looked_is_not_in_the_snapshots() {
+        let not_tracked = NotTracked {
+            not_known: vec!["src".to_owned()],
+            ..NotTracked::default()
+        };
+        assert!(!is_in_snapshots("src/dates.py", &not_tracked));
+        assert!(is_in_snapshots("tests/test_dates.py", &not_tracked));
+    }
 }

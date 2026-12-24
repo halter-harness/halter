@@ -16,7 +16,6 @@ use crate::sandbox::bubblewrap::PROGRAM_MODE;
 use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
-use crate::sandbox::own_ports::MemberNumbers;
 use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::process_lists::ListNumbers;
 
@@ -104,19 +103,6 @@ const SYSTEM_RULES: &str = r#"(allow file-read*
   (literal "/private/var/db/xcode_select_link"))
 (deny file-read* process-exec (subpath "/System/Volumes/Data"))
 "#;
-
-/// The file numbers of the pipes that the halter binary inside is given, as Halter has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PassedPipes {
-    /// Where it writes how bash ended.
-    pub status: RawFd,
-    /// Over which Halter has everything inside paused, for a sandbox that may be.
-    pub pause: Option<PauseNumbers>,
-    /// Over which the binary asks for the system's processes, to pause those inside.
-    pub lists: Option<ListNumbers>,
-    /// Over which Halter asks who is inside, for a job that serves ports.
-    pub members: Option<MemberNumbers>,
-}
 
 /// What a command may reach over the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,47 +230,26 @@ impl Seatbelt {
         }
     }
 
-    /// The same profile, under which a command also reaches these `ports` of the computer.
-    #[must_use]
-    pub(crate) fn reaching(&self, ports: &[u16]) -> Seatbelt {
-        let mut seatbelt = self.clone();
-        for port in ports {
-            seatbelt.profile.push_str(&outbound_rule(*port));
-        }
-        seatbelt
-    }
-
-    /// The same profile, under which a job also serves these `ports` of the computer and reaches
-    /// them itself, over TCP alone. A server usually listens on every address, and the
-    /// inbound rule names the computer's own to keep other computers out.
-    #[must_use]
-    pub(crate) fn serving(&self, ports: &[u16]) -> Seatbelt {
-        let mut seatbelt = self.reaching(ports);
-        for port in ports {
-            seatbelt.profile.push_str(&inbound_rules(*port));
-        }
-        seatbelt
-    }
-
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
     /// halter binary's hidden mode, which starts bash and, once bash has ended, ends every
     /// process the command left. A stop gives the processes `grace_ms` between the polite
-    /// signal and the kill. The mode is told the numbers of the `pipes`.
-    pub fn arguments(&self, grace_ms: u128, pipes: PassedPipes) -> Vec<OsString> {
-        let PassedPipes {
-            status,
-            pause,
-            lists,
-            members,
-        } = pipes;
+    /// signal and the kill. The mode writes how bash ended on the pipe Halter passes at file
+    /// number `status_fd`, and pauses everything when asked over the pipes `pause`, if there are
+    /// any. It asks for the system's processes over the pipes `lists`.
+    pub fn arguments(
+        &self,
+        grace_ms: u128,
+        status_fd: RawFd,
+        pause: Option<PauseNumbers>,
+        lists: Option<ListNumbers>,
+    ) -> Vec<OsString> {
         let mut arguments = self.profile_arguments();
         arguments.push(self.entry.clone().into_os_string());
         arguments.push("seatbelt-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
-        arguments.push(format!("{STATUS_FD_FLAG}={status}").into());
+        arguments.push(format!("{STATUS_FD_FLAG}={status_fd}").into());
         arguments.extend(pause.into_iter().flat_map(PauseNumbers::arguments));
         arguments.extend(lists.into_iter().flat_map(ListNumbers::arguments));
-        arguments.extend(members.into_iter().flat_map(MemberNumbers::arguments));
         arguments.push("--".into());
         arguments
     }
@@ -629,19 +594,6 @@ impl Profile {
     }
 }
 
-/// The rules that let a job serve `port`.
-fn inbound_rules(port: u16) -> String {
-    format!(
-        "(allow network-bind (local tcp \"*:{port}\"))\n\
-         (allow network-inbound (local tcp \"localhost:{port}\"))\n"
-    )
-}
-
-/// The rule that lets a command connect to `port` of the computer's own addresses.
-fn outbound_rule(port: u16) -> String {
-    format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n")
-}
-
 /// How a path is open to the commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
@@ -701,13 +653,6 @@ mod tests {
 
     const ENTRY: &str = "/nonexistent/bin/halter";
 
-    const ONLY_A_STATUS: PassedPipes = PassedPipes {
-        status: 9,
-        pause: None,
-        lists: None,
-        members: None,
-    };
-
     fn rules() -> FileRules {
         FileRules {
             workspace: PathBuf::from("/nonexistent/work"),
@@ -735,7 +680,7 @@ mod tests {
         assert!(!seatbelt.profile().contains("/nonexistent"));
         assert!(
             seatbelt
-                .arguments(2000, ONLY_A_STATUS)
+                .arguments(2000, 9, None, None)
                 .iter()
                 .any(|argument| argument.to_string_lossy().ends_with("=/nonexistent/work"))
         );
@@ -744,7 +689,7 @@ mod tests {
     #[test]
     fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
-        let arguments = seatbelt.arguments(2000, ONLY_A_STATUS);
+        let arguments = seatbelt.arguments(2000, 9, None, None);
         let tail: Vec<_> = arguments[arguments.len() - 5..]
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -802,33 +747,10 @@ mod tests {
     }
 
     #[test]
-    fn a_job_serves_its_ports_and_a_command_only_connects_to_those_it_is_given() {
-        let closed = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
-        assert!(!closed.profile().contains("localhost"));
-        let connect =
-            |port| format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n");
-        let command = closed.reaching(&[3000, 5173]);
-        assert_eq!(
-            command.profile(),
-            format!("{}{}{}", closed.profile(), connect(3000), connect(5173))
-        );
-        let job = closed.serving(&[3000]);
-        assert_eq!(
-            job.profile(),
-            format!(
-                "{}{}(allow network-bind (local tcp \"*:3000\"))\n\
-                 (allow network-inbound (local tcp \"localhost:3000\"))\n",
-                closed.profile(),
-                connect(3000)
-            )
-        );
-    }
-
-    #[test]
     fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.mode_arguments("made-up-mode");
-        let command = seatbelt.arguments(2000, ONLY_A_STATUS);
+        let command = seatbelt.arguments(2000, 9, None, None);
         let profile_part = &command[..command.len() - 5];
         assert_eq!(&arguments[..arguments.len() - 2], profile_part);
         assert_eq!(arguments[arguments.len() - 2], ENTRY);
