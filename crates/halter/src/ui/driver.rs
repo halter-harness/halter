@@ -1760,6 +1760,7 @@ mod tests {
 
     use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::model_list::ModelList;
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
@@ -1769,7 +1770,10 @@ mod tests {
     use super::*;
     use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
+    use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::made_up_choices;
+    use crate::open_models::DownloadsHere;
+    use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::stored_keys::MissingKey;
     use crate::ui::sample::changed_to;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
@@ -2030,6 +2034,33 @@ mod tests {
         assert!(matches!(switched, SwitchedHere::Told(_)), "{switched:?}");
         let docs = Addition::Server("docs".to_owned());
         assert_eq!(*state.joining(), [docs].into());
+    }
+
+    #[test]
+    fn the_page_of_models_shows_the_downloads_that_there_are_now() {
+        let name = format!("halter-downloads-now-{}", std::process::id());
+        let home = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        let mut state = State::new();
+        state.take_event(session_started());
+        look_at_downloads_again(&mut state);
+        let choices = ModelChoices {
+            downloads: Some(DownloadsHere {
+                home: home.clone(),
+                ..made_up_downloads()
+            }),
+            ..made_up_choices()
+        };
+        state.show_models(choices, None);
+        // As if a download had begun after the page was opened.
+        let begun = made_up_offer().to_get(&ModelList::default());
+        let mut list = ModelList::default();
+        list.unfinished.push(begun.clone());
+        std::fs::write(home.join("models.toml"), toml::to_string(&list).unwrap()).unwrap();
+        look_at_downloads_again(&mut state);
+        std::fs::remove_dir_all(&home).unwrap();
+        let page = state.models_page().unwrap();
+        assert_eq!(page.downloads().unwrap().unfinished, [(begun, 0)]);
     }
 
     #[test]
