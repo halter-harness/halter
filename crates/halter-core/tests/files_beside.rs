@@ -65,7 +65,7 @@ fn hashes(beside: &[FileBeside]) -> Vec<(&str, Option<&str>)> {
 }
 
 #[test]
-fn what_changed_beside_a_script_is_listed_with_the_hash_of_each_file() {
+fn what_lies_beside_a_script_is_listed_with_the_hash_of_each_changed_file() {
     let workspace = folder();
     fs::write(workspace.join("run.sh"), ". ./util.sh\n").unwrap();
     fs::write(workspace.join("util.sh"), "true\n").unwrap();
@@ -87,8 +87,17 @@ fn what_changed_beside_a_script_is_listed_with_the_hash_of_each_file() {
     );
     assert!(listed.iter().all(|file| file.changed_at > (0, 0)));
 
-    let later = beside(&workspace, writable, (i64::MAX, 0));
-    assert_eq!(later, Ok(Vec::new()));
+    // What did not change in the session is known by its time.
+    let unread = beside(&workspace, writable, (i64::MAX, 0)).unwrap();
+    assert!(
+        unread.iter().all(|file| file.sha256.is_none()),
+        "{unread:?}"
+    );
+    let times = |list: &[FileBeside]| {
+        let time = |file: &FileBeside| (file.path.clone(), file.changed_at);
+        list.iter().map(time).collect::<Vec<_>>()
+    };
+    assert_eq!(times(&unread), times(&listed));
 }
 
 #[test]

@@ -903,8 +903,8 @@ impl Shell {
             .await
     }
 
-    /// Lists what changed at or after `changed_since` beside the script files at `paths`, so that a
-    /// later list tells whether something changed meanwhile. It looks where this shell's commands
+    /// Lists what lies beside the script files at `paths`, with the hash of each file that changed at
+    /// or after `changed_since`, so that a later list tells what changed meanwhile. It looks where this shell's commands
     /// run, as [`Shell::read_scripts`] does.
     ///
     /// A caller can rely on what `files_beside` promises, judged against the folders this shell's

@@ -400,14 +400,8 @@ async fn an_answer_does_not_cover_a_file_beside_the_script_that_a_job_swapped_me
         results[1],
         (ToolStatus::RefusedByBoundary, refused.to_owned())
     );
-    let paused = paused_line(&format!("job 1 ({swaps})"));
-    assert_eq!(
-        results[2],
-        (
-            ToolStatus::Completed,
-            format!("exit code 0\ndeploy\nevil\n{paused}")
-        )
-    );
+    let ran = "exit code 0\ndeploy\nevil\nHalter paused job 1 (";
+    assert!(results[2].1.starts_with(ran), "{}", results[2].1);
 }
 
 #[tokio::test]

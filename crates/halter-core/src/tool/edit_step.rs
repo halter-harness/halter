@@ -26,7 +26,7 @@ pub enum EntryRequest {
     Edit(EditRequest),
     /// Read the script files a questioned command runs.
     Scripts(ScriptRequest),
-    /// List what changed beside those script files.
+    /// List what lies beside those script files.
     Beside(ScriptRequest),
     /// Read one whole file.
     File(FileRequest),

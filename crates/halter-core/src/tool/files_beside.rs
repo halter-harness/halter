@@ -11,15 +11,15 @@ use serde::{Deserialize, Serialize};
 use super::script_read::{ScriptRequest, may_write, read_one, real_paths, shown_path};
 use crate::sha256::sha256_hex_read;
 
-/// A file, a folder or a link beside a script file that changed in the session.
+/// A file, a folder or a link beside a script file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileBeside {
     /// Relative to the workspace when inside it, absolute otherwise. A folder's ends in `/`.
     pub path: String,
     /// When its content or details last changed, in seconds and nanoseconds since 1970.
     pub changed_at: (i64, i64),
-    /// The SHA-256 of a regular file's bytes, or none for anything else, for a file that can't be
-    /// read and for one past [`MOST_BYTES_HASHED`].
+    /// The SHA-256 of a regular file's bytes, or none for anything else, for a file that did not
+    /// change in the session, for one that can't be read and for one past [`MOST_BYTES_HASHED`].
     pub sha256: Option<String>,
 }
 
@@ -27,12 +27,11 @@ pub struct FileBeside {
 /// the time of its last change alone.
 pub const MOST_BYTES_HASHED: u64 = 64 * 1024 * 1024;
 
-/// What lies beside the script files that `request` names and changed at or after its time, in
-/// order of path: each regular file, folder and link that a command could have written, the script
-/// files among them.
+/// What lies beside the script files that `request` names, in order of path: each regular file,
+/// folder and link that a command could have written, the script files among them.
 ///
-/// The bytes of a file count too, since a program that keeps a file mapped can write to it without a
-/// new time of change. Git's own folder is left out: no job can write there, and Git itself changes
+/// A file that changed at or after the time in `request` comes with the hash of its bytes, since a
+/// program that keeps a file mapped can write to it again without a new time of change. Git's own folder is left out: no job can write there, and Git itself changes
 /// it when the user asks for a status. Fails with the reason when a script file can't be read, as
 /// `read_scripts` does. A folder that can't be listed gives nothing.
 pub fn files_beside(request: &ScriptRequest) -> Result<Vec<FileBeside>, String> {
@@ -85,11 +84,10 @@ type Look = (Metadata, Option<String>);
 
 fn look_at(path: &Path, since: (i64, i64), bytes_left: &mut u64) -> Option<Look> {
     let details = fs::symlink_metadata(path).ok()?;
-    let kind_counts = details.is_file() || details.is_dir() || details.is_symlink();
-    if !kind_counts || changed_at(&details) < since {
+    if !(details.is_file() || details.is_dir() || details.is_symlink()) {
         return None;
     }
-    let sha256 = if details.is_file() {
+    let sha256 = if details.is_file() && changed_at(&details) >= since {
         hash_of(path, bytes_left)
     } else {
         None
@@ -133,6 +131,7 @@ fn changed_at(details: &Metadata) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sha256::sha256_hex;
 
     fn file(path: &str, second: i64, sha256: Option<&str>) -> FileBeside {
         FileBeside {
@@ -162,5 +161,15 @@ mod tests {
         let new = after(file("json.py", 1, Some("aa")));
         assert_eq!(new.as_deref(), Some("json.py"));
         assert_eq!(changed_since(&before, &[]), None);
+    }
+
+    #[test]
+    fn the_most_bytes_hold_for_all_files_together() {
+        let path = std::env::temp_dir().join(format!("halter-hash-of-{}", std::process::id()));
+        fs::write(&path, "true\n").unwrap();
+        let mut bytes_left = 9;
+        let hashes = [(); 2].map(|()| hash_of(&path, &mut bytes_left));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(hashes, [Some(sha256_hex(b"true\n")), None]);
     }
 }

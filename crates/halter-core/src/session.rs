@@ -2430,7 +2430,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok((beside, self.script_files(command).await?))
     }
 
-    /// What changed in this session beside the script files `command` runs.
+    /// What lies beside the script files `command` runs.
     async fn files_beside(&self, command: &str) -> Result<Vec<FileBeside>, String> {
         let paths = named_script_files(command).paths;
         if paths.is_empty() {
