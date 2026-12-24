@@ -36,7 +36,7 @@ pub(crate) const MOST_ROUNDS: usize = 3;
 
 /// How a run of the check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     /// It ran to its end and exited with 0.
     Passed,
     /// It ran to its end and did not pass.
