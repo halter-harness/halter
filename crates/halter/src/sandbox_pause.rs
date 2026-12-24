@@ -118,12 +118,13 @@ impl Line {
         Ok(poll(&mut [self.request_to_poll()], time)? > 0)
     }
 
-    /// Whether everything is paused, from before Halter hears of it until all of it goes on again,
-    /// or this process ends since bash did. It never waits.
+    /// Does `look` while everything runs, and gives nothing when it is paused or this process ends
+    /// since bash did. No pause begins or ends before `look` is over. It never waits for one.
     #[cfg(target_os = "linux")]
-    pub(crate) fn is_paused(&self) -> bool {
+    pub(crate) fn while_all_runs<T>(&self, look: impl FnOnce() -> T) -> Option<T> {
         // It is held for good while this process ends.
-        !matches!(self.phase.try_lock().as_deref(), Ok(Phase::Off))
+        let phase = self.phase.try_lock().ok()?;
+        (*phase == Phase::Off).then(look)
     }
 
     fn request_to_poll(&self) -> PollFd<'_> {
@@ -547,6 +548,20 @@ pub(crate) mod tests {
         assert!(look(&line, Some(&pause)));
         assert!(look(&line, None));
         assert_eq!(told(line, answers), [MOVED, LOOKED, LOOKED]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_while_all_runs_is_over_before_a_pause_begins() {
+        let (runs, mut halter, _answers) = line(Phase::Off);
+        halter.write_all(&[PAUSE]).unwrap();
+        let has_begun = || runs.phase.try_lock().is_ok();
+
+        assert_eq!(runs.while_all_runs(has_begun), Some(false));
+        assert_eq!(runs.next(), Some(PAUSE));
+        assert_eq!(runs.while_all_runs(has_begun), None);
+        let (paused, _halter, _answers) = line(HELD);
+        assert_eq!(paused.while_all_runs(|| ()), None);
     }
 
     #[test]

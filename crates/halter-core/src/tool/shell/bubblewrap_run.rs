@@ -226,6 +226,11 @@ impl Running {
             };
             let ending = match stopped {
                 Err(status) => self.sandbox.ending(status, clock).await,
+                // Something else went wrong meanwhile, and that has to be told.
+                Ok(ending @ Ending::Abandoned(_)) => {
+                    self.sandbox.stop(clock).await;
+                    ending
+                }
                 // The command could read what is open now for as long as it may tidy up.
                 Ok(ending @ Ending::ClosedFileOpened(_)) => {
                     self.sandbox.kill().await;

@@ -60,17 +60,20 @@ impl ShownPorts {
             }
             if Instant::now() >= next_look {
                 next_look = Instant::now() + LOOK_PAUSE;
-                self.look(answering(), line);
+                self.look(line, answering);
             }
         }
     }
 
-    /// Opens and closes ports as the look that found `answering` says.
-    fn look(&mut self, answering: BTreeSet<u16>, line: Option<&Line>) {
+    /// Opens and closes ports as `answering` finds them, but not in a pause.
+    fn look(&mut self, line: Option<&Line>, answering: impl FnOnce() -> BTreeSet<u16>) {
         // In a pause Halter shows no port to a sandbox that starts then. The programs in this one
-        // need theirs as soon as they go on. This is asked after the look, since the pause can have
-        // begun before it.
-        if !line.is_some_and(Line::is_paused) {
+        // need theirs as soon as they go on.
+        let found = match line {
+            Some(line) => line.while_all_runs(answering),
+            None => Some(answering()),
+        };
+        if let Some(answering) = found {
             self.show_only(answering);
         }
     }
@@ -135,14 +138,14 @@ mod tests {
             own: BTreeSet::new(),
             open: BTreeMap::new(),
         };
-        shown.look(BTreeSet::from([port]), None);
+        shown.look(None, || BTreeSet::from([port]));
         assert!(reaches());
 
         let (paused, _halter, _answers) = line(HELD);
-        shown.look(BTreeSet::new(), Some(&paused));
+        shown.look(Some(&paused), BTreeSet::new);
         assert!(reaches());
         let (goes_on, _halter, _answers) = line(Phase::Off);
-        shown.look(BTreeSet::new(), Some(&goes_on));
+        shown.look(Some(&goes_on), BTreeSet::new);
         assert!(!reaches());
     }
 
@@ -152,7 +155,7 @@ mod tests {
             own: BTreeSet::from([5173]),
             open: BTreeMap::new(),
         };
-        shown.look(BTreeSet::from([5173]), None);
+        shown.look(None, || BTreeSet::from([5173]));
         assert!(shown.open.is_empty());
     }
 }
