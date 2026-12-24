@@ -25,13 +25,13 @@ pub(super) struct Question {
 
 impl Question {
     /// The question that `choice` needs answered first in a session that goes by the profile `now`,
-    /// or none when it needs none.
+    /// or before the first session. None when it needs none.
     pub(super) fn about(
         choice: &ModelChoice,
-        now: &Profile,
+        now: Option<&Profile>,
         counts: PickedFor,
     ) -> Option<Question> {
-        if is_one_model(&choice.profile.model, &now.model) {
+        if now.is_some_and(|now| is_one_model(&choice.profile.model, &now.model)) {
             return None;
         }
         let here = choice.on_this_machine.clone()?;
@@ -45,6 +45,10 @@ impl Question {
     }
 
     pub(super) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
+        // The user's time to read it starts anew once all of it can be read.
+        if whole_in_sight && !self.whole_in_sight {
+            self.shown_at = Some(now);
+        }
         self.shown_at.get_or_insert(now);
         self.whole_in_sight = whole_in_sight;
     }

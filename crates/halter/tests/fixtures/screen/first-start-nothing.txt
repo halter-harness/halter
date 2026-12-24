@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates
+
+
+      Choose a model to start with
+
+      Halter looked for API keys and local model servers. It found none. Add an API key, or start
+      a model server and look again.
+
+
+      Or add another
+
+   ❯  Add an API key   For OpenAI, Google, xAI and 11 more.
+
+
+
+
+
+
+
+
+
+
+
+
+      return   choose a provider
+      /        search all models
+      w        show what Halter looked at
+
+   esc leave Halter
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

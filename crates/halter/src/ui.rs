@@ -16,6 +16,7 @@ mod exit_print;
 mod file_answers;
 mod file_differences;
 mod file_list;
+mod first_start;
 mod foreground;
 pub(crate) mod gate_question;
 mod git_branch;
@@ -87,7 +88,7 @@ use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_core::saved_model::Saved;
+use halter_core::saved_model::{Saved, save_model};
 use halter_core::session::{
     Command, OpenSessionHandle, SessionError, open as open_session, switched_since_opened,
 };
@@ -113,18 +114,23 @@ use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
 use crate::model_choices::{Picked, PickedFor};
+use crate::models_here::models_here;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
+use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
+use crate::sandbox_choice::sandbox_setting;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::skills_here::SkillsHere;
+use crate::stored_keys::stored_keys;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
 use crate::ui::file_answers::{FileAnswers, FileWork, MessageFiles};
+use crate::ui::first_start::{FirstStart, Machine};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
@@ -171,7 +177,16 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
     let again =
         |session_id: &str| ready_again(&args, session_id, &args.session.grant, &BTreeSet::new());
     let (opening, taken) = match resume {
-        None => (ready_new(&args, &args.workspace)?, None),
+        None => {
+            let taken = match pick_first_model(&args, &runtime)? {
+                FirstModel::IsSet => None,
+                FirstModel::Picked(taken) => Some(taken),
+                FirstModel::Missing => {
+                    return Ok(Outcome::Shown("no session opened".to_owned()));
+                }
+            };
+            (ready_new(&args, &args.workspace)?, taken)
+        }
         Some(Some(session_id)) => (again(&session_id)?, None),
         Some(None) => match pick_session(&args, &runtime)? {
             (Some(session_id), taken) => (again(&session_id)?, Some(taken)),
@@ -448,6 +463,83 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
         return Err(Outcome::CannotRun(no_sessions(&folder, &list)));
     }
     let mut list = Picker::new(list, folder, LeavesTo::TheShell);
+    before_the_session(runtime, move |screen, look, stop| {
+        // A lock that can't be tried is no reason to refuse here: opening the session says
+        // what is wrong with it.
+        let in_use = |session_id: &str| in_use(&sessions_folder, session_id).unwrap_or(false);
+        list.run(screen, look, &SystemClock, in_use, stop)
+    })
+}
+
+/// What a new session has its model from.
+enum FirstModel {
+    /// Its profile file, or a flag.
+    IsSet,
+    /// The profile file that was made for the model the user picked.
+    Picked(Taken),
+    /// Nothing, since the user picked none.
+    Missing,
+}
+
+/// Lets the user pick the first model when they have no profile file yet, and makes the file for
+/// it. A flag that names a file or a model is theirs to put right, so it leads to no question.
+fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Outcome> {
+    let place = ProfilePlace::of(&args.session).map_err(Outcome::CannotRun)?;
+    let Some(file) = place.saves_to().filter(|file| is_missing(file)) else {
+        return Ok(FirstModel::IsSet);
+    };
+    let file = file.to_owned();
+    let workspace = absolute_workspace(&args.workspace);
+    let setting = sandbox_setting(args.session.sandbox, &check_policy(&workspace)?)?;
+    let folder = with_home_as_tilde(&workspace, home_folder().as_deref());
+    let has_cost_cap = args.session.caps.max_cost_usd.is_some();
+    let handle = runtime.handle().clone();
+    let (picked, taken) = before_the_session(runtime, move |screen, look, stop| {
+        let machine = Machine {
+            find: || models_here(&handle, &[], setting, Some(&place), SystemClock.now()),
+            store: stored_keys(setting),
+            has_cost_cap,
+            runtime: &handle,
+        };
+        let found = (machine.find)();
+        FirstStart::new(folder, found).run(screen, look, &SystemClock, &machine, stop)
+    })?;
+    let Some(picked) = picked else {
+        return Ok(FirstModel::Missing);
+    };
+    runtime.block_on(start_with(*picked, &file))?;
+    Ok(FirstModel::Picked(taken))
+}
+
+/// Whether there is no `file`. One that can't be looked at is there for a session to complain of.
+fn is_missing(file: &Path) -> bool {
+    matches!(file.try_exists(), Ok(false))
+}
+
+/// Makes the model of `picked` the one of new sessions, in the profile `file`.
+async fn start_with(picked: Picked, file: &Path) -> Result<(), Outcome> {
+    let not_saved = |why: String| Outcome::CannotRun(format!("the model was not saved: {why}"));
+    if let Some(server) = picked.agreed {
+        let home = halter_home().map_err(Outcome::CannotRun)?;
+        let added = ModelList::add_server(&home, server, &SystemClock).await;
+        added.map_err(|why| not_saved(why.to_string()))?;
+    }
+    let saved = save_model(file, &picked.profile, picked.window_tokens, &SystemClock).await;
+    saved.map(drop).map_err(|why| not_saved(why.to_string()))
+}
+
+/// Shows a full screen of its own before a session has one, and gives the terminal back. Returns
+/// what `show` does, or none when a signal came meanwhile, which sets the flag it gets.
+fn before_the_session<T: Send + 'static>(
+    runtime: &Runtime,
+    show: impl FnOnce(
+        &mut terminal::Screen,
+        &session_picker::Look,
+        &AtomicBool,
+    ) -> std::io::Result<Option<T>>
+    + Send
+    + 'static,
+) -> Result<(Option<T>, Taken), Outcome> {
     let (settings, _) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
@@ -467,10 +559,7 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
                 keys: key_names::this_machine(),
                 time_zone: jiff::tz::TimeZone::system(),
             };
-            // A lock that can't be tried is no reason to refuse here: opening the session says
-            // what is wrong with it.
-            let in_use = |session_id: &str| in_use(&sessions_folder, session_id).unwrap_or(false);
-            let picked = list.run(&mut screen, &look, &SystemClock, in_use, &stopped);
+            let picked = show(&mut screen, &look, &stopped);
             // Skipped as for the session's screen: dropping it prints when the terminal has
             // gone, and `give_back` shows the cursor.
             std::mem::forget(screen);
@@ -491,22 +580,22 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
             }
         };
         match picked {
-            Ok(Ok(session_id)) => {
-                let session_id = unless_stopped(session_id, &stop);
-                Ok((session_id, Taken { signals, looks }))
+            Ok(Ok(picked)) => {
+                let picked = unless_stopped(picked, &stop);
+                Ok((picked, Taken { signals, looks }))
             }
             Ok(Err(error)) => Err(Outcome::Shown(format!(
                 "no session opened, since the terminal could no longer be used: {error}"
             ))),
             Err(_) => Err(Outcome::Bug(
-                "the session list's thread panicked".to_owned(),
+                "the thread of the screen before the session panicked".to_owned(),
             )),
         }
     })
 }
 
-/// The session that was picked, or none when a signal came as the user picked it.
-fn unless_stopped(picked: Option<String>, stop: &AtomicBool) -> Option<String> {
+/// What was picked, or none when a signal came as the user picked it.
+fn unless_stopped<T>(picked: Option<T>, stop: &AtomicBool) -> Option<T> {
     picked.filter(|_| !stop.load(Ordering::Relaxed))
 }
 

@@ -54,6 +54,70 @@ fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
     halter.press_until_a_row("\r", &changed);
 }
 
+/// Waits for the first start's page, whose words come once Halter has looked around.
+fn start_without_a_profile(scratch: &Scratch, env: &[(&str, &str)]) -> OnTerminal {
+    let mut halter = OnTerminal::start_with_env(scratch, &[], env);
+    halter
+        .written
+        .wait_for_a_row("Choose a model to start with");
+    halter
+}
+
+#[test]
+fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
+    let models = json!({"data": [
+        {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
+    ]});
+    // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
+    let here = ModelServer::start(vec![
+        Reply::Status(404, json!({})),
+        Reply::Status(200, models),
+        text("The dates are fixed."),
+    ]);
+    let port = here.base_url.trim_end_matches("/v1");
+    let port = port.rsplit(':').next().unwrap();
+    let scratch = Scratch::on_disk(&here.base_url);
+    let mut halter = start_without_a_profile(&scratch, &[("HALTER_MODEL_PORTS", port)]);
+    halter.written.wait_for_a_row("vLLM on");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Models in vLLM");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("Send this session to vLLM on");
+    let profile = own_profile(&scratch);
+    // A yes that comes too soon doesn't count, so it is pressed until it does.
+    halter.press_until("y", || profile.exists());
+    halter.written.wait_for("Type what you want done");
+    halter.press("\u{3}fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let saved = fs::read_to_string(profile).unwrap();
+    assert!(saved.contains("example-here"), "{saved}");
+    let agreed = scratch.path().join("home/.halter/models.toml");
+    let agreed = fs::read_to_string(agreed).unwrap();
+    assert!(
+        agreed.contains(&format!("\"{}\"", here.base_url)),
+        "{agreed}"
+    );
+    assert_eq!(here.requests()[2].body["model"], "example-here");
+}
+
+#[test]
+fn leaving_the_first_start_makes_no_file_and_no_session() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::on_disk(&server.base_url);
+    let halter = start_without_a_profile(&scratch, &[]);
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let ended = String::from_utf8_lossy(&ended.stderr).into_owned() + &written;
+    assert!(ended.contains("no session opened"), "{ended:?}");
+    assert!(!own_profile(&scratch).exists());
+    assert!(!scratch.sessions().exists());
+}
+
 /// Starts Halter with the user's own profile file.
 pub(crate) fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
     let own = own_profile(scratch);
