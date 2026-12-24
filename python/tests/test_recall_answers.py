@@ -330,6 +330,8 @@ def test_each_line_of_the_plans_table_is_read_from_the_counts_of_both_models() -
     less = counted({"digest": (99, 60), "digest_without_notes": (99, 56), "summary": (100, 60)})
     assert decisions([fine, less])["digest_is_behind_the_summary"]
     assert not decisions([fine, less])["notes_earn_their_call"]
+    ahead = counted({"digest": (100, 60), "digest_without_notes": (100, 40)})
+    assert decisions([ahead])["notes_earn_their_call"]
     assert not decisions([counted({}, notes=1)] * 2)["notes_are_believed_over_the_list"]
     assert decisions([fine, counted({}, notes=2)])["notes_are_believed_over_the_list"]
     assert decisions([counted({}, opened=0)] * 2)["no_saved_file_is_opened"]
@@ -337,7 +339,7 @@ def test_each_line_of_the_plans_table_is_read_from_the_counts_of_both_models() -
 
 
 WRITTEN = [
-    {"text": f"why {n}?", "options": [f"a{n}", f"b{n}", f"c{n}", f"d{n}"], "right": 2}
+    {"text": f"why {n}?", "options": [f"a{n}", f"b{n}", f"c{n}", f"d{n}"], "right": n % 4}
     for n in range(5)
 ]
 
@@ -345,8 +347,8 @@ WRITTEN = [
 def test_written_questions_keep_their_right_answer_when_the_options_move() -> None:
     questions = written_questions(f"Here:\n{json.dumps(WRITTEN)}\nDone.", Random("made up"))
     rights = [one["options"][one["right"]] for one in questions]
-    assert rights == [f"c{n}" for n in range(5)]
-    assert {one["right"] for one in questions} != {2}
+    assert rights == ["a0", "b1", "c2", "d3", "a4"]
+    assert [one["right"] for one in questions] != [0, 1, 2, 3, 0]
     assert {one["kind"] for one in questions} == {"decision"}
     assert [one["id"] for one in questions] == [f"decision-{n}" for n in range(1, 6)]
 
@@ -359,6 +361,8 @@ def test_written_questions_keep_their_right_answer_when_the_options_move() -> No
         "[1, 2]",
         "[{]",
         json.dumps(WRITTEN[:4]),
+        json.dumps([*WRITTEN, WRITTEN[0]]),
+        json.dumps([*WRITTEN[:4], {**WRITTEN[4], "options": ["a", "b", "c", "d", "e"]}]),
         json.dumps([*WRITTEN[:4], {**WRITTEN[4], "right": 4}]),
         json.dumps([*WRITTEN[:4], {**WRITTEN[4], "right": -1}]),
         json.dumps([*WRITTEN[:4], {**WRITTEN[4], "options": ["a", "a", "b", "c"]}]),
@@ -390,6 +394,13 @@ def test_writing_questions_stops_at_its_cap(setup: Setup) -> None:
     profile = setup.root / "profile.toml"
     assert not decide(setup.halter, profile, setup.folder, 1.0, "made up")
     assert len(setup.asked()) == 1
+
+
+def test_a_model_with_no_right_answer_to_a_kind_of_question_counts_as_none_right() -> None:
+    none, one = counted({"summary": (1, 0)}), counted({"digest": (1, 0)})
+    del none["answers"]["digest"]["happened"]["right"]
+    assert decisions([none])["digest_is_behind_the_summary"]
+    assert not decisions([none, one])["digest_is_behind_the_summary"]
 
 
 def test_an_answer_file_that_is_not_there_is_named(setup: Setup) -> None:
