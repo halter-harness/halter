@@ -347,6 +347,9 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::HelperEnded { .. }
+        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -414,6 +417,9 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::HelperEnded { .. }
+        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

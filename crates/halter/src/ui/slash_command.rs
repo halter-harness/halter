@@ -25,6 +25,8 @@ pub(crate) enum SlashCommand {
     Theme(ThemeName),
     /// Lets the terminal's bell ring, or keeps it quiet.
     Bell(Bell),
+    /// Shows the report on the session.
+    Report,
     /// Says what the session's check is, or none when it has none.
     ShowCheck,
     /// Makes this the session's check, or takes it away.
@@ -94,7 +96,7 @@ const MODEL: &str = "/model";
 const COMPACT: &str = "/compact";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 14] = [
+static COMMANDS: [Choice; 15] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -119,6 +121,11 @@ static COMMANDS: [Choice; 14] = [
         label: Cow::Borrowed("/diff"),
         about: Cow::Borrowed("see every file Halter changed in this session"),
         then: Then::Run(SlashCommand::Diff),
+    },
+    Choice {
+        label: Cow::Borrowed("/report"),
+        about: Cow::Borrowed("see what happened in this session and what needs a look"),
+        then: Then::Run(SlashCommand::Report),
     },
     Choice {
         label: Cow::Borrowed("/status"),
@@ -465,6 +472,7 @@ mod tests {
                 "/rewind",
                 "/compact",
                 "/diff",
+                "/report",
                 "/status",
                 "/jobs",
                 "/model",
@@ -641,8 +649,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[13..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[14].about, "skill: Fills in forms.");
+        assert_eq!(last[14..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[15].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

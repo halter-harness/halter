@@ -2,6 +2,7 @@
 
 use crate::approval::DecidedBy;
 use crate::event::{Entry, Line};
+use crate::helper_run::HelperRole;
 
 /// How long a session spent on what, in milliseconds. The parts add up to its length.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub struct TimeSpent {
     pub commands_ms: u64,
     /// The user's check.
     pub check_ms: u64,
+    /// Inspections of the work.
+    pub inspection_ms: u64,
     /// Waiting to call the model again after a call failed.
     pub model_waits_ms: u64,
     /// A question that waited for its answer, or a prompt that was cut off and waited for the user to
@@ -33,6 +36,7 @@ impl TimeSpent {
             model_ms,
             commands_ms,
             check_ms,
+            inspection_ms,
             model_waits_ms,
             questions_ms,
             between_prompts_ms,
@@ -42,6 +46,7 @@ impl TimeSpent {
         model_ms
             + commands_ms
             + check_ms
+            + inspection_ms
             + model_waits_ms
             + questions_ms
             + between_prompts_ms
@@ -61,6 +66,7 @@ enum Doing {
     WaitToCallAgain(u64),
     Command,
     Check,
+    Inspection,
     Question,
 }
 
@@ -114,6 +120,7 @@ fn add(spent: &mut TimeSpent, doing: Doing, line: &Line, passed: u64) {
             return;
         }
         (Doing::Check, _) => &mut spent.check_ms,
+        (Doing::Inspection, _) => &mut spent.inspection_ms,
         (Doing::Halter, _) => &mut spent.halter_ms,
     };
     *part += passed;
@@ -137,6 +144,10 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         Entry::ToolCallStarted { .. } => Doing::Command,
         Entry::ApprovalDecided { .. } | Entry::HookFinished { .. } => in_a_call,
         Entry::CheckStarted { .. } => Doing::Check,
+        Entry::HelperStarted {
+            role: HelperRole::Inspector,
+            ..
+        } => Doing::Inspection,
         Entry::PromptStarted { .. }
         | Entry::GuardMessage { .. }
         | Entry::ModelCallFailed {
@@ -145,7 +156,8 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         | Entry::ModelCallStopped { .. }
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallFinished { .. }
-        | Entry::CheckFinished { .. } => Doing::Halter,
+        | Entry::CheckFinished { .. }
+        | Entry::Inspected { .. } => Doing::Halter,
         // Halter that takes a session over waits for a prompt, for an answer or for the user to say
         // whether the prompt goes on.
         Entry::SessionResumed { .. } => match doing {
@@ -155,7 +167,8 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
             | Doing::Model
             | Doing::WaitToCallAgain(_)
             | Doing::Command
-            | Doing::Check => Doing::Question,
+            | Doing::Check
+            | Doing::Inspection => Doing::Question,
         },
         // None of these says what goes on around it, and some come at any time.
         Entry::UserMessage { .. }
@@ -169,6 +182,12 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         | Entry::NotesWritten { .. }
         | Entry::Compacted { .. }
         | Entry::JobStarted { .. }
-        | Entry::JobEnded { .. } => doing,
+        | Entry::JobEnded { .. }
+        // The other helpers run inside a call, and an inspection goes on until its files are put back.
+        | Entry::HelperStarted {
+            role: HelperRole::Explorer | HelperRole::Advisor,
+            ..
+        }
+        | Entry::HelperEnded { .. } => doing,
     }
 }

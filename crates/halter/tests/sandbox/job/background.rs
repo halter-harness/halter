@@ -19,6 +19,9 @@ use super::numbered_job_shell;
 use crate::server::Place;
 use crate::support::{Scratch, within_3_seconds};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// Tells this program that it stands in for a Halter that is to be killed.
 const STAND_IN: &str = "HALTER_TEST_STANDS_IN";
 
@@ -36,8 +39,7 @@ const HOLDS_A_STOPPED_PROCESS: &str = "exec 3> held; \
 /// ends, again and again. It ends by itself once the test's folder is gone.
 const STARTS_SUCCESSORS: &str = "exec 3> held; \
     perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
-        while (-e \"held\") { _exit(0) if fork }' 2>&3; \
-    sleep 600";
+        while (-e \"held\") { _exit(0) if fork }' 2>&3";
 
 /// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
 /// closes once every process that held the pipe open is gone.
@@ -88,10 +90,10 @@ fn jobs_in(place: &Place) -> Jobs<SystemClock> {
     jobs
 }
 
-/// Kills the stand-in for Halter when the test ends early.
-struct StandIn(Child);
+/// A program that the test started, which is killed when the test ends early.
+struct Started(Child);
 
-impl Drop for StandIn {
+impl Drop for Started {
     fn drop(&mut self) {
         // It fails when the process is gone already.
         let _ = self.0.kill();
@@ -121,7 +123,7 @@ fn no_process_of_a_job_is_left_when_halter_is_killed() {
         .env(STAND_IN, place.path(""))
         .stdout(Stdio::null())
         .spawn();
-    let mut halter = StandIn(halter.expect("the test's program starts"));
+    let mut halter = Started(halter.expect("the test's program starts"));
     both_hold_it(&lines);
 
     halter.0.kill().unwrap();
@@ -176,24 +178,25 @@ async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
 
 #[tokio::test]
 async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
-    ends_with_its_job(STARTS_SUCCESSORS.to_owned()).await;
+    ends_with_its_job(STARTS_SUCCESSORS).await;
 }
 
 #[tokio::test]
 async fn such_a_program_ends_beside_hundreds_of_others() {
     // They take no SIGTERM either, so the search at the end has to kill them all.
     let others = "(trap '' TERM; for other in {1..200}; do sleep 600 & done) > held";
-    ends_with_its_job(format!("{others}; {STARTS_SUCCESSORS}")).await;
+    ends_with_its_job(&format!("{others}; {STARTS_SUCCESSORS}")).await;
 }
 
-/// Runs `command` as a job, which writes "left" to the pipe `held`. Checks that nothing that holds the
-/// pipe outlives the job.
-async fn ends_with_its_job(command: String) {
+/// Runs `command`, which writes "left" to the pipe `held`, in a job that goes on after it. Checks that
+/// nothing that holds the pipe outlives the job.
+async fn ends_with_its_job(command: &str) {
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
     let shell = numbered_job_shell(&place, 1);
-    jobs.start(1, command, shell).expect("there is room");
+    jobs.start(1, format!("{command}; sleep 600"), shell)
+        .expect("there is room");
     let lines = tokio::task::spawn_blocking(|| {
         let said = lines.recv_timeout(Duration::from_secs(3));
         assert_eq!(said.as_deref(), Ok("left"));
