@@ -1039,6 +1039,13 @@ mod tests {
         lines.join("\n")
     }
 
+    /// Whether the page shows where the next letter goes.
+    fn has_cursor(page: &ModelPage) -> bool {
+        let now = "2026-12-22T14:05:00Z".parse().unwrap();
+        let (lines, _, _) = page.lines(now, &TimeZone::UTC, 100, &DARK);
+        lines.iter().any(|line| line.spans.contains(&cursor()))
+    }
+
     use KeyCode::{Backspace, Char, Down, Enter, Esc, Left, Right, Up};
 
     #[test]
@@ -1288,12 +1295,23 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_go_up_and_down_the_providers_that_a_key_can_be_added_for() {
+        let mut page = page_for_a_key();
+        let first = shown(&page);
+        press(&mut page, &[Down]);
+        assert_ne!(shown(&page), first);
+        press(&mut page, &[Up]);
+        assert_eq!(shown(&page), first);
+    }
+
+    #[test]
     fn a_pasted_key_is_tested_and_never_shown() {
         let mut page = page_for_a_key();
         assert!(shown(&page).contains("platform.openai.com/api-keys"));
         assert_eq!(page.escape(), "go back");
         press(&mut page, &[Enter]);
         assert!(!page.is_testing_a_key());
+        assert!(has_cursor(&page));
         page.take_paste("a-made-up-key-of-before");
         page.take_paste(" made-up-ke\n");
         press(&mut page, &[Char('y'), Char('x'), Backspace]);
@@ -1317,6 +1335,7 @@ mod tests {
         press(&mut page, &[Char('x'), Backspace, Enter]);
         assert!(page.is_testing_a_key());
         assert!(shown(&page).contains("Halter asks OpenAI about the key."));
+        assert!(!has_cursor(&page));
 
         page.key_not_saved("OpenAI rejected this key.".to_owned());
         assert!(!page.is_testing_a_key());

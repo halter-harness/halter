@@ -16,6 +16,7 @@ use halter_core::resume::StoppedSession;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionError;
 
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
@@ -74,15 +75,26 @@ pub(crate) fn check(
     let Some(manifest) = manifest_now(&lines) else {
         return Err(Outcome::Bug("an open session has no first line".to_owned()));
     };
+    let credentials = Credentials::of_this_user();
     on_trial(
         &manifest,
         &lines,
         sessions_dir,
         granted,
+        &credentials,
         when_asked,
         |policy, sandbox| {
             let person = &PersonAt::Terminal;
-            added(additions, policy, sandbox, &manifest, &lines, person).map(|_| ())
+            added(
+                additions,
+                policy,
+                sandbox,
+                &credentials,
+                &manifest,
+                &lines,
+                person,
+            )
+            .map(|_| ())
         },
     )
 }
@@ -97,6 +109,7 @@ pub(crate) fn on_trial(
     lines: &[Line],
     sessions_dir: &Path,
     granted: &[String],
+    credentials: &Credentials,
     when_asked: Option<WhenAskedChoice>,
     check: impl FnOnce(&Policy, Option<&SessionSandbox>) -> Result<(), Outcome>,
 ) -> Result<(), Outcome> {
@@ -104,7 +117,8 @@ pub(crate) fn on_trial(
         session_id: format!("{}-trial", manifest.session_id),
         ..manifest.clone()
     };
-    let checked = prepare(&trial, lines, sessions_dir, granted).and_then(|(policy, sandbox)| {
+    let prepared = prepare(&trial, lines, sessions_dir, granted, credentials);
+    let checked = prepared.and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
         who_answers(
@@ -139,11 +153,20 @@ pub(crate) fn given(
     additions: &BTreeSet<Addition>,
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     stopped: &mut StoppedSession,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
     let (manifest, lines) = (stopped.manifest(), stopped.lines());
-    let added = added(additions, policy, sandbox, manifest, lines, person)?;
+    let added = added(
+        additions,
+        policy,
+        sandbox,
+        credentials,
+        manifest,
+        lines,
+        person,
+    )?;
     if !added.tools.is_empty() {
         stopped.offer(added.more.clone(), SystemClock.now())?;
     }
@@ -160,6 +183,7 @@ fn added(
     additions: &BTreeSet<Addition>,
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     manifest: &Manifest,
     lines: &[Line],
     person: &PersonAt,
@@ -173,7 +197,7 @@ fn added(
         match addition {
             Addition::WebSearch => {
                 let asking = AskingAboutSearch::NotPossible;
-                let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
+                let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
                 if web.tools.is_empty() {
                     return Err(Outcome::CannotRun(web.notices.join(" ")));
                 }
@@ -201,7 +225,8 @@ fn added(
                     .extend(Some(tool).filter(|tool| !is_told_of(tool)));
             }
             Addition::Server(name) => {
-                let servers = servers_to_add(policy, sandbox, name, manifest, &added.tools);
+                let servers =
+                    servers_to_add(policy, sandbox, credentials, name, manifest, &added.tools);
                 let servers = servers.map_err(Outcome::CannotRun)?;
                 added.more.servers.extend(servers.offered);
                 added.tools.extend(servers.tools);
@@ -255,6 +280,7 @@ mod tests {
                 &additions,
                 &policy,
                 None,
+                &Credentials::default(),
                 manifest,
                 lines,
                 &PersonAt::Terminal,

@@ -171,6 +171,12 @@ impl KeyStore {
         Ok(self.read()?.of(owner).cloned().map(StoredKey))
     }
 
+    /// Every key whose owner is a name, by that name.
+    pub fn named_keys(&self) -> Result<BTreeMap<String, StoredKey>, KeyStoreError> {
+        let names = self.read()?.names.into_iter();
+        Ok(names.map(|(name, key)| (name, StoredKey(key))).collect())
+    }
+
     /// Those of `owners` that have a key, from one look at the store.
     pub fn with_a_key(&self, owners: Vec<KeyOwner>) -> Result<Vec<KeyOwner>, KeyStoreError> {
         let keys = self.read()?;
