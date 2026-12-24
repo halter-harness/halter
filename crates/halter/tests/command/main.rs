@@ -11,6 +11,7 @@ mod acp;
 mod attacks;
 mod checkpoints_off;
 mod checkpoints_on;
+mod compact_here;
 #[cfg(feature = "crash-points")]
 mod crash;
 mod credential_question;

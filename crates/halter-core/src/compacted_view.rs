@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::active_path::active_path;
 use crate::event::{Entry, Line};
 
 /// The texts that stand for the older part of a conversation, by the newest compaction in it.
@@ -37,6 +38,17 @@ pub(crate) fn compacted_view<'a>(path: &[&'a Line]) -> Option<CompactedView<'a>>
         digests: digests_in_view(path).into_values().collect(),
         user_words,
     })
+}
+
+/// What the model now reads in place of the older turns of the session `lines`, or none when no
+/// compaction holds: the digests, oldest first, and then the user's words, with an empty line
+/// between each two.
+#[must_use]
+pub fn read_in_place(lines: &[Line]) -> Option<String> {
+    let view = compacted_view(&active_path(lines))?;
+    let texts = view.digests.into_iter().chain([view.user_words]);
+    let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
+    Some(texts.join("\n"))
 }
 
 /// The digest of each compaction on `path` as it was shortened last, by the compaction's `seq`.
