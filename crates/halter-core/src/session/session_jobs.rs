@@ -1,12 +1,9 @@
 //! The background jobs of an open session: which run, what the model was told of each, and the
 //! record's line for each end.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::pending;
-use std::io::ErrorKind;
 use std::path::PathBuf;
-
-use tokio::sync::watch;
 
 use super::masked_line::masked_line;
 use super::millis;
@@ -17,8 +14,8 @@ use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
-use crate::sandbox::job_ports::check_is_free;
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::session_checkpoints::Snapshots;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
 
@@ -32,6 +29,10 @@ pub(super) struct SessionJobs<C> {
     /// Hides the credentials the session was granted.
     mask: Mask,
     told: BTreeMap<u32, Told>,
+    /// Takes the snapshot after each job, if any are taken.
+    snapshots: Option<Snapshots>,
+    /// The lines about snapshots that failed, for which the lines of their jobs are there already.
+    failed_snapshots: VecDeque<Entry>,
     /// The paused job that moved too late to stop the command for it.
     moved_too_late: Option<u32>,
 }
@@ -45,10 +46,6 @@ struct Told {
     hosts: Vec<String>,
     /// What it asked of its proxy, once it has ended.
     network: Option<NetworkUse>,
-    /// The ports that it serves.
-    ports: Vec<u16>,
-    /// Those that answer, or none when it serves none.
-    answering: Option<watch::Receiver<BTreeSet<u16>>>,
 }
 
 /// The output for the next result about a job.
@@ -63,15 +60,16 @@ pub(super) struct ForAResult {
 
 impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// No jobs yet. They will start in `workspace` and save what they print in `outputs`. Without a
-    /// `sandbox` the model is offered none.
+    /// `sandbox` the model is offered none. `snapshots` takes one after each of them.
     pub(super) fn new(
         sandbox: Option<SessionSandbox>,
+        snapshots: Option<Snapshots>,
         workspace: PathBuf,
         outputs: OutputFolder,
         clock: C,
     ) -> SessionJobs<C> {
         SessionJobs {
-            jobs: Jobs::new(outputs.clone(), clock),
+            jobs: Jobs::new(outputs.clone(), clock).followed_by(snapshots.clone()),
             mask: sandbox
                 .as_ref()
                 .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
@@ -79,6 +77,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             workspace,
             outputs,
             told: BTreeMap::new(),
+            snapshots,
+            failed_snapshots: VecDeque::new(),
             moved_too_late: None,
         }
     }
@@ -93,86 +93,24 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.sandbox.is_some()
     }
 
-    /// Whether a job that serves `ports` could have them now. Fails, in words for the model, when a
-    /// job or another program has one.
-    pub(super) fn check_ports(&self, ports: &[u16]) -> Result<(), String> {
-        for port in ports {
-            let serves = |job: &u32| {
-                self.told
-                    .get(job)
-                    .is_some_and(|told| told.ports.contains(port))
-            };
-            if let Some(job) = self.running().find(serves) {
-                return Err(format!("job {job} serves port {port} already"));
-            }
-            check_is_free(*port).map_err(|error| match error.kind() {
-                ErrorKind::AddrInUse => {
-                    format!("another program on this computer uses port {port} already")
-                }
-                _ => format!("port {port} can't be used: {error}"),
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
-    /// line is in the record. Fails with why it can't start, and then no line about its end follows
-    /// by itself.
-    pub(super) fn start(
-        &mut self,
-        job: u32,
-        command: String,
-        ports: Vec<u16>,
-    ) -> Result<(), String> {
+    /// Starts `command` as the job with the number `job`, whose `job_started` line is in the
+    /// record. Fails with why it can't start, and then no line about its end follows by itself.
+    pub(super) fn start(&mut self, job: u32, command: String) -> Result<(), String> {
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
         };
         let shell = sandbox
-            .job_shell(job, &ports, self.workspace.clone(), self.outputs.clone())
-            .map_err(|error| error.to_string())?;
-        let answering = shell.answering_ports();
+            .job_shell(job, self.workspace.clone(), self.outputs.clone())
+            .map_err(|error| format!("its proxy did not start: {error}"))?;
         let started = self.jobs.start(job, command, shell);
         let told = Told {
             output: started.map_err(|full| full.to_string())?,
             last_shown: None,
             hosts: Vec::new(),
             network: None,
-            ports,
-            answering,
         };
         self.told.insert(job, told);
         Ok(())
-    }
-
-    /// The ports that the job with the number `job` serves, each with whether it answers now. There
-    /// are none when it doesn't run.
-    pub(super) fn ports(&self, job: u32) -> Vec<(u16, bool)> {
-        let told = self.told.get(&job).filter(|_| self.runs(job));
-        let Some((told, answering)) = told.and_then(|told| Some((told, told.answering.as_ref()?)))
-        else {
-            return Vec::new();
-        };
-        let answering = answering.borrow();
-        let ports = told.ports.iter();
-        ports
-            .map(|port| (*port, answering.contains(port)))
-            .collect()
-    }
-
-    /// Waits until each port that the job with the number `job` serves answers at the same time. It
-    /// never resolves for a job that serves none or that ends before.
-    pub(super) fn all_ports_answer(&self, job: u32) -> impl Future<Output = ()> + Send + use<C> {
-        let told = self.told.get(&job);
-        let answering = told.and_then(|told| Some((told.ports.len(), told.answering.clone()?)));
-        async move {
-            if let Some((ports, mut answering)) = answering {
-                let all_do = answering.wait_for(|answering| answering.len() == ports);
-                if all_do.await.is_ok() {
-                    return;
-                }
-            }
-            pending::<()>().await;
-        }
     }
 
     /// Whether the job with the number `job` runs.
@@ -185,17 +123,25 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.jobs.running()
     }
 
+    /// Stands in for the lines that a rewind writes when it stops the running jobs, with `now` as
+    /// the snapshot after them, for a client that asks what the rewind would do.
+    pub(super) fn lines_if_rewound(&self, now: Option<&str>) -> Vec<Entry> {
+        let running = self.jobs.running();
+        let lines = running.map(|job| Entry::JobEnded {
+            job,
+            ending: JobEnding::Rewound,
+            ran_ms: None,
+            output_bytes: None,
+            network: self.jobs.network(job).map(Box::new),
+            workspace_after: now.map(str::to_owned),
+        });
+        lines.collect()
+    }
+
     /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
-    /// way, and then every job goes on. Their ports are closed to commands meanwhile, since a paused
-    /// server takes connections and doesn't answer.
+    /// way, and then every job goes on.
     pub(super) async fn pause(&mut self) -> Result<(), NotPaused> {
-        let paused = self.jobs.pause().await?;
-        if !paused.is_empty()
-            && let Some(sandbox) = &self.sandbox
-        {
-            sandbox.close_job_ports();
-        }
-        Ok(())
+        self.jobs.pause().await.map(|_| ())
     }
 
     /// Waits until something in a paused job moves all the same, and gives the job's number.
@@ -221,10 +167,6 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     pub(super) fn go_on(&mut self) -> Vec<u32> {
         self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
-        // First the ports, so that a job that goes on finds those of the others.
-        if let Some(sandbox) = &self.sandbox {
-            sandbox.open_job_ports();
-        }
         self.jobs.go_on();
         paused
     }
@@ -295,31 +237,70 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         refused
     }
 
-    /// Waits for the next job to end and returns the line about it. It never resolves while no job
-    /// runs, and dropping it loses no job.
+    /// Waits for the next job to end and returns the line about it, or the one about the snapshot
+    /// after it when that failed. It never resolves while no job runs, and dropping it loses no job.
     pub(super) async fn next_line(&mut self) -> Entry {
+        if let Some(failed) = self.failed_snapshots.pop_front() {
+            return failed;
+        }
         match self.jobs.next_ended().await {
             Some(ended) => self.line_of(ended),
             None => pending().await,
         }
     }
 
-    /// The line about a job that has ended already, or none when there is none now.
+    /// The line about a job that has ended already or about the snapshot after it, or none when
+    /// there is none now.
     pub(super) fn next_line_already(&mut self) -> Option<Entry> {
+        if let Some(failed) = self.failed_snapshots.pop_front() {
+            return Some(failed);
+        }
         let ended = self.jobs.next_ended_already()?;
         Some(self.line_of(ended))
     }
 
-    /// Stops every job because the session closes. Returns their lines once none of their processes
-    /// is left.
-    pub(super) async fn close(&mut self) -> Vec<Entry> {
-        let ended = self.jobs.close().await;
-        ended.into_iter().map(|ended| self.line_of(ended)).collect()
+    /// Stops every job, to count as ended as `ending`. Returns how each one ended, once none of
+    /// their processes is left, for [`SessionJobs::lines_of_all`].
+    pub(super) async fn stop_all(&mut self, ending: JobEnding) -> Vec<EndedJob> {
+        self.jobs.stop_all(ending).await
+    }
+
+    /// The lines about the jobs that all ended before the snapshot `after`, if one was taken.
+    pub(super) fn lines_of_all(&mut self, ended: Vec<EndedJob>, after: Option<&str>) -> Vec<Entry> {
+        let mut lines: Vec<Entry> = self.failed_snapshots.drain(..).collect();
+        for ended in ended {
+            let after = after.map(str::to_owned);
+            let after = after.or_else(|| self.newest_after(&ended));
+            let has_started = ended.ran.is_some();
+            lines.push(self.line_with(ended, after.filter(|_| has_started)));
+            lines.extend(self.failed_snapshots.drain(..));
+        }
+        lines
     }
 
     fn line_of(&mut self, ended: EndedJob) -> Entry {
+        let after = self.newest_after(&ended);
+        self.line_with(ended, after)
+    }
+
+    /// The last snapshot, when one was taken after the job. The session may have taken a later one
+    /// than the job did, and a line may not name a snapshot older than those of the lines above it.
+    fn newest_after(&self, ended: &EndedJob) -> Option<String> {
+        match &ended.snapshot {
+            Some(Ok(())) => self.snapshots.as_ref()?.newest(),
+            Some(Err(_)) | None => None,
+        }
+    }
+
+    fn line_with(&mut self, ended: EndedJob, workspace_after: Option<String>) -> Entry {
         if let Some(told) = self.told.get_mut(&ended.job) {
             told.network.clone_from(&ended.network);
+        }
+        if let Some(Err(failure)) = ended.snapshot {
+            self.failed_snapshots.push_back(Entry::CheckpointFailed {
+                call_id: None,
+                failure,
+            });
         }
         let line = Entry::JobEnded {
             job: ended.job,
@@ -327,7 +308,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             ran_ms: ended.ran.map(millis),
             output_bytes: Some(ended.output.bytes()),
             network: ended.network.map(Box::new),
-            workspace_after: None,
+            workspace_after,
         };
         masked_line(line, &self.mask)
     }
@@ -465,7 +446,7 @@ mod tests {
     async fn a_move_that_came_too_late_is_told_of_until_the_pause_is_over() {
         let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
         let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let mut jobs = SessionJobs::new(None, PathBuf::from("/work"), outputs, clock);
+        let mut jobs = SessionJobs::new(None, None, PathBuf::from("/work"), outputs, clock);
         assert_eq!(jobs.has_moved().await, None);
 
         jobs.note_moved_too_late(1);

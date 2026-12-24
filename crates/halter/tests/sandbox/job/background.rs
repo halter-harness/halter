@@ -32,6 +32,13 @@ const LEAVES_THE_SESSION: &str = "exec 3> held; \
 const HOLDS_A_STOPPED_PROCESS: &str = "exec 3> held; \
     sleep 600 & kill -STOP $!; echo stopped >&3; sleep 600";
 
+/// Starts a program that leaves the job's session too, takes no SIGTERM, and starts its successor and
+/// ends, again and again. It ends by itself once the test's folder is gone.
+const STARTS_SUCCESSORS: &str = "exec 3> held; \
+    perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
+        while (-e \"held\") { _exit(0) if fork }' 2>&3; \
+    sleep 600";
+
 /// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
 /// closes once every process that held the pipe open is gone.
 fn lines_of_pipe(path: &Path) -> Receiver<String> {
@@ -138,7 +145,7 @@ async fn no_process_of_a_job_is_left_once_it_was_stopped_or_its_session_closed()
 
     assert!(jobs.stop(1, JobEnding::StoppedByUser));
     let stopped = within_3_seconds(jobs.next_ended()).await.unwrap();
-    let closed = within_3_seconds(jobs.close()).await;
+    let closed = within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 
     assert_eq!((stopped.job, stopped.ending), (1, JobEnding::StoppedByUser));
     let closed: Vec<_> = closed
@@ -165,4 +172,28 @@ async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
     // The jobs end on this thread, so the pipe is read on another one.
     let gone = tokio::task::spawn_blocking(move || nothing_holds_it(&lines));
     gone.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+    for job in 1..=3 {
+        let shell = numbered_job_shell(&place, job);
+        jobs.start(job, STARTS_SUCCESSORS.to_owned(), shell)
+            .expect("there is room for three jobs");
+    }
+    let lines = tokio::task::spawn_blocking(|| {
+        for _ in 1..=3 {
+            let said = lines.recv_timeout(Duration::from_secs(3));
+            assert_eq!(said.as_deref(), Ok("left"));
+        }
+        lines
+    });
+    let lines = lines.await.unwrap();
+
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
+
+    nothing_holds_it(&lines);
 }
