@@ -226,13 +226,21 @@ async fn what_a_server_sends_last_arrives_though_its_job_ends_then() {
 async fn what_a_command_sends_last_arrives_though_it_ends_then() {
     let scratch = scratch();
     let port = port();
+    // It reads only once the command has nothing left to do.
     let counts = format!(
-        "python3 -c \"import socket; s = socket.create_server(('127.0.0.1', {port})); \
-         c = s.accept()[0]; print(sum(map(len, iter(lambda: c.recv(65536), b''))))\""
+        "mkfifo gate; python3 -c \"import socket; \
+         s = socket.create_server(('127.0.0.1', {port})); c = s.accept()[0]; open('gate').read(); \
+         print(sum(map(len, iter(lambda: c.recv(65536), b''))))\""
     );
+    // Sends until the whole way to the server is full, so that the last of it is still in here.
     let sends = format!(
-        "python3 -c \"import socket; c = socket.create_connection(('localhost', {port})); \
-         c.sendall(bytes(1000000))\""
+        "python3 -c \"import os, socket; \
+         c = socket.create_connection(('localhost', {port})); c.setblocking(False)
+sent = tries = 0
+while tries < 2000:
+    try: sent += c.send(bytes(65536)); tries = 0
+    except BlockingIOError: tries += 1; os.sched_yield()
+print(sent)\"; echo > gate"
     );
     let replies = vec![
         start_serving(&counts, &[port]),
@@ -244,7 +252,8 @@ async fn what_a_command_sends_last_arrives_though_it_ends_then() {
     assert_eq!(open.prompt(0).await, EndReason::Completed);
     open.close().await;
     let results = completed(&scratch);
-    assert!(results[2].ends_with("\n1000000\n"), "{}", results[2]);
+    let sent = results[1].strip_prefix("exit code 0").expect("it ran");
+    assert!(results[2].ends_with(sent), "{results:?}");
 }
 
 #[tokio::test]

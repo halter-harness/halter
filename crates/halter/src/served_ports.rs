@@ -246,6 +246,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_job_s_own_ports_are_those_that_halter_handed_over() {
+        let (halter, _outside) = UnixStream::pair().unwrap();
+        let served = |port| Served {
+            port,
+            socket: UnixListener::from(OwnedFd::from(TcpListener::bind("127.0.0.1:0").unwrap())),
+            own: Vec::new(),
+            answers: false,
+        };
+        let ports = ServedPorts {
+            halter,
+            ports: vec![served(5173), served(3000)],
+        };
+        assert_eq!(ports.numbers(), BTreeSet::from([3000, 5173]));
+    }
+
+    #[test]
     fn a_port_counts_when_something_listens_where_localhost_leads() {
         // As a little-endian computer shows them, which all that Halter runs on are.
         let everywhere_6 = "00000000000000000000000000000000";
