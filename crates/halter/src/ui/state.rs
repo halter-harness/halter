@@ -1,9 +1,10 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
+mod arriving_files;
 mod naming_files;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
+use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
@@ -54,6 +56,8 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use self::arriving_files::Arriving;
+pub(crate) use self::arriving_files::Taken;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
@@ -260,6 +264,8 @@ pub(crate) struct StepEnd {
     pub(crate) output: String,
     /// Whether it went well: a command by its exit code, any other tool by its word.
     pub(crate) passed: bool,
+    /// The picture that the model was shown, if it was shown one.
+    pub(crate) picture: Option<SavedPicture>,
 }
 
 /// What a key press asks the session to do.
@@ -273,6 +279,22 @@ pub(crate) enum Action {
     ReadFile(String),
     /// Find the files in this folder, as it is typed, or in the project when there is none.
     ListFiles(Option<String>),
+    /// Say whether files are at all the paths that one of these ways to read a paste gives.
+    FindDropped {
+        /// The number that the answer brings back.
+        arrival: u64,
+        /// The paths of each way.
+        readings: Vec<Vec<PathBuf>>,
+    },
+    /// Take the picture on the clipboard, under a name that is not one of these.
+    TakePicture {
+        /// The number that the answer brings back.
+        arrival: u64,
+        /// The names that are taken.
+        taken: BTreeSet<String>,
+    },
+    /// Open this picture in the user's viewer.
+    OpenPicture(SavedPicture),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -441,6 +463,15 @@ pub(crate) struct CopyRow {
     pub(crate) what: &'static str,
 }
 
+/// A screen row that shows a picture or its step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PictureRow {
+    /// The row on the screen.
+    pub(crate) row: u16,
+    /// The picture that a click on it opens.
+    pub(crate) picture: SavedPicture,
+}
+
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
 /// says. One that doesn't report it is taken to have it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -486,6 +517,9 @@ pub(crate) enum Activity {
     /// the user says what to do with it.
     CutOff,
 }
+
+/// The note while a picture opens.
+const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
 
 /// The note when a copy reached no clipboard.
 const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
@@ -609,6 +643,20 @@ pub(crate) struct State {
     list_closed: Option<usize>,
     // Whether the text is sent once its files are read.
     send_held: bool,
+    // What was dropped or is taken from the clipboard and is not in the text yet.
+    arriving: Vec<Arriving>,
+    // How many things were ever on their way into the text.
+    arrivals: u64,
+    // The pictures that came from the clipboard, by their names in the messages.
+    from_clipboard: BTreeMap<String, PickedFile>,
+    // What pastes and clicks asked for, until the screen has passed it on.
+    asked: VecDeque<Action>,
+    // The picture that was clicked and when, until a second click can no longer follow.
+    clicked_picture: Option<(SavedPicture, Timestamp)>,
+    // The screen rows of each picture at the last draw.
+    picture_rows: Vec<PictureRow>,
+    /// Whether a picture can be opened in a viewer here.
+    pub(crate) has_viewer: bool,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
@@ -777,6 +825,13 @@ impl State {
             naming_at: None,
             list_closed: None,
             send_held: false,
+            arriving: Vec::new(),
+            arrivals: 0,
+            from_clipboard: BTreeMap::new(),
+            asked: VecDeque::new(),
+            clicked_picture: None,
+            picture_rows: Vec::new(),
+            has_viewer: false,
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
@@ -913,8 +968,11 @@ impl State {
             | Entry::UserMessage { text, attached, .. } = &line.entry
             {
                 self.sent.push(words_that_come_back(text, attached));
-                let names = attached.iter().map(|file| file.path.clone());
-                self.picked_names.extend(names);
+                for file in attached {
+                    // A picture of another session can have the same name.
+                    self.from_clipboard.remove(&file.path);
+                    self.picked_names.insert(file.path.clone());
+                }
             }
         }
         self.lines = lines.to_vec();
@@ -933,9 +991,11 @@ impl State {
     /// Up and Down go through the same texts as before.
     pub(crate) fn show_again(&mut self, lines: &[Line]) {
         let (sent, recall) = (std::mem::take(&mut self.sent), self.recall.take());
+        let from_clipboard = std::mem::take(&mut self.from_clipboard);
         self.show_earlier(lines);
         self.sent = sent;
         self.recall = recall;
+        self.from_clipboard = from_clipboard;
     }
 
     /// Shows the conversation that the session `lines` is on, in a state that shows none of it
@@ -1183,9 +1243,7 @@ impl State {
                 ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
-                if is_first_web_call(record, line) {
-                    self.notice(WHAT_IS_SENT.to_owned());
-                }
+                self.tell_of_the_web(record, line);
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
@@ -1195,6 +1253,7 @@ impl State {
                 output,
                 exit_code,
                 duration_ms,
+                pictures,
                 ..
             } => self.end_call(
                 call_id,
@@ -1204,6 +1263,7 @@ impl State {
                     duration_ms: *duration_ms,
                     output: output.clone(),
                     passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    picture: pictures.last().cloned(),
                 },
             ),
             Entry::PromptEnded {
@@ -1252,6 +1312,13 @@ impl State {
             | Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
             | Entry::CheckStarted { .. } => {}
+        }
+    }
+
+    /// Says what a web search sends, before the first call that uses the web.
+    fn tell_of_the_web(&mut self, record: &[Line], line: &Line) {
+        if is_first_web_call(record, line) {
+            self.notice(WHAT_IS_SENT.to_owned());
         }
     }
 
@@ -1618,12 +1685,12 @@ impl State {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
         }
-        if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
-            self.escape_at_rest(rewind_armed);
+        if key.code == KeyCode::Esc && send_held {
+            self.leave_out_awaited();
             return None;
         }
-        if key.code == KeyCode::Esc && send_held {
-            self.leave_out_unread();
+        if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
+            self.escape_at_rest(rewind_armed);
             return None;
         }
         // The note under a command that has to wait says to stop Halter this way.
@@ -2202,7 +2269,7 @@ impl State {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
-        let typed_command = slash_command::is_command(&text);
+        let typed_command = self.is_typed_command(&text);
         let choices = slash_command::choices(&text, &self.skills);
         let new_line = key
             .modifiers
@@ -2244,6 +2311,8 @@ impl State {
                 self.copy_latest_reply();
                 None
             }
+            KeyCode::Char('v') if control => self.paste_picture(),
+            KeyCode::Char('s') if control => self.open_newest_picture(),
             KeyCode::Char('o') if control => {
                 self.change_view(self.view.next());
                 None
@@ -2786,6 +2855,9 @@ impl State {
         {
             return Some(Action::PreviewRewind(to));
         }
+        if let Some(asked) = self.asked.pop_front() {
+            return Some(asked);
+        }
         if let Some(action) = self.due_for_files() {
             return Some(action);
         }
@@ -2876,13 +2948,16 @@ impl State {
             self.replaced_by,
             Some(ReplacedBy::ThisOneWithMore | ReplacedBy::ThisOneWithItsKey)
         );
-        State {
+        let mut next = State {
             writing: self.writing,
             sent: self.sent,
             recall: self.recall,
             chosen: self.chosen,
             named: self.named.unread(),
             picked_names: self.picked_names,
+            arriving: self.arriving,
+            arrivals: self.arrivals,
+            from_clipboard: self.from_clipboard,
             view: self.view,
             theme: self.theme,
             spacing: self.spacing,
@@ -2898,7 +2973,9 @@ impl State {
             // The prompt that was taken back still stands in the writing area.
             after_rewind: self.after_rewind.map(|_| AfterRewind::default()),
             ..State::new()
-        }
+        };
+        next.ask_again_for_arrivals();
+        next
     }
 
     /// Empties the writing area.
@@ -2909,6 +2986,7 @@ impl State {
         self.named = NamedFiles::default();
         self.naming_at = None;
         self.list_closed = None;
+        self.arriving.clear();
     }
 
     /// Takes in a mouse event that came at `now`: a click on a copy icon copies, a drag
@@ -2929,7 +3007,7 @@ impl State {
                 }
                 return;
             }
-            MouseEventKind::Up(MouseButton::Left) => return self.release(),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(now),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => return,
         }
@@ -2992,6 +3070,8 @@ impl State {
             _ => 1,
         };
         self.last_press = Some((spot, now, presses));
+        // A picture opens on a single click, and a second one picks the word.
+        self.clicked_picture = None;
         self.dragging = false;
         self.selection = None;
         if self.click(spot.column, spot.row) {
@@ -3018,13 +3098,17 @@ impl State {
 
     /// The left button came up: a drag that moved copies what it selected, and a press that
     /// didn't move selects nothing.
-    fn release(&mut self) {
+    fn release(&mut self, now: Timestamp) {
         if !std::mem::take(&mut self.dragging) {
             return;
         }
         match self.selection {
             Some(selection) if selection.anchor != selection.head => self.copy_selection(),
-            _ => self.selection = None,
+            Some(selection) => {
+                self.selection = None;
+                self.click_picture_at(selection.anchor.row, now);
+            }
+            None => {}
         }
     }
 
@@ -3130,8 +3214,7 @@ impl State {
         self.naming_at = None;
         self.recall = None;
         self.chosen = 0;
-        self.writing
-            .insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
+        self.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
     }
 
     /// Ctrl+C stops a running prompt, else clears the text, else asks for a second press to
@@ -3149,6 +3232,50 @@ impl State {
         }
         self.quit_armed = true;
         None
+    }
+
+    /// Takes in the screen rows of the pictures, as just drawn.
+    pub(crate) fn set_picture_rows(&mut self, picture_rows: Vec<PictureRow>) {
+        self.picture_rows = picture_rows;
+    }
+
+    /// Takes in a click at `now` on the screen's `row`. The picture that it shows opens once no
+    /// second click can follow, where there is a viewer.
+    fn click_picture_at(&mut self, row: u16, now: Timestamp) {
+        let picture = self.picture_rows.iter().find(|shown| shown.row == row);
+        self.clicked_picture = picture
+            .filter(|_| self.has_viewer)
+            .map(|shown| (shown.picture.clone(), now));
+    }
+
+    /// Takes in that it is `now`, and says whether that changes what the screen shows.
+    pub(crate) fn time_passed(&mut self, now: Timestamp) -> bool {
+        let is_over = |(_, then): &mut (SavedPicture, Timestamp)| {
+            now.duration_since(*then) > QUICK_TURN || now < *then
+        };
+        let Some((picture, _)) = self.clicked_picture.take_if(is_over) else {
+            return false;
+        };
+        self.note = Some(OPENING_PICTURE.to_owned());
+        self.asked.push_back(Action::OpenPicture(picture));
+        true
+    }
+
+    fn open_newest_picture(&mut self) -> Option<Action> {
+        let newest = self.items.iter().rev().find_map(newest_picture).cloned();
+        let said = match newest {
+            Some(_) => OPENING_PICTURE,
+            None => "There is no picture to open yet.",
+        };
+        self.note = Some(said.to_owned());
+        newest.map(Action::OpenPicture)
+    }
+
+    /// Takes in what the user is told of a picture that was not opened.
+    pub(crate) fn picture_not_opened(&mut self, why: String) {
+        self.note = None;
+        self.notice(why);
+        self.follow_the_newest();
     }
 
     /// Asks the screen to copy Halter's latest reply, when there is one.
@@ -3282,7 +3409,7 @@ impl State {
     /// that Halter reads after its current step.
     fn send(&mut self) -> Option<Action> {
         let text = self.text();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && self.waits_for_an_arrival().is_none() {
             return None;
         }
         if let Some(replaced_by) = self.gives_way_to() {
@@ -3655,10 +3782,10 @@ fn time_away(before: &Line, line: &Line) -> SignedDuration {
 }
 
 /// Whether a key does what it always does while a cut-off prompt waits: the keys that leave,
-/// scroll, copy, redraw, and change or open a view.
+/// scroll, copy, redraw, open a picture, and change or open a view.
 fn passes_the_cut_off_bar(code: KeyCode, control: bool) -> bool {
     match code {
-        KeyCode::Char('c' | 'd' | 'l' | 'o' | 't' | 'y') => control,
+        KeyCode::Char('c' | 'd' | 'l' | 'o' | 's' | 't' | 'y') => control,
         KeyCode::Char('?') | KeyCode::PageUp | KeyCode::PageDown | KeyCode::End => true,
         _ => false,
     }
@@ -3674,6 +3801,22 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
     match server {
         Some(server) => format!("{} {}", server.name, server.tool),
         None => name.to_owned(),
+    }
+}
+
+/// The last picture of `item`, if the model got one there.
+pub(crate) fn newest_picture(item: &Item) -> Option<&SavedPicture> {
+    match item {
+        Item::Prompt { files, .. } | Item::Message { files, .. } => {
+            files.iter().rev().find_map(|file| file.picture.as_ref())
+        }
+        Item::Command { end, .. } => end.as_ref()?.picture.as_ref(),
+        Item::Reply { .. }
+        | Item::Edit { .. }
+        | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::End { .. } => None,
     }
 }
 
@@ -4697,6 +4840,7 @@ mod tests {
                 let layout = Layout {
                     view,
                     spacing: Spacing::Compact,
+                    picture_hint: None,
                 };
                 let shown = conversation_lines(
                     &state.items,
@@ -8358,6 +8502,11 @@ mod tests {
         assert_eq!(state.screen_action, None);
         assert_ne!(state.cut_off, None);
 
+        state.take_key(control('s'));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("There is no picture to open yet.")
+        );
         state.take_key(control('o'));
         assert_eq!(state.view, View::Full);
         state.take_key(control('t'));

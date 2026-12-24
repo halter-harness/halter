@@ -6,10 +6,12 @@ mod background;
 mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
+mod clipboard_picture;
 mod code_colours;
 mod columns;
 mod cut_off_bar;
 mod driver;
+mod dropped_files;
 mod edit_diff;
 mod editor;
 mod exit_print;
@@ -35,6 +37,7 @@ pub(crate) mod note_words;
 mod notes_page;
 mod outline_lines;
 mod pager;
+mod picture_viewer;
 mod reply_text;
 mod rewind_menu;
 mod rewind_page;
@@ -1633,7 +1636,7 @@ fn show_session(
 /// back and printing wait on a terminal that may have stopped reading.
 async fn run_both(
     session: Started,
-    drawn: Drawn,
+    mut drawn: Drawn,
     signals: &mut Signals,
     args: &Arc<OpenArgs>,
     mouse: Mouse,
@@ -1645,6 +1648,7 @@ async fn run_both(
         skills,
         files,
     } = session;
+    drawn.state.has_viewer = files.has_viewer();
     let mut files = MessageFiles::new(files);
     let OnScreen {
         thread,
@@ -1806,6 +1810,9 @@ fn in_place_of(
             | Action::SendWithFiles(..)
             | Action::ReadFile(_)
             | Action::ListFiles(_)
+            | Action::FindDropped { .. }
+            | Action::TakePicture { .. }
+            | Action::OpenPicture(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -1950,7 +1957,12 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::UseNewKey
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
-        Action::SendWithFiles(..) | Action::ReadFile(_) | Action::ListFiles(_) => return None,
+        Action::SendWithFiles(..)
+        | Action::ReadFile(_)
+        | Action::ListFiles(_)
+        | Action::FindDropped { .. }
+        | Action::TakePicture { .. }
+        | Action::OpenPicture(_) => return None,
     })
 }
 
