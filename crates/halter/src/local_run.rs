@@ -59,7 +59,6 @@ pub(crate) fn local_model(
             model: known.clone(),
             program: ProgramSource::new(archive).map_err(|error| error.to_string())?,
             window_tokens,
-            template: None,
             home,
             sandbox: sandbox_program()?,
             session: session.id.to_owned(),
