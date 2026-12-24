@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::future::pending;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -582,35 +583,39 @@ async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached(
     let mut rules = scratch.rules();
     rules.hidden = built_in_hidden(&scratch.path("home"));
     let mut shell = scratch.sandboxed_with(&rules);
-    let listen = |socket: &str| {
-        let socket = scratch.path(socket);
-        fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+    // Both ends name the socket from its folder, since the system takes no address over 107 bytes.
+    let listen = |folder: &str, socket: &str| {
+        let folder = scratch.path(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let opened = fs::File::open(&folder).unwrap();
+        let address = format!("/proc/self/fd/{}/{socket}", opened.as_raw_fd());
+        let listener = UnixListener::bind(address).unwrap();
         // The sandbox maps root to another user, who may connect only where everyone may.
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(folder.join(socket), fs::Permissions::from_mode(0o777)).unwrap();
         let connect = format!(
-            "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'",
-            socket.display()
+            "cd '{}' && python3 -c 'import socket; \
+             socket.socket(socket.AF_UNIX).connect(\"{socket}\")'",
+            folder.display()
         );
         (listener, connect)
     };
 
-    let (_other, connect) = listen("home/other/s");
+    let (_other, connect) = listen("home/other", "s");
     let reached = run(&mut shell, &connect).await;
     assert_eq!(exit_code(&reached), 0, "{}", reached.output);
 
-    for socket in [
-        "home/.colima/default/docker.sock",
-        "home/.config/colima/default/docker.sock",
-        "home/.rd/docker.sock",
-        "home/.local/share/rancher-desktop/lima/0/ssh.sock",
-        "home/.1password/agent.sock",
+    for (folder, socket) in [
+        ("home/.colima/default", "docker.sock"),
+        ("home/.config/colima/default", "docker.sock"),
+        ("home/.rd", "docker.sock"),
+        ("home/.local/share/rancher-desktop/lima/0", "ssh.sock"),
+        ("home/.1password", "agent.sock"),
     ] {
-        let (_listener, connect) = listen(socket);
+        let (_listener, connect) = listen(folder, socket);
         let refused = run(&mut shell, &connect).await;
         assert!(
             refused.output.contains("No such file or directory"),
-            "{socket}: {}",
+            "{folder}: {}",
             refused.output
         );
     }
