@@ -12,8 +12,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::job_numbers::job_numbers;
-use crate::text_log::shown;
-use crate::ui::item_lines::{display_width, plain, wrap};
+use crate::text_log::{in_one_row, shown};
+use crate::ui::item_lines::{display_width, wrap};
 use crate::ui::short_id::short_id;
 use crate::ui::theme::{Theme, marks};
 
@@ -359,11 +359,6 @@ fn item_rows(items: &[Item], width: usize, theme: &Theme) -> Vec<Vec<Span<'stati
         rows.extend(words.map(|text| vec![indent(column), Span::styled(text, said)]));
     }
     rows
-}
-
-/// `text` made safe to draw. A line break in a name could pass for a row of Halter's own.
-fn in_one_row(text: &str) -> String {
-    plain(&text.replace('\n', "\\n"))
 }
 
 /// `place` in words that go on after "how it was".
@@ -937,7 +932,7 @@ mod tests {
         let receipt = Receipt {
             not_tracked: NotTracked {
                 ignored_folders: vec!["node_modules/".to_owned()],
-                changed_large_files: vec!["video\n.mp4".to_owned()],
+                changed_large_files: vec!["vid\u{202e}\n.mp4".to_owned()],
                 unreadable_files: vec!["secret".to_owned()],
                 nested_repositories: vec!["vendor/lib/".to_owned()],
                 outside_folders: vec!["/tmp/made-up".to_owned()],
@@ -981,11 +976,11 @@ mod tests {
                 "",
                 "Checkpoints don't cover these, so changes in them stayed",
                 "",
-                "   node_modules/   ignored by Git",
-                "   video\\n.mp4     over the size limit, and changed since",
-                "   secret          can't be read",
-                "   vendor/lib/     a Git repository of its own",
-                "   /tmp/made-up    outside the project",
+                "   node_modules/       ignored by Git",
+                "   vid\\u{202e}\\n.mp4   over the size limit, and changed since",
+                "   secret              can't be read",
+                "   vendor/lib/         a Git repository of its own",
+                "   /tmp/made-up        outside the project",
                 "   and 3 more",
             ]
         );
