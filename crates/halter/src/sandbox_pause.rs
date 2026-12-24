@@ -32,9 +32,9 @@ mod macos;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Processes;
 #[cfg(target_os = "linux")]
-use linux::{Holds, Watch, are_all};
+use linux::{Holds, Watch};
 #[cfg(target_os = "macos")]
-use macos::{Holds, Watch, are_all};
+use macos::{Holds, Watch};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{ListNumbers, Processes};
 
@@ -376,7 +376,7 @@ impl Pause {
                 // look has to see the same ones.
                 Ok((Kept::All, now)) => {
                     // Another process may have woken one while the rest were looked at.
-                    if seen_still.as_ref() == Some(&now) && are_all(&now) && !self.has_moved() {
+                    if seen_still.as_ref() == Some(&now) && !self.has_moved() {
                         self.stopped = now;
                         return PauseAnswer::Paused;
                     }
