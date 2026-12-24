@@ -136,7 +136,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(Ok(()))
     }
 
-    /// Writes the `session_resumed` line and finishes a rewind that was cut off, then stops the
+    /// Writes the `session_resumed` line and those of the jobs that were cut off, and finishes a
+    /// rewind that was cut off, then stops the
     /// prompt that was cut off, if there is one, and does the rewind `to`. Returns its `rewound`
     /// line.
     pub(crate) async fn resume_to_rewind(
@@ -146,6 +147,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         to: RewindTo,
     ) -> Result<Result<Line, RewindRefused>, SessionError> {
         self.write(resumed).await?;
+        self.write_cut_off_jobs(cut_off.as_ref()).await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             self.stop_at(step).await?;
