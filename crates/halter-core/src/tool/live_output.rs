@@ -5,7 +5,7 @@
 
 use tokio::sync::mpsc::{self, Receiver, Sender, error::TrySendError};
 
-use crate::tool::shell::whole_chars_end;
+use crate::tool::kept_ends::whole_chars_end;
 
 /// One piece of a running command's output.
 #[derive(Debug, Clone, PartialEq, Eq)]

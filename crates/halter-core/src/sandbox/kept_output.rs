@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::grant::Mask;
-use crate::tool::shell::output_text;
+use crate::tool::kept_ends::output_text;
 
 /// How long the output is still read once the program has ended.
 const LAST_READ: Duration = Duration::from_millis(250);
