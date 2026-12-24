@@ -1494,6 +1494,9 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     } else {
         match state.activity {
             Activity::CutOff => vec![scroll(), all_keys()],
+            Activity::Idle if state.waits_for_notes() => {
+                vec![escape("stay with this model"), all_keys()]
+            }
             Activity::Idle => vec![
                 send(or_read("send")),
                 all_keys(),
@@ -1688,9 +1691,9 @@ mod tests {
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        call_finished, changed_to, command_started, delta, edit_started, line, own_call_started,
-        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_started,
-        session_started_in, turn_started,
+        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started, line,
+        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
+        session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -3910,6 +3913,47 @@ mod tests {
             let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
             let says_all = page.contains("use this model, here and in new sessions");
             assert_eq!(says_all, whole, "{columns}: {page}");
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_model_that_sees_less_says_so_and_waits_for_notes() {
+        let mut choices = made_up_choices();
+        let claude = &mut choices.used[2];
+        claude.window_tokens = Some(50_000);
+        claude.profile.model.window_tokens = Some(50_000);
+        claude.profile.compaction = None;
+        let mut state = State::new();
+        let profile = &choices.used[0].profile;
+        let events = [session_started(), changed_to(1, "00:00.000", profile)];
+        for event in events.into_iter().chain(a_long_conversation()) {
+            state.take_event(event);
+        }
+        typed(&mut state, "/model claude");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.show_models(choices, Some("claude"));
+        let Some(Action::PreviewRewind(to)) = state.due() else {
+            panic!("the page asks what the rewind would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::default(),
+        });
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-switch-digest{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+        let last_row = |state: &mut State, columns| {
+            let rows = text(&drawn(state, columns, 24, "00:55.000"));
+            rows.trim_end().lines().last().unwrap().trim().to_owned()
+        };
+        assert!(last_row(&mut state, 100).starts_with("This model is writing notes"));
+        state.take_key(KeyEvent::from(KeyCode::Char('g')));
+        for columns in [100, 80, 40] {
+            let row = last_row(&mut state, columns);
+            assert!(row.starts_with("esc stay with this model"), "{row}");
         }
     }
 

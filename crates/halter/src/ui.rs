@@ -1945,6 +1945,7 @@ fn in_place_of(
             | Action::Change(_)
             | Action::Rewind(_)
             | Action::Compact(_)
+            | Action::WriteNotesFor(_)
             | Action::Quit,
         )
         | None => None,
@@ -2075,6 +2076,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::Change(change) => Command::Change(change),
         Action::Rewind(to) => Command::Rewind(to),
         Action::Compact(keep) => Command::Compact { keep },
+        Action::WriteNotesFor(change) => Command::WriteNotesFor(change),
         // A session that takes this one's place closes it.
         Action::NewSession
         | Action::OpenSession(_)

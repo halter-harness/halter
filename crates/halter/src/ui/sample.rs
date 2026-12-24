@@ -36,6 +36,20 @@ pub(crate) fn changed_to(seq: u64, at: &str, settings: &Profile) -> Event {
     line(seq, at, "session_changed", json!({"profile": change}))
 }
 
+/// Three prompts after the first two lines of a session, each with a reply of 25,000 tokens. A model
+/// with a small window sees the last one whole and a digest of the others.
+pub(crate) fn a_long_conversation() -> Vec<Event> {
+    let prompts = [2, 6, 10].into_iter().map(|seq| {
+        [
+            prompt_started(seq, "00:01.000", "go"),
+            turn_started(seq + 1, "00:01.000"),
+            reply(seq + 2, "00:04.000", &"r".repeat(100_000), 75_000),
+            prompt_ended(seq + 3, "00:04.000"),
+        ]
+    });
+    prompts.flatten().collect()
+}
+
 pub(crate) fn prompt_started(seq: u64, at: &str, text: &str) -> Event {
     line(
         seq,
