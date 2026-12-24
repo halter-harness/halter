@@ -49,9 +49,12 @@ fn a_session_at_the_terminal_opens_on_a_hosted_model_and_sends_it_nothing() {
     let scratch = Scratch::new("https://models.example/v1");
     only_local_in_the_project(&scratch);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Type what you want done");
-    halter.press("fix the dates");
     let why = "Only local models are allowed, and example-model-1 runs elsewhere.";
+    halter.written.wait_for_a_row("Choose a model");
+    halter.written.wait_for_a_row(why);
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.press("fix the dates");
     halter.press_until_a_row("\r", why);
     let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
 

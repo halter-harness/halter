@@ -1783,6 +1783,8 @@ mod tests {
         let mut state = State::new();
         state.take_event(session_started());
         state.hold_prompts(why("no server answers on port 8000"));
+        let page = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        assert_eq!(state.screen_action.take(), page);
         press(&mut state, KeyCode::Char('a'));
 
         assert_eq!(press(&mut state, KeyCode::Enter), None);

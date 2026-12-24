@@ -2677,13 +2677,14 @@ impl State {
     }
 
     /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
-    /// allows, and tells the user, unless they picked another already.
+    /// allows. The page of models opens for it, unless the user picked another already.
     pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
         self.not_local = not_local;
         if self.picked.is_none()
             && let Some(says) = self.says_not_local()
         {
-            self.notice(says);
+            self.note = Some(says);
+            self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
         }
     }
 
