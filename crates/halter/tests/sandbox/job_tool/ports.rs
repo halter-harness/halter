@@ -85,7 +85,7 @@ fn says_that_it_answers(result: &str, port: u16) -> bool {
 /// Waits for `done`. On macOS Halter looks for a job's server again and again, so the clock moves on
 /// whenever it waits for the next look.
 #[cfg(target_os = "macos")]
-async fn while_halter_looks<T>(clock: &ManualClock, done: impl Future<Output = T>) -> T {
+pub(crate) async fn while_halter_looks<T>(clock: &ManualClock, done: impl Future<Output = T>) -> T {
     let looks = async {
         loop {
             clock
@@ -101,7 +101,10 @@ async fn while_halter_looks<T>(clock: &ManualClock, done: impl Future<Output = T
 
 /// Waits for `done`. On Linux a job's server is heard of without a look.
 #[cfg(target_os = "linux")]
-async fn while_halter_looks<T>(_clock: &ManualClock, done: impl Future<Output = T>) -> T {
+pub(crate) async fn while_halter_looks<T>(
+    _clock: &ManualClock,
+    done: impl Future<Output = T>,
+) -> T {
     done.await
 }
 
@@ -444,13 +447,16 @@ async fn the_check_of_the_user_reaches_the_port_of_a_job() {
     };
     let replies = vec![start_serving(&serve("127.0.0.1", port), &[port]), done()];
 
+    let clock = setup.clock.clone();
+
     let session = start(
         setup,
         "serve it".to_owned(),
         ScriptedModel::new(replies),
         None,
     );
-    let ended = within_3_seconds(session.expect("the session starts").finish()).await;
+    let session = session.expect("the session starts");
+    let ended = within_3_seconds(while_halter_looks(&clock, session.finish())).await;
 
     assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
     let lines = scratch.lines().into_iter();

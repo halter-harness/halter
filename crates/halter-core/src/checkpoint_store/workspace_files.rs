@@ -1,6 +1,6 @@
 //! Reads the workspace's files for a snapshot, and never one that a link leads to.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
@@ -34,6 +34,26 @@ pub(crate) struct WorkspaceFiles {
     top: OwnedFd,
 }
 
+/// What the disk says of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) look: FileLook,
+    /// Its permission bits.
+    pub(crate) mode: u32,
+    /// Whether the same file has another name somewhere.
+    pub(crate) has_other_names: bool,
+}
+
+impl Seen {
+    fn of(file: &Metadata) -> Seen {
+        Seen {
+            look: FileLook::of(file),
+            mode: file.mode() & 0o777,
+            has_other_names: file.nlink() > 1,
+        }
+    }
+}
+
 /// What reading one path gave.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Found {
@@ -41,9 +61,7 @@ pub(crate) enum Found {
     Link(Vec<u8>),
     File {
         bytes: Vec<u8>,
-        /// Its permission bits.
-        mode: u32,
-        look: FileLook,
+        seen: Seen,
     },
     /// Nothing is there any more, or a folder on the way has become something else.
     Gone,
@@ -90,22 +108,19 @@ impl WorkspaceFiles {
             }
             Ok((found, bytes)) => Found::File {
                 bytes,
-                mode: found.mode() & 0o777,
-                look: FileLook::of(&found),
+                seen: Seen::of(&found),
             },
             Err(_) => Found::LeftOut(LeftOutReason::Unreadable),
         }
     }
 
-    /// How the file at `path` looks and its permission bits, without reading it. None when there is
+    /// What the disk says of the file at `path`, without reading it. None when there is
     /// no file that can be looked at.
-    pub(crate) fn look_at(&self, path: &WorkspacePath) -> Option<(FileLook, u32)> {
+    pub(crate) fn look_at(&self, path: &WorkspacePath) -> Option<Seen> {
         let folder = self.folder_of(path).ok()?;
         let found = openat(folder, path.name(), READ_FILE, Mode::empty()).ok()?;
         let found = File::from(found).metadata().ok()?;
-        found
-            .is_file()
-            .then(|| (FileLook::of(&found), found.mode() & 0o777))
+        found.is_file().then(|| Seen::of(&found))
     }
 
     /// Opens the folder `path` lies in, or tells what became of the path when it cannot.

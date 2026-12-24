@@ -14,12 +14,13 @@ use crate::checkpoint_store::changed_files::{
     take_snapshot_of_changes,
 };
 use crate::checkpoint_store::fast_import::{Contents, NewSnapshot, OBJECTS_FOR_A_PACK, import};
-use crate::checkpoint_store::file_ledger::{FileLedger, FileLook};
+use crate::checkpoint_store::file_ledger::FileLedger;
+use crate::checkpoint_store::file_names::FileNames;
 use crate::checkpoint_store::index_file::IndexFile;
 use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{
-    SnapshotProgress, StoredSnapshot, failure, last_id, program_reference,
+    SnapshotProgress, StoredSnapshot, failure, program_reference,
 };
 use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, Sorted, sort_paths};
@@ -76,11 +77,8 @@ pub struct WorkspaceCopy {
     coverage: Coverage,
     enough: GroupSize,
     ledger: FileLedger,
+    file_names: FileNames,
 }
-
-/// The files of a group that the store did not have, each with how it looked and the id of its
-/// contents.
-type ReadFiles = Vec<(WorkspacePath, FileLook, String)>;
 
 impl WorkspaceCopy {
     /// The copy of the program `program` in the store in the folder `store`, made in groups that
@@ -101,11 +99,15 @@ impl WorkspaceCopy {
             },
             enough,
             ledger: FileLedger::new(store),
+            file_names: FileNames::new(store),
         }
     }
 
     /// Adds the next group of files. The first one starts at the workspace's top folder. Once the
     /// copy is whole, this does nothing.
+    ///
+    /// When the ignore rules outside the workspace have changed since the first group, the copy
+    /// starts over with this one.
     ///
     /// It does not see a change in a folder where the copy has been. Whoever knows of one takes a
     /// snapshot of it on top of the copy.
@@ -122,8 +124,16 @@ impl WorkspaceCopy {
         remove_leftovers(store)?;
         remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
         let mut reader = ObjectReader::start(git.store_git())?;
-        let last = last_snapshot(store, &reference, &mut reader)?;
-        let note = last.as_ref().map(StoredSnapshot::note).transpose()?;
+        // Rules that change while the group is listed are other ones to the next call.
+        let rules = git.outside_rules();
+        let mut last = last_snapshot(store, &reference, &mut reader)?;
+        let mut note = last.as_ref().map(StoredSnapshot::note).transpose()?;
+        if let Some(note_of_last) = &note
+            && note_of_last.outside_rules.as_ref() != Some(&rules)
+        {
+            fs::remove_file(store.join(&reference)).map_err(|error| no_new_copy(&error))?;
+            (last, note) = (None, None);
+        }
         if note.as_ref().is_some_and(|note| note.not_known.is_empty()) {
             return Ok(CopiedGroup {
                 is_whole: true,
@@ -140,27 +150,33 @@ impl WorkspaceCopy {
             parent: last.as_ref().map(|last| last.id.as_str()),
             tree: last.as_ref().map_or(EMPTY_TREE, |last| last.tree.as_str()),
             note,
+            rules,
         };
         let stored = self.store(git, &before, &group, now);
-        let stored = match stored {
-            Err(_) if self.names_lost_contents(git.store_git(), &group.sorted)? => {
+        let (files, read) = match stored {
+            Ok(stored) => stored,
+            Err(failure) => {
+                let gone = self.lost_contents(git.store_git(), &group.sorted)?;
+                if gone.is_empty() {
+                    return Err(failure);
+                }
                 self.ledger
-                    .forget_all()
+                    .forget_contents_of(gone)
                     .map_err(|error| no_ledger(&error))?;
-                self.store(git, &before, &group, now)
+                self.store(git, &before, &group, now)?
             }
-            stored => stored,
         };
-        let (files, read) = stored?;
-        let copied = CopiedGroup {
+        let is_whole = group.not_known.is_empty();
+        if is_whole {
+            self.file_names
+                .drop_spare(git.workspace(), &self.ledger)
+                .map_err(|error| no_ledger(&error))?;
+        }
+        Ok(CopiedGroup {
             files,
-            read: read.len(),
-            is_whole: group.not_known.is_empty(),
-        };
-        self.ledger
-            .add(read, now)
-            .map_err(|error| no_ledger(&error))?;
-        Ok(copied)
+            read,
+            is_whole,
+        })
     }
 
     /// Lists the next group and decides what is stored of it.
@@ -199,14 +215,14 @@ impl WorkspaceCopy {
     }
 
     /// Stores the group on top of the copy as it was `before`. Returns how many files it holds, and
-    /// those that were read.
+    /// how many of those were read.
     fn store(
-        &self,
+        &mut self,
         git: &WorkspaceGit,
         before: &Before<'_>,
         group: &Group,
         now: Timestamp,
-    ) -> Result<(usize, ReadFiles), CheckpointFailure> {
+    ) -> Result<(usize, usize), CheckpointFailure> {
         import(git.store_git(), |import| {
             let limit = self.coverage.limits.file_bytes;
             let files = &group.sorted.store;
@@ -217,8 +233,11 @@ impl WorkspaceCopy {
                 not_known: NotKnown::default(),
                 modes: FileModes::from_most(stored.modes.iter().map(|(_, mode)| *mode)),
                 repository: None,
+                outside_rules: Some(before.rules.clone()),
             });
             let left_out = [&group.sorted.left_out[..], &stored.left_out].concat();
+            self.file_names
+                .add_copied(git.workspace(), stored.seen, &left_out, now)?;
             // The hidden paths are named again by each group.
             let named: BTreeSet<_> = left_out.iter().map(|entry| entry.path.clone()).collect();
             let is_named_again = |path: &WorkspacePath| named.contains(path);
@@ -230,6 +249,18 @@ impl WorkspaceCopy {
                 git.workspace(),
             );
             note.not_known.clone_from(&group.not_known);
+            let contents: Vec<Contents> = stored
+                .read
+                .iter()
+                .map(|(at, _)| stored.files[*at].contents.clone())
+                .collect();
+            let ids = import.ids_of(&contents)?;
+            let read = stored.read.iter().zip(ids);
+            let read = read.map(|((at, look), id)| (stored.files[*at].path.clone(), *look, id));
+            // This comes before the group counts. A Halter that is killed in between names contents
+            // here that the store does not get, which the next one notices. The other way round,
+            // names of the group's files would be missing for good.
+            self.ledger.add(read.collect(), now)?;
             import.write(&NewSnapshot {
                 reference: before.reference,
                 parent: before.parent,
@@ -239,45 +270,39 @@ impl WorkspaceCopy {
                 message: &serde_json::to_string(&note)?,
                 taken: now,
             })?;
-            let contents: Vec<Contents> = stored
-                .read
-                .iter()
-                .map(|(at, _)| stored.files[*at].contents.clone())
-                .collect();
-            let ids = import.ids_of(&contents)?;
-            let read = stored.read.iter().zip(ids);
-            let read = read.map(|((at, look), id)| (stored.files[*at].path.clone(), *look, id));
-            Ok((stored.files.len(), read.collect()))
+            Ok((stored.files.len(), stored.read.len()))
         })
     }
 
-    /// Whether the ledger names contents for one of the group's files that the store no longer has,
+    /// Those of the group's files for which the ledger names contents that the store does not have,
     /// or has damaged. A damaged object with a file of its own is removed, since git would not
     /// store the same contents again beside it.
-    fn names_lost_contents(
+    fn lost_contents(
         &self,
         store: &StoreGit,
         group: &Sorted,
-    ) -> Result<bool, CheckpointFailure> {
+    ) -> Result<Vec<WorkspacePath>, CheckpointFailure> {
         let mut reader = ObjectReader::start(store)?;
-        let mut is_lost = false;
+        let mut lost = Vec::new();
         for file in &group.store {
             let Some(id) = self.ledger.last_contents_of(&file.path) else {
                 continue;
             };
-            let mut found = reader.read(&id);
+            let mut found = reader.ask_for(&id);
             if found.is_err() {
-                // Git may have ended for a reason of its own, and it reads nothing after an error.
+                // Git may have ended for a reason of its own.
                 reader = ObjectReader::start(store)?;
-                found = reader.read(&id);
+                found = reader.ask_for(&id);
             }
             if found.is_err() {
+                reader = ObjectReader::start(store)?;
+            }
+            if !matches!(found, Ok(Some(_))) {
                 remove_own_file(store, &id)?;
-                reader = ObjectReader::start(store)?;
+                lost.push(file.path.clone());
             }
-            is_lost |= !matches!(found, Ok(Some(_)));
         }
-        Ok(is_lost)
+        Ok(lost)
     }
 }
 
@@ -300,7 +325,8 @@ fn remove_own_file(store: &StoreGit, id: &str) -> Result<(), CheckpointFailure> 
 /// `progress` hears how far it is when many files changed.
 ///
 /// Returns none when there is no copy yet. It also returns none when a change at one of `paths` can
-/// change what is ignored in the whole workspace, and then the copy starts anew.
+/// change what is ignored in the whole workspace, or the rules outside it changed, and then the copy
+/// starts anew.
 ///
 /// All else is as [`take_snapshot_of_changes`] says. Killed or failed at any point, it can be
 /// called again with the same paths.
@@ -314,17 +340,28 @@ pub fn take_snapshot_on_copy(
 ) -> Result<Option<String>, CheckpointFailure> {
     let reference = program_reference(program)?;
     let store = git.store_git().store();
-    let Some(copy) = last_id(store, &reference)? else {
+    let mut reader = ObjectReader::start(git.store_git())?;
+    let Some(copy) = last_snapshot(store, &reference, &mut reader)? else {
         return Ok(None);
     };
     let place = store.join(&reference);
+    let taken = if has_todays_rules(&copy.note()?, git) {
+        take_snapshot_of_changes(git, session, &copy.id, paths, coverage, now, progress)?
+    } else {
+        None
+    };
     let cannot = |error: io::Error| failure(&format!("moving the copy on failed: {error}"));
-    let taken = take_snapshot_of_changes(git, session, &copy, paths, coverage, now, progress)?;
     match &taken {
         Some(id) => set_reference(&place, id).map_err(cannot)?,
-        None => fs::remove_file(&place).map_err(cannot)?,
+        None => fs::remove_file(&place).map_err(|error| no_new_copy(&error))?,
     }
     Ok(taken)
+}
+
+/// Whether the ignore rules outside the workspace are those that held when the copy with this `note`
+/// began.
+fn has_todays_rules(note: &SnapshotNote, git: &WorkspaceGit) -> bool {
+    note.outside_rules == Some(git.outside_rules())
 }
 
 /// Has the reference in the file `place` name `id`, as git does it.
@@ -352,6 +389,12 @@ struct Before<'a> {
     tree: &'a str,
     /// None before the first group.
     note: Option<SnapshotNote>,
+    /// What tells the ignore rules outside the workspace from others.
+    rules: String,
+}
+
+fn no_new_copy(error: &io::Error) -> CheckpointFailure {
+    failure(&format!("starting a new copy failed: {error}"))
 }
 
 fn no_ledger(error: &io::Error) -> CheckpointFailure {

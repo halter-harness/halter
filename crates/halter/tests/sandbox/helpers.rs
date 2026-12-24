@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
 use crate::host_question::{SESSION, Scratch, decide_hosts, done, port, prompt_end, reply, send};
+use crate::job_tool::ports::while_halter_looks;
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;
 
@@ -515,7 +516,9 @@ async fn a_helper_does_not_reach_the_port_of_a_job() {
             done(),
         ];
 
-        run(setup, script, 0).await;
+        let clock = setup.clock.clone();
+
+        while_halter_looks(&clock, Box::pin(run(setup, script, 0))).await;
 
         // curl's own number for a port on which nobody listens.
         assert_eq!(helper_results(&scratch)[0].output, "exit code 0\n7\n");

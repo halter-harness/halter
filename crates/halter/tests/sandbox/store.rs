@@ -153,7 +153,7 @@ async fn a_snapshot_on_a_copy_tells_how_far_it_is_when_thousands_of_files_change
     }
     let at = ToSnapshot {
         changed: vec![WorkspacePath::new("new").unwrap()],
-        wanted: Vec::new(),
+        ..ToSnapshot::default()
     };
     let mut heard = Vec::new();
     let mut hear = |progress| heard.push(progress);
@@ -182,7 +182,7 @@ async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
         jobs.open(&clock).await.unwrap();
         let at = ToSnapshot {
             changed: vec![WorkspacePath::new("a.txt").unwrap()],
-            wanted: Vec::new(),
+            ..ToSnapshot::default()
         };
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
         let early = jobs.snapshot_on_copy("s-1", program, at.clone(), &limits, &clock, &mut quiet);
