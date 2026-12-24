@@ -79,7 +79,7 @@ async fn a_server_and_a_command_cannot_ask_how_the_other_or_halter_was_started()
     let plain = run(&mut place.scratch.unsandboxed(), &look).await;
     assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
     let from_a_command = place.command(&look).await;
-    assert_eq!(from_a_command, "exit code 0\n");
+    assert_eq!(from_a_command, "exit code 0\n(no output)");
 
     let look = look_for_in_the_start_of("PATH=", &std::process::id().to_string());
     let plain = run(&mut place.scratch.unsandboxed(), &look).await;

@@ -135,7 +135,7 @@ async fn a_command_cannot_ask_the_system_how_halter_was_started() {
     let plain = run(&mut scratch.unsandboxed(), &look).await;
     assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
     let sandboxed = run(&mut scratch.sandboxed(), &look).await;
-    assert_eq!(sandboxed.output, "exit code 0\n");
+    assert_eq!(sandboxed.output, "exit code 0\n(no output)");
 }
 
 #[tokio::test]
