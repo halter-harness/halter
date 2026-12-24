@@ -206,6 +206,7 @@ mod tests {
     #[tokio::test]
     async fn every_path_is_told_as_not_written_when_the_store_cannot_be_read() {
         let path = |name: &str| PathToRestore {
+            beside_jobs: Vec::new(),
             path: WorkspacePath::new(name).unwrap(),
             now: None,
             then: None,

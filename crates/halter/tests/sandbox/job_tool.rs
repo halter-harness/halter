@@ -29,6 +29,7 @@ use crate::support::within_3_seconds;
 
 mod pause;
 mod ports;
+mod rewind;
 
 /// How long a start waits for a job that runs on.
 const FIRST_LOOK: Duration = Duration::from_secs(5);

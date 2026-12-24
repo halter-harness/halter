@@ -172,6 +172,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(job_call_started(&call_id, &input)).await?;
         let began = self.clock.now();
         let job = next_job_number(&self.log.lines);
+        let before = self.checkpoints.newest_before(before);
         self.write(Entry::JobStarted {
             job,
             call_id: call_id.clone(),

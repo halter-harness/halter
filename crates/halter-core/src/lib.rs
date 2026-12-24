@@ -87,6 +87,7 @@ pub mod proxy;
 pub mod public_address;
 mod python_library;
 mod raw_text;
+pub mod recall;
 pub mod receipt;
 pub mod record;
 mod refused_hosts;
