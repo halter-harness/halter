@@ -124,6 +124,7 @@ async fn rewound(
             max_turns: 0,
             max_seconds: 0,
             max_cost_usd: None,
+            wait_for_model_minutes: 0,
         },
         halter: BuildInfo {
             version: "0.1.0".to_owned(),
