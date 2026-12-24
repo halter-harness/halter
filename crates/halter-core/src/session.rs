@@ -40,7 +40,7 @@ use crate::call_gate::{
     CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
     refused_command, refused_tool_call, scripts_changed,
 };
-use crate::changed_profile::profile_now;
+use crate::changed_profile::{ChangedProfile, profile_now};
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::store_summary::StoreSummary;
@@ -245,6 +245,8 @@ pub enum Event {
     /// What the session has changed in its workspace, as `Command::ReadChanges` asked, or why
     /// that can't be told.
     Changes(Result<Box<SessionChanges>, FilesUntouched>),
+    /// The notes that `Command::WriteNotesFor` asked for are written, or there are none to come.
+    NotesDone,
     /// Why a rewind that a command asked for was not done, or can't be.
     RewindRefused {
         /// The rewind.
@@ -299,6 +301,15 @@ pub enum Command {
         /// What the model is asked to keep in its notes, in the user's words.
         keep: Option<String>,
     },
+    /// Have the model write its notes for the change to this profile that is about to come, when the
+    /// change will take older turns out of the model's view. A compaction after it then uses them. A
+    /// `NotesDone` answers it, once the `notes_written` line of a call is on disk. There is no call
+    /// when the change takes no turn out, when notes wait to be used already, when the conversation is
+    /// too long for the model of now or when a cap on the cost is reached.
+    ///
+    /// It is dropped while a prompt runs or was cut off. A cancel stops the call, and any other command
+    /// that comes meanwhile waits for its end.
+    WriteNotesFor(Box<ChangedProfile>),
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
     PreviewRewind(RewindTo),
@@ -975,7 +986,10 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
                 outputs,
                 parts.clock.clone(),
             ),
-            commands,
+            commands: Commands {
+                channel: commands,
+                held: VecDeque::new(),
+            },
             open: true,
             cancel_waiting: false,
             closing: false,
@@ -1288,6 +1302,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 WhileIdle::Changes => self.tell_changes().await?,
                 WhileIdle::Line(entry) => self.write(entry).await?,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
+                WhileIdle::NotesFor(change) => self.write_notes_for(&change).await?,
             }
         }
     }
@@ -1831,12 +1846,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(batch) = batch_before_turn(&self.log.lines, &settings, window) else {
             return Ok(());
         };
-        self.write(Entry::ContextCleared {
-            through_seq: batch.through_seq,
-            results: batch.results,
-            bytes: batch.bytes,
-        })
-        .await
+        self.write(batch.line()).await
     }
 
     /// The clearing settings and window of the profile in force, when it clears old output.
@@ -3481,12 +3491,11 @@ async fn unless_cancelled<T>(
     }
 }
 
-/// The commands channel, as the loop reads it.
 /// Everything that can happen beside the session's own work: what the client sends, and the end of a
 /// job.
 struct Inbox<C> {
     jobs: SessionJobs<C>,
-    commands: Receiver<Command>,
+    commands: Commands,
     // False once every sender is gone, after which no command can come.
     open: bool,
     /// A cancel, or a close, taken from the channel and not acted on yet.
@@ -3497,6 +3506,13 @@ struct Inbox<C> {
     open_question: Option<OpenQuestion>,
     /// A compaction that the user asked for, until the next turn.
     asked_to_compact: Option<AskedToCompact>,
+}
+
+/// The commands for the session, in the order they came.
+struct Commands {
+    channel: Receiver<Command>,
+    /// Those that came while the model wrote notes with no prompt running, oldest first.
+    held: VecDeque<Command>,
 }
 
 /// What came with the ask for a compaction.
@@ -3556,6 +3572,8 @@ enum WhileIdle {
     /// The line of a setting that the person changed, or of a job that ended.
     Line(Entry),
     Rewind(RewindTo),
+    /// The notes for a change of profile that is about to come.
+    NotesFor(Box<ChangedProfile>),
 }
 
 /// What can come in while a prompt that was cut off waits.
@@ -3721,7 +3739,45 @@ enum Reviewed {
     Cancelled,
 }
 
+impl Commands {
+    /// The next one, or none once every sender is gone. Dropping the future loses none.
+    async fn receive(&mut self) -> Option<Command> {
+        match self.held.pop_front() {
+            Some(command) => Some(command),
+            None => self.channel.recv().await,
+        }
+    }
+
+    /// The next one that is there already.
+    fn receive_now(&mut self) -> Option<Command> {
+        let held = self.held.pop_front();
+        held.or_else(|| self.channel.try_recv().ok())
+    }
+}
+
 impl<C: Clock + Clone + 'static> Inbox<C> {
+    /// Whether a command can still come. One that was held outlives the last sender.
+    fn has_more(&self) -> bool {
+        self.open || !self.commands.held.is_empty()
+    }
+
+    /// Resolves with a cancel or a close that comes while no prompt runs, and never once no command
+    /// can come. Every other command is held for `receive`.
+    async fn stopped_while_idle(&mut self) {
+        while self.open {
+            match self.commands.channel.recv().await {
+                Some(Command::Cancel) => return,
+                Some(Command::Close) => {
+                    self.closing = true;
+                    return;
+                }
+                Some(command) => self.commands.held.push_back(command),
+                None => self.open = false,
+            }
+        }
+        pending::<()>().await;
+    }
+
     /// Resolves with the next cancel, message or line while a prompt runs, and never once no command
     /// can come and no job runs. A close counts as a cancel.
     async fn next(&mut self) -> Arrival {
@@ -3740,10 +3796,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         if self.take_cancel() {
             return Some(Arrival::Cancel);
         }
-        while self.open {
+        while self.has_more() {
             tokio::select! {
                 biased;
-                command = self.commands.recv() => match command {
+                command = self.commands.receive() => match command {
                     Some(command) => {
                         if let Some(arrival) = self.arrival(command) {
                             return Some(arrival);
@@ -3762,7 +3818,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// ended. A cancel among them waits for `take_cancel`.
     fn take_lines(&mut self, prompt: u32) -> Vec<Entry> {
         let mut lines = Vec::new();
-        while let Ok(command) = self.commands.try_recv() {
+        while let Some(command) = self.commands.receive_now() {
             match self.arrival(command) {
                 Some(Arrival::Message(kept)) => lines.push(kept.during(prompt)),
                 Some(Arrival::Line(entry)) => lines.push(entry),
@@ -3792,10 +3848,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits, while no prompt runs, for the next prompt's text or a rewind. Returns none once the
     /// session is to end: after a close, or once every sender is gone. A cancel is dropped.
     async fn next_while_idle(&mut self) -> Option<WhileIdle> {
-        while self.open && !self.closing {
+        while self.has_more() && !self.closing {
             let command = tokio::select! {
                 biased;
-                command = self.commands.recv() => command,
+                command = self.commands.receive() => command,
                 line = self.jobs.next_line() => return Some(WhileIdle::Line(line)),
             };
             match command {
@@ -3808,6 +3864,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::WriteNotesFor(change)) => {
+                    return Some(WhileIdle::NotesFor(change));
+                }
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                 }
@@ -3821,10 +3880,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits for the person to say what happens to a prompt that was cut off. Returns none once
     /// the session is to end with nothing chosen: after a close, or once every sender is gone.
     async fn next_choice(&mut self) -> Option<WithCutOff> {
-        while self.open {
+        while self.has_more() {
             let command = tokio::select! {
                 biased;
-                command = self.commands.recv() => command,
+                command = self.commands.receive() => command,
                 line = self.jobs.next_line() => return Some(WithCutOff::Line(line)),
             };
             let choice = match command {
@@ -3844,7 +3903,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     continue;
                 }
                 // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. }) => continue,
+                Some(Command::Decide { .. } | Command::WriteNotesFor(_)) => continue,
                 Some(Command::Close) | None => return None,
             };
             return Some(WithCutOff::Choice(choice));
@@ -3862,6 +3921,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             | Command::PreviewRewind(_)
             | Command::ReadDifferences(_)
             | Command::ReadChanges
+            | Command::WriteNotesFor(_)
             | Command::Rewind(_) => None,
             Command::Compact { keep } => {
                 self.asked_to_compact = Some(AskedToCompact { keep });

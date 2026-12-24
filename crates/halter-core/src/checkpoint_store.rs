@@ -4,8 +4,12 @@
 //! anything with the user's own repository: nothing is written into the workspace, and neither
 //! the user's git settings nor the workspace's reach the git commands run here.
 
+mod below_paths;
+pub mod changed_files;
 pub mod difference;
+mod fast_import;
 pub mod git_program;
+mod ignore_rules;
 mod index_file;
 mod index_update;
 pub mod letter_case;
@@ -23,8 +27,10 @@ pub mod store_jobs;
 pub mod store_lock;
 pub mod store_summary;
 pub mod stored_contents;
+mod stored_tree;
 pub mod tidying;
 pub mod user_repository;
+mod workspace_files;
 pub mod workspace_git;
 
 use crate::checkpoints::CheckpointsOff;

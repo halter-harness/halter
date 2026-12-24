@@ -86,7 +86,8 @@ fn remove_empty_head(store: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes the lock files and the half-stored files that a killed git left in `store`.
+/// Removes the lock files, the half-stored files, the marks on packs and the reports of a failure
+/// that a killed git left in `store`.
 ///
 /// The caller holds the store's own lock, so no git that writes these is running.
 pub(crate) fn remove_leftovers(store: &Path) -> Result<(), StoreError> {
@@ -107,13 +108,32 @@ pub(crate) fn remove_leftovers(store: &Path) -> Result<(), StoreError> {
     }
     // Git gathers new files in a folder of its own until it has flushed them. A new store has
     // no objects yet.
-    for entry in fs::read_dir(store.join("objects")).into_iter().flatten() {
-        let Ok(entry) = entry else { continue };
+    for entry in entries_in(&store.join("objects")) {
         if entry.file_name().as_bytes().starts_with(b"tmp_objdir-") {
             removed(&entry.path(), fs::remove_dir_all(entry.path()))?;
         }
     }
+    // While it moves the references, git marks its new pack as one never to be packed again.
+    for entry in entries_in(&store.join("objects/pack")) {
+        if entry.file_name().as_bytes().ends_with(b".keep") {
+            removed(&entry.path(), fs::remove_file(entry.path()))?;
+        }
+    }
+    for entry in entries_in(store) {
+        if entry
+            .file_name()
+            .as_bytes()
+            .starts_with(b"fast_import_crash_")
+        {
+            removed(&entry.path(), fs::remove_file(entry.path()))?;
+        }
+    }
     Ok(())
+}
+
+/// What `folder` holds, or nothing when it is not there.
+fn entries_in(folder: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(folder).into_iter().flatten().flatten()
 }
 
 fn removed(path: &Path, result: io::Result<()>) -> Result<(), StoreError> {

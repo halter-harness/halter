@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
-use crate::checkpoint_store::snapshot::failure;
+use crate::checkpoint_store::snapshot::{StoredSnapshot, failure, has_no_note, read_commit};
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoints::CheckpointFailure;
@@ -106,15 +106,20 @@ impl ObjectReader<'_> {
         &mut self,
         id: &str,
     ) -> Result<Option<SnapshotNote>, CheckpointFailure> {
+        let snapshot = self.read_snapshot(id)?;
+        snapshot.map(|snapshot| snapshot.note()).transpose()
+    }
+
+    /// The snapshot `id`, or none when the store no longer has it.
+    pub(crate) fn read_snapshot(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<StoredSnapshot>, CheckpointFailure> {
         let Some(commit) = self.read(id)? else {
             return Ok(None);
         };
-        let commit = String::from_utf8_lossy(&commit);
-        let note = commit
-            .split_once("\n\n")
-            .and_then(|(_, message)| serde_json::from_str(message).ok());
-        note.map(Some)
-            .ok_or_else(|| failure(&format!("the snapshot {id} has no note that can be read")))
+        let snapshot = read_commit(id.to_owned(), &String::from_utf8_lossy(&commit));
+        snapshot.map(Some).ok_or_else(|| has_no_note(id))
     }
 }
 
