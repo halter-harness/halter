@@ -47,13 +47,22 @@ pub struct ToDigest<'a> {
     pub notes: Option<DigestNotes<'a>>,
 }
 
-/// What is saved of a call's result.
+/// What is saved of the result of the call with a number, in `<number>.txt` when nothing else is
+/// said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SavedResult {
-    /// All of it.
+    /// The result as the model was shown it, with nothing left out.
     Whole,
-    /// Only a part of it, such as what the model was shown of a long output.
-    Part,
+    /// A long output as the tool gave it, which the model was shown a part of.
+    Long {
+        /// Whether that is all of the output, or only its start.
+        has_all: bool,
+        /// Whether the part that the model was shown is in `<number>-shown.txt`. What Halter or a
+        /// hook said below the output is only there.
+        has_shown: bool,
+    },
+    /// Only the part of a long output that the model was shown, in `<number>-shown.txt`.
+    Shown,
 }
 
 /// The notes that the model wrote on its work so far.

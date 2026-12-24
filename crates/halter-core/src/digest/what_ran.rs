@@ -186,16 +186,33 @@ fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> 
         below.push(format!("changed {names}"));
     }
     if tells_of_unsaved && call.started {
-        match of.saved.get(&call.number) {
-            Some(SavedResult::Whole) => {}
-            Some(SavedResult::Part) => {
-                below.push("its file holds only a part of the output".to_owned());
-            }
-            None => below.push("its result is not saved".to_owned()),
-        }
+        below.extend(saved_lines(
+            call.number,
+            of.saved.get(&call.number).copied(),
+        ));
     }
     below.extend(why(call));
     format!("{item}\n{}", set_in(&below.join("\n")))
+}
+
+/// What a reader has to know of a call's saved result beside that it is in the file of its number.
+fn saved_lines(number: u64, saved: Option<SavedResult>) -> Vec<String> {
+    let shown = format!("$HALTER_OUTPUTS/{number}-shown.txt");
+    match saved {
+        None => vec!["its result is not saved".to_owned()],
+        Some(SavedResult::Whole) => Vec::new(),
+        Some(SavedResult::Shown) => vec![format!("only the part you were shown is saved: {shown}")],
+        Some(SavedResult::Long { has_all, has_shown }) => {
+            let start =
+                (!has_all).then(|| "its file holds only the start of the output".to_owned());
+            let shown = if has_shown {
+                format!("the part you were shown: {shown}")
+            } else {
+                "the part you were shown is not saved".to_owned()
+            };
+            start.into_iter().chain([shown]).collect()
+        }
+    }
 }
 
 /// What was called, on one line, and the path of an edit.

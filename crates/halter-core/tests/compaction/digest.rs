@@ -786,13 +786,19 @@ fn a_change_of_model_is_listed_and_a_change_of_its_settings_is_not() {
 #[test]
 fn a_digest_says_which_results_are_not_saved_whole() {
     let mut record = Record::new();
-    let whole = record.run("one", 0, "");
-    let shown = record.run("two", 0, "");
-    record.run("three", 0, "");
-    record.asks_for("shell", &json!({"command": "four"}));
+    let long = |has_all, has_shown| SavedResult::Long { has_all, has_shown };
+    let saved = [
+        ("one", SavedResult::Whole),
+        ("two", SavedResult::Shown),
+        ("three", long(true, true)),
+        ("four", long(false, false)),
+    ]
+    .map(|(command, saved)| (record.run(command, 0, ""), saved));
+    record.run("five", 0, "");
+    record.asks_for("shell", &json!({"command": "six"}));
     record.ends("not_run", None, "not run");
     let text = record.digest(&Given {
-        saved: BTreeMap::from([(whole, SavedResult::Whole), (shown, SavedResult::Part)]),
+        saved: BTreeMap::from(saved),
         ..Given::default()
     });
     assert_eq!(
@@ -800,10 +806,15 @@ fn a_digest_says_which_results_are_not_saved_whole() {
         [
             "#2 one",
             "#5 two",
-            "    its file holds only a part of the output",
+            "    only the part you were shown is saved: $HALTER_OUTPUTS/5-shown.txt",
             "#8 three",
+            "    the part you were shown: $HALTER_OUTPUTS/8-shown.txt",
+            "#11 four",
+            "    its file holds only the start of the output",
+            "    the part you were shown is not saved",
+            "#14 five",
             "    its result is not saved",
-            "#11 four → not run",
+            "#17 six → not run",
         ]
     );
 
@@ -812,7 +823,14 @@ fn a_digest_says_which_results_are_not_saved_whole() {
     assert!(head.ends_with("gone from view. The results of these calls could not be saved."));
     assert_eq!(
         what_ran(&text),
-        ["#2 one", "#5 two", "#8 three", "#11 four → not run"]
+        [
+            "#2 one",
+            "#5 two",
+            "#8 three",
+            "#11 four",
+            "#14 five",
+            "#17 six → not run"
+        ]
     );
 }
 
