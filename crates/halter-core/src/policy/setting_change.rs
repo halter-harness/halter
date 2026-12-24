@@ -95,11 +95,23 @@ pub enum PolicyChange {
         /// Whether the entry is there.
         allowed: bool,
     },
+    /// Files in this workspace that no command can read from now on.
+    HideFiles {
+        /// Each file's path relative to the workspace.
+        files: Vec<String>,
+    },
+    /// Files with credentials in this workspace that the user lets commands read, so nothing asks
+    /// or warns about them.
+    LeaveReadable {
+        /// Each file's path relative to the workspace.
+        files: Vec<String>,
+    },
 }
 
 impl PolicyChange {
-    /// This setting with the value it has in `policy`, or none where the policy leaves it unset.
-    fn as_in(&self, policy: &Policy) -> Option<PolicyChange> {
+    /// This setting with the value it has in `policy` for `workspace`, or none where the policy
+    /// leaves it unset. A change to files has those of them that the policy already names.
+    fn as_in(&self, policy: &Policy, workspace: &Path) -> Option<PolicyChange> {
         let extensions = &policy.extensions;
         match self {
             PolicyChange::WhenAsked(_) => policy.when_asked.map(PolicyChange::WhenAsked),
@@ -162,8 +174,20 @@ impl PolicyChange {
                 host: host.clone(),
                 allowed: policy.own_public_hosts.contains(host),
             }),
+            PolicyChange::HideFiles { files } => Some(PolicyChange::HideFiles {
+                files: named_in(&policy.hidden, files, workspace),
+            }),
+            PolicyChange::LeaveReadable { files } => Some(PolicyChange::LeaveReadable {
+                files: named_in(&policy.left_readable, files, workspace),
+            }),
         }
     }
+}
+
+/// Those of `files`, relative to `workspace`, that `paths` names.
+fn named_in(paths: &[PathBuf], files: &[String], workspace: &Path) -> Vec<String> {
+    let is_named = |file: &&String| paths.contains(&workspace.join(file));
+    files.iter().filter(is_named).cloned().collect()
 }
 
 /// What a change came to. Each holds the policy as the file now gives it.
@@ -216,8 +240,8 @@ pub enum ChangeError {
 /// the shown one.
 ///
 /// - Every other setting, comment and blank line stays as it was, and the result has passed the
-///   checks a new session makes. A server is switched, and a host allowed, in the table of this
-///   exact workspace, which is added when missing. A hook is switched in each table that sets it
+///   checks a new session makes. A server is switched, a host allowed and a file hidden or left
+///   readable in the table of this exact workspace, which is added when missing. A hook is switched in each table that sets it
 ///   up for this workspace, which may be one for every project.
 /// - One Halter at a time changes the file. This waits up to 2 seconds on `clock` for another.
 /// - The file is replaced whole, so after a failure, a kill or a full disk it is the old one or
@@ -254,13 +278,14 @@ pub async fn change_policy(
     let policy_of =
         |text: Option<&str>| policy_with(text.map(|text| (user_file, text)), workspace, home);
     let current = policy_of(old.as_deref())?;
-    let value = change.as_in(&current);
+    let value = change.as_in(&current, workspace);
     let same_reviewer =
         *change != PolicyChange::WhenAsked(WhenAsked::Review) || current.review == shown.review;
-    if value != change.as_in(shown) || value.as_ref() == Some(change) || !same_reviewer {
+    if value != change.as_in(shown, workspace) || value.as_ref() == Some(change) || !same_reviewer {
         return Ok(ChangeOutcome::NotWritten(current));
     }
-    let is_made = |text: &str| Ok(change.as_in(&policy_of(Some(text))?).as_ref() == Some(change));
+    let is_made =
+        |text: &str| Ok(change.as_in(&policy_of(Some(text))?, workspace).as_ref() == Some(change));
     let project = ProjectFolder { workspace, home };
     let layout = || ChangeError::Layout {
         path: user_file.to_owned(),
@@ -271,7 +296,7 @@ pub async fn change_policy(
         return Err(too_large(user_file).into());
     }
     let policy = policy_of(Some(&new))?;
-    if change.as_in(&policy).as_ref() != Some(change) {
+    if change.as_in(&policy, workspace).as_ref() != Some(change) {
         return Err(layout());
     }
     // The place can't be led elsewhere here: a session starts only when no command can reach a
