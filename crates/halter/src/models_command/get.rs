@@ -178,16 +178,28 @@ pub(super) fn ending(came: &Came) -> Ending {
 #[cfg(test)]
 mod tests {
     use halter_core::model_list::{ModelSpeed, ModelTest};
+    use halter_models::Fit;
 
     use super::*;
     use crate::hub_work::tests::made_up_came;
-    use crate::open_models::tests::{made_up_changed_offer, made_up_offer, made_up_unknown_offer};
+    use crate::open_models::tests::{
+        made_up_changed_offer, made_up_downloads, made_up_offer, made_up_unknown_offer,
+    };
 
     #[test]
     fn only_a_model_from_someone_halter_knows_can_go_unseen() {
         assert!(can_go_unseen(&made_up_offer()));
         assert!(!can_go_unseen(&made_up_changed_offer()));
         assert!(!can_go_unseen(&made_up_unknown_offer()));
+    }
+
+    #[tokio::test]
+    async fn a_model_from_a_known_uploader_is_agreed_to_ahead_when_it_fits() {
+        let here = made_up_downloads();
+        let mut offer = made_up_offer();
+        assert_eq!(agreed_to(&offer, &here, true).await, Ok(true));
+        offer.fit.fit = Fit::TooBig;
+        assert!(agreed_to(&offer, &here, true).await.is_err());
     }
 
     #[tokio::test]

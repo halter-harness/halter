@@ -261,3 +261,50 @@ fn a_model_is_got_only_after_a_yes_from_someone_who_saw_it() {
     };
     assert!(why.starts_with(&start), "{why}");
 }
+
+/// A model file with one weight, which says that it takes conversations of 64K tokens.
+fn model_file() -> Vec<u8> {
+    let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
+    let file = [
+        &b"GGUF"[..],
+        &3_u32.to_le_bytes(),
+        &1_u64.to_le_bytes(),
+        &2_u64.to_le_bytes(),
+        &text("general.architecture"),
+        &8_u32.to_le_bytes(),
+        &text("example"),
+        &text("example.context_length"),
+        &4_u32.to_le_bytes(),
+        &65_536_u32.to_le_bytes(),
+        &text("only.weight"),
+        &1_u32.to_le_bytes(),
+        &1_u64.to_le_bytes(),
+        &0_u32.to_le_bytes(),
+        &0_u64.to_le_bytes(),
+    ];
+    let mut file = file.concat();
+    file.resize(file.len().next_multiple_of(32) + 4, 0);
+    file
+}
+
+#[test]
+fn a_file_of_the_disk_is_shown_and_waits_for_someone_at_a_terminal() {
+    if !RUNS_MODELS {
+        return;
+    }
+    let known = Known::new();
+    let file = known.scratch.path().join("found.gguf");
+    fs::write(&file, model_file()).unwrap();
+    let file = file.to_str().unwrap();
+    let ended = known.models(&["get", file]);
+    let shown = String::from_utf8_lossy(&ended.stdout);
+    let page = "Use found.gguf?\n\nMade by          the file alone can't tell\nSize  ";
+    assert!(shown.starts_with(page), "{shown}");
+    let nobody = "halter: nobody is at a terminal to say yes; --yes says it for a model from a \
+                  maker or an uploader that Halter knows";
+    assert_eq!(last_error_line(&ended), nobody);
+    let said_ahead = "halter: --yes counts only for a model from a maker or an uploader that \
+                      Halter knows, and anybody else's needs a yes at a terminal";
+    assert_eq!(known.refused(&["get", file, "--yes"]), said_ahead);
+    assert_eq!(known.list().local.len(), 2);
+}
