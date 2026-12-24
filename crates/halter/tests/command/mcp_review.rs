@@ -149,7 +149,14 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
     let tools = offered(&requests[0].body);
     assert_eq!(
         tools,
-        ["shell", "edit", "view", "tracker__fetch", "tracker__look"]
+        [
+            "shell",
+            "edit",
+            "job",
+            "view",
+            "tracker__fetch",
+            "tracker__look"
+        ]
     );
 }
 
@@ -506,7 +513,14 @@ fn a_program_that_a_project_puts_in_the_search_path_is_not_taken_for_the_servers
     let tools = offered(&requests[0].body);
     assert_eq!(
         tools,
-        ["shell", "edit", "view", "tracker__fetch", "tracker__look"]
+        [
+            "shell",
+            "edit",
+            "job",
+            "view",
+            "tracker__fetch",
+            "tracker__look"
+        ]
     );
 }
 

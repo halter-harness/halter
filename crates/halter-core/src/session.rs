@@ -65,6 +65,7 @@ use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
+use crate::job_input::ports_of_a_start;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
@@ -2172,22 +2173,36 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
-    /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
-    /// or a credential goes with it, and the look at the ports of jobs. The caller ends that pause.
-    /// Breaks with how the prompt goes on when the command must
-    /// not run, once its call has its result.
+    /// the hooks once more after a yes, the snapshot and the look at the ports of jobs. The running
+    /// jobs stand still from the question on, or from here when only a credential goes with it, and
+    /// the caller ends that pause. Breaks with how the prompt goes on when the command must not run,
+    /// once its call has its result, and then the jobs go on.
     async fn pass_gate(
         &mut self,
         call_id: &str,
         gated: GatedCommand<'_>,
         allowed: Option<Shown>,
     ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
+        let passed = self.ready_to_start(call_id, gated, allowed).await?;
+        if passed.is_break() {
+            self.inbox.jobs.go_on();
+        }
+        Ok(passed)
+    }
+
+    /// What [`Session::pass_gate`] does, except that jobs can still be paused when it breaks.
+    async fn ready_to_start(
+        &mut self,
+        call_id: &str,
+        gated: GatedCommand<'_>,
+        allowed: Option<Shown>,
+    ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
         let GatedCommand {
-            input,
             for_hooks,
             command,
             grants,
             starts,
+            ..
         } = gated;
         let earlier = Earlier::of(&self.log.lines);
         let mut findings = match self.gate.check(command, grants, &earlier) {
@@ -2223,7 +2238,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let shown = match self.ask(call_id, input, command, findings).await? {
+            let still = self.hold_jobs_for_a_question(call_id, command).await?;
+            if let ControlFlow::Break(over) = still {
+                return Ok(ControlFlow::Break(over));
+            }
+            let shown = match self.ask(call_id, gated, findings).await? {
                 Answer::Allowed(shown) => shown,
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
             };
@@ -2257,13 +2276,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
-        // From here until the command has ended, no job may change a file that somebody looked at
-        // or that a command with a credential reads. Under `allow` nobody looked. A process that
-        // outlived its sandbox on macOS is in no job, and nothing pauses it.
+        // Until the command has ended, no job may change a file that somebody looked at or that a
+        // command with a credential reads. Under `allow` nobody looked. A process that outlived its
+        // sandbox on macOS is in no job, and nothing pauses it.
         let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
         if was_judged || !grants.is_empty() {
-            let paused = self.pause_jobs_for(call_id).await?;
-            if let ControlFlow::Break(over) = paused {
+            let still = self.hold_jobs_for_a_start(call_id).await?;
+            if let ControlFlow::Break(over) = still {
                 return Ok(ControlFlow::Break(over));
             }
         }
@@ -2278,7 +2297,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
-            self.inbox.jobs.go_on();
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
@@ -2346,9 +2364,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                             self.wait_for_person(&call.id).await?
                         }
                         Checked::Shell { input, .. } | Checked::Job { input, .. } => {
+                            let ports = ports_of_a_start(&call.name, input);
                             self.reviewed_or_fallback(
                                 &call.id,
                                 input,
+                                ports
+                                    .as_deref()
+                                    .map_or(Starts::Command, |serves| Starts::Job { serves }),
                                 &findings,
                                 &script_files,
                                 reviewed,
@@ -2378,7 +2400,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Writes the question about a call that runs `command`, with the script files it runs,
+    /// Writes the question about a call that runs a `gated` command, with the script files it runs,
     /// gets the answer the session's setting gives, and writes the decision. A refused call
     /// gets its result here, and so does one whose script files can't be read, which is asked
     /// nothing. The prompt's time does not run while the question is open. Under `wait` the
@@ -2387,10 +2409,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn ask(
         &mut self,
         call_id: &str,
-        input: &serde_json::Value,
-        command: &str,
+        gated: GatedCommand<'_>,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
+        let GatedCommand {
+            input,
+            command,
+            starts,
+            ..
+        } = gated;
         let ScriptsSeen {
             files: script_files,
             changed_beside,
@@ -2431,7 +2458,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
             WhenAsked::Review => {
-                self.reviewed_or_fallback(call_id, input, &findings, &script_files, None)
+                self.reviewed_or_fallback(call_id, input, starts, &findings, &script_files, None)
                     .await?
             }
         };
@@ -2517,6 +2544,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
+        starts: Starts<'_>,
         findings: &[Finding],
         script_files: &[ScriptFile],
         reviewed: Option<ReviewAnswer>,
@@ -2525,7 +2553,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(answer) => answer,
             None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
             None => match self
-                .review_once(call_id, input, findings, script_files)
+                .review_once(call_id, input, starts, findings, script_files)
                 .await?
             {
                 Reviewed::Answer(answer) => answer,
@@ -2568,6 +2596,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
+        starts: Starts<'_>,
         findings: &[Finding],
         script_files: &[ScriptFile],
     ) -> Result<Reviewed, SessionError> {
@@ -2587,6 +2616,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             folder: &folder,
             findings,
             allowed_hosts: reachable_hosts.as_deref(),
+            job_ports: match starts {
+                Starts::Job { serves } => Some(serves),
+                Starts::Command => None,
+            },
             script_files: &scripts,
         };
         let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);

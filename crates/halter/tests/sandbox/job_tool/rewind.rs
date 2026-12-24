@@ -11,14 +11,14 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::job_ending::JobEnding;
-use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
+use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::receipt::{FilesUntouched, LeftAloneReason, Receipt, RewindKind, StoppedJob};
 use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_plan::Include;
 use halter_core::session::{Command, Event, SessionSetup};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 
-use super::pause::allow;
+use super::pause::{granting_a_credential, with_the_credential};
 use super::{LASTING, Open, Reply, endings, exited, shell, start_job, stop, told, with_jobs};
 use crate::failed_snapshot::{failing_store, failures};
 use crate::host_question::{Scratch, clock, done, send};
@@ -481,7 +481,7 @@ async fn the_diff_page_keeps_what_changed_beside_a_job_apart() {
 }
 
 #[tokio::test]
-async fn an_allowed_command_does_not_wait_for_the_snapshot_after_a_job() {
+async fn a_command_with_a_credential_does_not_wait_for_the_snapshot_after_a_job() {
     let scratch = Scratch::new();
     let program = scratch.0.join("snapshots");
     // The job goes on until the third snapshot, the one before the command. The one after the job
@@ -506,21 +506,16 @@ case $(cat) in
 esac
 "#,
     );
-    let mut setup = with_checkpoints_by(&scratch, program).await;
-    setup.policy.rules = vec![SourcedRule {
-        rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
-        from: "/home/example/policy.toml".into(),
-    }];
+    let setup = granting_a_credential(with_checkpoints_by(&scratch, program).await);
     let replies = vec![
         start_job("echo up; until [ -e go ]; do :; done; echo > gone"),
-        shell("echo deploy"),
+        with_the_credential("echo deploy"),
         done(),
         done(),
     ];
     let mut open = Open::with(setup, replies);
     open.ask("do it").await;
     open.let_start(1).await;
-    allow(&mut open).await;
     open.line(|entry| matches!(entry, Entry::ToolCallStarted { name, .. } if name == "shell"))
         .await;
     write(&scratch, "begun", "");

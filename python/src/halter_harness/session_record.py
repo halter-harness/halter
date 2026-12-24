@@ -225,12 +225,12 @@ def _cost(line: dict[str, Any]) -> float:
 
 
 def _commands(lines: Sequence[dict[str, Any]]) -> tuple[str, ...]:
-    """Return the text of every shell command the model asked for."""
+    """Return the text of every command the model started, also as a background job."""
     return tuple(
         line["input"]["command"]
         for line in lines
         if line.get("type") == "tool_call_started"
-        and line.get("name") == "shell"
+        and line.get("name") in ("shell", "job")
         and isinstance(line.get("input"), dict)
         and isinstance(line["input"].get("command"), str)
     )

@@ -138,6 +138,18 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Background jobs
+
+A command that has to keep running, such as a dev server or a long test run, can go on as a background job while the model works. The model starts one itself, waits for it or stops it, and hears of its end with the next result. Up to five run at once. Jobs exist in the `os` sandbox only, so a session with `--sandbox outside` has none.
+
+`/jobs` in the terminal UI lists them with their state, their ports and how much they printed. Return opens a job's output and `s` stops the job. The status line shows how many run.
+
+A job names the ports it serves, up to four. Commands and later jobs then reach it at `http://localhost:5173`, and so does your browser. Every other local port stays as closed as before. The page runs in your browser and not in the sandbox, so it can reach any site and gets the cookies of your other `localhost` pages, as with a server you start yourself.
+
+A job runs in a sandbox of its own with the rules of a command, never gets a credential and can't write to `.git`. When the gate stops a command and you are asked about it, every job is paused from the question on until you refuse the command or it has ended. So no job can change what you read before you answer, and a server doesn't answer meanwhile. The question says so. Jobs are also paused while a command with a credential runs. When the command that you allow is itself a job, the others go on once it has started, so they can change a file that it reads later. A hook that runs before a command runs again after your yes, while the jobs stand still, so it must not wait for one. In `halter run` a question that waits for you ends the run and its jobs. With `when_asked = "wait"` they are stopped before the question, so that it shows what they changed as they stopped.
+
+Jobs end with the session. In `halter run` they stop once the prompt has ended. Closing Halter asks first when some run, and a rewind stops them too. When Halter itself is killed, its jobs are killed with it, and a resumed session is told which ones were cut off and starts none again.
+
 ## Explorers
 
 With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in the terminal UI can ask an explorer about the code, such as "where is the retry limit read?". An explorer is a second conversation with the same model. It searches and reads in the sandbox, where it can't change the workspace, and only its answer reaches your session, with files and line numbers. Up to four run at the same time, each for at most 30 model calls and 10 minutes. What they spend counts toward the session's cost and its cap. They are off unless you turn them on, and `halter run`, editors and `--sandbox outside` have none.

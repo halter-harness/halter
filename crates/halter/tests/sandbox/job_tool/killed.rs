@@ -62,7 +62,7 @@ async fn once_gone<T>(clock: ManualClock, resumed: impl Future<Output = T>) -> T
     tokio::join!(resumed, passes).0
 }
 
-fn stopped(scratch: &Scratch) -> StoppedSession {
+pub(super) fn stopped(scratch: &Scratch) -> StoppedSession {
     StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens")
 }
 
