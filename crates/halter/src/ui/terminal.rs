@@ -30,12 +30,15 @@ use crate::ui::background::{self, Shade};
 /// is still there to wipe.
 static ON_ALTERNATE_SCREEN: AtomicBool = AtomicBool::new(false);
 
-/// What the terminal shows until the first screen is ready. It is a line of its own, so that what
-/// ends Halter meanwhile writes below it.
-const GETTING_READY: &str = "Getting the session ready\n";
+/// Notes where the cursor is, and says there what the terminal waits for until the first screen is
+/// ready. It ends no line, since that would scroll a terminal whose last line this is, and the
+/// noted place would then lie below the words.
+const GETTING_READY: &str = "\u{1b}7Getting the session ready";
 
-/// Goes up to the line above the cursor and wipes it.
-const WIPE_LINE_ABOVE: &str = "\u{1b}[1A\u{1b}[2K";
+/// Goes back to the noted place and wipes all from there on, which is the words and what the user
+/// typed meanwhile. After an Enter on the terminal's last line the words stay, and nothing older
+/// is wiped.
+const WIPE_FROM_THERE: &str = "\u{1b}8\u{1b}[J";
 
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
@@ -56,9 +59,9 @@ pub(crate) fn say_getting_ready() {
     write_at_once(GETTING_READY);
 }
 
-/// Takes that line away again. Nothing else may have been written since.
+/// Takes that away again, with all that was written since.
 pub(crate) fn wipe_getting_ready() {
-    write_at_once(WIPE_LINE_ABOVE);
+    write_at_once(WIPE_FROM_THERE);
 }
 
 fn write_at_once(text: &str) {
