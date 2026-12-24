@@ -366,6 +366,7 @@ mod tests {
         assert_eq!(widths(&[4, 5, 0], vec![2, 5, 0], 40), Some(vec![4, 5, 0]));
         assert_eq!(widths(&[4, 5], vec![4, 5], 12), Some(vec![4, 5]));
         assert_eq!(widths(&[4, 5], vec![4, 5], 11), None);
+        assert_eq!(widths(&[4, 5, 0], vec![4, 5, 0], 12), Some(vec![4, 5, 0]));
     }
 
     #[test]
@@ -395,6 +396,9 @@ mod tests {
     fn a_narrow_window_shows_the_headings_of_a_table_without_rows_yet() {
         let rows = laid(&["| Model | Price |", "|---|---|"], 9);
         assert_eq!(text(&rows), ["Model", "Price"]);
+
+        let narrowest = laid(&["| Model | Price |", "|---|---|"], 3);
+        assert_eq!(text(&narrowest), ["Mod", " el", "Pri", " ce"]);
     }
 
     #[test]

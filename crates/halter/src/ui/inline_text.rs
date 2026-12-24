@@ -234,6 +234,9 @@ fn link_at<'text>(
     brackets: &HashMap<usize, usize>,
 ) -> Option<Link<'text>> {
     let start = at + usize::from(words[at..].starts_with('!'));
+    if !words[start..].starts_with('[') {
+        return None;
+    }
     let words_end = *brackets.get(&start)?;
     let inside = &words[start + 1..words_end];
     if !words[words_end + 1..].starts_with('(') {
@@ -410,6 +413,8 @@ mod tests {
             "*see **this** too*",
             &[("i", "see "), ("bi", "this"), ("i", " too")],
         );
+        assert_shown("\"*a*\"", &[("", "\""), ("i", "a"), ("", "\"")]);
+        assert_shown("***a* b", &[("", "**"), ("i", "a"), ("", " b")]);
         assert_shown("***a** b*", &[("bi", "a"), ("i", " b")]);
     }
 
@@ -436,6 +441,7 @@ mod tests {
             "src/**/*.rs and lib/**",
             "__init__.py and snake_case_name",
             "_a_b",
+            "naïveté_a_",
             "a **** b",
             "**a*",
             "a ` b ** c",
@@ -455,6 +461,7 @@ mod tests {
     #[test]
     fn a_backslash_after_a_path_is_an_escape_again() {
         assert_shown(r"C:\_a snake\_case", &[("", r"C:\_a snake_case")]);
+        assert_shown(r"\d\_x", &[("", r"\d_x")]);
     }
 
     #[test]
@@ -522,6 +529,7 @@ mod tests {
         for words in [
             "handlers[name](event)",
             "[x] done!",
+            "if !(admin)(user)",
             "[a] (b)",
             "[a]()",
             "[](b)",

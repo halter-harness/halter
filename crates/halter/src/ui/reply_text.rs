@@ -641,6 +641,19 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_a_quote_or_code_ends_a_table() {
+        for (line, shown) in [
+            ("# c | d", "c | d"),
+            ("> c | d", "│ c | d"),
+            ("~~~ c | d", " c | d"),
+        ] {
+            let reply = format!("| a | b |\n|---|---|\n{line}");
+            let rows = reply_rows(&reply, 40, &DARK).0;
+            assert_eq!(text(&rows)[2], shown);
+        }
+    }
+
+    #[test]
     fn code_after_a_table_copies_its_own_lines() {
         let reply = "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx | y\n```";
         let (rows, copies) = reply_rows(reply, 40, &DARK);
