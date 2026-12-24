@@ -1222,17 +1222,23 @@ mod tests {
         let plan = story.plan("d");
         assert_eq!(left_alone(&plan), [left("y", beside(&[1]))]);
 
-        // What changed before the target's first call is no change of the session's.
-        let did = vec![
-            Did::JobStarts(1, Some("a")),
-            Did::JobEnds(1, Some("b")),
-            Did::Call("c", "d"),
+        // Someone changed the file after the target and before its first call, which has the first
+        // snapshot that counts.
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("x", "1")]),
+            ("c", &[("x", "2")]),
+            ("d", &[("x", "3")]),
         ];
-        let mut story = Story::new(ONE_MORE_EACH_TIME, did);
+        let mut story = Story::new(
+            disk,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::JobEnds(1, Some("a")),
+                Did::Call("c", "d"),
+            ],
+        );
         story.target = 4;
-        let plan = story.plan("d");
-        assert_eq!(restored(&plan), [put_back("z", "2", "1")]);
-        assert_eq!(left_alone(&plan), []);
+        assert_eq!(restored(&story.plan("d")), [put_back("x", "3", "2")]);
     }
 
     #[test]
