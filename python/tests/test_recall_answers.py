@@ -172,7 +172,7 @@ def test_a_reply_that_answers_nothing_is_asked_for_three_times_and_then_stands(
     setup: Setup, capsys: pytest.CaptureFixture[str]
 ) -> None:
     setup.script({"s0 passed": CALLS, "goes on 4?": {**CALLS, "text": None}})
-    assert setup.main("run") == 0
+    assert setup.main("run", "--workers", "1") == 0
     assert "asked session 2 of 2, 36 replies in all, $36.00 spent" in capsys.readouterr().err
     asked = [json.dumps(one) for one in setup.asked()]
     assert sum("s0 passed" in one for one in asked) == 3
