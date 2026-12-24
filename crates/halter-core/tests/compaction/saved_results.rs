@@ -316,6 +316,26 @@ fn a_file_that_is_replaced_no_longer_counts_against_the_sessions_room() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_a_file_gives_way_and_never_took_any_room() {
+    let folder = SessionFolder::new("link");
+    let mut record = Record::new();
+    let first = record.run("make", 0, "one");
+    let second = record.run("make", 0, "two");
+    let outputs = folder.0.join("outputs");
+    fs::create_dir_all(&outputs).expect("the folder can be made");
+    let target = "t".repeat(200);
+    std::os::unix::fs::symlink(&target, outputs.join("2.txt")).expect("the link can be made");
+    let saved = save(&record, &folder.outputs(ROOM), 0);
+    let whole = SavedResult::Whole;
+    assert_eq!(
+        saved.results,
+        BTreeMap::from([(first, whole), (second, whole)])
+    );
+    assert!(!outputs.join(&target).exists());
+}
+
 #[test]
 fn a_folder_in_the_place_of_a_file_is_left_alone() {
     let folder = SessionFolder::new("folder");
