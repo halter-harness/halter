@@ -1,7 +1,6 @@
 """A model on this machine that speaks the chat completions API."""
 
 import json
-import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -70,12 +69,3 @@ def answering(says: Callable[[str], str | None]) -> Iterator[MadeUpModel]:
         server.shutdown()
         thread.join()
         server.server_close()
-
-
-def grades(text: str) -> str:
-    """What a judge says that takes an answer with "slow" in it for right."""
-    answers = re.findall(r"^\d+\. (.*)$", text.split("The answers to grade:\n")[1], re.MULTILINE)
-    return "\n".join(
-        f"{number}: {'right' if 'slow' in answer else 'wrong'}"
-        for number, answer in enumerate(answers, start=1)
-    )
