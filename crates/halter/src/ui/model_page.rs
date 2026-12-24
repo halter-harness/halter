@@ -61,6 +61,8 @@ pub(crate) struct ModelPage {
     get_model: Option<GetModel>,
     /// The download that runs, as it was last looked at.
     loading: Option<Loading>,
+    /// Whether a model came since the lists were made.
+    lacks_a_model: bool,
     /// What the user has to agree to first, which stands in place of all else.
     question: Option<Question>,
     /// Why the session takes no prompt, in a sentence or two, when it takes none.
@@ -107,6 +109,8 @@ pub(crate) enum Asked {
     LookAgain,
     /// To test this key for this provider, and to store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// To make the page anew, since a model came.
+    FindAgain,
     /// To ask this of Hugging Face, and to give the answer to `take_hub_answer`.
     Hub(HubAsk),
     /// To begin or end a download.
@@ -156,6 +160,7 @@ impl ModelPage {
             add_key: None,
             get_model: None,
             loading: None,
+            lacks_a_model: false,
             question: None,
             held: None,
         }
@@ -197,6 +202,15 @@ impl ModelPage {
 
     /// Takes a key.
     pub(crate) fn take_key(&mut self, code: KeyCode) -> Asked {
+        let was_in_use = self.is_in_use();
+        let asked = self.key_taken(code);
+        if asked == Asked::Nothing && self.lacks_a_model && was_in_use && !self.is_in_use() {
+            return Asked::FindAgain;
+        }
+        asked
+    }
+
+    fn key_taken(&mut self, code: KeyCode) -> Asked {
         if let Some(question) = &self.question {
             return match code {
                 KeyCode::Char('y' | 'Y') => question.yes(),
@@ -308,13 +322,10 @@ impl ModelPage {
     }
 
     /// Says on the page of downloads why one did not begin or go on. Returns the words when that page
-    /// is not shown.
+    /// is not shown, or has no room for them.
     pub(crate) fn say_of_the_download(&mut self, why: String) -> Option<String> {
         match &mut self.get_model {
-            Some(get_model) => {
-                get_model.say(why);
-                None
-            }
+            Some(get_model) => get_model.say(why),
             None => Some(why),
         }
     }
@@ -324,11 +335,21 @@ impl ModelPage {
         self.choices.downloads = Some(downloads);
     }
 
-    /// Whether the user is in the middle of finding a model, so that a page made anew would lose
-    /// what they do.
-    pub(crate) fn is_finding_a_model(&self) -> bool {
+    /// Notes that a model came which the lists lack. Returns whether the page can be made anew at
+    /// once. Where that would lose what the user does, the page asks for it later.
+    pub(crate) fn a_model_came(&mut self) -> bool {
+        self.lacks_a_model = true;
+        !self.is_in_use()
+    }
+
+    /// Whether the user is in the middle of something that a page made anew would lose.
+    fn is_in_use(&self) -> bool {
         let get_model = self.get_model.as_ref();
-        get_model.is_some_and(|get_model| !get_model.is_at_the_start())
+        self.add_key.is_some()
+            || self.question.is_some()
+            || self.search.is_some()
+            || self.looked.is_some()
+            || get_model.is_some_and(|get_model| !get_model.is_at_the_start())
     }
 
     /// Whether a key is being tested, which the page waits for.
@@ -421,16 +442,18 @@ impl ModelPage {
             place.at_the_end = whole_in_sight;
         }
         if let Some(get_model) = &mut self.get_model {
-            get_model.drawn(whole_in_sight);
+            get_model.drawn_at(now, whole_in_sight);
         }
     }
 
-    /// Whether the page takes a key pressed at `now`: the yes to a question waits until the
-    /// question has been in sight a moment.
+    /// Whether the page takes a key pressed at `now`: the yes to a question, and to a download, waits
+    /// until what it is about has been in sight a moment.
     pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
-        self.question
-            .as_ref()
-            .is_none_or(|question| question.takes_key_at(code, now))
+        if let Some(question) = &self.question {
+            return question.takes_key_at(code, now);
+        }
+        let get_model = self.get_model.as_ref();
+        get_model.is_none_or(|get_model| get_model.takes_key_at(code, now))
     }
 
     /// Takes a pasted key, or pasted text into a search. A model's name is one line.
@@ -1226,6 +1249,7 @@ mod tests {
             | Asked::Edit
             | Asked::Close
             | Asked::LookAgain
+            | Asked::FindAgain
             | Asked::NotInSight
             | Asked::TestKey(..)
             | Asked::Hub(_)
@@ -1287,6 +1311,31 @@ mod tests {
         // Back on the same row.
         press(&mut page, &[Esc, Enter]);
         assert!(shown(&page).contains("Models from DeepSeek"));
+    }
+
+    #[test]
+    fn a_model_that_came_shows_once_the_user_has_done_what_they_do() {
+        let mut idle = page();
+        assert!(idle.a_model_came());
+        assert_eq!(press(&mut idle, &[Down]), Asked::Nothing);
+
+        let mut searching = page();
+        press(&mut searching, &[Char('/'), Char('d')]);
+        assert!(!searching.a_model_came());
+        assert_eq!(press(&mut searching, &[Esc]), Asked::Nothing);
+        assert_eq!(press(&mut searching, &[Esc]), Asked::FindAgain);
+
+        let choices = made_up_choices_with_keys_to_add();
+        let mut adding = ModelPage::new(choices.used[0].profile.clone(), choices);
+        press(&mut adding, &[Down; 20]);
+        press(&mut adding, &[Enter]);
+        assert!(!adding.a_model_came());
+        assert_eq!(press(&mut adding, &[Esc]), Asked::FindAgain);
+
+        let mut looking = page();
+        press(&mut looking, &[Char('w')]);
+        assert!(!looking.a_model_came());
+        assert_eq!(press(&mut looking, &[Esc]), Asked::FindAgain);
     }
 
     #[test]
@@ -1825,6 +1874,7 @@ mod tests {
             | Asked::Edit
             | Asked::Close
             | Asked::LookAgain
+            | Asked::FindAgain
             | Asked::NotInSight
             | Asked::TestKey(..)
             | Asked::Hub(_)

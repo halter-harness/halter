@@ -1,5 +1,6 @@
 //! Finds the models that the open session can change to, from what is on this machine.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
@@ -158,13 +159,32 @@ fn downloads_here(
     if !runs_models(setting) {
         return None;
     }
-    let machine = runtime.block_on(Machine::this_one()).ok().flatten()?;
+    let machine = machine_here(runtime)?;
     Some(DownloadsHere::look(
         &halter_home().ok()?,
         list,
         machine,
         MACHINE,
     ))
+}
+
+/// This machine, or none when Halter runs no models here or that isn't known yet. A graphics card that
+/// sleeps can take seconds to answer. It is waited for as long as for a server, and asked once.
+fn machine_here(runtime: &Handle) -> Option<Machine> {
+    static KNOWN: OnceLock<Option<Machine>> = OnceLock::new();
+    if let Some(known) = KNOWN.get() {
+        return *known;
+    }
+    // It ends by itself within seconds, or with the runtime. What comes late is there for the next
+    // look.
+    let asking = runtime.spawn(async {
+        if let Ok(machine) = Machine::this_one().await {
+            KNOWN.get_or_init(|| machine);
+        }
+    });
+    let waited = runtime.block_on(async { tokio::time::timeout(WAIT, asking).await });
+    waited.ok()?.ok()?;
+    KNOWN.get().copied().flatten()
 }
 
 /// What a screen calls this machine.

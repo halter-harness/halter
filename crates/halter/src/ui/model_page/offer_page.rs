@@ -5,6 +5,7 @@ use halter_models::{
     Fit, HubError, KEPT_FREE, KnownPublisher, MakerTemplate, ModelFileError, ModelPage,
     TemplateRule, WhyReading,
 };
+use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -14,6 +15,7 @@ use crate::page_lines::size_words;
 use crate::ui::columns::Value;
 use crate::ui::download_words::whole_size;
 use crate::ui::edit_diff::{RowKind, whole_file_diff};
+use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{TEXT_START, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::model_page::get_model::Around;
@@ -35,6 +37,8 @@ pub(super) struct Reviewed {
     shows: Shows,
     /// Where the user is on what is shown.
     place: Place,
+    /// Since when its end is in sight.
+    whole_since: Option<Timestamp>,
 }
 
 /// Which of its pages is shown.
@@ -66,6 +70,7 @@ impl OfferPage {
             of,
             shows: Shows::Facts,
             place: Place::default(),
+            whole_since: None,
         })
     }
 
@@ -105,9 +110,23 @@ impl OfferPage {
     }
 
     /// Notes whether the end of the page is in sight.
-    pub(super) fn drawn(&mut self, whole_in_sight: bool) {
+    pub(super) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
         if let OfferPage::Offer(reviewed) = self {
             reviewed.place.at_the_end = whole_in_sight;
+            reviewed.whole_since = whole_in_sight.then(|| reviewed.whole_since.unwrap_or(now));
+        }
+    }
+
+    /// Whether the page takes a key pressed at `now`. It comes when Hugging Face has answered, so a
+    /// key that goes on can have been meant for the page before.
+    pub(super) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
+        match (self, code) {
+            (OfferPage::Offer(reviewed), KeyCode::Enter | KeyCode::Char('d'))
+                if !matches!(reviewed.shows, Shows::Versions(_)) =>
+            {
+                settled(reviewed.whole_since, SETTLE, now)
+            }
+            _ => true,
         }
     }
 
@@ -171,6 +190,7 @@ impl Reviewed {
     fn go_to(&mut self, shows: Shows) {
         self.shows = shows;
         self.place = Place::default();
+        self.whole_since = None;
     }
 
     /// Whether the user saw the page to its end and nothing stands against the download.

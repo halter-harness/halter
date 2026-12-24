@@ -12,8 +12,8 @@ pub(crate) fn progress_words(loading: &Loading) -> String {
     let how_far = how_far(progress.done, progress.total);
     let says = match progress.stage {
         DownloadStage::Downloading => match loading.per_second {
-            None => return how_far,
-            Some(0) => "nothing came in the last seconds".to_owned(),
+            // The words change once Hugging Face has kept silent for a while.
+            None | Some(0) => return how_far,
             Some(speed) => {
                 let left = progress.total.saturating_sub(progress.done) / speed;
                 format!("{}/s   {} left", whole_size(speed), left_words(left))
@@ -81,11 +81,7 @@ mod tests {
                 Some(35_100_000),
                 "9.4 / 22.0 GB   35 MB/s   6m left",
             ),
-            (
-                DownloadStage::Downloading,
-                Some(0),
-                "9.4 / 22.0 GB   nothing came in the last seconds",
-            ),
+            (DownloadStage::Downloading, Some(0), "9.4 / 22.0 GB"),
             (
                 DownloadStage::WaitingForTheServer,
                 Some(9),

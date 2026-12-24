@@ -1,6 +1,7 @@
 //! The part of the model page where the user finds an open model to download.
 
 use halter_models::{Fit, FoundModels, HubError, KnownPublisher, ModelLink, ModelPage, SearchText};
+use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, Loading};
@@ -267,9 +268,21 @@ impl GetModel {
         }
     }
 
-    /// Says what went wrong with a download.
-    pub(super) fn say(&mut self, problem: String) {
+    /// Says what went wrong with a download. Returns the words when all of the page is about another
+    /// model.
+    pub(super) fn say(&mut self, problem: String) -> Option<String> {
+        if self.offer.is_some() {
+            return Some(problem);
+        }
         self.problem = Some(problem);
+        None
+    }
+
+    /// Whether the page takes a key pressed at `now`: the one that begins a download waits until
+    /// what it downloads has been in sight a moment.
+    pub(super) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
+        let offer = self.offer.as_ref();
+        offer.is_none_or(|offer| offer.takes_key_at(code, now))
     }
 
     /// Whether the page still waits for what Hugging Face was asked.
@@ -351,9 +364,9 @@ impl GetModel {
     }
 
     /// Notes whether the end of a text that has to be read is in sight.
-    pub(super) fn drawn(&mut self, whole_in_sight: bool) {
+    pub(super) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
         if let Some(offer) = &mut self.offer {
-            offer.drawn(whole_in_sight);
+            offer.drawn_at(now, whole_in_sight);
         }
     }
 
@@ -637,7 +650,7 @@ mod tests {
             shown
                 .page
                 .take_answer(HubAnswer::Looked(Ok(Box::new(offer))));
-            shown.page.drawn(true);
+            shown.page.drawn_at(now(), true);
             shown
         }
 
@@ -664,6 +677,10 @@ mod tests {
             let keys = self.page.keys("return", false, around);
             keys.into_iter().map(|hint| hint.key.clone()).collect()
         }
+    }
+
+    fn now() -> Timestamp {
+        Timestamp::from_second(1_798_034_700).unwrap()
     }
 
     fn begins(asked: &Asked) -> bool {
@@ -748,13 +765,31 @@ mod tests {
     #[test]
     fn a_model_is_downloaded_only_once_the_end_of_its_page_was_in_sight() {
         let mut shown = Shown::with(made_up_offer());
-        shown.page.drawn(false);
+        shown.page.drawn_at(now(), false);
         assert_eq!(shown.press(Enter), Asked::Nothing);
         assert_eq!(shown.keys(), ["↓", "z"]);
-        shown.page.drawn(true);
+        shown.page.drawn_at(now(), true);
         assert_eq!(shown.keys(), ["return", "z"]);
         assert!(begins(&shown.press(Enter)));
         assert!(shown.page.is_at_the_start());
+    }
+
+    #[test]
+    fn a_key_begins_a_download_only_once_its_page_was_in_sight_a_moment() {
+        let after = |milliseconds| now() + jiff::SignedDuration::from_millis(milliseconds);
+        let mut shown = Shown::with(made_up_offer());
+        assert!(!shown.page.takes_key_at(Enter, after(499)));
+        assert!(shown.page.takes_key_at(Esc, after(0)));
+        assert!(shown.page.takes_key_at(Down, after(0)));
+        assert!(shown.page.takes_key_at(Enter, after(500)));
+        // A later draw begins no new wait.
+        shown.page.drawn_at(after(400), true);
+        assert!(shown.page.takes_key_at(Enter, after(500)));
+        // What comes in sight again waits again.
+        shown.page.drawn_at(after(600), false);
+        shown.page.drawn_at(after(700), true);
+        assert!(!shown.page.takes_key_at(Char('d'), after(1_199)));
+        assert!(shown.page.takes_key_at(Char('d'), after(1_200)));
     }
 
     #[test]
@@ -766,15 +801,15 @@ mod tests {
                 assert_eq!(shown.press(key), Asked::Nothing, "before its end was seen");
             }
             assert_eq!(shown.keys(), ["↓"]);
-            shown.page.drawn(true);
+            shown.page.drawn_at(now(), true);
             assert_eq!(shown.press(Enter), Asked::Nothing);
             assert_eq!(shown.keys(), ["d"]);
             // Escape goes back to the facts, and what was seen counts anew.
             shown.press(Esc);
-            shown.page.drawn(true);
+            shown.page.drawn_at(now(), true);
             shown.press(Enter);
             assert_eq!(shown.press(Char('d')), Asked::Nothing);
-            shown.page.drawn(true);
+            shown.page.drawn_at(now(), true);
             assert!(begins(&shown.press(Char('d'))));
         }
     }

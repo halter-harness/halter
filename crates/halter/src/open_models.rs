@@ -22,6 +22,9 @@ mod made_up_site;
 /// How long each question to the site may take.
 const WAIT: Duration = Duration::from_secs(30);
 
+/// The name of the folder with the models, in Halter's home folder.
+const MODELS: &str = "models";
+
 /// What Halter knows of a model before it is downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Offer {
@@ -249,8 +252,9 @@ impl DownloadsHere {
         machine: Machine,
         called: &'static str,
     ) -> DownloadsHere {
-        // The first download makes the folder.
-        let there = home.ancestors().find(|folder| folder.is_dir());
+        // The folder can be on a disk of its own, and the first download makes it.
+        let models = home.join(MODELS);
+        let there = models.ancestors().find(|folder| folder.is_dir());
         let unfinished = list.unfinished.iter();
         DownloadsHere {
             machine,
@@ -274,7 +278,7 @@ impl DownloadsHere {
 
 /// The folder that holds the models Halter downloaded, for the Halter whose home folder is `home`.
 fn model_folder(home: &Path) -> ModelFolder {
-    ModelFolder::new(home.join("models"), free_space)
+    ModelFolder::new(home.join(MODELS), free_space)
 }
 
 /// How many bytes of `model` are on the disk of the Halter whose home folder is `home`.
@@ -340,8 +344,9 @@ impl Offer {
         &self.page.versions[self.version]
     }
 
-    /// The model as Halter downloads it. The name is that of the repository, and one that is taken
-    /// by another file in `list` gets its quantization or its checksum added.
+    /// The model as Halter downloads it. A file that is in `list` already keeps its name there, which
+    /// profiles go by. Any other gets the name of the repository, and its quantization or its
+    /// checksum added where that is taken.
     pub(crate) fn to_get(&self, list: &ModelList) -> UnfinishedModel {
         let version = self.files();
         let files = version.files.iter().map(|file| UnfinishedFile {
@@ -354,17 +359,14 @@ impl Offer {
         let local = list.local.iter().map(|it| (&it.id, it.file_sha256()));
         let unfinished = list.unfinished.iter();
         let unfinished = unfinished.map(|it| (&it.id, it.file_sha256()));
-        let others: Vec<_> = local
-            .chain(unfinished)
-            .filter(|(_, file)| *file != Some(checksum))
-            .map(|(id, _)| id)
-            .collect();
-        let is_free = |name: &String| !others.contains(&name);
+        let known: Vec<_> = local.chain(unfinished).collect();
+        let mut same = known.iter().filter(|(_, file)| *file == Some(checksum));
+        let has_already = same.next().map(|(id, _)| (*id).clone());
+        let is_free = |name: &String| known.iter().all(|(id, _)| *id != name);
         let name = short_name(&self.page.id);
         let quantization = version.quantization.as_deref().unwrap_or("other");
-        let name = [name.to_owned(), format!("{name}-{quantization}")]
-            .into_iter()
-            .find(is_free);
+        let names = [name.to_owned(), format!("{name}-{quantization}")];
+        let name = has_already.or_else(|| names.into_iter().find(is_free));
         UnfinishedModel {
             id: name.unwrap_or_else(|| {
                 let start = checksum.get(..8).unwrap_or(checksum);
@@ -689,6 +691,39 @@ pub(crate) mod tests {
             scratch.look("someone/small-GGUF", None).await,
             Err(NoOffer::SmallWindow("someone/small-GGUF".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_file_keeps_its_name_and_a_taken_name_gets_more() {
+        let same = |id: &str, sha256: &str| {
+            let mut offer = made_up_offer();
+            offer.page.id = id.to_owned();
+            offer.page.versions[1].files[0].sha256 = sha256.repeat(32);
+            offer
+        };
+        let mut list = ModelList::default();
+        let mut add = |offer: Offer| {
+            let model = offer.to_get(&list);
+            let id = model.id.clone();
+            list.unfinished.push(model);
+            id
+        };
+        assert_eq!(add(same("someone/Example-GGUF", "aa")), "Example");
+        assert_eq!(add(same("other/Copy-GGUF", "aa")), "Example");
+        assert_eq!(add(same("other/Example-GGUF", "bb")), "Example-Q5_K_M");
+        assert_eq!(add(same("third/Example-GGUF", "cc")), "Example-cccccccc");
+    }
+
+    #[test]
+    fn the_free_space_is_that_of_the_disk_with_the_models() {
+        // A disk of another size than the one with the folder for passing files.
+        let home = std::env::temp_dir().join(format!("halter-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink("/dev", home.join(MODELS)).unwrap();
+        let machine = made_up_downloads().machine;
+        let here = DownloadsHere::look(&home, &ModelList::default(), machine, "");
+        assert_eq!(here.free_bytes, free_space(Path::new("/dev")).ok());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

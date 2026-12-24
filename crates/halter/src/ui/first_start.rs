@@ -173,6 +173,7 @@ impl FirstStart {
                 ));
             }
             Asked::Use(picked) => return Some(Ends::With(picked)),
+            Asked::FindAgain => self.look_again(machine),
             Asked::LookAgain => {
                 self.look_again(machine);
                 self.page = self.page.clone().with_looked();
@@ -222,19 +223,15 @@ impl FirstStart {
             return changed;
         };
         self.set_loading(now);
+        self.look_at_downloads_again();
         match ended {
-            Ok(id) if self.page.is_finding_a_model() => {
-                self.look_at_downloads_again();
-                self.note = Some(format!("{id} is ready."));
-            }
             Ok(id) => {
-                self.look_again(machine);
+                if self.page.a_model_came() {
+                    self.look_again(machine);
+                }
                 self.note.get_or_insert(format!("{id} is ready."));
             }
-            Err(why) => {
-                self.look_at_downloads_again();
-                self.note = self.page.say_of_the_download(why);
-            }
+            Err(why) => self.note = self.page.say_of_the_download(why),
         }
         true
     }
@@ -612,7 +609,13 @@ mod tests {
         assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
         assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
 
+        // Once they leave it, the lists are found again.
         press(&mut start, &machine, &[KeyCode::Esc]);
+        let screen = text(&drawn(&mut start, 100, 30, at(7)));
+        assert!(screen.contains("Choose a model"), "{screen}");
+
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
         start.hub = HubWork::that_is_done(&runtime, None, Some(Err("It stopped.".to_owned())));
         assert!(start.take_hub_news(&machine, at(8)));
         let screen = text(&drawn(&mut start, 100, 30, at(8)));

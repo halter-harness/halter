@@ -1849,6 +1849,9 @@ impl State {
             model_page::Asked::TestKey(of, key) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
             }
+            model_page::Asked::FindAgain => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+            }
             model_page::Asked::Hub(ask) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Hub(ask)));
             }
@@ -1948,8 +1951,8 @@ impl State {
     /// Tells the user that the download `ended`. Returns a note instead when the page of models is
     /// shown and can be made anew with the model that came.
     pub(crate) fn download_ended(&mut self, ended: Result<String, String>) -> Option<String> {
-        let is_shown_and_idle = match &self.page {
-            Some(Page::Models(page)) => !page.is_finding_a_model(),
+        let is_shown_and_idle = match (&ended, &mut self.page) {
+            (Ok(_), Some(Page::Models(page))) => page.a_model_came(),
             _ => false,
         };
         match ended {
@@ -1961,7 +1964,7 @@ impl State {
     }
 
     /// Tells the user something of a download: on the page of downloads, when it is shown, or else
-    /// in the conversation.
+    /// in the conversation. A page that hides the conversation gets it as a note too.
     pub(crate) fn tell_of_the_download(&mut self, words: String) {
         let left = match &mut self.page {
             Some(Page::Models(page)) => page.say_of_the_download(words),
@@ -1970,6 +1973,9 @@ impl State {
         let Some(words) = left else {
             return;
         };
+        if self.page.is_some() {
+            self.note = Some(words.clone());
+        }
         if self.has_conversation() {
             self.notice(words);
         } else {

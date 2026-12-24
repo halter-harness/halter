@@ -239,14 +239,17 @@ fn note(noted: &mut Vec<(Timestamp, u64)>, now: Timestamp, progress: DownloadPro
     if progress.done == 0 {
         return;
     }
-    let is_due = |(last, _): &(Timestamp, u64)| since(*last, now) >= NOTED_EVERY;
+    // A slow download is told of only now and then, and the time between belongs to its speed.
+    let is_due =
+        |&(last, done): &(Timestamp, u64)| done != progress.done && since(last, now) >= NOTED_EVERY;
     if noted.last().is_none_or(is_due) {
         noted.push((now, progress.done));
     }
     let old = noted
         .iter()
         .take_while(|(then, _)| since(*then, now) > MEASURED);
-    noted.drain(..old.count());
+    let old = old.count().min(noted.len().saturating_sub(2));
+    noted.drain(..old);
 }
 
 /// How many bytes came each second between the first and the last of `noted`, or none when that is
@@ -402,12 +405,15 @@ pub(crate) mod tests {
         assert_eq!(speed_at(6, 5_100, loads), Some(100));
         assert_eq!(speed_at(7, 5_500, loads), Some(250));
         // Ten seconds count, and no more.
-        assert_eq!(speed_at(17, 5_500, loads), Some(0));
-        assert_eq!(speed_at(18, 5_550, loads), Some(50));
+        assert_eq!(speed_at(16, 5_600, loads), Some(50));
+        assert_eq!(speed_at(17, 5_600, loads), Some(11));
+        // A slow download is as slow as the time between its last two pieces.
+        assert_eq!(speed_at(56, 9_600, loads), Some(100));
+        assert_eq!(speed_at(90, 9_600, loads), Some(100));
         // A wait begins the count anew.
-        assert_eq!(speed_at(19, 5_550, DownloadStage::Checking), None);
-        assert_eq!(speed_at(20, 6_000, loads), None);
-        assert_eq!(speed_at(22, 6_100, loads), Some(50));
+        assert_eq!(speed_at(91, 9_600, DownloadStage::Checking), None);
+        assert_eq!(speed_at(92, 10_000, loads), None);
+        assert_eq!(speed_at(94, 10_100, loads), Some(50));
     }
 
     #[test]
