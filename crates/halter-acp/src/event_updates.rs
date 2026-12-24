@@ -12,7 +12,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
-use halter_core::job_input::JOB;
+use halter_core::job_input::{JOB, served_ports};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::picture::SavedPicture;
@@ -66,6 +66,13 @@ impl Told {
     }
 }
 
+/// What a call of the latest reply was called with, for a question about it.
+#[derive(Debug, Clone, Default)]
+struct CalledWith {
+    text: String,
+    serves: Vec<u16>,
+}
+
 /// Turns a session's events into what the editor is told.
 #[derive(Debug)]
 pub(crate) struct EventUpdates {
@@ -109,7 +116,7 @@ struct WaitingCall {
     /// The id the editor knows it by.
     shown_id: String,
     /// What it was made with, for a question about it.
-    called_with: String,
+    called_with: CalledWith,
 }
 
 #[derive(Debug)]
@@ -394,7 +401,7 @@ impl EventUpdates {
     /// Adds a call of the reply, made with `called_with`, and gives the id the editor knows it by.
     /// A model may give a call of a later reply the same id again, and a provider may give two of
     /// one reply the same, and the editor would then take the two for one.
-    fn add_call(&mut self, id: String, called_with: String) -> String {
+    fn add_call(&mut self, id: String, called_with: CalledWith) -> String {
         let shown_id = match self.calls.iter().filter(|call| call.id == id).count() {
             0 => self.id_of_a_first(&id),
             before => format!("{}#{}", self.id_of_a_first(&id), before + 1),
@@ -432,7 +439,10 @@ impl EventUpdates {
                 Block::ToolCall { id, name, input } => {
                     let is_run = matches!(name.as_str(), "shell" | JOB);
                     let command = input["command"].as_str().filter(|_| is_run);
-                    let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
+                    let called_with = CalledWith {
+                        text: command.map_or_else(|| input.to_string(), str::to_owned),
+                        serves: served_ports(&name, &input),
+                    };
                     asked(
                         &self.add_call(id, called_with),
                         &name,
@@ -446,7 +456,11 @@ impl EventUpdates {
                     arguments,
                     ..
                 } => {
-                    let shown_id = self.add_call(id, arguments.clone());
+                    let called_with = CalledWith {
+                        text: arguments.clone(),
+                        serves: Vec::new(),
+                    };
+                    let shown_id = self.add_call(id, called_with);
                     let arguments = Value::String(arguments);
                     asked(&shown_id, &name, &arguments, &self.workspace)
                 }
@@ -497,12 +511,13 @@ impl EventUpdates {
             allowed.extend_from_slice(&self.hosts_allowed);
         }
         (self.when_asked == WhenAsked::Ask).then(|| {
-            let called_with = self
+            let CalledWith { text, serves } = self
                 .waiting(&call_id)
-                .map_or_else(String::new, |call| call.called_with.clone());
+                .map_or_else(CalledWith::default, |call| call.called_with.clone());
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
-                called_with,
+                called_with: text,
+                serves,
                 call_id,
                 question,
                 boundary,
@@ -1111,7 +1126,7 @@ mod tests {
         };
         let start = call(
             "call_1",
-            json!({"action": "start", "command": "npm run dev"}),
+            json!({"action": "start", "command": "npm run dev", "ports": [5173]}),
         );
         let stop = call("call_2", json!({"action": "stop", "job": 1}));
         let told = updates.of(replied(ReplyStop::ToolUse, vec![start, stop]));
@@ -1132,6 +1147,7 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         assert_eq!(asked.called_with, "npm run dev");
+        assert_eq!(asked.serves, [5173]);
     }
 
     #[test]
