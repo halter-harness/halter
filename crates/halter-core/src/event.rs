@@ -14,6 +14,7 @@ use crate::boundary::Boundary;
 use crate::changed_profile::ChangedProfile;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
 use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHook};
+use crate::job_ending::JobEnding;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::message_file::MessageFile;
@@ -550,6 +551,50 @@ pub enum Entry {
         output_file: Option<String>,
         /// The hosts it reached and was refused through the proxy, or none when there is no proxy
         /// or it asked for no host.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "NetworkUse")]
+        network: Option<Box<NetworkUse>>,
+        /// The snapshot of the workspace taken just after it, or none when there is none.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_after: Option<String>,
+    },
+    /// A background job is about to start. Written before its sandbox starts, inside the call that
+    /// starts it, so a job with no `job_ended` line may have run.
+    JobStarted {
+        /// The job's number, counted from 1. No other job of the session ever has it.
+        job: u32,
+        /// The id of the tool call that starts it.
+        call_id: String,
+        /// The command.
+        command: String,
+        /// The ports it serves.
+        ports: Vec<u16>,
+        /// Where its output is saved, as a path inside the session folder.
+        output_file: String,
+        /// The snapshot of the workspace taken just before it, or none when there is none.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_before: Option<String>,
+    },
+    /// A background job ended, and none of its processes is left. Each one that started gets one of
+    /// these.
+    JobEnded {
+        /// The job's number.
+        job: u32,
+        /// How it ended.
+        #[serde(flatten)]
+        ending: JobEnding,
+        /// How long it ran, or none when it never started or nobody can tell.
+        ran_ms: Option<u64>,
+        /// How many bytes it printed, or none when nobody counted them.
+        output_bytes: Option<u64>,
+        /// The hosts it reached and was refused through its proxy, or none when there is no proxy
+        /// or it asked for no host. Whoever makes the line hides the granted credentials in them,
+        /// as for a call.
         // Left out of the line when absent, so the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "NetworkUse")]

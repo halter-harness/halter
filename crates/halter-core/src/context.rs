@@ -387,6 +387,8 @@ impl Messages<'_> {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
