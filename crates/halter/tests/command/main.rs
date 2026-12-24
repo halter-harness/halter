@@ -21,8 +21,8 @@ mod given_more;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;
 mod instructions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod keep_awake;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_model;
 mod mcp_at_address;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
