@@ -876,6 +876,20 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
 }
 
 #[tokio::test]
+async fn a_host_that_nobody_can_allow_is_named_without_a_question() {
+    let scratch = Scratch::new();
+    let command = format!("curl -sS --noproxy '' http://127.0.0.1:{}/; exit 3", port());
+    let mut open = Open::new(&scratch, vec![start_job(&command), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let result = &completed(&scratch)[0];
+    assert!(
+        result.contains("Halter's proxy refused 127.0.0.1:"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the_result() {
     let scratch = Scratch::new();
     let fetch = format!("curl -sS --noproxy '' http://localhost:{}/", port());
@@ -957,18 +971,51 @@ async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
 #[tokio::test]
 async fn a_job_whose_proxy_can_not_start_says_only_that() {
     let scratch = Scratch::new();
-    let mut open = Open::new(&scratch, vec![start_job(LASTING), done()]);
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), wait(1), done()]);
     // The proxy's socket would be made here.
     let socket = format!("halter/temp/{SESSION}.job-1.proxy");
     fs::create_dir_all(scratch.0.join(socket).join("in-the-way")).unwrap();
     assert_eq!(open.prompt(0).await, EndReason::Completed);
     open.close().await;
 
-    let (status, text) = results(&scratch).remove(0);
-    assert_eq!(status, ToolStatus::Failed);
+    let results = results(&scratch);
+    let (status, text) = &results[0];
+    assert_eq!(*status, ToolStatus::Failed);
     let start = format!("Job 1 ({LASTING}) could not start: its proxy did not start: ");
     assert!(text.starts_with(&start), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
+    let waited = (ToolStatus::Completed, text.clone());
+    assert_eq!(
+        results[1], waited,
+        "a wait for it worked, it only has no more to tell"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_printed_nothing_names_no_file_in_its_line() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job("exit 0"), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let files: Vec<Option<String>> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { output_file, .. } => Some(output_file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files, [None]);
+}
+
+#[tokio::test]
+async fn a_prompt_at_its_cap_ends_though_a_job_runs() {
+    let scratch = Scratch::new();
+    let mut setup = with_jobs(scratch.setup(Policy::default()));
+    setup.limits.max_turns = 2;
+    let mut open = Open::with(setup, vec![start_job(LASTING), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
 }
 
 #[tokio::test]
