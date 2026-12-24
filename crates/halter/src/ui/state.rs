@@ -2792,7 +2792,10 @@ impl State {
     /// Whether the status line says that the send key opens the digest. It does so for the rest of the
     /// prompt with the compaction and until the next one, while nothing is typed.
     pub(crate) fn offers_the_digest(&self) -> bool {
-        self.is_compacted && !self.just_sent && self.writing.is_empty()
+        self.is_compacted
+            && !self.just_sent
+            && self.writing.is_empty()
+            && self.waits_for_an_arrival().is_none()
     }
 
     /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
@@ -3381,7 +3384,7 @@ impl State {
         if self.line_goes_on() {
             return None;
         }
-        if self.writing.is_empty() {
+        if self.writing.is_empty() && self.waits_for_an_arrival().is_none() {
             // The first press may have sent something, and the second meant the same.
             if !self.just_sent {
                 self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadDigest);
@@ -5635,6 +5638,18 @@ mod tests {
         assert!(!state.offers_the_digest());
         state.take_event(Event::Recorded(record[14].clone()));
         assert!(state.offers_the_digest());
+    }
+
+    #[test]
+    fn the_send_key_opens_no_digest_while_a_picture_is_on_its_way() {
+        let mut state = shown_again(&long_run(15));
+        state.cut_off = None;
+        assert!(state.offers_the_digest());
+        state.take_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(!state.offers_the_digest());
+        state.take_key(enter());
+        assert_eq!(state.screen_action, None);
+        assert!(state.note.is_some(), "the message waits for the picture");
     }
 
     /// Sends `command` as typed, and gives what the session is asked then.
