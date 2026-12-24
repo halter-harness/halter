@@ -21,6 +21,8 @@ async fn over_its_limit(scratch: &Scratch) -> Running {
     let script = vec![
         asks("call_1", "echo one > state.txt", 10),
         asks("call_2", "true", 21_000),
+        // It writes no notes, and then nothing more.
+        reply(StopReason::EndTurn, Vec::new()),
         reply(StopReason::EndTurn, Vec::new()),
     ];
     let model = ScriptedModel::new(script);
