@@ -133,3 +133,19 @@ fn a_long_message_is_cut_in_the_users_words_and_not_in_a_file_name_or_a_skill() 
     );
     assert!(text.ends_with(&expected), "{text}");
 }
+
+#[test]
+fn only_the_file_that_came_with_a_text_is_said_to_have_lost_it() {
+    let attached = |name: &str, text: Option<&str>| Attached {
+        name: name.to_owned(),
+        uri: format!("file:///work/{name}"),
+        text: text.map(str::to_owned),
+    };
+    let files = [attached("a.txt", None), attached("b.txt", Some("tax = 2"))];
+    let mut record = Record::new();
+    record.prompt(&with_attached("Fix [2].", &files));
+    let (text, _) = written(&record, 1_000, &[]);
+    let expected = "[1] \"a.txt\" at \"file:///work/a.txt\"\n[2] \"b.txt\" at \
+        \"file:///work/b.txt\", whose text is gone\n";
+    assert!(text.ends_with(expected), "{text}");
+}
