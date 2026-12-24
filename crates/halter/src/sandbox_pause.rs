@@ -307,8 +307,7 @@ impl Pause {
     fn begin(line: &Line, processes: &mut Processes) -> Result<Pause, PauseAnswer> {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + PAUSE_LIMIT;
-        let seen = processes.others(line, end);
-        let seen = seen.map_err(|_| PauseAnswer::NotPaused)?;
+        let seen = first_look(line, processes, end).ok_or(PauseAnswer::NotPaused)?;
         let stopped = seen
             .into_iter()
             .filter(|other| other.state == State::Stopped);
@@ -421,6 +420,18 @@ impl Pause {
     }
 }
 
+/// Every other process in the sandbox. A look that fails is taken again, and there is none at all
+/// when `end` or another request over `line` comes first.
+fn first_look(line: &Line, processes: &mut Processes, end: Instant) -> Option<Vec<Other>> {
+    while Instant::now() < end && !line.has_request() {
+        if let Ok(others) = processes.others(line, end) {
+            return Some(others);
+        }
+        thread::sleep(BETWEEN_LOOKS);
+    }
+    None
+}
+
 /// Whether nothing can wake the stopped processes.
 enum Kept {
     /// Nothing can.
@@ -474,7 +485,7 @@ mod tests {
     };
 
     /// A line in this phase, and Halter's ends of its pipes.
-    fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
+    pub(super) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
         let (requests, halter) = io::pipe().unwrap();
         let (answers, inside) = io::pipe().unwrap();
         let line = Line {

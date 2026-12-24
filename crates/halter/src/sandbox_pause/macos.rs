@@ -207,3 +207,74 @@ fn state_of(pid: Pid) -> Option<State> {
         Ok(_) | Err(_) => Some(State::Running),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::process::Command;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::super::{Phase, first_look, tests::line};
+    use super::*;
+
+    /// The bytes of a list that Halter gives for `ask`.
+    fn list(ask: u8, numbers: &[u32]) -> Vec<u8> {
+        let count = u32::try_from(numbers.len()).unwrap().to_ne_bytes();
+        let numbers = numbers.iter().flat_map(|number| number.to_ne_bytes());
+        [ask].into_iter().chain(count).chain(numbers).collect()
+    }
+
+    /// What finds the processes, and Halter's ends of those.
+    fn processes() -> (Processes, io::PipeReader, io::PipeWriter) {
+        let (halter_reads, asks) = io::pipe().unwrap();
+        let (lists, halter_writes) = io::pipe().unwrap();
+        let processes = Processes {
+            asks: File::from(OwnedFd::from(asks)),
+            lists: File::from(OwnedFd::from(lists)),
+            ask: 0,
+            stopped: Vec::new(),
+        };
+        (processes, halter_reads, halter_writes)
+    }
+
+    #[test]
+    fn a_look_is_taken_again_until_there_is_a_list_for_it() {
+        let (line, _halter, _answers) = line(Phase::Changing);
+        let (mut processes, mut asks, mut lists) = processes();
+        let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
+        let (me, sleeps) = (std::process::id(), child.id());
+        let halter = thread::spawn(move || {
+            let mut asked = [0];
+            asks.read_exact(&mut asked).unwrap();
+            let first = asked[0];
+            lists.write_all(&list(first, &[])).unwrap();
+            asks.read_exact(&mut asked).unwrap();
+            // What was meant for the look before says nothing about this one.
+            lists.write_all(&list(first, &[me])).unwrap();
+            lists.write_all(&list(asked[0], &[me, sleeps])).unwrap();
+            asks
+        });
+
+        let end = Instant::now() + Duration::from_secs(1000);
+        let seen = first_look(&line, &mut processes, end);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        halter.join().unwrap();
+
+        let pid = Pid::from_raw(sleeps.cast_signed());
+        let state = State::Running;
+        assert_eq!(seen, Some(vec![Other { pid, state }]));
+    }
+
+    #[test]
+    fn a_request_ends_the_wait_for_a_list() {
+        let (line, mut halter, _answers) = line(Phase::Changing);
+        let (mut processes, _asks, _lists) = processes();
+        halter.write_all(b"g").unwrap();
+
+        let end = Instant::now() + Duration::from_secs(1000);
+        assert!(processes.others(&line, end).is_err());
+    }
+}
