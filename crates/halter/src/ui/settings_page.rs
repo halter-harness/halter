@@ -1942,6 +1942,32 @@ pub(crate) mod tests {
     use crate::ui::key_names::MAC;
     use crate::ui::theme::DARK;
 
+    #[test]
+    fn a_page_that_lacks_one_row_gives_up_an_empty_one_above_the_words() {
+        let page = |yes_covers_from| PageLines {
+            lines: (0..10).map(|line| Line::from(line.to_string())).collect(),
+            in_sight: 4..8,
+            yes_covers_from,
+            hides_a_column: false,
+            first_row: 0,
+            words_from: 6,
+        };
+        // What stands under the row that goes moves up by one, and that row's own place stays.
+        for (yes_covers_from, moved) in [(0, 0), (4, 4), (5, 5), (6, 5), (7, 6)] {
+            let folded = page(yes_covers_from).folded_into(9);
+            assert_eq!(folded.lines.len(), 9);
+            assert_eq!(folded.lines[5], Line::from("6"));
+            assert_eq!(folded.yes_covers_from, moved);
+            assert_eq!(folded.in_sight, moved..7);
+        }
+        assert_eq!(page(0).folded_into(10).lines.len(), 10);
+        let without_a_table = PageLines {
+            words_from: 0,
+            ..page(1)
+        };
+        assert_eq!(without_a_table.folded_into(9).lines.len(), 10);
+    }
+
     /// What the page knows of a policy file that holds `text`, where `/project` stands for the
     /// session's project. A table counts only for a folder that is there.
     pub(crate) fn file(text: &str) -> PolicyFile {

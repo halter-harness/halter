@@ -7955,6 +7955,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_prompt_is_not_carried_on_with_a_model_that_may_not_be_used() {
+        let mut state = State::new();
+        state.show_earlier(&rewound_lines(13));
+        state.hold_prompts(Some("example-1 runs elsewhere".to_owned()));
+        state.screen_action = None;
+        state.note = None;
+        assert_eq!(state.take_key(enter()), None);
+        assert!(state.cut_off.is_some());
+        let note = state.note.clone().unwrap();
+        assert!(note.contains("example-1 runs elsewhere"), "{note}");
+
+        // The other keys of the bar need no model.
+        assert_eq!(state.take_key(press(KeyCode::Char('r'))), None);
+        assert!(state.page.is_some());
+    }
+
+    #[test]
     fn a_held_r_and_control_r_leave_the_cut_off_bar_as_it_is() {
         let mut state = State::new();
         state.show_earlier(&rewound_lines(13));

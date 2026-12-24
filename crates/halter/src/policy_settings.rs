@@ -66,10 +66,25 @@ impl PolicySettings {
         wait_here(changing)?.map_err(|error| error.to_string())
     }
 
+    /// Does as [`PolicySettings::change`], but doesn't allow only local models while a hosted reviewer
+    /// answers in the open session, which has `reviewer`, or in new ones.
+    pub(crate) fn change_in_a_session(
+        &self,
+        shown: &Policy,
+        change: &PolicyChange,
+        reviewer: Option<&ModelSettings>,
+        clock: &impl Clock,
+    ) -> Result<ChangeOutcome, String> {
+        if *change == PolicyChange::OnlyLocal(true) {
+            self.check_reviewer_is_local(shown, reviewer, clock)?;
+        }
+        self.change(shown, change, clock)
+    }
+
     /// Fails with the reason when a policy that allows only local models wouldn't let the reviewer
     /// answer that answers now: `of_the_session`, which the open session keeps to its end, or the one
     /// that the policy `shown` puts in charge of new ones.
-    pub(crate) fn check_reviewer_is_local(
+    fn check_reviewer_is_local(
         &self,
         shown: &Policy,
         of_the_session: Option<&ModelSettings>,
@@ -145,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hosted_reviewer_that_answers_keeps_only_local_models_from_being_asked_for() {
+    fn only_local_models_are_not_asked_for_while_a_hosted_reviewer_answers() {
         let folder =
             std::env::temp_dir().join(format!("halter-local-reviewer-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
@@ -167,9 +182,17 @@ mod tests {
         let mut by_file = shown.clone();
         by_file.when_asked = Some(WhenAsked::Review);
 
-        let check = |shown, session| settings.check_reviewer_is_local(shown, session, &SystemClock);
-        let answers = [check(&shown, Some(&hosted.model)), check(&by_file, None)];
-        let nobody = check(&shown, None);
+        let change = |shown, on, session| {
+            let change = PolicyChange::OnlyLocal(on);
+            settings.change_in_a_session(shown, &change, session, &SystemClock)
+        };
+        let answers = [
+            change(&shown, true, Some(&hosted.model)),
+            change(&by_file, true, None),
+        ];
+        let nobody = change(&shown, true, None);
+        let shown = settings.read().unwrap();
+        let off = change(&shown, false, Some(&hosted.model));
 
         fs::remove_dir_all(&folder).unwrap();
         for answer in answers {
@@ -177,7 +200,11 @@ mod tests {
             assert!(why.contains("reviewer"), "{why}");
             assert!(why.contains("example-hosted runs elsewhere"), "{why}");
         }
-        assert_eq!(nobody, Ok(()));
+        assert!(
+            matches!(nobody, Ok(ChangeOutcome::Written(_))),
+            "{nobody:?}"
+        );
+        assert!(matches!(off, Ok(ChangeOutcome::Written(_))), "{off:?}");
     }
 
     #[test]

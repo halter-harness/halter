@@ -68,6 +68,36 @@ fn a_session_at_the_terminal_opens_on_a_hosted_model_and_sends_it_nothing() {
 }
 
 #[test]
+fn only_local_models_are_not_switched_on_under_a_hosted_reviewer() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let own = scratch.path().join("profile.toml");
+    let hosted = fs::read_to_string(&own)
+        .unwrap()
+        .replace(&server.base_url, "https://models.example/v1")
+        .replace("example-model-1", "example-reviewer");
+    let reviewer = scratch.path().join("reviewer.toml");
+    fs::write(&reviewer, hosted).unwrap();
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let text = format!("[review]\nprofile = \"{}\"\n", reviewer.display());
+    fs::write(&policy, &text).unwrap();
+    let flags = ["--profile", own.to_str().unwrap(), "--when-asked", "review"];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
+    halter.written.wait_for_a_row("Type what you want done");
+
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press(&"\u{1b}[B".repeat(9));
+    halter.written.wait_for_a_row("Local only");
+    halter.press_until_a_row("\r", "example-reviewer runs");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(&policy).unwrap(), text);
+}
+
+#[test]
 fn a_session_on_a_hosted_model_is_not_resumed_where_only_local_ones_are_allowed() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);

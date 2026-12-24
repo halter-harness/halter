@@ -21,7 +21,6 @@ use halter_core::notes::NoteAnswer;
 use halter_core::policy::{
     ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
 };
-use halter_core::profile::ModelSettings;
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::saved_model::Saved;
@@ -351,22 +350,6 @@ fn do_screen_action(
     Ok(())
 }
 
-/// Makes `change` in the user's policy file, as [`PolicySettings::change`] does. It doesn't ask for
-/// local models only while a hosted reviewer answers in the open session, which has `reviewer`, or in
-/// new ones.
-fn change_setting(
-    settings: &PolicySettings,
-    shown: &Policy,
-    change: &PolicyChange,
-    reviewer: Option<&ModelSettings>,
-    clock: &impl Clock,
-) -> Result<ChangeOutcome, String> {
-    if *change == PolicyChange::OnlyLocal(true) {
-        settings.check_reviewer_is_local(shown, reviewer, clock)?;
-    }
-    settings.change(shown, change, clock)
-}
-
 /// Asks `action` of the session, if there is one to ask.
 fn ask_the_session(actions: &Sender<Action>, action: Option<Action>) {
     if let Some(action) = action {
@@ -615,7 +598,7 @@ fn do_with_settings(
         }
         SettingsAsk::Change(shown, change) => {
             let answer =
-                change_setting(settings, &shown, &change, in_force.reviewer.as_ref(), clock);
+                settings.change_in_a_session(&shown, &change, in_force.reviewer.as_ref(), clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
             (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
             in_force = in_force_now(state, facts, handover);
