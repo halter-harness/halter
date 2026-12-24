@@ -765,6 +765,36 @@ fn check_extended_end(point: &str, scratch: &Scratch) {
     assert_eq!(new, "new\n", "{point}");
 }
 
+/// Halter stops as the check runs on the finished work. A run of the check cut off is run again,
+/// and no command of the model's is.
+#[test]
+fn a_session_stopped_while_its_check_runs_runs_it_again() {
+    let server = ModelServer::start_by_turn(by_turn(), 4);
+    let scratch = Scratch::new(&server.base_url);
+    let check = ["--check", "grep days src/dates.py | grep -q .days"];
+    let starts_check = |line: &&Line| matches!(line.entry, Entry::CheckStarted { .. });
+    let whole = {
+        let server = ModelServer::start_by_turn(by_turn(), 4);
+        let scratch = Scratch::new(&server.base_url);
+        let run = output(scratch.run(TASK, &check));
+        assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+        scratch.lines()
+    };
+    let last_check = whole.iter().rfind(starts_check).unwrap().seq;
+    let mut run = scratch.run(TASK, &check);
+    run.env("HALTER_CRASH_AT", format!("after:{last_check}"));
+    assert_eq!(output(run).status.code(), None);
+
+    let resumed = output(scratch.resume(&[]));
+
+    let last = last_error_line(&resumed);
+    assert_eq!(resumed.status.code(), Some(0), "{last}");
+    check_session_end("during the check", &scratch);
+    let lines = scratch.lines();
+    let started = whole.iter().filter(starts_check).count();
+    assert_eq!(lines.iter().filter(starts_check).count(), started + 1);
+}
+
 /// What the model writes down before the dates session's older turns leave its view.
 const NOTES: &str = "days_between returned a timedelta.";
 

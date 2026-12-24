@@ -14,6 +14,12 @@ use crate::screen::{Last, OnTerminal};
 
 const DOWN: &str = "\u{1b}[B";
 
+/// Whether llama.cpp has a program for this machine, so that Halter runs models here.
+const RUNS_MODELS: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64")
+));
+
 /// Halter's home folder.
 fn home(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/.halter")
@@ -56,7 +62,26 @@ fn open_the_settings(halter: &mut OnTerminal, rows: usize, about: &str) {
 }
 
 #[test]
+fn a_machine_without_a_build_of_llama_cpp_says_so_before_the_first_prompt() {
+    if RUNS_MODELS {
+        return;
+    }
+    let scratch = Scratch::on_disk("http://127.0.0.1:9/v1");
+    know_of(&scratch, &["example-8b"]);
+    write_profile(&home(&scratch).join("profile.toml"), "example-8b");
+    let mut halter = OnTerminal::start_with_env(&scratch, &[], &[]);
+    halter
+        .written
+        .wait_for_a_row("example-8b can't run, since Halter has no build of llama.cpp for");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_session_whose_model_file_is_gone_goes_on_once_it_is_back() {
+    if !RUNS_MODELS {
+        return;
+    }
     let scratch = Scratch::on_disk("http://127.0.0.1:9/v1");
     know_of(&scratch, &["example-8b"]);
     write_profile(&home(&scratch).join("profile.toml"), "example-8b");
@@ -83,6 +108,9 @@ fn a_session_whose_model_file_is_gone_goes_on_once_it_is_back() {
 
 #[test]
 fn a_reviewer_that_is_another_local_model_stops_neither_new_sessions_nor_the_open_one() {
+    if !RUNS_MODELS {
+        return;
+    }
     let scratch = Scratch::on_disk("http://127.0.0.1:9/v1");
     know_of(&scratch, &["example-8b", "example-reviewer"]);
     write_profile(&home(&scratch).join("profile.toml"), "example-8b");
