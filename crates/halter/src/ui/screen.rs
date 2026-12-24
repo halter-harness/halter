@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use halter_core::helper_run::HelperRole;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::unseen_characters::with_unseen_written_out;
@@ -28,6 +29,7 @@ use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
 use crate::ui::gate_question::{Asking, GateQuestion};
+use crate::ui::helpers_page::HelpersPage;
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, most_columns, pieces,
     plain, wrap,
@@ -36,6 +38,7 @@ use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, PictureHint, Spacing, View};
+use crate::ui::listed_helpers::role_name;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
@@ -432,6 +435,7 @@ fn status_rows(
         searches: state.web_calls(WebTool::Search),
         pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
+        helpers: &state.helpers_that_ended(),
     };
     let rows = state.meter_rows();
     status_page_lines(&session, &rows, width, &look.theme)
@@ -468,6 +472,7 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
             | Page::Rewind(_)
             | Page::Changes(_)
             | Page::Jobs(_)
+            | Page::Helpers(_)
             | Page::Report(_),
         )
         | None => {}
@@ -501,6 +506,22 @@ fn keep_within_the_page(state: &mut State, last_top: usize) {
         }
     }
     state.page_top = state.page_top.min(last_top);
+}
+
+/// The page of helpers with the keys at its foot, for a window of this `area`. The chosen row and the
+/// words about it go into `in_sight`.
+fn helpers_page(
+    page: &HelpersPage,
+    in_sight: &mut Option<(Range<usize>, usize)>,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let foot = foot_keys(&page.keys(&look.keys), area, &look.theme);
+    let rows = usize::from(place_of_page(area, foot.len()).height);
+    let page = page.lines(usize::from(area.width), &look.theme);
+    let page = page.folded_into(rows);
+    *in_sight = Some((page.in_sight, page.first_row));
+    (page.lines.into(), foot)
 }
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -571,6 +592,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let keys = page.keys(&look.keys);
             (rows.lines, foot_keys(&keys, area, &look.theme))
         }
+        Some(Page::Helpers(page)) => helpers_page(page, &mut in_sight, area, look),
         Some(Page::Closing(page)) => {
             page.drawn_at(now);
             let lines = page.lines(width, &look.theme).into();
@@ -1531,7 +1553,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
         Page::Jobs(page) => ("go back", page.shows_output()),
-        Page::Closing(_) | Page::Report(_) => ("go back", false),
+        Page::Helpers(_) | Page::Closing(_) | Page::Report(_) => ("go back", false),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -1651,6 +1673,9 @@ fn status_line(
     if let Some(jobs) = jobs_part(state.jobs_running(), theme) {
         parts.insert(0, jobs);
     }
+    if let Some(helpers) = helpers_part(&state.helpers_running(), theme) {
+        parts.insert(0, helpers);
+    }
     if let Some(verdict) = state.check_verdict {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
         parts.insert(before_the_cost, check_part(verdict, theme));
@@ -1709,6 +1734,7 @@ enum Shows {
     Cache,
     Context,
     Jobs,
+    Helpers,
     Check,
     Cost,
 }
@@ -1734,6 +1760,20 @@ fn jobs_part(running: usize, theme: &Theme) -> Option<MeterPart> {
     };
     Some(MeterPart {
         shows: Shows::Jobs,
+        spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
+    })
+}
+
+/// How many helpers run and of which role, as a part of the status line, or none when none does.
+fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
+    let first = role_name(*running.first()?);
+    // All that run at once were asked by one reply, so they are of one role.
+    let words = match running.len() {
+        1 => format!("1 {first}"),
+        several => format!("{several} {first}s"),
+    };
+    Some(MeterPart {
+        shows: Shows::Helpers,
         spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
     })
 }
@@ -1891,6 +1931,7 @@ pub(crate) mod tests {
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
+    use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
@@ -1906,7 +1947,7 @@ pub(crate) mod tests {
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
-    use halter_core::event::Entry;
+    use halter_core::event::{self, Entry};
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
@@ -4802,6 +4843,78 @@ pub(crate) mod tests {
         ] {
             assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
         }
+    }
+
+    #[test]
+    fn the_helpers_page_drops_columns_as_the_window_gets_narrow() {
+        let mut state = State::new();
+        state.show_earlier(&a_record_with_helpers());
+        typed(&mut state, "/helpers");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        for (name, width, height) in [
+            ("helpers", 100, 30),
+            ("helpers-80", 80, 24),
+            ("helpers-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+    }
+
+    #[test]
+    fn the_words_about_a_helper_are_in_sight_with_its_row_below_a_long_table() {
+        let mut lines = a_record_with_helpers();
+        let fourth =
+            |line: &event::Line| matches!(line.entry, Entry::HelperStarted { helper: 4, .. });
+        let last = lines.iter().position(fourth).unwrap();
+        for number in (5..20).rev() {
+            let mut started = lines[last].clone();
+            if let Entry::HelperStarted { helper, .. } = &mut started.entry {
+                *helper = number;
+            }
+            lines.insert(last + 1, started);
+        }
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        typed(&mut state, "/helpers");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        for _ in 5..20 {
+            state.take_key(KeyEvent::from(KeyCode::Up));
+        }
+
+        let shown = text(&drawn(&mut state, 80, 24, "43:10.000"));
+
+        let row = shown.find("❯  Is there").unwrap();
+        let folded = row + shown[row..].find(marks::FOLDED).unwrap();
+        let after = &shown[folded..];
+        assert!(
+            after.contains("Is there a faster way to count days?"),
+            "{shown}"
+        );
+        assert!(
+            after.contains("Halter was stopped while it ran."),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_status_line_counts_the_helpers_that_run() {
+        let explorers = |count: usize| {
+            let part = helpers_part(&vec![HelperRole::Explorer; count], &DARK);
+            part.map(|part| Line::from(part.spans).to_string())
+        };
+        assert_eq!(explorers(0), None);
+        assert_eq!(explorers(1).as_deref(), Some("1 explorer"));
+        assert_eq!(explorers(4).as_deref(), Some("4 explorers"));
+
+        let mut state = State::new();
+        for line in a_record_with_helpers().into_iter().take(6) {
+            state.take_event(Event::Recorded(line));
+        }
+        let shown = text(&drawn(&mut state, 100, 30, "00:05.000"));
+        let last = shown.lines().last().unwrap();
+        assert!(last.contains("1 explorer "), "{shown}");
+        let question = "explore Which functions of src/dates.py take two dates?";
+        assert!(shown.contains(question), "{shown}");
     }
 
     #[test]

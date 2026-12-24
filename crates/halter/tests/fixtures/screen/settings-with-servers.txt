@@ -2,8 +2,6 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      Settings
-
       This project    Now
    ❯  MCP servers     github on, linear needs review
       Skills          None
@@ -19,6 +17,8 @@
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
+      Explorers       Off
+
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.
@@ -34,9 +34,9 @@
 
 
 
-
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
 
 
 
