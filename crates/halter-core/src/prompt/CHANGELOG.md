@@ -101,6 +101,7 @@ says so, and it says that nothing starts the job again.
 | What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
 | A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
 | Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+| Request for notes before a compaction | 809 | not measured yet | ffdae0c55794e7d397a91982d8fecc52d497f7337a8d7bccb0f0c49983ba4323 |
 | A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
 | Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
@@ -118,6 +119,7 @@ says so, and it says that nothing starts the job again.
 | Result when a job could not be paused | 185 | not measured yet | 8e6b3c5ae63db7480afcbad441efe07eb9b0010c524a658ed46101c8a78b22a0 |
 | Result when nobody can hold a job still | 261 | not measured yet | f5a8e07e1b7f635f270eae580ae51f5564a29d095e173b55f07ff525538f1712 |
 | Reason when a paused job moved | 87 | not measured yet | 6c7235e126d47591d4d8b139b7b91c802e6c74b67f8a4dbcaec6c22cf8822813 |
+| Line when a paused job moved too late | 89 | not measured yet | 0829bd80bc37b9a1ca5e685f0b949bed7bd23174f925c5cff5bfa14227000a7f |
 
 ## 2026-12-24, background jobs and a rewind, system prompt version 1
 
