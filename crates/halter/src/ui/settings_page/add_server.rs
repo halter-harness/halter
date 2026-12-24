@@ -537,15 +537,20 @@ mod tests {
     #[test]
     fn a_config_that_can_not_be_used_stays_with_the_reason_until_the_next_key() {
         let mut page = adding("");
+        let empty = text(&page);
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert_eq!(text(&page), empty);
         typed(&mut page, "npx -c x");
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         assert!(flat(&page).contains("npx -c x Halter can't tell which package"));
         press(&mut page, KeyCode::Backspace);
         assert!(!flat(&page).contains("can't tell"));
-        page.take_paste(&"x".repeat(20_000));
+        let room = 20_000 - "npx -c ".len();
+        page.take_paste(&"x".repeat(room + 1));
         assert!(flat(&page).contains("too long"));
         assert!(!flat(&page).contains("xx"));
+        page.take_paste(&"x".repeat(room));
+        assert!(!flat(&page).contains("too long"));
 
         let mut taken = adding("[mcp.tracker]\nurl = \"https://tracker.example\"\n");
         typed(&mut taken, "/opt/tracker");
