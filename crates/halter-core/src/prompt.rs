@@ -164,7 +164,8 @@ mod tests {
     use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::user_check::check_now;
     use crate::user_check::{
-        CHECK_FAILED_TEXT, CHECK_SET_TEXT, FIRST_RUN_FAILED_TEXT, FIRST_RUN_PASSED_TEXT,
+        CHECK_FAILED_TEXT, CHECK_SET_TEXT, CUT_OFF_BEFORE_IT_TEXT, FIRST_RUN_FAILED_TEXT,
+        FIRST_RUN_PASSED_TEXT,
     };
     use crate::user_words::user_words;
     use crate::viewed::{
@@ -294,6 +295,10 @@ mod tests {
                 FIRST_RUN_PASSED_TEXT,
             ),
             ("Message when the check failed", CHECK_FAILED_TEXT),
+            (
+                "What it says of jobs that were cut off",
+                CUT_OFF_BEFORE_IT_TEXT,
+            ),
         ]
         .into_iter()
         .map(|(name, text)| (name, text.as_bytes().to_vec()))

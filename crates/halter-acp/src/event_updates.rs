@@ -13,7 +13,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
-use halter_core::job_input::JOB;
+use halter_core::job_input::{JOB, served_ports};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::picture::SavedPicture;
@@ -67,6 +67,13 @@ impl Told {
     }
 }
 
+/// What a call of the latest reply was called with, for a question about it.
+#[derive(Debug, Clone, Default)]
+struct CalledWith {
+    text: String,
+    serves: Vec<u16>,
+}
+
 /// Turns a session's events into what the editor is told.
 #[derive(Debug)]
 pub(crate) struct EventUpdates {
@@ -98,7 +105,7 @@ pub(crate) struct EventUpdates {
     /// The hosts of the question that waits for an answer, if it is about hosts.
     hosts_asked: Vec<String>,
     /// What each call of the last reply was made with, by the id the model gave it.
-    called_with: HashMap<String, String>,
+    called_with: HashMap<String, CalledWith>,
 }
 
 #[derive(Debug)]
@@ -392,7 +399,10 @@ impl EventUpdates {
                 Block::ToolCall { id, name, input } => {
                     let is_run = matches!(name.as_str(), "shell" | JOB);
                     let command = input["command"].as_str().filter(|_| is_run);
-                    let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
+                    let called_with = CalledWith {
+                        text: command.map_or_else(|| input.to_string(), str::to_owned),
+                        serves: served_ports(&name, &input),
+                    };
                     self.called_with.insert(id.clone(), called_with);
                     asked(&self.shown_id(&id), &name, &input, &self.workspace)
                 }
@@ -452,9 +462,12 @@ impl EventUpdates {
             allowed.extend_from_slice(&self.hosts_allowed);
         }
         (self.when_asked == WhenAsked::Ask).then(|| {
+            let CalledWith { text, serves } =
+                self.called_with.get(&call_id).cloned().unwrap_or_default();
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
-                called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
+                called_with: text,
+                serves,
                 call_id,
                 question,
                 boundary,
@@ -1059,7 +1072,7 @@ mod tests {
         };
         let start = call(
             "call_1",
-            json!({"action": "start", "command": "npm run dev"}),
+            json!({"action": "start", "command": "npm run dev", "ports": [5173]}),
         );
         let stop = call("call_2", json!({"action": "stop", "job": 1}));
         let told = updates.of(replied(ReplyStop::ToolUse, vec![start, stop]));
@@ -1080,6 +1093,7 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         assert_eq!(asked.called_with, "npm run dev");
+        assert_eq!(asked.serves, [5173]);
     }
 
     #[test]

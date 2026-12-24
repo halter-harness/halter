@@ -82,6 +82,18 @@ pub fn asked_for(input: &Value) -> Option<String> {
     Some(words)
 }
 
+/// The ports that a call to the tool `name` with `input` has a job serve. Empty for any other call
+/// and for an input that the tool refuses.
+pub fn served_ports(name: &str, input: &Value) -> Vec<u16> {
+    if name != JOB {
+        return Vec::new();
+    }
+    match JobInput::read(input) {
+        Ok(JobInput::Start { ports, .. }) => ports,
+        Ok(JobInput::Wait { .. } | JobInput::Stop { .. }) | Err(_) => Vec::new(),
+    }
+}
+
 /// What a call asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobInput {
@@ -259,6 +271,24 @@ mod tests {
             ),
         ] {
             assert_eq!(JobInput::read(&input), Ok(asked));
+        }
+    }
+
+    #[test]
+    fn only_the_start_of_a_job_serves_ports() {
+        let start = json!({"action": "start", "command": "make", "ports": [8000, 9000]});
+        assert_eq!(served_ports(JOB, &start), [8000, 9000]);
+        for (name, input) in [
+            ("shell", start),
+            (JOB, json!({"action": "start", "command": "make"})),
+            (
+                JOB,
+                json!({"action": "start", "command": "make", "ports": [80]}),
+            ),
+            (JOB, json!({"action": "wait", "job": 1})),
+            (JOB, json!({"action": "stop", "job": 1})),
+        ] {
+            assert!(served_ports(name, &input).is_empty(), "{name} {input}");
         }
     }
 

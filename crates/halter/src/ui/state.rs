@@ -834,6 +834,8 @@ struct Call {
     input: String,
     // The command a shell call runs, kept for the gate's question about it.
     command: Option<String>,
+    // The ports that a job serves, when the call starts one.
+    serves: Vec<u16>,
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
 }
@@ -2870,17 +2872,13 @@ impl State {
     /// proxy refused, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
-        let command = self
-            .calls
-            .iter()
-            .find(|call| call.id == call_id)
-            .map_or_else(String::new, |call| match (question, &call.command) {
-                // Another tool may have an argument that is called `command` too.
-                (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => {
-                    command.clone()
-                }
-                _ => call.input.clone(),
-            });
+        let call = self.calls.iter().find(|call| call.id == call_id);
+        let serves = call.map_or_else(Vec::new, |call| call.serves.clone());
+        let command = call.map_or_else(String::new, |call| match (question, &call.command) {
+            // Another tool may have an argument that is called `command` too.
+            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            _ => call.input.clone(),
+        });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
@@ -2891,6 +2889,7 @@ impl State {
             call_id,
             question,
             &command,
+            &serves,
             boundary.as_ref(),
         ));
         self.page = None;
@@ -4223,6 +4222,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 input: input.to_string(),
                 command: input["command"].as_str().map(str::to_owned),
+                serves: job_input::served_ports(name, input),
                 path: input["path"].as_str().map(str::to_owned),
             }),
             Block::MalformedToolCall {
@@ -4235,6 +4235,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 input: arguments.replace('\n', " "),
                 command: None,
+                serves: Vec::new(),
                 path: None,
             }),
         })
@@ -7477,6 +7478,43 @@ mod tests {
         ));
 
         assert_eq!(state.question.unwrap().command, "git push --force");
+    }
+
+    #[test]
+    fn a_question_about_the_start_of_a_job_names_its_command_and_its_ports() {
+        let mut state = working();
+        let input = serde_json::json!({
+            "action": "start", "command": "npm run dev", "ports": [5173],
+        });
+        let calls = [("call_1", "job", input)];
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &calls,
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_1",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [{"finding": "ask_rule", "words": ["npm"], "from": "policy.toml"}],
+                    "script_files": []
+                }
+            }),
+        ));
+
+        let question = state.question.unwrap();
+        assert_eq!(question.command, "npm run dev");
+        assert!(
+            question.reach.contains("It serves port 5173 on localhost."),
+            "{}",
+            question.reach
+        );
     }
 
     #[test]
