@@ -14,6 +14,13 @@ use crate::ui::closing_page::{self, ClosesFor, ClosingPage};
 use crate::ui::jobs_page::{self, JobsPage};
 use crate::ui::listed_jobs::{ListedJob, listed_jobs, running_jobs};
 
+/// What the screen keeps because of the background jobs.
+#[derive(Debug, Default)]
+pub(super) struct BesideJobs {
+    pub(super) opening_again: OpeningAgain,
+    slept: SleptBesideJobs,
+}
+
 /// Whether the session may open again, with what the user turned on, while jobs run that this
 /// stops.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,7 +40,7 @@ const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
 
 /// How long the machine slept while background jobs ran.
 #[derive(Debug, Default)]
-pub(super) struct SleptBesideJobs {
+struct SleptBesideJobs {
     /// The time at the last look, and how long the machine had been awake by then.
     last_look: Option<(Timestamp, Duration)>,
     /// The sum for each job, by its number.
@@ -44,7 +51,8 @@ impl State {
     /// Takes in that it is `now` and that the machine was `awake` for so long. Call it often: a
     /// sleep counts for the jobs that run at the first look after it.
     pub(crate) fn note_sleep(&mut self, now: Timestamp, awake: Duration) {
-        let Some((then, awake_then)) = self.slept.last_look.replace((now, awake)) else {
+        let Some((then, awake_then)) = self.beside_jobs.slept.last_look.replace((now, awake))
+        else {
             return;
         };
         let passed = Duration::try_from(now.duration_since(then)).unwrap_or_default();
@@ -53,10 +61,10 @@ impl State {
             return;
         }
         for job in running_jobs(&self.lines) {
-            *self.slept.by_job.entry(job).or_default() += slept;
+            *self.beside_jobs.slept.by_job.entry(job).or_default() += slept;
         }
         if let Some(Page::Jobs(page)) = &mut self.page {
-            page.changed(jobs_awake(&self.lines, &self.slept));
+            page.changed(jobs_awake(&self.lines, &self.beside_jobs.slept));
         }
     }
 
@@ -73,7 +81,7 @@ impl State {
 
     /// Shows the page of background jobs.
     pub(super) fn open_jobs(&mut self) {
-        let page = JobsPage::new(jobs_awake(&self.lines, &self.slept));
+        let page = JobsPage::new(jobs_awake(&self.lines, &self.beside_jobs.slept));
         self.open_page(Page::Jobs(Box::new(page)));
     }
 
@@ -108,7 +116,9 @@ impl State {
         }
         let running = self.jobs_that_run();
         match &mut self.page {
-            Some(Page::Jobs(page)) => page.changed(jobs_awake(&self.lines, &self.slept)),
+            Some(Page::Jobs(page)) => {
+                page.changed(jobs_awake(&self.lines, &self.beside_jobs.slept))
+            }
             Some(Page::Closing(page)) => page.changed(running),
             _ => {}
         }
@@ -146,12 +156,12 @@ impl State {
     /// runs, but not in the middle of a text.
     pub(super) fn jobs_let_it_open_again(&mut self) -> bool {
         if self.jobs_running() == 0 {
-            self.opening_again = OpeningAgain::AsksFirst;
+            self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
             return true;
         }
-        match self.opening_again {
+        match self.beside_jobs.opening_again {
             OpeningAgain::Agreed => {
-                self.opening_again = OpeningAgain::AsksFirst;
+                self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
                 true
             }
             OpeningAgain::AsksFirst if self.writing.is_empty() => {
@@ -173,7 +183,7 @@ impl State {
             closing_page::Asked::Stay => {
                 self.page = None;
                 if closes_for == ClosesFor::OpeningAgain {
-                    self.opening_again = OpeningAgain::Waits;
+                    self.beside_jobs.opening_again = OpeningAgain::Waits;
                     self.note = Some("What you changed waits until no job runs.".to_owned());
                 }
                 None
@@ -198,7 +208,7 @@ impl State {
                 Some(Action::OpenSession(id))
             }
             ClosesFor::OpeningAgain => {
-                self.opening_again = OpeningAgain::Agreed;
+                self.beside_jobs.opening_again = OpeningAgain::Agreed;
                 None
             }
         }

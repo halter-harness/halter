@@ -4,11 +4,12 @@ use halter_core::approval::{DecidedBy, Question};
 use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, NotesFailure, ToolStatus};
 use halter_core::grant::GrantedValues;
+use halter_core::job_ending::JobEnding;
 use halter_core::receipt::RewindKind;
 use halter_core::report::{
     Asked, AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, OpenQuestion,
-    ReachedBy, Reaching, RefusedBy, ReportedCheck, ReportedRun, SessionReport, SinceLastRun,
-    TimeSpent, Verdict,
+    ReachedBy, Reaching, RefusedBy, ReportedCheck, ReportedJob, ReportedRun, SessionReport,
+    SinceLastRun, TimeSpent, Verdict,
 };
 use halter_core::web_tools::WebTool;
 
@@ -68,6 +69,7 @@ impl ReportText {
             ("Check", report.check.as_ref().map_or_else(Vec::new, check)),
             ("Changed", changed(report, besides)),
             ("Tests", tests(report)),
+            ("Jobs", report.jobs.iter().map(job).collect()),
             ("Left the machine", left_the_machine(report)),
             ("Needs a look", needs_a_look(&report.needs_a_look)),
             ("Time", time(report)),
@@ -310,6 +312,20 @@ fn tests(report: &SessionReport) -> Vec<ReportRow> {
     rows
 }
 
+fn job(job: &ReportedJob) -> ReportRow {
+    let ports: Vec<String> = job.ports.iter().map(u16::to_string).collect();
+    let on = match &ports[..] {
+        [] => String::new(),
+        [port] => format!(" on port {port}"),
+        ports => format!(" on ports {}", ports.join(", ")),
+    };
+    let ended = match &job.ending {
+        Some(ending) => ending.words(job.ran_ms),
+        None => "has not ended".to_owned(),
+    };
+    ReportRow::at(job.seq, format!("Job {}{on} {ended}.", job.job)).quoting(&job.command)
+}
+
 fn left_the_machine(report: &SessionReport) -> Vec<ReportRow> {
     let left = &report.left_machine;
     let mut rows: Vec<ReportRow> = left.calls.iter().map(reached).collect();
@@ -389,6 +405,21 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
         NeedsALook::NoResult { call: open } => call(open, "It has no result yet.".to_owned()),
         NeedsALook::Refused { call: refused, by } => {
             call(refused, format!("Refused by {}.", refuser(*by)))
+        }
+        NeedsALook::JobEnded {
+            seq,
+            job,
+            command,
+            ending,
+            ran_ms,
+        } => {
+            let what = if *ending == JobEnding::CutOff {
+                "Nobody can tell how far it got."
+            } else {
+                "It never ran again."
+            };
+            let ended = ending.words(*ran_ms);
+            ReportRow::at(*seq, format!("Job {job} {ended}. {what}")).quoting(command)
         }
         NeedsALook::SnapshotsFailed {
             seq,
@@ -946,6 +977,82 @@ mod tests {
             };
             assert_eq!(look(&refused), words);
         }
+    }
+
+    #[test]
+    fn each_job_says_how_it_ended_and_after_how_long() {
+        let mut report = report_on(LONG_RUN);
+        assert_eq!(rows(&told(&report), "Jobs"), []);
+        let job = |seq, job, command: &str, ports: &[u16], ending, ran_ms| ReportedJob {
+            seq,
+            job,
+            command: command.to_owned(),
+            ports: ports.to_vec(),
+            ending,
+            ran_ms,
+        };
+        let failed = JobEnding::Exited {
+            exit_code: Some(1),
+            signal: None,
+        };
+        report.jobs = vec![
+            job(5, 1, "npm run dev", &[5173], None, None),
+            job(9, 2, "make test", &[], Some(failed), Some(192_400)),
+            job(
+                12,
+                3,
+                "make serve",
+                &[8000, 8001],
+                Some(JobEnding::StoppedByModel),
+                Some(4_000),
+            ),
+        ];
+
+        assert_eq!(
+            rows(&told(&report), "Jobs"),
+            [
+                (Some(5), "npm run dev", "Job 1 on port 5173 has not ended."),
+                (
+                    Some(9),
+                    "make test",
+                    "Job 2 ended after 3m 12s with exit code 1."
+                ),
+                (
+                    Some(12),
+                    "make serve",
+                    "Job 3 on ports 8000, 8001 was stopped by the model after 4s."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_job_that_needs_a_look_says_whether_it_may_have_done_a_part() {
+        let ended = |ending, ran_ms| {
+            looked_at(&NeedsALook::JobEnded {
+                seq: 7,
+                job: 2,
+                command: "make test".to_owned(),
+                ending,
+                ran_ms,
+            })
+        };
+        let failed = JobEnding::Exited {
+            exit_code: Some(1),
+            signal: None,
+        };
+        assert_eq!(
+            ended(failed, Some(3_000)),
+            ReportRow::at(
+                7,
+                "Job 2 ended after 3s with exit code 1. It never ran again."
+            )
+            .quoting("make test")
+        );
+        assert_eq!(
+            ended(JobEnding::CutOff, None).words,
+            "Job 2 was cut off when Halter stopped. Nobody can tell how far it got."
+        );
     }
 
     #[test]
