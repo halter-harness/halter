@@ -132,6 +132,7 @@ mod tests {
             marks::FOLDED,
             marks::GAP,
             marks::REMOVED,
+            marks::RULE,
             marks::END,
             marks::HALTER,
             marks::PICTURE,
