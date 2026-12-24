@@ -4,6 +4,7 @@ pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
+mod start_lock;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -14,7 +15,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
@@ -52,6 +53,8 @@ use crate::tool::output_file::{
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
+pub(crate) use crate::tool::shell::start_lock::STARTING;
+use crate::tool::shell::start_lock::Starting;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -109,18 +112,6 @@ const WATCHDOG_SCRIPT: &str = r#"if read -r _; then kill -KILL -- "-$1"; else ki
 /// watchdog. When Halter has one, its path comes as the second argument, and only the fresh
 /// bash reads it.
 const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c -- "$1" bash"#;
-
-/// Held while a shell makes its pipes and starts its processes.
-///
-/// On macOS a new pipe is made first and marked close-on-exec a moment later. A process
-/// started by another thread in that moment inherits the pipe, and a long-lived one, such as
-/// another command's `sleep`, then holds this command's output open long after it ends. The
-/// standard library waits on such a pipe for a process to start, so a start can also never return.
-/// Making pipes and starting processes one shell at a time closes that gap between shells. Linux
-/// makes a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs
-/// only the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
-/// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
-pub(crate) static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1330,7 +1321,7 @@ impl Watchdog {
     /// Starts the watchdog of `command_group`. The caller holds the lock `STARTING`: on macOS the
     /// watchdog could otherwise inherit the pipe on which another thread waits for its process to
     /// start, and each would wait for the other for good.
-    fn start(command_group: Pid, _starting: &MutexGuard<'_, ()>) -> io::Result<Watchdog> {
+    fn start(command_group: Pid, _starting: &MutexGuard<'_, Starting>) -> io::Result<Watchdog> {
         let (input, alive) = io::pipe()?;
         let mut watchdog = Command::new("bash");
         watchdog

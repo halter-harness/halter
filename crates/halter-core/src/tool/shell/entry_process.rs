@@ -318,8 +318,6 @@ mod tests {
     use std::future::pending;
     use std::path::PathBuf;
 
-    use command_fds::CommandFdExt;
-
     use super::*;
     use crate::clock::ManualClock;
 
@@ -373,33 +371,6 @@ mod tests {
         // The request is read first, as a mode that answers has done.
         program.args(["-c", &format!("cat > /dev/null; {script}")]);
         soon(ask_for_file(program, &(), over, &clock())).await
-    }
-
-    #[tokio::test]
-    async fn modes_that_start_at_the_same_moment_all_start() {
-        let (started, mut all_started) = tokio::sync::mpsc::channel(8);
-        for _ in 0..8 {
-            let started = started.clone();
-            let runtime = tokio::runtime::Handle::current();
-            // Threads of their own, since a runtime waits at its end for those it started, and a
-            // start that waits for another one's watchdog never returns.
-            std::thread::spawn(move || {
-                let _entered = runtime.enter();
-                for _ in 0..10 {
-                    let mut program = Command::new("/bin/bash");
-                    program.args(["-c", "read -r"]);
-                    // As a sandbox is started. Without a file to pass on, macOS starts a process in
-                    // one step, with no pipe to wait on.
-                    let passed = fs::File::open("/dev/null").unwrap();
-                    program.preserved_fds(vec![passed.into()]);
-                    drop(EntryProcess::start(&mut program).unwrap());
-                }
-                started.try_send(()).unwrap();
-            });
-        }
-        for _ in 0..8 {
-            soon(all_started.recv()).await.unwrap();
-        }
     }
 
     #[tokio::test]
