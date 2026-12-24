@@ -2,8 +2,6 @@ The user put files in the workspace back to how they were at an earlier point of
 
 It could not finish for this reason: {reason}
 
-These background jobs were running at that point, and Halter has stopped them or they have ended since: {jobs}
-
 These commands ran after that point, and what they did outside the workspace is still done: {outside}
 
 These calls went to MCP servers after that point, and what they did outside the workspace is still done: {outside_calls}

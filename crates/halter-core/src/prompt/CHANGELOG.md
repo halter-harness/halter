@@ -12,12 +12,12 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
-## 2026-12-24, background jobs and a rewind, system prompt version 1
+## 2026-12-24, ports of background jobs, system prompt version 1
 
-A rewind stops every background job. When the conversation goes back to a point where a job was
-running, the model would still take it for running, so three messages after a rewind now name those
-jobs. The first two also name the files that changed between two calls while a job ran, since Halter
-can't tell whether the job changed them.
+The job tool takes the ports that a command serves. Its description says who reaches them and how long
+a start waits for them, and that a job stands still while an approved command runs, which then does
+not reach them. Without a named port nothing reaches a server on Linux, since each command has a
+network of its own there.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -67,10 +67,10 @@ can't tell whether the job changed them.
 | Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
 | Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
 | Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
-| Message after a rewind of files and conversation | 1214 | not measured yet | 479e08ae22bf86f9ad8bc9d5f94ef521fcbd5d4309b42d891ec375382f34da04 |
-| Message after a rewind of the conversation | 1177 | not measured yet | d16bf17fd72c75bcb4e28a23711ac62fb45f5929740a687bf21599e8374cd463 |
+| Message after a rewind of files and conversation | 957 | not measured yet | 5f0e2ca60e86b0c51ca20b70dc02126c17551c3d56de22df8f1aeb52557a39c4 |
+| Message after a rewind of the conversation | 937 | not measured yet | c75edf425ca72766645ffbadc976fe42f1881a7df14adee04eb6ac92019f9573 |
 | Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
-| Message after a rewind that could not be finished | 789 | not measured yet | dce00399f038bce912797de95d75712493db435c403ed822a7f64fee02fad560 |
+| Message after a rewind that could not be finished | 677 | not measured yet | 18fa7d0fba23816300fa48e83567c2edcea02dc5df18c962fc4d49da2e581a60 |
 | Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
 | Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
 | Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |
@@ -106,7 +106,7 @@ can't tell whether the job changed them.
 | What the user asks to keep in those notes | 51 | not measured yet | f066e1557516a510b84d7629e6cf8afda57045525f1ad25a47ee8d497b5d1d85 |
 | A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
-| Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
+| Tool specs with the job tool | 3034 | not measured yet | fbedc0c9b28d80746a30ce7b0c6193d377177b8c5a425b15c64440c6019d5037 |
 | Paragraph about the job tool | 142 | not measured yet | 163528b281b8b441ebc15742dc67917526dbe028b926d60e638a19665f14b811 |
 | Line for a job that ended | 22 | not measured yet | 3064375256ead2cb4f759b1a0c77fa11b40f51b1217793f6fe07f1918ddda782 |
 | What follows when it ended by itself | 31 | not measured yet | 519df21f13ee690d872c7bd845af7aa7e8ede62f6c3169a329208bb5e59bb70f |

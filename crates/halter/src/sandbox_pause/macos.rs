@@ -28,10 +28,6 @@ const STARTS_IN_A_MS: u128 = 40;
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
 
-/// How many times to search for processes that are left once all have been killed. Each search ends
-/// a row of programs that start one another unless it comes while the next one is being made.
-const MOST_SEARCHES: usize = 100;
-
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
 
@@ -154,63 +150,6 @@ impl Processes {
     }
 }
 
-/// Kills every other process in the sandbox. The caller has made sure that this process's signals
-/// can't leave it.
-///
-/// One signal to all of them would end this process too, and it misses a process that is just being
-/// made. A program that starts its successor and ends, again and again, could so outlive it. This
-/// looks for more until it finds none, or after [`MOST_SEARCHES`].
-pub(crate) fn kill_every_other() {
-    // All that are there at first get it at one moment, since a stopped one can run again when
-    // another ends.
-    let at_first: Vec<Other> = every_other().collect();
-    if at_first.is_empty() {
-        return;
-    }
-    for other in at_first {
-        signal(other.pid, Signal::SIGKILL);
-    }
-    for _ in 0..MOST_SEARCHES {
-        let killed = every_other().map(|other| signal(other.pid, Signal::SIGKILL));
-        if killed.count() == 0 {
-            return;
-        }
-    }
-}
-
-/// Every other process in the sandbox, found by asking for each number there is.
-///
-/// Each new process gets the next free number, and this goes through them faster than programs can
-/// start others. A process shows before the one that made it can end. So this finds one of a row of
-/// programs that start one another. It goes on past the number that it began with, for those that
-/// started meanwhile.
-fn every_other() -> impl Iterator<Item = Other> {
-    // This runs in its own process, outside the clock Halter passes around.
-    let began = Instant::now();
-    let me = Pid::this().as_raw().cast_unsigned();
-    let count = usize::try_from(LAST_PID).unwrap_or(usize::MAX);
-    numbers_after(me)
-        .take(count)
-        .chain(
-            numbers_after(me)
-                .zip(1..)
-                .map_while(move |(number, count)| {
-                    (count <= most_started_since(began)).then_some(number)
-                }),
-        )
-        .filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
-}
-
-/// All numbers that a process can have, in the order in which macOS gives them after `number`.
-fn numbers_after(number: u32) -> impl Iterator<Item = u32> {
-    (number + 1..=LAST_PID).chain(1..=number.min(LAST_PID))
-}
-
-/// More processes than can have started since `then`.
-fn most_started_since(then: Instant) -> u128 {
-    (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS
-}
-
 /// What the process `pid` does when it is in the sandbox, has not ended and is not this one.
 fn look_inside(pid: Pid) -> Option<Other> {
     if pid == Pid::this() || kill(pid, None).is_err() {
@@ -234,9 +173,10 @@ fn look_inside(pid: Pid) -> Option<Other> {
 /// next free number, so to ask for the numbers after `reader` one by one overtakes it. This asks for
 /// more of them than can have been given out by the time it ends.
 fn started_since((reader, asked): (u32, Instant)) -> impl Iterator<Item = Other> {
-    numbers_after(reader)
+    let after = (reader + 1..=LAST_PID).chain(1..=reader.min(LAST_PID));
+    after
         .zip(1..)
-        .take_while(move |&(_, count)| count <= most_started_since(asked))
+        .take_while(move |&(_, count)| count <= (asked.elapsed().as_millis() + 1) * STARTS_IN_A_MS)
         .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
 }
 
@@ -447,16 +387,6 @@ mod tests {
         );
         assert!(!moved_at_first);
         assert!(moved);
-    }
-
-    #[test]
-    fn the_lowest_numbers_come_after_the_highest_and_each_comes_once() {
-        let next: Vec<_> = numbers_after(LAST_PID - 1).take(3).collect();
-        assert_eq!(next, [LAST_PID, 1, 2]);
-
-        let mut all: Vec<_> = numbers_after(500).collect();
-        all.sort_unstable();
-        assert!(all.into_iter().eq(1..=LAST_PID));
     }
 
     #[test]
