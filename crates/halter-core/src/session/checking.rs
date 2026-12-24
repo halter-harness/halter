@@ -141,8 +141,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// during the run is in its last line.
     async fn run_check(&mut self, command: &str) -> Result<Option<EndReason>, SessionError> {
         self.wait_for_left_check().await;
-        let workspace_before = match self.checkpoint_before(None).await? {
-            Before::Ready(snapshot) => snapshot,
+        let workspace_before = match self.checkpoint_before(None, &[]).await? {
+            Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return Ok(Some(end)),
         };
         self.write(Entry::CheckStarted {
