@@ -69,7 +69,7 @@ use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
-use crate::ui::item_lines::plain;
+use crate::ui::item_lines::{plain, token_count};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
@@ -1061,6 +1061,7 @@ impl State {
             Entry::AssistantMessage { .. }
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
+                | Entry::NotesWritten { .. }
         );
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
@@ -1135,14 +1136,8 @@ impl State {
                 failure,
                 retry_in_ms,
                 ..
-            } => {
-                self.drop_streamed_reply();
-                self.notice(failed_call_words(*attempt, failure, *retry_in_ms));
-            }
-            Entry::ModelCallStopped { .. } => {
-                self.drop_streamed_reply();
-                self.notice("The model call was stopped before the reply finished.".to_owned());
-            }
+            } => self.call_failed(*attempt, failure, *retry_in_ms),
+            Entry::ModelCallStopped { .. } => self.call_stopped(),
             Entry::ToolCallStarted {
                 call_id,
                 name,
@@ -1187,6 +1182,15 @@ impl State {
                 self.notice(cleared_pictures_words(*pictures));
             }
             Entry::PicturesMissing { files } => self.notice(missing_pictures_words(files.len())),
+            Entry::Compacted {
+                digest,
+                calls,
+                user_messages,
+                ..
+            } => self.notice(compacted_words(*calls, digest, *user_messages)),
+            Entry::CheckFinished {
+                status, exit_code, ..
+            } => self.notice(check_words(*status, *exit_code)),
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
             }
@@ -1214,8 +1218,23 @@ impl State {
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
             Entry::SessionChanged(change) => self.profile_changed(record, line.seq, change),
-            Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
+            Entry::ApprovalReviewed { .. }
+            | Entry::RewindStarted { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::CheckStarted { .. } => {}
         }
+    }
+
+    /// Says that a try of a call to the model failed, and drops what it had sent.
+    fn call_failed(&mut self, attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) {
+        self.drop_streamed_reply();
+        self.notice(failed_call_words(attempt, failure, retry_in_ms));
+    }
+
+    /// Says that a call to the model was stopped, and drops what it had sent.
+    fn call_stopped(&mut self) {
+        self.drop_streamed_reply();
+        self.notice("The model call was stopped before the reply finished.".to_owned());
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -3293,6 +3312,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
 fn guard_words(guard: Guard) -> String {
     match guard {
         Guard::FinishCheck => "Asked the model to check its work before it finishes.".to_owned(),
+        Guard::Check => "Sent the output of the check back to the model.".to_owned(),
     }
 }
 
@@ -3306,6 +3326,31 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
     format!("Cleared {results} old tool {noun} to free up context.")
+}
+
+/// What a compaction says. A token is counted as 4 bytes of the digest.
+fn compacted_words(calls: u32, digest: &str, user_messages: u32) -> String {
+    let calls = match calls {
+        1 => "1 call".to_owned(),
+        calls => format!("{calls} calls"),
+    };
+    let tokens = token_count(u64::try_from(digest.len() / 4).unwrap_or(u64::MAX));
+    let messages = match user_messages {
+        1 => "message is".to_owned(),
+        messages => format!("{messages} messages are"),
+    };
+    format!(
+        "Compacted {calls} into a digest of {tokens} tokens. Your {messages} kept word for word."
+    )
+}
+
+/// What the end of the user's check says.
+fn check_words(status: ToolStatus, exit_code: Option<i32>) -> String {
+    match (status, exit_code) {
+        (ToolStatus::Completed, Some(0)) => "The check passed.".to_owned(),
+        (ToolStatus::Completed, Some(code)) => format!("The check failed with exit code {code}."),
+        _ => "The check did not run to its end.".to_owned(),
+    }
 }
 
 /// What a clear of old pictures says.
@@ -4977,6 +5022,91 @@ mod tests {
             assert_eq!(numbers, [Some(1), Some(2), Some(2)], "{at_the_start}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_compaction_says_how_much_became_a_digest_and_that_the_users_words_stay() {
+        for (calls, bytes, user_messages, text) in [
+            (
+                87,
+                21_600,
+                9,
+                "Compacted 87 calls into a digest of 5.4K tokens. Your 9 messages are kept word \
+                 for word.",
+            ),
+            (
+                1,
+                400,
+                1,
+                "Compacted 1 call into a digest of 100 tokens. Your message is kept word for word.",
+            ),
+        ] {
+            let mut state = working();
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "compacted",
+                serde_json::json!({
+                    "because": "limit", "through_seq": 3, "digest": "d".repeat(bytes),
+                    "user_words": "", "shortened": [], "calls": calls,
+                    "user_messages": user_messages, "tokens_before": 9, "bytes_removed": 9,
+                }),
+            ));
+            let last = state.items.last();
+            assert!(
+                matches!(last, Some(Item::Notice { text: said }) if said == text),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_check_says_whether_it_passed() {
+        for (status, exit_code, text) in [
+            ("completed", Some(0), "The check passed."),
+            ("completed", Some(2), "The check failed with exit code 2."),
+            ("timed_out", None, "The check did not run to its end."),
+        ] {
+            let mut state = working();
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "check_finished",
+                serde_json::json!({
+                    "status": status, "output": "", "exit_code": exit_code, "duration_ms": 5,
+                    "bytes_left_out": 0,
+                }),
+            ));
+            let last = state.items.last();
+            assert!(
+                matches!(last, Some(Item::Notice { text: said }) if said == text),
+                "{last:?}"
+            );
+        }
+        assert_eq!(
+            guard_words(Guard::Check),
+            "Sent the output of the check back to the model."
+        );
+    }
+
+    #[test]
+    fn the_cost_beside_the_box_counts_a_call_for_notes_at_once() {
+        let mut state = working();
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "notes_written",
+            serde_json::json!({
+                "model": "example-model-1", "text": "Next: the docs.", "cost_usd": 0.25,
+                "usage": {
+                    "input_tokens": 100, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                    "output_tokens": 10,
+                },
+                "failure": null,
+            }),
+        ));
+        let cost = state.meter.as_ref().and_then(|row| row.session_cost_usd);
+        assert_eq!(cost, Some(0.25));
     }
 
     #[test]

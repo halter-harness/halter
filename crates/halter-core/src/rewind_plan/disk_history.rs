@@ -115,6 +115,14 @@ pub(super) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
             workspace_before: snapshot,
             ..
         }
+        | Entry::CheckStarted {
+            workspace_before: snapshot,
+            ..
+        }
+        | Entry::CheckFinished {
+            workspace_after: snapshot,
+            ..
+        }
         | Entry::RewindStarted {
             workspace_before: snapshot,
             ..
@@ -152,6 +160,9 @@ impl Reader {
             Entry::ToolCallStarted {
                 workspace_before, ..
             }
+            | Entry::CheckStarted {
+                workspace_before, ..
+            }
             | Entry::RewindStarted {
                 workspace_before, ..
             } => {
@@ -162,7 +173,7 @@ impl Reader {
                     before: workspace_before.clone(),
                     began: line_before,
                     began_by: line.ts,
-                    is_call: matches!(line.entry, Entry::ToolCallStarted { .. }),
+                    is_call: !matches!(line.entry, Entry::RewindStarted { .. }),
                 });
             }
             Entry::ToolCallFinished {
@@ -178,6 +189,13 @@ impl Reader {
                 // A call that never started, or can't write, has no snapshot and changed nothing.
                 if let Some(begun) = self.unfinished.take() {
                     self.end(&begun, workspace_after.as_deref(), *closed_late, line.ts);
+                }
+            }
+            Entry::CheckFinished {
+                workspace_after, ..
+            } => {
+                if let Some(begun) = self.unfinished.take() {
+                    self.end(&begun, workspace_after.as_deref(), false, line.ts);
                 }
             }
             _ => {}
