@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::startup_check::StartupCheckError;
 use halter_core::tool::shell::Ending;
 
@@ -67,6 +67,35 @@ async fn a_write_to_the_git_hooks_fails() {
     let run = without_and_with(&scratch, "touch .git/hooks/x && rm .git/hooks/x").await;
     assert_ne!(exit_code(&run), 0);
     assert!(!scratch.path("work/.git/hooks/x").exists());
+}
+
+#[tokio::test]
+async fn a_write_to_the_git_settings_of_one_worktree_fails() {
+    let scratch = Scratch::new();
+    let halter_home = scratch.path("home/.halter");
+    let paths = SessionPaths {
+        workspace: scratch.path("work"),
+        temp: scratch.path("temp"),
+        cache: scratch.path("outside"),
+        home: scratch.path("home"),
+        sessions: halter_home.join("sessions"),
+        outputs: halter_home.join("sessions/s1/outputs"),
+        skills: None,
+        profile: halter_home.join("profile.toml"),
+        halter_home,
+    };
+    let settings = scratch.path("work/.git/config.worktree");
+    let plant = "echo '[core] fsmonitor = ./planted' >> .git/config.worktree";
+    for before in [None, Some("[core]\n")] {
+        if let Some(before) = before {
+            fs::write(&settings, before).unwrap();
+        }
+        let policy = PolicyPaths::default();
+        let rules = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable).unwrap();
+        let run = run(&mut scratch.sandboxed_with(&rules), plant).await;
+        assert_ne!(exit_code(&run), 0, "{}", run.output);
+        assert_eq!(fs::read_to_string(&settings).ok().as_deref(), before);
+    }
 }
 
 #[tokio::test]

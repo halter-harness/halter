@@ -14,10 +14,12 @@ use crate::sandbox::stand_in::is_left_stand_in;
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
 /// holds the project's own rules. Git also reads settings and hooks from the folder
-/// `.git/commondir` names, and from the folders of submodules and linked worktrees.
-const ALWAYS_PROTECTED: [&str; 6] = [
+/// `.git/commondir` names, and from the folders of submodules and linked worktrees. It reads
+/// `.git/config.worktree` too once `git sparse-checkout` was used.
+const ALWAYS_PROTECTED: [&str; 7] = [
     ".git/hooks",
     ".git/config",
+    ".git/config.worktree",
     GIT_COMMON_FOLDER_FILE,
     ".git/modules",
     ".git/worktrees",
