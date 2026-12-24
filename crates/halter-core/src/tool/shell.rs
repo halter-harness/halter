@@ -35,7 +35,7 @@ use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
-use crate::nested_git::{GitFindings, WatchedPlaces, could_be_git};
+use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
@@ -843,16 +843,13 @@ impl Shell {
     /// `Refused` when the sandbox could not start, and `Unknown` when it ended a write or a
     /// landing check without a reply.
     ///
-    /// A shell that watches Git does so around the write of a file whose path has a name that Git
-    /// gives its own files, or leads to one through a link, as around a command. An edit from which
-    /// something was taken away is refused, with what and why. A look that fails or takes too long
+    /// A shell that watches Git does so around every write as around a command, since a file with
+    /// any name can hold the settings of a repository. An edit from which something was taken away
+    /// is refused, with what and why. A look that fails or takes too long
     /// refuses the edit before it is made.
     pub async fn edit(&self, request: &EditRequest, clock: &impl Clock) -> EditReply {
         let is_write = matches!(request.step, EditStep::Apply { .. });
-        if self.git_watch.is_none()
-            || !is_write
-            || !could_be_git(&request.workspace, &request.input.path)
-        {
+        if self.git_watch.is_none() || !is_write {
             return self.edit_unwatched(request).await;
         }
         let before = match self.look_at_git(pending(), clock).await {

@@ -1,7 +1,7 @@
 //! The two steps of a watch over the repositories, which the halter binary's hidden mode takes in
 //! the session's sandbox: a look before a command, and the undo after it.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,8 @@ pub enum WatchRequest {
 /// Takes the one step that `input` asks for in the workspace, and writes the answer on `output`,
 /// both as JSON.
 ///
-/// Fails with the reason when the request can't be read, and then nothing was done, or when the
-/// answer can't be written.
+/// Fails with the reason when the request can't be read, or the workspace can't be found, and
+/// then nothing was done, or when the answer can't be written.
 pub fn serve_watch(
     workspace: &Path,
     input: &mut impl Read,
@@ -39,11 +39,19 @@ pub fn serve_watch(
     let request: WatchRequest = serde_json::from_reader(input)
         .map_err(|error| format!("the request cannot be read: {error}"))?;
     match request {
-        WatchRequest::Look(places) => answer(output, &Repositories::look(workspace, &places)),
+        WatchRequest::Look(places) => answer(
+            output,
+            &Repositories::look(workspace, &places).map_err(|error| not_searched(&error))?,
+        ),
         WatchRequest::Undo { places, before } => {
-            answer(output, &before.undo_what_is_new(workspace, &places))
+            let findings = before.undo_what_is_new(workspace, &places);
+            answer(output, &findings.map_err(|error| not_searched(&error))?)
         }
     }
+}
+
+fn not_searched(error: &io::Error) -> String {
+    format!("the workspace cannot be found: {error}")
 }
 
 fn answer(output: &mut impl Write, answer: &impl Serialize) -> Result<(), String> {

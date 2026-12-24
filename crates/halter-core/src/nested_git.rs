@@ -23,12 +23,25 @@ pub const GIT_WATCH_MODE: &str = "git-watch-entry";
 /// The places a look at the repositories goes by.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchedPlaces {
-    /// Folders to search beside the workspace: the policy's own writable ones.
+    /// Folders to search beside the workspace: the policy's own writable ones. The other writable
+    /// ones are searched when something leads there.
     pub also_searched: Vec<PathBuf>,
     /// Every folder a command may write.
     pub writable: Vec<PathBuf>,
     /// The paths in them that no command can write.
     pub closed: Vec<PathBuf>,
+}
+
+impl WatchedPlaces {
+    /// Whether a command can write at `path`, which goes through no link. The deepest of the folders
+    /// around it decides, as Halter's home is closed and the session's folders in it are not.
+    pub(crate) fn can_be_written(&self, path: &Path) -> bool {
+        let depth_in = |folders: &[PathBuf]| {
+            let around = folders.iter().filter(|folder| path.starts_with(folder));
+            around.map(|folder| folder.iter().count()).max()
+        };
+        depth_in(&self.writable) > depth_in(&self.closed)
+    }
 }
 
 /// Something in a repository that could start a program.
@@ -136,36 +149,6 @@ fn first_names(names: &[String]) -> String {
     }
 }
 
-/// Whether a write to `path`, taken from `workspace`, could change which settings and hooks Git
-/// reads. It can through a link too. Letter case is no difference, as on a Mac's disk.
-pub(crate) fn could_be_git(workspace: &Path, path: &str) -> bool {
-    let path = workspace.join(path);
-    let inside = path.strip_prefix(workspace).unwrap_or(&path);
-    // A file that isn't there yet can lie in a folder that a link leads to.
-    let real = [Some(path.as_path()), path.parent()]
-        .into_iter()
-        .flatten()
-        .filter_map(|path| path.canonicalize().ok())
-        .any(|real| has_a_name_of_git(&real));
-    has_a_name_of_git(inside) || real
-}
-
-fn has_a_name_of_git(path: &Path) -> bool {
-    const NAMES: [&str; 7] = [
-        ".git",
-        "commondir",
-        "config",
-        "config.worktree",
-        "head",
-        "hooks",
-        "objects",
-    ];
-    path.iter().any(|part| {
-        let part = part.to_string_lossy().to_ascii_lowercase();
-        NAMES.contains(&part.as_str())
-    })
-}
-
 /// `name`, which a command chose, cut to a length, on one line and without what a terminal acts on.
 fn plain_name(name: &str) -> String {
     const LONGEST: usize = 100;
@@ -236,25 +219,6 @@ mod tests {
         assert!(text.ends_with("; 1 more repositories"), "{text}");
         let whole = listed(&vec![finding("lib", &names[..5]); 5]);
         assert!(!whole.contains("more"), "{whole}");
-    }
-
-    #[test]
-    fn a_path_is_told_by_the_names_that_git_gives_its_files() {
-        let workspace = Path::new("/no-such-folder/work");
-        for path in [
-            "lib/.git",
-            "lib/.GIT/config",
-            "x/HEAD",
-            "/no-such-folder/work/x/hooks/pre-commit",
-            "x/objects/a",
-            "x/commondir",
-            "config.worktree",
-        ] {
-            assert!(could_be_git(workspace, path), "{path}");
-        }
-        for path in ["src/main.rs", "config.toml", ".gitignore", "hooks.md"] {
-            assert!(!could_be_git(workspace, path), "{path}");
-        }
     }
 
     #[test]

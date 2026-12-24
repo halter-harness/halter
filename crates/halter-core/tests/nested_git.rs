@@ -68,6 +68,16 @@ impl Project {
         }
     }
 
+    /// Halter's home is closed, and the session's own folder in it is open.
+    fn places_of_a_session(&self) -> WatchedPlaces {
+        fs::create_dir_all(self.path("home/cache")).expect(WRITABLE);
+        WatchedPlaces {
+            writable: vec![self.path("work"), self.path("home/cache")],
+            closed: vec![self.path("work/.git/config"), self.path("home")],
+            also_searched: Vec::new(),
+        }
+    }
+
     fn ask<A: DeserializeOwned>(&self, request: &WatchRequest) -> A {
         let request = serde_json::to_vec(request).expect("a request is plain data");
         let mut answer = Vec::new();
@@ -309,6 +319,9 @@ fn the_folder_with_the_settings_that_worktrees_share_is_found() {
     let undone = project.undone(|| {
         project.write("work/lib/.git/HEAD", "ref: refs/heads/main\n");
         project.write("work/lib/.git/commondir", "../../shared\n");
+        for folder in ["objects", "refs"] {
+            fs::create_dir_all(project.path("work/shared").join(folder)).unwrap();
+        }
         project.write("work/shared/config", PLANTED);
     });
     assert_eq!(undone, [found("shared", &["core.fsmonitor"])]);
@@ -332,8 +345,7 @@ fn a_projects_own_git_file_is_followed_when_a_command_points_it_elsewhere() {
 fn a_git_link_to_a_folder_is_followed() {
     let project = Project::new();
     let undone = project.undone(|| {
-        project.write("work/shared/HEAD", "ref: refs/heads/main\n");
-        project.write("work/shared/config", PLANTED);
+        project.repository("work/shared", PLANTED);
         fs::create_dir(project.path("work/lib")).unwrap();
         symlink("../shared", project.path("work/lib/.git")).unwrap();
     });
@@ -499,14 +511,9 @@ fn a_hook_whose_other_permissions_changed_is_left_alone() {
 
 #[test]
 fn a_repository_in_the_sessions_own_folders_is_found_when_the_project_leads_there() {
-    // Halter's home is closed, and the session's folders in it are open.
     for lead in ["file", "link", "link to the folder above"] {
         let project = Project::new();
-        let places = WatchedPlaces {
-            writable: vec![project.path("work"), project.path("home/cache")],
-            closed: vec![project.path("work/.git/config"), project.path("home")],
-            also_searched: Vec::new(),
-        };
+        let places = project.places_of_a_session();
         let before = project.ask(&WatchRequest::Look(places.clone()));
         project.repository("home/cache/a/b/.git", PLANTED);
         project.repository("home/other/.git", PLANTED);
@@ -527,8 +534,7 @@ fn a_repository_in_the_sessions_own_folders_is_found_when_the_project_leads_ther
 }
 
 #[test]
-fn a_repository_inside_the_projects_own_git_folder_is_found_when_something_leads_there() {
-    // Git takes a name up to its first NUL.
+fn a_repository_inside_the_projects_own_git_folder_is_found() {
     for pointer in ["gitdir: ../.git/x\n", "gitdir: ../.git/x\0y"] {
         let project = Project::new();
         let undone = project.undone(|| {
@@ -571,4 +577,232 @@ fn a_request_that_cannot_be_read_changes_nothing_and_says_so() {
     );
     assert_eq!(answer, b"");
     assert_eq!(project.read("work/lib/.git/config"), PLANTED);
+}
+
+#[test]
+fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
+    let long = "../".repeat(4 << 20);
+    for (file, text) in [
+        // Git takes the line ends off first and then the text up to a NUL.
+        ("work/lib/.git", "gitdir: ../nowhere\n\0y\n".to_owned()),
+        // Another folder for each program that asks.
+        ("work/lib/.git", "gitdir: /proc/self/cwd/..\n".to_owned()),
+        ("work/lib/.git", "gitdir: /not/here\n".to_owned()),
+        ("work/lib/.git", "something else".to_owned()),
+        ("work/lib/x/commondir", "/not/here\n".to_owned()),
+        ("work/lib/x/commondir", long),
+    ] {
+        let project = Project::new();
+        let places = project.places_of_a_session();
+        let before = project.ask(&WatchRequest::Look(places.clone()));
+        project.repository("home/cache/a/.git", PLANTED);
+        project.write(file, &text);
+        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        assert_eq!(findings.undone.len(), 1, "{file}");
+        assert_eq!(findings.undone[0].names, ["core.fsmonitor"], "{file}");
+    }
+    // The way goes through the session's folder and on by a link in it.
+    let project = Project::new();
+    let places = project.places_of_a_session();
+    let before = project.ask(&WatchRequest::Look(places.clone()));
+    project.repository("home/cache/a/.git", PLANTED);
+    symlink("../../work", project.path("home/cache/way")).unwrap();
+    symlink("../home/cache/way/lib", project.path("work/link")).unwrap();
+    fs::create_dir(project.path("work/lib")).unwrap();
+    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    assert_eq!(findings.undone.len(), 1);
+}
+
+#[test]
+fn what_a_command_makes_in_the_sessions_own_folders_is_left_alone_when_nothing_leads_there() {
+    let project = Project::new();
+    let places = project.places_of_a_session();
+    let before = project.ask(&WatchRequest::Look(places.clone()));
+    project.repository("home/cache/a/.git", PLANTED);
+    project.write("work/lib/file", "x");
+    symlink("lib/file", project.path("work/link")).unwrap();
+    project.write("work/sub/.git", "gitdir: ../lib\n");
+    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    assert_eq!(findings, GitFindings::default());
+    assert_eq!(project.read("home/cache/a/.git/config"), PLANTED);
+}
+
+#[test]
+fn a_session_folder_in_a_closed_folder_of_the_project_is_searched_when_something_leads_there() {
+    let project = Project::new();
+    let places = WatchedPlaces {
+        writable: vec![project.path("work"), project.path("work/home/cache")],
+        closed: vec![project.path("work/home")],
+        also_searched: Vec::new(),
+    };
+    let before = project.ask(&WatchRequest::Look(places.clone()));
+    project.repository("work/home/other/.git", PLANTED);
+    project.repository("work/home/cache/.git", PLANTED);
+    symlink("home/cache", project.path("work/link")).unwrap();
+    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    assert_eq!(findings.undone, [found("home/cache", &["core.fsmonitor"])]);
+}
+
+#[test]
+fn settings_that_become_a_link_are_a_plain_file_again() {
+    let project = Project::new();
+    project.repository("work/old/.git", CLONED);
+    project.write("work/harmless", "[core]\n\tabbrev = 7\n");
+    project.write("work/planted", PLANTED);
+    let undone = project.undone(|| {
+        for (lib, target) in [
+            ("a", "../../harmless"),
+            ("b", "../../planted"),
+            ("c", "nowhere"),
+        ] {
+            let git = project.path(&format!("work/{lib}/.git"));
+            project.repository(&format!("work/{lib}/.git"), "");
+            fs::remove_file(git.join("config")).unwrap();
+            symlink(target, git.join("config")).unwrap();
+        }
+        let config = project.path("work/old/.git/config");
+        fs::remove_file(&config).unwrap();
+        symlink("../../harmless", config).unwrap();
+    });
+    let link = "a link in the place of a config file";
+    assert_eq!(
+        undone,
+        [
+            found("a", &[link]),
+            found("b", &["core.fsmonitor", link]),
+            found("c", &["a config file that can't be read", link]),
+            found("old", &[link]),
+        ]
+    );
+    for lib in ["a", "b", "c", "old"] {
+        let config = format!("work/{lib}/.git/config");
+        let kind = fs::symlink_metadata(project.path(&config)).unwrap();
+        assert!(kind.is_file(), "{lib}");
+        assert!(!project.read(&config).contains("planted"), "{lib}");
+    }
+    assert_eq!(project.read("work/a/.git/config"), "[core]\n\tabbrev = 7\n");
+}
+
+#[test]
+fn settings_that_were_a_link_before_stay_one_until_something_is_planted_through_it() {
+    let project = Project::new();
+    project.repository("work/lib/.git", "");
+    project.write("work/shared", CLONED);
+    let config = project.path("work/lib/.git/config");
+    fs::remove_file(&config).unwrap();
+    symlink("../../shared", &config).unwrap();
+    let harmless = format!("{CLONED}\tabbrev = 7\n");
+    assert_eq!(
+        project.undone(|| project.write("work/shared", &harmless)),
+        []
+    );
+    assert!(fs::symlink_metadata(&config).unwrap().is_symlink());
+    let undone = project.undone(|| project.write("work/shared", PLANTED));
+    assert_eq!(undone, [found("lib", &["core.fsmonitor"])]);
+    assert!(!project.read("work/lib/.git/config").contains("planted"));
+}
+
+#[test]
+fn a_repository_may_name_only_its_own_folder_as_its_worktree() {
+    let with_worktree = |worktree: &str| format!("{CLONED}\tworktree = {worktree}\n");
+    let project = Project::new();
+    let undone = project.undone(|| {
+        // As Git keeps a submodule.
+        project.write("work/lib/sub/.git", "gitdir: ../.git/modules/sub\n");
+        project.repository("work/lib/.git/modules/sub", &with_worktree("../../../sub"));
+    });
+    assert_eq!(undone, []);
+
+    for (worktree, pointer) in [
+        // Where nothing leads back.
+        ("../..", None),
+        ("../../.git", None),
+        ("/", None),
+        // Into another repository's own folder.
+        (
+            "../../.git/hooks-of",
+            Some(("work/.git/hooks-of/.git", "gitdir: ../../lib/.git\n")),
+        ),
+        // Through a link, which can lead elsewhere later.
+        (
+            "../../link",
+            Some(("work/real/.git", "gitdir: ../lib/.git\n")),
+        ),
+        // To a folder that leads to another repository.
+        (
+            "../../real",
+            Some(("work/real/.git", "gitdir: ../x/.git\n")),
+        ),
+    ] {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            project.repository("work/lib/.git", &with_worktree(worktree));
+            symlink("real", project.path("work/link")).unwrap();
+            if let Some((file, text)) = pointer {
+                project.write(file, text);
+            }
+        });
+        assert_eq!(undone, [found("lib", &["core.worktree"])], "{worktree}");
+    }
+    // The `.git` there is a folder or a link and not a file.
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/lib/.git", &with_worktree("../../real"));
+        fs::create_dir(project.path("work/real")).unwrap();
+        project.write("work/pointer", "gitdir: ../lib/.git\n");
+        symlink("../pointer", project.path("work/real/.git")).unwrap();
+    });
+    assert_eq!(undone, [found("lib", &["core.worktree"])]);
+}
+
+#[test]
+fn what_nobody_can_look_at_is_told_as_left() {
+    let project = Project::new();
+    let before = project.look();
+    // The folder's own path is as long as one can be, and those in it are too long.
+    let longest = usize::try_from(nix::libc::PATH_MAX).unwrap() - 1;
+    let mut folder = project.path("work");
+    let mut missing = longest - "/.git".len() - folder.as_os_str().len();
+    while missing > 0 {
+        // Never one letter alone at the end, which would need two signs.
+        let part = if missing > 200 { 100 } else { missing.min(101) };
+        let part = if missing - part == 1 { part - 1 } else { part };
+        folder.push("d".repeat(part - 1));
+        missing -= part;
+    }
+    fs::create_dir_all(folder.join(".git")).unwrap();
+    let made = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "cd .git && mkdir objects hooks && touch HEAD config hooks/pre-commit",
+        ])
+        .current_dir(&folder)
+        .status();
+    assert!(made.unwrap().success());
+    let findings = project.undo(before);
+    let mut left: Vec<_> = findings
+        .left
+        .iter()
+        .flat_map(|found| &found.names)
+        .collect();
+    left.sort();
+    let unlisted = "a folder that can't be listed";
+    assert_eq!(
+        left,
+        [
+            "a config file that can't be read",
+            "a config file that can't be read",
+            unlisted,
+            unlisted,
+            "hooks, a folder that can't be listed",
+        ]
+    );
+    // What was so before the command is no news.
+    let findings = project.undo(project.look());
+    let told: Vec<_> = findings
+        .left
+        .iter()
+        .flat_map(|found| &found.names)
+        .collect();
+    assert!(!told.contains(&&unlisted.to_owned()), "{told:?}");
 }

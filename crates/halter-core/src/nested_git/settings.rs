@@ -45,8 +45,13 @@ pub(crate) struct Cleaned {
 /// the file held before the command. None when there are none.
 ///
 /// Such a setting that the command changed is back as it was. When a line can't be read for certain,
-/// all of `before` is back.
-pub(crate) fn without_new_programs(before: &[u8], after: &[u8]) -> Option<Cleaned> {
+/// all of `before` is back. `is_own_worktree` says whether a `core.worktree` is one that the
+/// repository may write.
+pub(crate) fn without_new_programs(
+    before: &[u8],
+    after: &[u8],
+    is_own_worktree: &dyn Fn(&str) -> bool,
+) -> Option<Cleaned> {
     if before == after {
         return None;
     }
@@ -60,7 +65,10 @@ pub(crate) fn without_new_programs(before: &[u8], after: &[u8]) -> Option<Cleane
     }
     let was_there = |setting: &Setting| settings(&old).any(|old| old == setting);
     let (dropped, kept): (Vec<_>, Vec<_>) = new.iter().partition(|line| match &line.kind {
-        LineKind::Setting(setting) => !starts_no_program(setting) && !was_there(setting),
+        LineKind::Setting(setting) => {
+            let is_own = is_worktree(setting) && is_own_worktree(&setting.value);
+            !starts_no_program(setting) && !is_own && !was_there(setting)
+        }
         LineKind::Nothing | LineKind::Unusual => false,
     });
     if dropped.is_empty() {
@@ -225,6 +233,10 @@ fn is_name(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+fn is_worktree(setting: &Setting) -> bool {
+    setting.section == "core" && setting.subsection.is_none() && setting.key == "worktree"
+}
+
 /// Whether Git is known to start no program for `setting`, whatever its value.
 fn starts_no_program(setting: &Setting) -> bool {
     let key = setting.key.as_str();
@@ -251,7 +263,6 @@ fn starts_no_program(setting: &Setting) -> bool {
                 | "splitindex"
                 | "symlinks"
                 | "untrackedcache"
-                | "worktree"
         ),
         ("extensions", None) => matches!(
             key,
@@ -333,7 +344,7 @@ mod tests {
         \tmerge = refs/heads/main\n";
 
     fn cleaned(before: &str, after: &str) -> Option<(String, Vec<String>)> {
-        without_new_programs(before.as_bytes(), after.as_bytes())
+        without_new_programs(before.as_bytes(), after.as_bytes(), &|value| value == "own")
             .map(|cleaned| (String::from_utf8(cleaned.text).unwrap(), cleaned.removed))
     }
 
@@ -343,7 +354,7 @@ mod tests {
         let more = format!(
             "{CLONED}[user]\n\tname = A Person\n\temail = a@example.com\n[submodule \"sub\"]\n\
              \turl = ../sub\n\tactive = true\n\tupdate = checkout\n[pull]\n\trebase = true\n\
-             # a comment\n; and one more\n\n[extensions]\n\tworktreeConfig = true\n"
+             # a comment\n; and one more\n\n[extensions]\n\tworktreeConfig = true\n[core]\n\tworktree = own\n"
         );
         assert_eq!(cleaned(CLONED, &more), None);
     }
@@ -373,6 +384,8 @@ mod tests {
             ),
             ("[submodule \"s\"]\n\tupdate = !p\n", "submodule.s.update"),
             ("[made-up]\n\tkey = p\n", "made-up.key"),
+            ("[core]\n\tworktree = ..\n", "core.worktree"),
+            ("[core \"own\"]\n\tworktree = own\n", "core.own.worktree"),
         ] {
             let (text, removed) = cleaned(CLONED, &format!("{CLONED}{line}")).expect(line);
             assert_eq!(removed, [name], "{line}");
@@ -436,7 +449,7 @@ mod tests {
             cleaned("", "url = x\n"),
             Some((String::new(), vec![UNUSUAL_LINES.to_owned()]))
         );
-        assert!(without_new_programs(b"", b"[core]\n\tabbrev = \xff\n").is_some());
+        assert!(without_new_programs(b"", b"[core]\n\tabbrev = \xff\n", &|_| true).is_some());
     }
 
     #[test]

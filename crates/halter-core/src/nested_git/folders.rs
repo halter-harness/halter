@@ -1,27 +1,34 @@
 //! Finds the folders that Git would take for a repository's own, wherever a command may write.
 //!
-//! Such a folder is mostly called `.git`, and a file of that name can lead to one with any name.
+//! Such a folder is mostly called `.git`, but a file or a link can lead Git to one with any name.
+//! What such a lead says can mean another place to Git than it does here, as a path through
+//! `/proc/self/cwd` does. So this follows none of them: it looks in every folder a command may
+//! write, and goes by what is in it.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, Metadata, Permissions};
+use std::fs::{self, FileType, Metadata, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::resume_unwind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::thread::{self, available_parallelism};
 
 use super::WatchedPlaces;
 use super::state::read_plain_file;
 
-const GIT_FOLDER: &str = ".git";
+pub(crate) const GIT_FOLDER: &str = ".git";
 
 /// The file that points Git at the folder with the settings and hooks that worktrees share.
 const COMMON_FOLDER_FILE: &str = "commondir";
 
-/// The folders in a repository's own that hold those of its submodules and linked worktrees.
-const HOLD_MORE: [&str; 2] = ["modules", "worktrees"];
+/// What the text of a `.git` file starts with.
+pub(crate) const POINTER_START: &str = "gitdir: ";
+
+const HEAD: &str = "HEAD";
+const OBJECTS: &str = "objects";
+const REFS: &str = "refs";
 
 /// The most threads that look in folders at the same time. More hardly help.
 const MOST_THREADS: usize = 8;
@@ -39,64 +46,111 @@ pub(crate) struct GitFolder {
     pub(crate) id: FolderId,
 }
 
-/// Every folder with settings and hooks in the workspace, which is the current folder, and in the
-/// other places of `places`. The workspace's own `.git` is left out, since the sandbox closes it.
-///
-/// A link is followed when it leads to another folder that commands may write. A folder that can't
-/// be listed for want of permission is opened to its owner for the moment.
-pub(crate) fn git_folders(workspace: &Path, places: &WatchedPlaces) -> Vec<GitFolder> {
-    let own = fs::symlink_metadata(workspace.join(GIT_FOLDER)).ok();
-    let mut found = Found {
-        places,
-        seen: own.iter().filter(|own| own.is_dir()).map(id_of).collect(),
-        folders: Vec::new(),
-        searched: Vec::new(),
-    };
-    // Folder by folder down the tree, so that several threads share each depth.
-    let mut depth: Vec<PathBuf> = places.also_searched.clone();
-    depth.push(workspace.to_owned());
-    let real = depth.iter().filter_map(|folder| folder.canonicalize().ok());
-    found.searched = real.collect();
-    while !depth.is_empty() {
-        let seen = look_in_all(&depth, workspace);
-        depth = seen.folders;
-        for lead in seen.leads {
-            match lead {
-                Lead::Folder(path) => found.add(path),
-                Lead::Pointer { dot_git, folder } => found.add_named_by(&dot_git, &folder),
-                Lead::Link(link) => depth.extend(found.new_folder_behind(&link)),
-            }
-        }
-    }
-    found.folders
+/// What a search found.
+#[derive(Debug, Default)]
+pub(crate) struct Search {
+    /// Every folder with settings and hooks that a command can write.
+    pub(crate) folders: Vec<GitFolder>,
+    /// The folders whose names can't be read, so nobody knows what is in them.
+    pub(crate) unlisted: Vec<PathBuf>,
 }
 
-/// What leads to a repository's own folder.
-enum Lead {
-    /// It is the folder itself.
-    Folder(PathBuf),
-    /// It is the `.git` in `folder` that is a file or a link.
-    Pointer { dot_git: PathBuf, folder: PathBuf },
-    /// It is a link, which can lead to a folder that holds one.
-    Link(PathBuf),
+/// Searches the workspace, which is the current folder, and the other places of `places`. The
+/// workspace's own `.git` is searched and not listed, since the sandbox closes its settings.
+///
+/// The session's own folders are searched only when something found leads there or nobody can say
+/// where it leads. A command makes repositories of its own there, which the user has no use for.
+/// A folder that can't be listed for want of permission is opened to its owner for the moment.
+pub(crate) fn search(workspace: &Path, places: &WatchedPlaces) -> io::Result<Search> {
+    let workspace = workspace.canonicalize()?;
+    let mut first = places.also_searched.clone();
+    first.push(workspace.clone());
+    // One that lies in a closed folder is not reached on the way down.
+    let is_searched = |folder: &Path| {
+        let is_cut_off = |around: &Path| {
+            let mut closed = places.closed.iter();
+            closed.any(|closed| closed.starts_with(around) && folder.starts_with(closed))
+        };
+        let mut around = first.iter();
+        around.any(|around| folder.starts_with(around) && !is_cut_off(around))
+    };
+    let later: Vec<PathBuf> = places
+        .writable
+        .iter()
+        .filter(|folder| !is_searched(folder))
+        .cloned()
+        .collect();
+    let looked_for = LookedFor {
+        closed: places.closed.iter().cloned().collect(),
+        later: &later,
+    };
+    let mut seen = look_down(first, &looked_for);
+    if seen.leads_on {
+        seen.add(look_down(later.clone(), &looked_for));
+    }
+    let own = fs::symlink_metadata(workspace.join(GIT_FOLDER));
+    let mut ids: BTreeSet<FolderId> = own.iter().filter(|own| own.is_dir()).map(id_of).collect();
+    let mut folders = Vec::new();
+    for path in seen.git_folders {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let id = id_of(&metadata);
+        if places.can_be_written(&path) && ids.insert(id) {
+            folders.push(GitFolder { path, id });
+        }
+    }
+    Ok(Search {
+        folders,
+        unlisted: seen.unlisted,
+    })
+}
+
+/// Whether `folder` is what Git could take for a repository's own.
+pub(crate) fn is_git_folder(folder: &Path) -> bool {
+    names_in(folder).is_ok_and(|names| looks_like_git_folder(&names))
+}
+
+/// What a search goes by.
+struct LookedFor<'a> {
+    /// The folders that no command can write, which are not searched.
+    closed: BTreeSet<PathBuf>,
+    /// The folders that are searched only when something leads there.
+    later: &'a [PathBuf],
 }
 
 /// What was seen in some folders.
 #[derive(Default)]
 struct Seen {
-    leads: Vec<Lead>,
+    git_folders: Vec<PathBuf>,
+    unlisted: Vec<PathBuf>,
+    /// Whether something in them can lead Git to a folder that is searched only then.
+    leads_on: bool,
     /// The folders in them that are to be looked in next.
     folders: Vec<PathBuf>,
 }
 
+/// Looks in `folders` and in all that is below them.
+fn look_down(folders: Vec<PathBuf>, looked_for: &LookedFor<'_>) -> Seen {
+    let mut all = Seen::default();
+    let mut depth = folders;
+    // Folder by folder down the tree, so that several threads share each depth.
+    while !depth.is_empty() {
+        let mut seen = look_in_all(&depth, looked_for);
+        depth = std::mem::take(&mut seen.folders);
+        all.add(seen);
+    }
+    all
+}
+
 /// Looks in all of `folders`, on several threads when there are many.
-fn look_in_all(folders: &[PathBuf], workspace: &Path) -> Seen {
+fn look_in_all(folders: &[PathBuf], looked_for: &LookedFor<'_>) -> Seen {
     let threads = available_parallelism().map_or(1, usize::from);
     let share = folders.len().div_ceil(threads.min(MOST_THREADS));
     let look = |folders: &[PathBuf]| {
         let mut seen = Seen::default();
         for folder in folders {
-            seen.look_in(folder, workspace);
+            seen.look_in(folder, looked_for);
         }
         seen
     };
@@ -109,150 +163,140 @@ fn look_in_all(folders: &[PathBuf], workspace: &Path) -> Seen {
             .map(|folders| scope.spawn(move || look(folders)))
             .collect();
         looks.into_iter().fold(Seen::default(), |mut all, part| {
-            let part = part.join().unwrap_or_else(|panic| resume_unwind(panic));
-            all.leads.extend(part.leads);
-            all.folders.extend(part.folders);
+            all.add(part.join().unwrap_or_else(|panic| resume_unwind(panic)));
             all
         })
     })
 }
 
 impl Seen {
-    fn look_in(&mut self, folder: &Path, workspace: &Path) {
-        // A folder that is gone or out of reach holds nothing that a command made.
-        let Ok(names) = names_in(folder) else {
-            return;
-        };
-        if looks_like_git_folder(&names) {
-            self.leads.push(Lead::Folder(folder.to_owned()));
-            // Git takes no path through a `.git` for a part of a project, so no more than these
-            // can count. A folder with another name can hold more of the project.
-            if folder.file_name().is_some_and(is_git_name) {
-                let more = HOLD_MORE.iter().map(|name| folder.join(name));
-                self.folders.extend(more);
+    fn add(&mut self, other: Seen) {
+        self.git_folders.extend(other.git_folders);
+        self.unlisted.extend(other.unlisted);
+        self.leads_on |= other.leads_on;
+        self.folders.extend(other.folders);
+    }
+
+    fn look_in(&mut self, folder: &Path, looked_for: &LookedFor<'_>) {
+        let names = match names_in(folder) {
+            Ok(names) => names,
+            // It is gone, so it holds nothing.
+            Err(error) if is_absence(&error) => return,
+            Err(_) => {
+                self.unlisted.push(folder.to_owned());
                 return;
             }
+        };
+        if looks_like_git_folder(&names) {
+            self.git_folders.push(folder.to_owned());
         }
         for entry in names {
-            let is_git = is_git_name(&entry.name);
-            if is_git && entry.is_folder && folder == workspace {
-                continue;
-            }
-            if entry.is_folder {
-                self.folders.push(folder.join(&entry.name));
-            } else if entry.is_link && !is_git {
-                self.leads.push(Lead::Link(folder.join(&entry.name)));
-            } else if is_git {
-                self.leads.push(Lead::Pointer {
-                    dot_git: folder.join(&entry.name),
-                    folder: folder.to_owned(),
-                });
+            let path = folder.join(&entry.name);
+            if entry.kind.is_dir() {
+                if !looked_for.closed.contains(&path) {
+                    self.folders.push(path);
+                }
+            } else if !self.leads_on {
+                self.leads_on = looked_for.leads_on(folder, &path, &entry);
             }
         }
     }
 }
 
-/// Whether a disk that takes capitals for small letters could find `name` when Git asks for `.git`.
-pub(crate) fn is_git_name(name: &OsStr) -> bool {
-    name.eq_ignore_ascii_case(GIT_FOLDER)
+impl LookedFor<'_> {
+    /// Whether `path`, which is no folder and is `entry` in `folder`, can lead Git to one that is
+    /// searched only then.
+    fn leads_on(&self, folder: &Path, path: &Path, entry: &Entry) -> bool {
+        if self.later.is_empty() {
+            return false;
+        }
+        let named = if entry.kind.is_symlink() {
+            fs::read_link(path).ok()
+        } else if is_git_name(&entry.name) {
+            named_in(path, POINTER_START)
+        } else if entry.name.eq_ignore_ascii_case(COMMON_FOLDER_FILE) {
+            named_in(path, "")
+        } else {
+            return false;
+        };
+        let Some(way) = named.map(|named| folder.join(named)) else {
+            return true;
+        };
+        if is_of_the_reader(&way) {
+            return true;
+        }
+        let Ok(real) = way.canonicalize() else {
+            return true;
+        };
+        let mut later = self.later.iter();
+        // The way can go through one of them and on by a link in it, which can say anything.
+        later.any(|later| later.starts_with(&real) || goes_through(&way, later))
+    }
+}
+
+/// Whether one of the folders on `way`, or its end, lies in `folder`.
+fn goes_through(way: &Path, folder: &Path) -> bool {
+    way.ancestors()
+        .filter_map(|step| step.canonicalize().ok())
+        .any(|real| real.starts_with(folder))
+}
+
+/// Whether `path` can be another place for each program that reads it, or for one outside the
+/// sandbox.
+fn is_of_the_reader(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => ["proc", "dev"]
+            .iter()
+            .any(|own| name.eq_ignore_ascii_case(own)),
+        _ => false,
+    })
+}
+
+/// The path that the pointer file at `file` names after `start`. None when it can't be read for
+/// certain.
+pub(crate) fn named_in(file: &Path, start: &str) -> Option<PathBuf> {
+    let text = read_plain_file(file).ok()?;
+    let named = text.strip_prefix(start.as_bytes())?;
+    let end = named
+        .iter()
+        .rposition(|byte| !b"\r\n".contains(byte))
+        .map_or(0, |last| last + 1);
+    let named = &named[..end];
+    // Git takes the name up to the first NUL.
+    let is_plain = !named.is_empty() && !named.contains(&0);
+    is_plain.then(|| OsString::from_vec(named.to_vec()).into())
 }
 
 fn id_of(metadata: &Metadata) -> FolderId {
     (metadata.dev(), metadata.ino())
 }
 
-struct Found<'a> {
-    places: &'a WatchedPlaces,
-    seen: BTreeSet<FolderId>,
-    folders: Vec<GitFolder>,
-    /// The real paths of the folders that are searched with all that is in them.
-    searched: Vec<PathBuf>,
-}
-
-impl Found<'_> {
-    /// Adds the folder at `path`, and the one that its `commondir` file names.
-    fn add(&mut self, path: PathBuf) {
-        let mut next = Some(path);
-        while let Some(path) = next.take() {
-            let Ok(metadata) = fs::metadata(&path) else {
-                return;
-            };
-            let id = id_of(&metadata);
-            if !metadata.is_dir() || !self.seen.insert(id) {
-                return;
-            }
-            next = pointed_at(&path.join(COMMON_FOLDER_FILE), "", &path)
-                .and_then(|named| self.in_reach(&named));
-            self.folders.push(GitFolder { path, id });
-        }
-    }
-
-    /// Adds the folder that `dot_git`, a `.git` in `folder` that is a file or a link, leads to.
-    fn add_named_by(&mut self, dot_git: &Path, folder: &Path) {
-        let named = pointed_at(dot_git, "gitdir: ", folder);
-        if let Some(real) = self.in_reach(&named.unwrap_or_else(|| dot_git.to_owned())) {
-            self.add(real);
-        }
-    }
-
-    /// The folder that `link` leads to, when it is not searched yet and a command can write there.
-    fn new_folder_behind(&mut self, link: &Path) -> Option<PathBuf> {
-        let real = self.in_reach(link)?;
-        // A search does not go into a `.git`, and a link can lead to a project in there.
-        let is_searched = self.searched.iter().any(|folder| {
-            let inside = real.strip_prefix(folder);
-            inside.is_ok_and(|inside| !inside.iter().any(is_git_name))
-        });
-        if is_searched || !real.is_dir() {
-            return None;
-        }
-        self.searched.push(real.clone());
-        Some(real)
-    }
-
-    /// The real path of `path` when a command can write there. What lies elsewhere is the user's.
-    fn in_reach(&self, path: &Path) -> Option<PathBuf> {
-        let real = path.canonicalize().ok()?;
-        // The deepest of the folders around it decides, as Halter's home is closed and the
-        // session's folders in it are not.
-        let depth_in = |folders: &[PathBuf]| {
-            let around = folders.iter().filter(|folder| real.starts_with(folder));
-            around.map(|folder| folder.iter().count()).max()
-        };
-        (depth_in(&self.places.writable) > depth_in(&self.places.closed)).then_some(real)
-    }
-}
-
-/// The path that the pointer file at `file` names after `start`, taken from `folder`.
-fn pointed_at(file: &Path, start: &str, folder: &Path) -> Option<PathBuf> {
-    let mut named = read_plain_file(file).ok()?;
-    named.drain(..named.starts_with(start.as_bytes()).then_some(start.len())?);
-    // Git takes the name up to the first NUL.
-    if let Some(end) = named.iter().position(|&byte| byte == 0) {
-        named.truncate(end);
-    }
-    while named.last().is_some_and(|byte| b"\r\n".contains(byte)) {
-        named.pop();
-    }
-    (!named.is_empty()).then(|| folder.join(OsString::from_vec(named)))
-}
-
 /// Something in a folder.
 pub(crate) struct Entry {
     pub(crate) name: OsString,
-    pub(crate) is_folder: bool,
-    is_link: bool,
+    pub(crate) kind: FileType,
 }
 
-/// Whether Git could take a folder that holds `names` for a repository's own. It asks for more, and
-/// a command can add that later.
+/// Whether Git could take a folder that holds `names` for a repository's own, or for the part of
+/// one that worktrees share. It asks for more, and a command can add that later.
 fn looks_like_git_folder(names: &[Entry]) -> bool {
-    let holds = |name: &str| {
-        names
-            .iter()
-            .any(|entry| entry.name.eq_ignore_ascii_case(name))
-    };
-    holds("HEAD") && (holds("objects") || holds(COMMON_FOLDER_FILE))
+    let holds = |name: &str| names.iter().any(|entry| is_name(&entry.name, name));
+    let head = holds(HEAD);
+    (head && (holds(OBJECTS) || holds(COMMON_FOLDER_FILE))) || (holds(OBJECTS) && holds(REFS))
+}
+
+/// Whether a disk that takes capitals for small letters could find `name` when Git asks for `.git`.
+pub(crate) fn is_git_name(name: &OsStr) -> bool {
+    is_name(name, GIT_FOLDER)
+}
+
+fn is_name(name: &OsStr, wanted: &str) -> bool {
+    name.eq_ignore_ascii_case(wanted)
+}
+
+/// Whether there is nothing to list, rather than something that nobody can.
+pub(crate) fn is_absence(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 /// What is in `folder`, also when its owner may only enter it.
@@ -271,15 +315,33 @@ pub(crate) fn names_in(folder: &Path) -> io::Result<Vec<Entry>> {
 }
 
 fn list(folder: &Path) -> io::Result<Vec<Entry>> {
-    fs::read_dir(folder)?
-        .map(|entry| {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            Ok(Entry {
-                is_folder: kind.is_dir(),
-                is_link: kind.is_symlink(),
-                name: entry.file_name(),
-            })
-        })
-        .collect()
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        names.push(Entry {
+            kind: entry.file_type()?,
+            name: entry.file_name(),
+        });
+    }
+    add_names_of_git(folder, &mut names);
+    Ok(names)
+}
+
+/// Adds to `names` the ones of Git that the disk finds in `folder` under another spelling. A Mac's
+/// disk takes some letters for others, as `ſ` for `s`.
+fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
+    if names.iter().all(|entry| entry.name.is_ascii()) {
+        return;
+    }
+    for name in [GIT_FOLDER, HEAD, OBJECTS, REFS, COMMON_FOLDER_FILE] {
+        if names.iter().any(|entry| is_name(&entry.name, name)) {
+            continue;
+        }
+        if let Ok(metadata) = fs::symlink_metadata(folder.join(name)) {
+            names.push(Entry {
+                name: name.into(),
+                kind: metadata.file_type(),
+            });
+        }
+    }
 }

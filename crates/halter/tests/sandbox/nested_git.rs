@@ -145,6 +145,26 @@ async fn an_edit_cannot_plant_a_program_through_a_link() {
     plants_nothing_by_an_edit_of("settings/config").await;
 }
 
+#[tokio::test]
+async fn an_edit_cannot_plant_a_program_in_a_file_that_the_settings_are_a_link_to() {
+    let scratch = Scratch::new();
+    let git = scratch.0.join("work/lib/.git");
+    fs::create_dir_all(git.join("objects")).expect("the scratch folder is writable");
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
+    fs::write(scratch.0.join("work/notes.txt"), "").expect("the folder is there");
+    std::os::unix::fs::symlink("../../notes.txt", git.join("config")).expect("nothing is there");
+    for path in ["work/lib", "work/lib/.git", "work/notes.txt"] {
+        let open = fs::Permissions::from_mode(0o777);
+        fs::set_permissions(scratch.0.join(path), open).expect("the test owns it");
+    }
+    let new_text = "[core]\n\tfsmonitor = ./planted\n";
+    let input = json!({"path": "notes.txt", "old_text": "", "new_text": new_text});
+    let called = called(&scratch, "edit", input).await;
+    assert_eq!(called.status, ToolStatus::Failed, "{}", called.output);
+    let config = fs::read_to_string(git.join("config")).unwrap();
+    assert!(!config.contains("planted"), "{config}");
+}
+
 async fn plants_nothing_by_an_edit_of(path: &str) {
     let scratch = Scratch::new();
     std::os::unix::fs::symlink("lib/.git", scratch.0.join("work/settings"))
@@ -310,7 +330,7 @@ async fn a_command_does_not_run_when_the_repositories_cannot_be_looked_at() {
 #[tokio::test]
 async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
     let scratch = crate::support::Scratch::new();
-    let mut shell = with_a_look_that(&scratch, "echo '[]'");
+    let mut shell = with_a_look_that(&scratch, "echo '{\"repositories\":[],\"unlisted\":[]}'");
     let clock = clock();
     let command = "echo > ran; until test -e go; do :; done";
     let running = shell.run(command, 1, LIMIT, &clock, pending(), unwatched());
