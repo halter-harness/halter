@@ -636,7 +636,15 @@ mod tests {
 
         assert_eq!(
             text(&rows),
-            ["Here:", "a   b", "─────", "1   2", "• after | it"]
+            [
+                "Here:",
+                "┌───┬───┐",
+                "│ a │ b │",
+                "├───┼───┤",
+                "│ 1 │ 2 │",
+                "└───┴───┘",
+                "• after | it"
+            ]
         );
     }
 
@@ -649,7 +657,7 @@ mod tests {
         ] {
             let reply = format!("| a | b |\n|---|---|\n{line}");
             let rows = reply_rows(&reply, 40, &DARK).0;
-            assert_eq!(text(&rows)[2], shown);
+            assert_eq!(text(&rows)[3], shown);
         }
     }
 
@@ -658,9 +666,9 @@ mod tests {
         let reply = "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx | y\n```";
         let (rows, copies) = reply_rows(reply, 40, &DARK);
 
-        assert_eq!(copies[0].row, 3);
+        assert_eq!(copies[0].row, 5);
         assert_eq!(copies[0].lines, 4..5);
-        assert_eq!(text(&rows)[4], " x | y");
+        assert_eq!(text(&rows)[6], " x | y");
     }
 
     #[test]
