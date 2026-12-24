@@ -27,10 +27,10 @@ pub const MOST_AT_ONCE: usize = 5;
 ///   [`Jobs::start`].
 /// - A job that ended has no process left, except where its shell has no sandbox: there a process
 ///   that the command left behind runs on.
-/// - Dropping this kills every job at once, and nobody hears how it ended. The empty files that a
-///   job's sandbox keeps in the workspace on Linux then stay there, so a session that Halter
-///   outlives has to be ended with [`Jobs::close`]. Halter's own death stops the jobs too, as
-///   [`Shell::run`] says of a command.
+/// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
+///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
+///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's
+///   own death stops the jobs too, as [`Shell::run`] says as well.
 #[derive(Debug)]
 pub struct Jobs<C> {
     outputs: OutputFolder,
