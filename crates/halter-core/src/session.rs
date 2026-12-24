@@ -2013,7 +2013,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
-            self.let_jobs_go_on();
+            self.inbox.jobs.go_on();
             self.write(finished(
                 call_id.to_owned(),
                 ToolStatus::RefusedByBoundary,
@@ -2536,7 +2536,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             TimeLimit::Command(limit)
         };
         let mut run = self.run_command(command, limit).await?;
-        let paused = self.let_jobs_go_on();
+        let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),

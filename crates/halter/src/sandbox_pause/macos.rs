@@ -95,12 +95,17 @@ impl Watch {
     /// was not stopped any more before that.
     pub(super) fn waits(&self, line: &Line) -> bool {
         while line.wait_for_request(BETWEEN_WATCHES.into()) != Ok(true) {
-            let is_stopped = |&pid| state_of(pid) == Some(State::Stopped);
-            if !self.0.iter().all(is_stopped) {
+            if self.has_moved() {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether one of the processes is not stopped any more.
+    pub(super) fn has_moved(&self) -> bool {
+        let is_stopped = |&pid| state_of(pid) == Some(State::Stopped);
+        !self.0.iter().all(is_stopped)
     }
 }
 

@@ -14,7 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use halter_core::sandbox::pause_pipes::{GO_ON, MOVED, PAUSE, PAUSE_LIMIT, PauseAnswer};
+use halter_core::sandbox::pause_pipes::{
+    GO_ON, LOOK, LOOKED, MOVED, PAUSE, PAUSE_LIMIT, PauseAnswer,
+};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
@@ -129,6 +131,12 @@ impl Line {
         self.tell_of_a_move_in(*phase);
     }
 
+    /// Tells Halter that the look it asked for is over. Returns false when Halter reads no more.
+    fn tell_of_a_look(&self) -> bool {
+        let _phase = self.phase();
+        (&self.answers).write_all(&[LOOKED]).is_ok()
+    }
+
     fn tell_of_a_move_in(&self, phase: Phase) {
         if matches!(phase, Phase::On { .. }) && !self.has_request() {
             // Nobody is left to tell when Halter has gone.
@@ -236,6 +244,14 @@ impl PausePipes {
                         break;
                     }
                 }
+                LOOK => {
+                    if pause.as_mut().is_some_and(Pause::has_moved) {
+                        line.tell_of_a_move();
+                    }
+                    if !line.tell_of_a_look() {
+                        break;
+                    }
+                }
                 GO_ON => {
                     pause.take().into_iter().for_each(Pause::end);
                     *line.phase() = Phase::Off;
@@ -340,6 +356,15 @@ impl Pause {
     /// processes moved before that. It tells of that once.
     fn moves_before_a_request(&mut self, line: &Line) -> bool {
         let moved = self.watch.as_ref().is_some_and(|watch| watch.waits(line));
+        if moved {
+            self.watch = None;
+        }
+        moved
+    }
+
+    /// Whether one of the stopped processes has moved since. It tells of that once.
+    fn has_moved(&mut self) -> bool {
+        let moved = self.watch.as_ref().is_some_and(Watch::has_moved);
         if moved {
             self.watch = None;
         }

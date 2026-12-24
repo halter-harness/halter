@@ -24,6 +24,7 @@ use crate::sandbox_pause::{PauseNumbers, PausePipes};
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 use rustix::process::WaitOptions;
@@ -132,6 +133,7 @@ fn run(
     thread::spawn(move || stop_when_asked(stop, grace));
     let line = pause.as_ref().map(PausePipes::line);
     if let Some(pause) = pause {
+        open_more_files();
         let bash = bash.id();
         thread::spawn(move || pause.serve(bash));
     }
@@ -140,6 +142,15 @@ fn run(
         line.close_since_bash_ended();
     }
     ended
+}
+
+/// Lets this process open as many files as the system allows, since a pause takes one for each
+/// process of the job. bash has started with the limit as it was.
+fn open_more_files() {
+    if let Ok((_, highest)) = getrlimit(Resource::RLIMIT_NOFILE) {
+        // Without it only a job of very many processes can't be paused.
+        let _ = setrlimit(Resource::RLIMIT_NOFILE, highest, highest);
+    }
 }
 
 /// Waits until `bash` has ended, and until then for every other child that ends, since a process

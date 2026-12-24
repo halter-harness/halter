@@ -14,12 +14,13 @@ live check measured.
 
 ## 2026-12-24, pausing background jobs, system prompt version 1
 
-Four texts for the background jobs that Halter pauses. A command that the user allowed, or one that
+Six texts for the background jobs that Halter pauses. A command that the user allowed, or one that
 gets a credential, runs while every job stands still, so that no job can change a file it uses. The
 line under its result names the paused jobs and says that a lock one of them holds may be why it
 hung. Two are the results of a command that did not run because a job could not be paused: one for
 a job that took too long to stop, and one for a job with a process that can't be held still. The
-last is the reason in the result of a command that was stopped because a paused job moved.
+last two are for a paused job that moved all the same: the reason why the command was killed, and
+the line under its result when it had ended before Halter could stop it.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -121,6 +122,7 @@ last is the reason in the result of a command that was stopped because a paused 
 | Result when a job could not be paused | 185 | not measured yet | 8e6b3c5ae63db7480afcbad441efe07eb9b0010c524a658ed46101c8a78b22a0 |
 | Result when nobody can hold a job still | 261 | not measured yet | f5a8e07e1b7f635f270eae580ae51f5564a29d095e173b55f07ff525538f1712 |
 | Reason when a paused job moved | 87 | not measured yet | 6c7235e126d47591d4d8b139b7b91c802e6c74b67f8a4dbcaec6c22cf8822813 |
+| Line when a paused job moved too late | 89 | not measured yet | 0829bd80bc37b9a1ca5e685f0b949bed7bd23174f925c5cff5bfa14227000a7f |
 
 ## 2026-12-24, notes before a compaction, system prompt version 1
 

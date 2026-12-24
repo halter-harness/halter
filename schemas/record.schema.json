@@ -1295,6 +1295,26 @@
           ]
         },
         {
+          "description": "Something moved in another job, which was paused while this one started. A file that this\none uses may have changed, so it was stopped.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "paused_job_moved"
+            },
+            "paused_job": {
+              "description": "The number of the other job.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ending",
+            "paused_job"
+          ]
+        },
+        {
           "description": "It could not be started, so nothing of the command ran.",
           "type": "object",
           "properties": {

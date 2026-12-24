@@ -353,6 +353,33 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         })
     }
 
+    /// The first job in which something moved in the pause that is on, or none. It takes one more
+    /// look, so call it when what the pause was for has ended, and before [`Jobs::go_on`]. A job in
+    /// which that look takes too long counts as one that moved. One that [`Jobs::moved`] told of
+    /// does not.
+    pub async fn has_moved(&mut self) -> Option<u32> {
+        let paused = self.running.iter_mut();
+        let paused = paused.filter(|(_, running)| running.is_paused);
+        for (job, running) in paused {
+            let Some(line) = &mut running.pause else {
+                continue;
+            };
+            let has_moved = tokio::select! {
+                biased;
+                has_moved = line.has_moved() => has_moved,
+                () = self.clock.sleep(ANSWER_TIME) => {
+                    // As when a pause takes too long.
+                    running.pause = None;
+                    true
+                }
+            };
+            if has_moved {
+                return Some(*job);
+            }
+        }
+        None
+    }
+
     /// Lets every paused job go on.
     pub fn go_on(&mut self) {
         self.running.values_mut().for_each(RunningJob::go_on);

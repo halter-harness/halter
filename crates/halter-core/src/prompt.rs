@@ -110,8 +110,8 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::handover_notes::NOTES_REQUEST;
     use crate::job_texts::{
-        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_REASON, NO_LIMIT_LINE,
-        NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
+        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE, MOVED_REASON,
+        NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
         SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
         STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
     };
@@ -285,6 +285,7 @@ mod tests {
                 CANNOT_BE_PAUSED_TEXT,
             ),
             ("Reason when a paused job moved", MOVED_REASON),
+            ("Line when a paused job moved too late", MOVED_LINE),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()));
         [("Tool specs with the job tool", specs)]

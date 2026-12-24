@@ -160,6 +160,32 @@ async fn halter_hears_of_a_process_that_is_killed_in_a_pause_and_nothing_else_mo
 }
 
 #[tokio::test]
+async fn a_last_look_finds_a_process_that_was_killed_in_the_pause() {
+    let program =
+        format!("if (!fork) {{ {DIES_AT_THE_BELL} sleep while 1 }} note(\"other\") while 1");
+    let mut running = beside_a_bell(&program, &["other", "armed"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    assert_eq!(within_3_seconds(running.jobs.has_moved()).await, None);
+
+    fs::write(running.file("bell"), "x").unwrap();
+
+    within_3_seconds(async { while running.jobs.has_moved().await != Some(1) {} }).await;
+    // It is told of once.
+    assert_eq!(within_3_seconds(running.jobs.has_moved()).await, None);
+    running.jobs.go_on();
+    running.all_grow(&["other"]).await;
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_pause_can_take_as_many_files_as_the_system_allows() {
+    let limits = "until read -r _ _ _ most highest _ < <(grep 'Max open files' /proc/$PPID/limits) \
+                  && [ \"$most\" = \"$highest\" ]; do :; done; echo x > raised";
+    let mut running = Running::new(&[limits], &["raised"]).await;
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
 async fn nothing_runs_on_when_the_first_process_of_a_paused_job_is_killed() {
     let woken = woken_by_its_parents_death();
     let program = format!("if (!fork) {{ {woken} }} {DIES_AT_THE_BELL} sleep while 1");

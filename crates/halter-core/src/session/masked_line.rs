@@ -86,6 +86,7 @@ fn masked_ending(ending: JobEnding, mask: &Mask) -> JobEnding {
         | JobEnding::SessionClosed
         | JobEnding::Rewound
         | JobEnding::DiskLimit
+        | JobEnding::PausedJobMoved { .. }
         | JobEnding::CutOff => ending,
     }
 }
