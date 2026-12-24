@@ -104,8 +104,7 @@ impl OutputFolder {
         if size > self.room() {
             return Err(NotSaved::SessionLimitReached);
         }
-        let free = free_space(&self.folder).map_err(NotSaved::WriteFailed)?;
-        if size > free.saturating_sub(SPACE_KEPT_FREE) {
+        if !self.disk_takes(size).map_err(NotSaved::WriteFailed)? {
             return Err(NotSaved::DiskNearlyFull);
         }
         let path = self.folder.join(name);
@@ -132,6 +131,36 @@ impl OutputFolder {
             return Err(NotSaved::WriteFailed(error.to_string()));
         }
         self.save_file(name, bytes)
+    }
+
+    /// Counts `bytes` against the session's limit, if it has room for them.
+    pub(crate) fn take_room(&self, bytes: u64) -> bool {
+        let most = self.limits.per_session;
+        let taken = |used: u64| used.checked_add(bytes).filter(|used| *used <= most);
+        self.used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, taken)
+            .is_ok()
+    }
+
+    /// Gives back the room of `bytes` that were saved and are gone.
+    pub(crate) fn give_back(&self, bytes: u64) {
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// The most bytes that one file holds.
+    pub(crate) fn most_per_file(&self) -> u64 {
+        self.limits.per_call
+    }
+
+    /// Makes the new file `name`, which must not exist yet, and the folder if it is missing.
+    pub(crate) fn new_file(&self, name: &str) -> io::Result<File> {
+        open(&self.folder, &self.folder.join(name))
+    }
+
+    /// Whether the disk takes `bytes` more and keeps enough space for the record.
+    pub(crate) fn disk_takes(&self, bytes: u64) -> Result<bool, String> {
+        let free = free_space(&self.folder)?;
+        Ok(bytes <= free.saturating_sub(SPACE_KEPT_FREE))
     }
 
     /// How many more bytes the session may save.

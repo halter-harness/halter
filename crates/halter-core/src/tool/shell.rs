@@ -43,6 +43,7 @@ use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
+use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -50,9 +51,6 @@ use crate::tool::output_file::{
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
-
-/// How much of the start and of the end of a command's output is kept.
-const KEPT_BYTES: usize = 8 * 1024;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -176,6 +174,18 @@ pub struct ShellRun {
     /// when the shell has no proxy or the command asked for no host. A refused host is also
     /// named at the end of `output`.
     pub network: Option<NetworkUse>,
+}
+
+/// What the command of a job did, once none of its processes is left.
+#[derive(Debug)]
+pub(crate) struct JobRun {
+    /// How it ended.
+    pub(crate) ending: Ending,
+    /// How long it ran.
+    pub(crate) ran: Duration,
+    /// The hosts its proxy let through and turned away, or none when there is no proxy or it asked
+    /// for no host.
+    pub(crate) network: Option<NetworkUse>,
 }
 
 impl ShellRun {
@@ -461,23 +471,70 @@ impl Shell {
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
-        mut live: LiveOutput,
+        live: LiveOutput,
     ) -> ShellRun {
+        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
+        let mut output = CommandOutput {
+            cap: OutputCap::new(saver, self.mask.fresh()),
+            live,
+        };
+        let stop = async {
+            tokio::select! {
+                biased;
+                () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
+                () = cancel => Ending::Cancelled,
+            }
+        };
+        let (ending, duration) = self.launch(command, clock, stop, &mut output).await;
+        let CommandOutput { mut cap, mut live } = output;
+        cap.end(&mut live);
+        let capped = cap.finish();
+        live.finish();
+        self.outputs.count(&capped.saved);
+        let output_file = path_in_session(&capped.saved);
+        let network = self.take_network_use();
+        let mut output = model_text(&ending, &capped.text);
+        if let Some(network) = &network
+            && !network.refused.is_empty()
+        {
+            // The model's text always starts with how the command ended, so it is never empty.
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&refused_hosts_line(&network.refused));
+        }
+        ShellRun {
+            output,
+            bytes_left_out: capped.bytes_left_out,
+            ending,
+            duration,
+            output_file,
+            network,
+        }
+    }
+
+    /// Runs `command` as [`Shell::run`] says, until it ends or `stop` gives a reason to stop it, and
+    /// passes its output on to `output`. Returns how it ended and how long it ran.
+    async fn launch(
+        &mut self,
+        command: &str,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        output: &mut impl OutputSink,
+    ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
         if let Some(proxy) = &self.proxy {
             proxy.start_command();
         }
-        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
-        let mask = self.mask.fresh();
         let granted = std::mem::take(&mut self.granted_next);
-        let (ending, capped) = match &self.launch {
+        let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
                 if let Err(problem) = refuse_bare_repository(&self.workspace) =>
             {
-                (Ending::CouldNotStart(problem), Capped::default())
+                Ending::CouldNotStart(problem)
             }
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
@@ -490,16 +547,14 @@ impl Shell {
                                 None => pending().await,
                             }
                         };
-                        let stop = stopped_by(cancel, opened);
-                        let (ending, capped, still_open) = running
-                            .finish(limit, clock, stop, saver, mask, &mut live)
-                            .await;
-                        if let Some(output) = still_open {
-                            self.leftover_output.spawn(discard(output));
+                        let stop = stopped_by(stop, opened);
+                        let (ending, still_open) = running.finish(clock, stop, output).await;
+                        if let Some(pipe) = still_open {
+                            self.leftover_output.spawn(discard(pipe));
                         }
-                        (ending, capped)
+                        ending
                     }
-                    Err(ending) => (ending, Capped::default()),
+                    Err(ending) => ending,
                 }
             }
             Launch::Bubblewrap {
@@ -532,45 +587,54 @@ impl Shell {
                 match started {
                     Ok((Ok(running), start)) => {
                         let closed = self.watched.as_ref().map(|_| &start);
-                        let run = running
-                            .finish(limit, clock, cancel, closed, saver, mask, &mut live)
-                            .await;
+                        let ending = running.finish(clock, stop, closed, output).await;
                         start.restore_protected();
-                        run
+                        ending
                     }
                     Ok((Err(ending), start)) => {
                         start.restore_protected();
-                        (ending, Capped::default())
+                        ending
                     }
-                    Err(ending) => (ending, Capped::default()),
+                    Err(ending) => ending,
                 }
             }
         };
-        live.finish();
         // The clock can be stepped back while a command runs. A time that went backwards
         // counts as no time.
         let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
-        self.outputs.count(&capped.saved);
-        let output_file = path_in_session(&capped.saved);
-        let network = self.take_network_use();
-        let mut output = model_text(&ending, &capped.text);
-        if let Some(network) = &network
-            && !network.refused.is_empty()
-        {
-            // The model's text always starts with how the command ended, so it is never empty.
-            if !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&refused_hosts_line(&network.refused));
-        }
-        ShellRun {
-            output,
-            bytes_left_out: capped.bytes_left_out,
+        (ending, duration)
+    }
+
+    /// Runs the command of a job and waits for it to end.
+    ///
+    /// The same holds as for [`Shell::run`], with these differences:
+    ///
+    /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
+    ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
+    /// - Its output goes to `output`, with the granted credentials masked.
+    pub(crate) async fn run_job(
+        &mut self,
+        command: &str,
+        clock: &impl Clock,
+        stop: impl Future<Output = ()>,
+        output: &mut impl OutputSink,
+    ) -> JobRun {
+        let stop = async {
+            stop.await;
+            Ending::Cancelled
+        };
+        let (ending, ran) = self.launch(command, clock, stop, output).await;
+        JobRun {
             ending,
-            duration,
-            output_file,
-            network,
+            ran,
+            network: self.take_network_use(),
         }
+    }
+
+    /// A mask for one more stream, which hides the credentials that this shell's commands may
+    /// print.
+    pub(crate) fn fresh_mask(&self) -> Mask {
+        self.mask.fresh()
     }
 
     /// Shortens the answer of a tool beyond the shell and the edit tool as a command's output is
@@ -894,22 +958,17 @@ struct Running {
 }
 
 impl Running {
-    /// Waits for the command to end, or stops it when the limit runs out or `stop` gives another
-    /// reason. Returns how it ended, its output, and the pipe if a job still holds it open.
+    /// Waits for the command to end, or stops it when `stop` gives a reason. Returns how it ended,
+    /// and the pipe if a process that it left still holds it open.
     async fn finish(
         mut self,
-        limit: TimeLimit,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        saver: OutputSaver,
-        mask: Mask,
-        live: &mut LiveOutput,
-    ) -> (Ending, Capped, Option<Receiver>) {
-        let mut cap = OutputCap::new(saver, mask);
+        output: &mut impl OutputSink,
+    ) -> (Ending, Option<Receiver>) {
         let mut reading = Reading::Open;
         let ending = {
-            let mut read = pin!(read_into(&mut self.output, &mut cap, live));
-            let mut time_up = pin!(clock.sleep(limit.duration()));
+            let mut read = pin!(read_into(&mut self.output, output));
             let mut stop = pin!(stop);
             let stop = loop {
                 // Biased, so an exit that came at the same moment as the limit counts as an
@@ -917,7 +976,6 @@ impl Running {
                 tokio::select! {
                     biased;
                     status = self.bash.wait() => break Stop::Exited(status),
-                    () = &mut time_up => break Stop::Stopped(Ending::TimedOut(limit)),
                     ending = &mut stop => break Stop::Stopped(ending),
                     result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
                 }
@@ -949,11 +1007,9 @@ impl Running {
             }
         };
         if let Reading::Ended(Err(error)) = &reading {
-            cap.note_read_error(error);
+            output.note_read_error(error);
         }
-        cap.end(live);
-        let still_open = reading.is_open().then_some(self.output);
-        (ending, cap.finish(), still_open)
+        (ending, reading.is_open().then_some(self.output))
     }
 }
 
@@ -968,14 +1024,14 @@ async fn first_opened<'a>(look: impl Fn() -> Option<&'a Path>, clock: &impl Cloc
     }
 }
 
-/// Why the command is to stop, once the prompt is cancelled or a closed path may be open.
+/// Why the command is to stop, once `stop` says so or a closed path may be open.
 async fn stopped_by(
-    cancel: impl Future<Output = ()>,
+    stop: impl Future<Output = Ending>,
     opened: impl Future<Output = PathBuf>,
 ) -> Ending {
     tokio::select! {
         biased;
-        () = cancel => Ending::Cancelled,
+        ending = stop => ending,
         path = opened => Ending::ClosedFileOpened(path),
     }
 }
@@ -1043,22 +1099,41 @@ where
     }
 }
 
-/// Reads the pipe into the cap and the live output until every process holding its other end
-/// has closed it.
-async fn read_into(
-    pipe: &mut Receiver,
-    cap: &mut OutputCap,
-    live: &mut LiveOutput,
-) -> io::Result<()> {
+/// Where the output of a running command goes.
+pub(crate) trait OutputSink: Send {
+    /// Takes the next bytes of the output. The command is held up once its pipe is full while this
+    /// waits.
+    fn push(&mut self, bytes: &[u8]) -> impl Future<Output = ()> + Send;
+
+    /// Hears that the rest of the output is lost.
+    fn note_read_error(&mut self, error: &io::Error);
+}
+
+/// The output of a command that a tool call waits for.
+struct CommandOutput {
+    cap: OutputCap,
+    live: LiveOutput,
+}
+
+impl OutputSink for CommandOutput {
+    async fn push(&mut self, bytes: &[u8]) {
+        let shown = self.cap.push(bytes);
+        self.live.push(&shown);
+    }
+
+    fn note_read_error(&mut self, error: &io::Error) {
+        self.cap.note_read_error(error);
+    }
+}
+
+/// Reads the pipe into `output` until every process holding its other end has closed it.
+async fn read_into(pipe: &mut Receiver, output: &mut impl OutputSink) -> io::Result<()> {
     // On the heap, so the future that holds it stays small.
     let mut buffer = vec![0; 8 * 1024];
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) => return Ok(()),
-            Ok(count) => {
-                let shown = cap.push(&buffer[..count]);
-                live.push(&shown);
-            }
+            Ok(count) => output.push(&buffer[..count]).await,
             Err(error) => return Err(error),
         }
     }
@@ -1251,17 +1326,12 @@ impl Default for Capped {
     }
 }
 
-/// Keeps the first and last `KEPT_BYTES` of a stream as it arrives, so a long output never sits
-/// in memory, and passes every byte to the saver.
+/// Keeps the start and the end of a command's output, and passes every byte to the saver.
 #[derive(Debug)]
 struct OutputCap {
     saver: OutputSaver,
     mask: Mask,
-    head: Vec<u8>,
-    // The last bytes after the head, oldest first once rotated by `start`.
-    tail: Vec<u8>,
-    start: usize,
-    total: u64,
+    ends: KeptEnds,
     read_error: Option<String>,
 }
 
@@ -1270,10 +1340,7 @@ impl OutputCap {
         OutputCap {
             saver,
             mask,
-            head: Vec::new(),
-            tail: Vec::new(),
-            start: 0,
-            total: 0,
+            ends: KeptEnds::default(),
             read_error: None,
         }
     }
@@ -1293,28 +1360,9 @@ impl OutputCap {
         live.push(&held);
     }
 
-    fn keep(&mut self, mut bytes: &[u8]) {
+    fn keep(&mut self, bytes: &[u8]) {
         self.saver.push(bytes);
-        self.total += bytes.len() as u64;
-        let room = KEPT_BYTES - self.head.len();
-        let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
-        self.head.extend_from_slice(to_head);
-        bytes = rest;
-        if bytes.len() >= KEPT_BYTES {
-            self.tail.clear();
-            self.tail
-                .extend_from_slice(&bytes[bytes.len() - KEPT_BYTES..]);
-            self.start = 0;
-            return;
-        }
-        for &byte in bytes {
-            if self.tail.len() < KEPT_BYTES {
-                self.tail.push(byte);
-            } else {
-                self.tail[self.start] = byte;
-                self.start = (self.start + 1) % KEPT_BYTES;
-            }
-        }
+        self.ends.push(bytes);
     }
 
     fn note_read_error(&mut self, error: &io::Error) {
@@ -1323,37 +1371,24 @@ impl OutputCap {
         ));
     }
 
-    fn finish(mut self) -> Capped {
-        self.tail.rotate_left(self.start);
+    fn finish(self) -> Capped {
         let saved = self.saver.finish();
-        let kept = (self.head.len() + self.tail.len()) as u64;
-        let mut capped = if kept == self.total {
-            let mut all = self.head;
-            all.extend_from_slice(&self.tail);
-            Capped {
-                text: output_text(&all),
-                bytes_left_out: 0,
-                saved,
-            }
-        } else {
-            let head = &self.head[..whole_chars_end(&self.head)];
-            let tail = &self.tail[whole_chars_start(&self.tail)..];
-            let left_out = self.total - (head.len() + tail.len()) as u64;
-            Capped {
-                text: format!(
-                    "{}\n{}\n{}",
-                    output_text(head),
-                    left_out_line(left_out, &saved),
-                    output_text(tail)
-                ),
-                bytes_left_out: left_out,
-                saved,
-            }
-        };
-        if let Some(note) = self.read_error {
-            capped.text.push_str(&note);
+        let Shown {
+            mut text,
+            left_out: bytes_left_out,
+            end,
+        } = self.ends.shown();
+        if bytes_left_out > 0 {
+            text = format!("{text}\n{}\n{end}", left_out_line(bytes_left_out, &saved));
         }
-        capped
+        if let Some(note) = self.read_error {
+            text.push_str(&note);
+        }
+        Capped {
+            text,
+            bytes_left_out,
+            saved,
+        }
     }
 }
 
@@ -1381,45 +1416,6 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
             with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", "no file was made")
         }
     }
-}
-
-/// Where the last whole character of `bytes` ends, so a cut there splits no character.
-pub(crate) fn whole_chars_end(bytes: &[u8]) -> usize {
-    let lead = bytes
-        .iter()
-        .rposition(|&byte| !is_continuation(byte))
-        .unwrap_or(0);
-    let needed = match bytes.get(lead) {
-        Some(&byte) if byte >= 0xF0 => 4,
-        Some(&byte) if byte >= 0xE0 => 3,
-        Some(&byte) if byte >= 0xC0 => 2,
-        _ => 1,
-    };
-    // Only the last three bytes can belong to a character the cut would split.
-    if bytes.len() - lead < needed && bytes.len() - lead <= 3 {
-        lead
-    } else {
-        bytes.len()
-    }
-}
-
-/// Where the first whole character of `bytes` starts, skipping the end of one cut in two.
-fn whole_chars_start(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .take(3)
-        .take_while(|&&byte| is_continuation(byte))
-        .count()
-}
-
-/// The text the model reads for output bytes. Bytes that are not UTF-8 show as U+FFFD, and so
-/// does a NUL byte, since some providers refuse a request that holds one.
-pub(crate) fn output_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\0', "\u{FFFD}")
-}
-
-fn is_continuation(byte: u8) -> bool {
-    byte & 0b1100_0000 == 0b1000_0000
 }
 
 /// The text the model reads: how the command ended, then what it printed.
@@ -1616,6 +1612,13 @@ mod tests {
         )
     }
 
+    fn unwatched() -> CommandOutput {
+        CommandOutput {
+            cap: cap_with_no_room(),
+            live: LiveOutput::channel(1).0,
+        }
+    }
+
     /// The line for `left_out` bytes cut from an output that `cap_with_no_room` could not save.
     fn not_saved_line(left_out: usize) -> String {
         format!(
@@ -1767,20 +1770,6 @@ mod tests {
     }
 
     #[test]
-    fn whole_characters_at_the_cut_are_kept() {
-        assert_eq!(whole_chars_end("abé".as_bytes()), 4);
-        assert_eq!(whole_chars_end(&"ab€".as_bytes()[..4]), 2);
-        assert_eq!(whole_chars_end(&"a😀".as_bytes()[..4]), 1);
-        assert_eq!(whole_chars_end("a😀".as_bytes()), 5);
-        assert_eq!(whole_chars_end(&[b'a', 0x80, 0x80, 0x80, 0x80]), 5);
-        assert_eq!(whole_chars_end(b""), 0);
-        assert_eq!(whole_chars_start(&"€x".as_bytes()[1..]), 2);
-        assert_eq!(whole_chars_start(&"😀x".as_bytes()[1..]), 3);
-        assert_eq!(whole_chars_start(&[0x80, 0x80, 0x80, 0x80, b'x']), 3);
-        assert_eq!(whole_chars_start(b"x"), 0);
-    }
-
-    #[test]
     fn a_read_error_is_shown_after_the_output() {
         let mut cap = cap_with_no_room();
         cap.push(b"partial");
@@ -1839,13 +1828,7 @@ mod tests {
         // closes the output within the bound.
         watchdog.kill_again();
         let stopped = tokio::time::timeout(Duration::from_secs(1), async {
-            read_into(
-                &mut output,
-                &mut cap_with_no_room(),
-                &mut LiveOutput::channel(1).0,
-            )
-            .await
-            .unwrap();
+            read_into(&mut output, &mut unwatched()).await.unwrap();
             (
                 bash.wait().await.unwrap(),
                 watchdog.process.wait().await.unwrap(),
@@ -1883,11 +1866,9 @@ mod tests {
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
         let mut output = Receiver::from_owned_fd(output.into()).unwrap();
-        let mut cap = cap_with_no_room();
+        let mut unwatched = unwatched();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
-            read_into(&mut output, &mut cap, &mut LiveOutput::channel(1).0)
-                .await
-                .unwrap();
+            read_into(&mut output, &mut unwatched).await.unwrap();
             bash.wait().await.unwrap()
         })
         .await;
