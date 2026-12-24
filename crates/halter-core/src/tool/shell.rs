@@ -2,6 +2,7 @@
 
 pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
+mod git_watch;
 pub mod restoration;
 mod sandboxed_edit;
 mod start_lock;
@@ -32,6 +33,7 @@ use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
@@ -61,6 +63,8 @@ use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
 pub(crate) use crate::tool::shell::start_lock::STARTING;
 use crate::tool::shell::start_lock::Starting;
+use git_watch::GitWatch;
+pub(crate) use git_watch::SharedLook;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -180,6 +184,9 @@ pub struct ShellRun {
     /// when the shell has no proxy or the command asked for no host. A refused host is also
     /// named at the end of `output`.
     pub network: Option<NetworkUse>,
+    /// What the command added to Git repositories in the project that could start a program outside
+    /// the sandbox, and whether it is gone. It is also told at the end of `output`.
+    pub git: GitFindings,
 }
 
 /// What the command of a job did, once none of its processes is left.
@@ -247,6 +254,8 @@ pub struct Shell {
     /// The paths that are looked at once a second while a command runs, since it can run for
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
+    /// Where to look for Git repositories around each command, or none when that is not done.
+    git_watch: Option<GitWatch>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
     /// The ports of background jobs that the next command, and only that one, reaches on macOS.
@@ -284,10 +293,20 @@ impl fmt::Debug for Shell {
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
+            .field("git_watch", &self.git_watch)
             .field("ports", &self.ports)
             .field("job_ports_open_next", &self.job_ports_open_next)
             .finish_non_exhaustive()
     }
+}
+
+/// Adds `line` to `text`, on a line of its own. The text the model reads starts with how the command
+/// ended, so it is never empty.
+fn push_line(text: &mut String, line: &str) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
 }
 
 /// How a command is started.
@@ -327,6 +346,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
@@ -356,6 +376,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
@@ -414,6 +435,30 @@ impl Shell {
                 .collect(),
         );
         self
+    }
+
+    /// This shell, which takes away after each command what that command added to Git repositories
+    /// in `places` and that could start a program outside the sandbox. A job is not watched.
+    #[must_use]
+    pub fn watching_git(self, places: WatchedPlaces) -> Shell {
+        self.watching_git_together(places, SharedLook::default())
+    }
+
+    /// As [`Shell::watching_git`], for one of the shells that share `look`. Their commands may run
+    /// side by side, and `places` are the same for all of them.
+    #[must_use]
+    pub(crate) fn watching_git_together(
+        mut self,
+        places: WatchedPlaces,
+        look: SharedLook,
+    ) -> Shell {
+        self.git_watch = Some(GitWatch { places, look });
+        self
+    }
+
+    /// Whether this shell looks at Git repositories around its commands.
+    pub(crate) fn watches_git(&self) -> bool {
+        self.git_watch.is_some()
     }
 
     /// This shell, which goes by what `free` says is free on the disk that holds a folder.
@@ -503,6 +548,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
@@ -525,6 +571,10 @@ impl Shell {
     ///   runs.
     /// - In a sandbox, nothing starts while the workspace holds `HEAD` with `objects` or
     ///   `commondir`, as a bare Git repository does; the run ends as could not start.
+    /// - A shell that watches Git looks at the project's repositories before the command, and
+    ///   nothing runs when it can't. However the command ends, what it added to their settings and
+    ///   hooks that could start a program is taken away again before this returns, and the output
+    ///   says so. That is not done when the future is dropped or Halter dies.
     /// - A shell for a job looks once a second whether the paths its sandbox closes are still
     ///   closed, and stops the command when one may be open: with SIGKILL at once on Linux, and
     ///   as at a limit on macOS.
@@ -578,16 +628,32 @@ impl Shell {
             cap: OutputCap::new(saver, self.mask.fresh()),
             live,
         };
-        let stop = async {
-            tokio::select! {
-                biased;
-                () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
-                ending = stop => ending,
+        // This and the steps are on the heap, so the future that holds them stays small.
+        let mut stop = Box::pin(stop);
+        let looked = Box::pin(self.look_at_git(stop.as_mut(), clock)).await;
+        let (ending, duration, git) = match looked {
+            Err(ending) => {
+                // They were for this command and no other.
+                self.granted_next.clear();
+                (ending, Duration::ZERO, GitFindings::default())
+            }
+            Ok(before) => {
+                let stop = async {
+                    tokio::select! {
+                        biased;
+                        () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
+                        ending = stop => ending,
+                    }
+                };
+                let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
+                let (ending, duration) = launched.await;
+                let git = match before {
+                    Some(before) => Box::pin(self.undo_in_git(before, clock)).await,
+                    None => GitFindings::default(),
+                };
+                (ending, duration, git)
             }
         };
-        // On the heap, so the future that holds it stays small.
-        let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
-        let (ending, duration) = launched.await;
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
         let capped = cap.finish();
@@ -598,11 +664,10 @@ impl Shell {
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
-            // The model's text always starts with how the command ended, so it is never empty.
-            if !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&refused_hosts_line(&network.refused));
+            push_line(&mut output, &refused_hosts_line(&network.refused));
+        }
+        if !git.is_empty() {
+            push_line(&mut output, &git.for_the_model());
         }
         ShellRun {
             output,
@@ -611,6 +676,7 @@ impl Shell {
             duration,
             output_file,
             network,
+            git,
         }
     }
 
@@ -805,6 +871,27 @@ impl Shell {
     /// `keep_answer`.
     pub(crate) fn keep_files(&mut self, files: &[AnsweredFile], seq: u64) -> Vec<String> {
         save_files(&mut self.outputs, &self.mask, files, seq)
+    }
+
+    /// Makes an edit, with a watch over Git around it as around a command: a file with any name can
+    /// hold the settings of a repository. Returns what came of the edit, and what was found after
+    /// it.
+    ///
+    /// Fails with the reason when `stop` ends the look before the edit, or that look fails, and then
+    /// the edit was not made. After that `stop` changes nothing.
+    pub(crate) async fn edit_watched(
+        &self,
+        request: &EditRequest,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+    ) -> Result<(EditReply, GitFindings), Ending> {
+        let before = self.look_at_git(stop, clock).await?;
+        let reply = self.edit(request).await;
+        let findings = match before {
+            Some(before) => self.undo_in_git(before, clock).await,
+            None => GitFindings::default(),
+        };
+        Ok((reply, findings))
     }
 
     /// Takes one step of an edit where this shell's commands run: in this process for a plain
@@ -1856,6 +1943,34 @@ mod tests {
 
     fn behind_the_gate(command: &str, input: &[u8]) -> (Option<i32>, String) {
         behind_the_gate_with(command, input, None)
+    }
+
+    #[tokio::test]
+    async fn a_credential_goes_to_no_later_command_when_the_one_it_was_for_does_not_start() {
+        let folder = std::env::temp_dir().join(format!("halter-grant-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let outputs = OutputFolder::new(
+            &folder,
+            OutputLimits {
+                per_call: 1000,
+                per_session: 1000,
+            },
+        );
+        // Outside a sandbox nobody can look at the repositories, so no command starts.
+        let mut shell =
+            Shell::new(folder.clone(), Vec::new(), outputs).watching_git(WatchedPlaces::default());
+        shell.grant_next(vec![("CI_TOKEN".into(), "made-up".into())]);
+        let clock = crate::clock::ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
+        let (live, _pieces) = LiveOutput::channel(1);
+        let limit = TimeLimit::Command(Duration::from_secs(1));
+        let run = shell.run("true", 1, limit, &clock, pending(), live).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            matches!(run.ending, Ending::CouldNotStart(_)),
+            "{:?}",
+            run.ending
+        );
+        assert_eq!(shell.granted_next, []);
     }
 
     #[test]
