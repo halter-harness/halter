@@ -3,11 +3,14 @@
 
 use std::fs;
 use std::future::pending;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::sandbox::hidden_paths::built_in_hidden;
 use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
 use nix::sys::stat::Mode;
@@ -571,6 +574,46 @@ async fn nothing_can_be_made_in_the_place_of_a_hidden_folder() {
         "{}",
         run.output
     );
+}
+
+#[tokio::test]
+async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden = built_in_hidden(&scratch.path("home"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let listen = |socket: &str| {
+        let socket = scratch.path(socket);
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        // The sandbox maps root to another user, who may connect only where everyone may.
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o777)).unwrap();
+        let connect = format!(
+            "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'",
+            socket.display()
+        );
+        (listener, connect)
+    };
+
+    let (_other, connect) = listen("home/other/s");
+    let reached = run(&mut shell, &connect).await;
+    assert_eq!(exit_code(&reached), 0, "{}", reached.output);
+
+    for socket in [
+        "home/.colima/default/docker.sock",
+        "home/.config/colima/default/docker.sock",
+        "home/.rd/docker.sock",
+        "home/.local/share/rancher-desktop/lima/0/ssh.sock",
+        "home/.1password/agent.sock",
+    ] {
+        let (_listener, connect) = listen(socket);
+        let refused = run(&mut shell, &connect).await;
+        assert!(
+            refused.output.contains("No such file or directory"),
+            "{socket}: {}",
+            refused.output
+        );
+    }
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 //! The built-in list of paths a sandboxed command can neither read nor write: where credentials,
-//! shell history and browser profiles live.
+//! shell history, browser profiles and, on Linux, the sockets of Docker and of key agents live.
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +60,18 @@ const BROWSER_FOLDERS: [&str; 12] = [
     "Library/Keychains",
 ];
 
+/// Folders where Docker or a key agent listens on a Unix socket. A socket that a command can see
+/// it can also use, and the program behind it runs outside the sandbox.
+const SOCKET_FOLDERS: [&str; 5] = [
+    ".colima",
+    // Where Colima keeps its files when there is no `.colima`.
+    ".config/colima",
+    ".rd",
+    // Rancher Desktop's virtual machine, with the socket of an open SSH connection into it.
+    ".local/share/rancher-desktop",
+    ".1password",
+];
+
 /// Whether `relative`, a path inside a folder that may be the user's home, is or lies in one
 /// of the credential folders or files of the built-in list.
 pub(crate) fn in_credential_place(relative: &Path) -> bool {
@@ -71,12 +83,21 @@ pub(crate) fn in_credential_place(relative: &Path) -> bool {
 
 /// The built-in hidden paths under the user's `home` folder, credentials first. A path that
 /// does not exist on this machine is in the list all the same; the sandbox skips it.
+///
+/// The folders with the sockets of Docker and of key agents are in it on Linux alone. On macOS
+/// the sandbox lets a command connect to no socket there, and `.rd` also holds programs.
 pub fn built_in_hidden(home: &Path) -> Vec<PathBuf> {
+    let socket_folders: &[&str] = if cfg!(target_os = "linux") {
+        &SOCKET_FOLDERS
+    } else {
+        &[]
+    };
     CREDENTIAL_FOLDERS
         .iter()
         .chain(&CREDENTIAL_FILES)
         .chain(&HISTORY_FILES)
         .chain(&BROWSER_FOLDERS)
+        .chain(socket_folders)
         .map(|path| home.join(path))
         .collect()
 }
@@ -96,6 +117,13 @@ mod tests {
             );
         }
         assert!(hidden.iter().all(|path| path.starts_with("/home/someone/")));
+    }
+
+    #[test]
+    fn folders_with_sockets_are_hidden_on_linux_alone() {
+        let hidden = built_in_hidden(Path::new("/home/someone"));
+        let is_hidden = hidden.contains(&PathBuf::from("/home/someone/.rd"));
+        assert_eq!(is_hidden, cfg!(target_os = "linux"));
     }
 
     #[test]

@@ -1,13 +1,13 @@
 # Projects that use Docker
 
-Commands shouldn't use Docker. Whoever can talk to it can start a container with your whole disk in it, which would undo everything else the sandbox does. Halter keeps `~/.docker` and the usual place of Docker's socket out of reach, and `docker ps` in a session says that it can't connect. Don't open the socket with `writable` in the policy file.
+Commands shouldn't use Docker. Whoever can talk to it can start a container with your whole disk in it, which would undo everything else the sandbox does. Halter keeps `~/.docker` and the usual place of Docker's socket out of reach, on Linux also the folders of Colima and Rancher Desktop, and `docker ps` in a session says that it can't connect. Don't open the socket with `writable` in the policy file.
 
-On Linux, Colima, Rancher Desktop and rootless setups can keep the socket in your home folder, where commands could find it. Hide its folder:
+On Linux, another setup can keep the socket elsewhere in your home folder, where commands could find it. `docker context ls` shows where it is. Hide its folder:
 
 ```toml
 # ~/.halter/policy.toml
 [files]
-hidden = ["~/.colima", "~/.rd"]
+hidden = ["~/.lima"]
 ```
 
 You run the containers, and the model works with what is in them.
