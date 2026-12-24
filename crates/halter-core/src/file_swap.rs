@@ -15,7 +15,7 @@ const OWNER_WRITES: u32 = 0o200;
 
 /// New content for a file, written beside it. Dropping it unused removes it.
 #[derive(Debug)]
-pub(super) struct FileSwap {
+pub(crate) struct FileSwap {
     target: PathBuf,
     beside: PathBuf,
     /// The new content, open.
@@ -26,7 +26,7 @@ pub(super) struct FileSwap {
 
 /// Why the new content did not take the file's place. The file is then as it was.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SwapError {
+pub(crate) enum SwapError {
     /// The file no longer holds what it held.
     #[error("another program changed the file")]
     FileChanged,
@@ -39,7 +39,7 @@ impl FileSwap {
     /// Writes `text` beside `target`, which must not be a link, and waits until the disk has it.
     /// Until it takes the place of `target` nobody may read it, since only the name of `target`
     /// is hidden from commands. A `target` that is read-only or another user's is refused.
-    pub(super) fn prepare(target: &Path, text: &str) -> io::Result<FileSwap> {
+    pub(crate) fn prepare(target: &Path, text: &str) -> io::Result<FileSwap> {
         let replaced = match fs::symlink_metadata(target) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -83,7 +83,7 @@ impl FileSwap {
     /// and waits until the disk has the change. `old` is what the file held when the new content
     /// was made from it, or none when it was missing. When it holds something else by now, it is
     /// left alone.
-    pub(super) fn put_in_place(self, old: Option<&str>) -> Result<(), SwapError> {
+    pub(crate) fn put_in_place(self, old: Option<&str>) -> Result<(), SwapError> {
         let now = match fs::read(&self.target) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => None,

@@ -8,7 +8,7 @@
       gets the whole conversation, with the files and the command output in it.
 
       example-cloud:397b runs on Ollama's servers, so the conversation leaves this machine.
-      Halter asks each time you change to such a model.
+      Halter asks each time you change to such a model, and new sessions don't start with it.
 
 
 

@@ -6,8 +6,8 @@
       Model            Runs on
 
    ❯  deepseek-flash   DeepSeek
-      return use this model
-      ← → change the effort
+      return use it
+      ↓ go to the list   ← → effort
 
    esc clear the search  cost $0.0041
 --- fills
