@@ -389,6 +389,29 @@ fn a_background_job_stays_on_the_list_when_the_calls_about_it_go() {
 }
 
 #[test]
+fn a_look_at_a_file_or_the_web_is_only_counted_and_a_servers_tool_stays() {
+    let mut record = Record::new();
+    record.prompt("Look it up.");
+    for (tool, input) in [
+        ("view", json!({"path": "src/dates.py"})),
+        ("web_search", json!({"query": "whole days"})),
+        ("web_fetch", json!({"address": "https://example.com/days"})),
+        ("crm__add", json!({"name": "Ada"})),
+    ] {
+        record.asks_for(tool, &input);
+        record.starts(tool, &input);
+        record.ends("completed", None, "fine");
+    }
+    record.notes(&"Next: docs. ".repeat(400));
+    record.compact_all(NO_HURRY, &BTreeMap::new());
+    record.says("Done.");
+    let (_, mut shortened) = record.compact_all(5_000, &BTreeMap::new());
+    let digest = shortened.pop_first().expect("it is over its share").1;
+    assert!(digest.contains("Not listed: 3 calls"), "{digest}");
+    assert!(digest.contains(r#"crm__add {"name":"Ada"}"#), "{digest}");
+}
+
+#[test]
 fn a_digest_in_another_form_is_whole_or_one_line() {
     let mut seen = BTreeSet::new();
     for limit in (100..2_000).step_by(100) {
