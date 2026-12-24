@@ -1432,6 +1432,7 @@ fn switch_here(
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
+        | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }
@@ -1575,6 +1576,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
+        | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }

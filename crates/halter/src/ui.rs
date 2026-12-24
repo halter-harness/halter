@@ -39,6 +39,7 @@ mod layout;
 mod listed_jobs;
 mod model_facts;
 pub(crate) mod model_page;
+mod model_wait;
 mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
@@ -161,7 +162,7 @@ use crate::ui::glyphs::Glyphs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
-use crate::ui::settings_page::InForce;
+use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
@@ -962,6 +963,13 @@ fn in_force(
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
         keep_days: policy.checkpoints.keep_days,
+        wait_for_model: WaitForModel {
+            minutes: args
+                .session
+                .caps
+                .wait_for_model(policy, &PersonAt::Terminal),
+            is_a_flag: args.session.caps.wait_for_model_minutes.is_some(),
+        },
         only_local: policy.only_local,
     }
 }
