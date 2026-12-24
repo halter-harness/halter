@@ -112,11 +112,14 @@ async fn noted(home: &Path, model: LocalModel, files: Vec<LocalFile>) -> Result<
         // The whole model is here, so what came of it is of no use, and the list forgets it below.
         // Unless it is that download, which was killed before it was noted.
         let its_own = file_places(home, begun);
-        let real = |file: &PathBuf| file.canonicalize().ok();
-        let added: Vec<_> = read.iter().filter_map(|file| real(&file.path)).collect();
+        let resolved = |file: &PathBuf| file.canonicalize().ok();
+        let added: Vec<_> = read
+            .iter()
+            .filter_map(|file| resolved(&file.path))
+            .collect();
         let is_added = its_own
             .iter()
-            .filter_map(real)
+            .filter_map(resolved)
             .any(|file| added.contains(&file));
         if !is_added {
             let deleted = model_folder(home).delete(&its_own);
