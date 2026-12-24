@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
-use crate::scratch::Scratch;
+use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{Last, OnTerminal, RETURN_PAUSE, wait_for_the_prompts_end};
 
 const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
@@ -449,4 +449,103 @@ fn a_session_started_with_a_model_flag_keeps_the_profile_file_as_it_is() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), before);
+}
+
+// On a Mac the key would go into the Keychain of whoever runs the tests.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_whose_key_is_gone_goes_on_once_the_key_is_stored() {
+    use crate::stored_keys::{STORED, store_a_key_for};
+
+    let replies = vec![text("The dates are fixed."), text("Nothing to see.")];
+    let server = ModelServer::start(replies);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let ran = output(scratch.run("fix the dates", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{}", last_error_line(&ran));
+
+    let id = scratch.session_id();
+    let env = [("EXAMPLE_API_KEY", "")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &["--resume", &id], &env);
+    halter.written.wait_for_a_row("Nothing can be sent yet");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("The dates are fixed.");
+    store_a_key_for(&server.base_url, &scratch);
+    halter.press("look again\r");
+    halter
+        .written
+        .wait_for_a_row("This session has its new key now.");
+    halter.press("\r");
+    let ended = || scratch.record().matches("prompt_ended").count();
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].body["model"], "example-model-1");
+    let key = requests[1].authorization.as_deref();
+    assert_eq!(key, Some(format!("Bearer {STORED}").as_str()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_session_without_a_key_goes_on_once_the_key_is_stored() {
+    use crate::stored_keys::{STORED, store_a_key_for};
+
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [("EXAMPLE_API_KEY", "")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for_a_row("Nothing can be sent yet");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    store_a_key_for(&server.base_url, &scratch);
+    halter.press("fix the dates\r");
+    halter
+        .written
+        .wait_for_a_row("This session has its new key now.");
+    halter.press("\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let key = requests[0].authorization.as_deref();
+    assert_eq!(key, Some(format!("Bearer {STORED}").as_str()));
+}
+
+#[test]
+fn a_session_whose_key_is_gone_opens_with_the_models_and_goes_on_with_another() {
+    let replies = vec![text("The dates are fixed."), text("Nothing to see.")];
+    let server = ModelServer::start(replies);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let ran = output(scratch.run("fix the dates", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{}", last_error_line(&ran));
+    let own = own_profile(&scratch);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::copy(scratch.path().join("profile.toml"), own).unwrap();
+    save_another_model(&scratch, true);
+
+    let env = [OTHER_KEY, ("EXAMPLE_API_KEY", "")];
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with_env(&scratch, &["--resume", &id], &env);
+    halter.written.wait_for_a_row("Choose a model");
+    halter.written.wait_for_a_row("Nothing can be sent yet");
+    halter.press("/model-2\r");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
+    halter.press("look again\r");
+    let ended = || scratch.record().matches("prompt_ended").count();
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].body["model"], "example-model-2");
 }
