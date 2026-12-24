@@ -1,10 +1,9 @@
 //! The way from Halter to the socket of the program that runs a model, short enough for the system.
 
-use std::fs::File;
+use std::fs::{self, File, Metadata};
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +27,8 @@ pub struct ModelSocket {
 
 impl ModelSocket {
     /// The way to the socket `name` in `folder`. The folder has to be there, and the socket can come
-    /// later.
+    /// later. Fails when the folder can't be opened, and when its path is too long on a disk where
+    /// the system knows no shorter one.
     pub(crate) fn in_folder(folder: &Path, name: &str) -> io::Result<ModelSocket> {
         let path = folder.join(name);
         if is_short_enough(&path) {
@@ -37,10 +37,18 @@ impl ModelSocket {
                 _folder: None,
             });
         }
-        let folder = File::open(folder)?;
+        let open = File::open(folder)?;
+        let found = open.metadata()?;
+        let short = short_path(&open, &found);
+        if !leads_to(&short, &found) {
+            return Err(io::Error::other(format!(
+                "the path {} is too long for a socket",
+                path.display()
+            )));
+        }
         Ok(ModelSocket {
-            path: short_path(&folder)?.join(name),
-            _folder: Some(folder),
+            path: short.join(name),
+            _folder: Some(open),
         })
     }
 
@@ -52,23 +60,23 @@ impl ModelSocket {
 
 /// Linux shows a process its own open files, and a path can go on from there.
 #[cfg(target_os = "linux")]
-#[expect(clippy::unnecessary_wraps, reason = "macOS has to look at the folder")]
-fn short_path(folder: &File) -> io::Result<PathBuf> {
-    let number = folder.as_raw_fd().to_string();
-    Ok(Path::new("/proc/self/fd").join(number))
+fn short_path(folder: &File, _found: &Metadata) -> PathBuf {
+    Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string())
 }
 
-/// macOS finds a folder by the numbers of its disk and of itself.
+/// macOS finds a folder by the numbers of its disk and of itself, on most kinds of disk.
 #[cfg(target_os = "macos")]
-fn short_path(folder: &File) -> io::Result<PathBuf> {
-    let found = folder.metadata()?;
-    let numbers = [found.dev(), found.ino()].map(|number| number.to_string());
-    Ok(Path::new("/.vol").join(numbers.join("/")))
+fn short_path(_folder: &File, found: &Metadata) -> PathBuf {
+    Path::new("/.vol").join(format!("{}/{}", found.dev(), found.ino()))
+}
+
+/// Whether `path` leads to the folder that was `found`.
+fn leads_to(path: &Path, found: &Metadata) -> bool {
+    fs::metadata(path).is_ok_and(|there| (there.dev(), there.ino()) == (found.dev(), found.ino()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::*;
@@ -90,7 +98,10 @@ mod tests {
         assert!(UnixStream::connect(deep.join("s")).is_err());
         let reached = ModelSocket::in_folder(&deep, "s").unwrap();
         let connected = UnixStream::connect(reached.path());
+        let found = fs::metadata(&deep).unwrap();
+        let leads = [&deep, &top, &top.join("missing")].map(|path| leads_to(path, &found));
         fs::remove_dir_all(&top).unwrap();
         connected.unwrap();
+        assert_eq!(leads, [true, false, false]);
     }
 }
