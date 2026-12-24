@@ -190,6 +190,7 @@ def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_p
         wrong = [option for option in question["options"] if option != right]
         if question["kind"] == "rule":
             assert right in given and not given & set(wrong)
+            assert len(wrong) == 3
         elif question["kind"] == "order":
             assert order.index(right) < min(order.index(option) for option in wrong)
             asked_about += question["options"]

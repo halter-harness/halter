@@ -283,7 +283,7 @@ def test_the_counts_tell_the_views_and_kinds_apart(
 def test_a_run_that_is_not_whole_decides_nothing(
     setup: Setup, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert setup.main("run", "--cap-usd", "7", "--workers", "1") == 1
+    assert setup.main("run", "--cap-usd", "6.5", "--workers", "1") == 1
     capsys.readouterr()
     assert setup.main("count") == 1
     printed = json.loads(capsys.readouterr().out)
@@ -392,7 +392,7 @@ def test_writing_questions_stops_at_its_cap(setup: Setup) -> None:
     (setup.folder / "decisions.jsonl").unlink()
     setup.script({"s": {"text": json.dumps(WRITTEN)}})
     profile = setup.root / "profile.toml"
-    assert not decide(setup.halter, profile, setup.folder, 1.0, "made up")
+    assert not decide(setup.halter, profile, setup.folder, 0.5, "made up")
     assert len(setup.asked()) == 1
 
 
