@@ -74,9 +74,10 @@ pub enum CheckpointFailure {
     },
     /// The workspace holds more than a store takes. This one ends checkpoints for the process.
     OverLimit {
-        /// How many files there are to store.
+        /// How many files there are to store. When `bytes` is 0 it is how many are listed, and some
+        /// of them could be too big or unreadable.
         files: u64,
-        /// How many bytes they hold.
+        /// How many bytes they hold, or 0 when the files were so many that none was looked at.
         bytes: u64,
     },
 }
