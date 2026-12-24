@@ -33,6 +33,8 @@ pub enum PolicyChange {
     Checkpoints(bool),
     /// How many days checkpoints are kept.
     CheckpointDays(u32),
+    /// How many minutes a new session waits for a model that can't be reached.
+    WaitForModel(u32),
     /// Whether the model is offered the web search.
     Search(bool),
     /// Whether the model may propose notes about the project.
@@ -120,6 +122,9 @@ impl PolicyChange {
             }
             PolicyChange::CheckpointDays(_) => {
                 Some(PolicyChange::CheckpointDays(policy.checkpoints.keep_days))
+            }
+            PolicyChange::WaitForModel(_) => {
+                Some(PolicyChange::WaitForModel(policy.wait_for_model()))
             }
             PolicyChange::Search(_) => extensions
                 .search
