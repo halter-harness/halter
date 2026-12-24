@@ -1,19 +1,32 @@
 //! Runs sessions whose commands and edits add programs to the settings of Git repositories in the
 //! project, and checks that nothing is left for Git to start outside the sandbox.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
+use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
 use halter_core::nested_git::{GitFinding, GitFindings};
 use halter_core::policy::Policy;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, open};
+use halter_core::session::{Command, SessionSetup, open};
 use serde_json::{Value, json};
 
+use crate::failed_snapshot::TOKEN;
 use crate::host_question::{Scratch, done, prompt_end, reply, send};
 use crate::support::within_3_seconds;
+#[cfg(target_os = "linux")]
+use crate::support::{LIMIT, clock, environment, run, unwatched};
+#[cfg(target_os = "linux")]
+use halter_core::nested_git::WatchedPlaces;
+#[cfg(target_os = "linux")]
+use halter_core::sandbox::bubblewrap::Bubblewrap;
+#[cfg(target_os = "linux")]
+use halter_core::tool::shell::{Ending, Shell};
+#[cfg(target_os = "linux")]
+use std::{future::pending, time::Duration};
 
 const MAKE_LIB: &str = "mkdir -p lib/.git/objects lib/.git/refs lib/.git/hooks && \
     echo 'ref: refs/heads/main' > lib/.git/HEAD && printf '[core]\\n\\tbare = false\\n' > \
@@ -40,11 +53,19 @@ struct Called {
 
 /// Runs a session in `scratch` whose model makes one call.
 async fn called(scratch: &Scratch, tool: &str, input: Value) -> Called {
+    called_with(scratch, scratch.setup(Policy::default()), tool, input).await
+}
+
+async fn called_with(
+    scratch: &Scratch,
+    setup: SessionSetup<ManualClock>,
+    tool: &str,
+    input: Value,
+) -> Called {
     // The sandbox maps root to another user, who must still be able to use the folder.
     let work = scratch.0.join("work");
     fs::set_permissions(&work, fs::Permissions::from_mode(0o777)).expect("the test owns it");
     let model = ScriptedModel::new(vec![call(tool, input), done()]);
-    let setup = scratch.setup(Policy::default());
     let mut session = open(setup, model, None).expect("the session opens");
     send(&session, Command::Message("go on".to_owned())).await;
     let ended = within_3_seconds(prompt_end(&mut session.events)).await;
@@ -142,4 +163,73 @@ async fn plants_nothing_by_an_edit_of(path: &str) {
     assert!(called.output.contains(&told), "{}", called.output);
     let config = fs::read_to_string(git.join("config")).unwrap_or_default();
     assert!(!config.contains("planted"), "{config}");
+}
+
+#[tokio::test]
+async fn a_credential_in_a_name_is_hidden_in_what_is_told() {
+    let scratch = Scratch::new();
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    let command = format!("{MAKE_LIB}; echo planted > lib/.git/hooks/{TOKEN}; mv lib {TOKEN}");
+    let called = called_with(&scratch, setup, "shell", json!({"command": command})).await;
+    let (_, findings) = called.findings.expect("the hook is found");
+    assert_eq!(findings.undone[0].folder, "[CI_TOKEN]");
+    assert_eq!(findings.undone[0].names, ["hooks/[CI_TOKEN]"]);
+    assert!(!called.output.contains(TOKEN), "{}", called.output);
+}
+
+/// A shell in bubblewrap whose look at the repositories is what `look` does in bash, and whose undo
+/// never ends.
+#[cfg(target_os = "linux")]
+fn with_a_look_that(scratch: &crate::support::Scratch, look: &str) -> Shell {
+    let program = scratch.path("bwrap");
+    let script = format!(
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n\
+         case \"$request\" in '{{\"look\"'*) {look};; *) exec sleep 60;; esac;;\n\
+         *) exec bwrap \"$@\";; esac\n"
+    );
+    fs::write(&program, script).expect("the scratch folder is writable");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the test owns it");
+    let entry = env!("CARGO_BIN_EXE_halter").into();
+    let bubblewrap = Bubblewrap::new(program, entry, &scratch.rules());
+    Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs())
+        .watching_git(WatchedPlaces::default())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_command_does_not_run_when_the_repositories_cannot_be_looked_at() {
+    let scratch = crate::support::Scratch::new();
+    let mut shell = with_a_look_that(&scratch, "echo made-up trouble >&2; exit 1");
+    let failed = run(&mut shell, "echo > ran").await;
+    let expected = "the project's Git repositories could not be looked at: made-up trouble";
+    assert_eq!(failed.ending, Ending::CouldNotStart(expected.to_owned()));
+    let mut shell = with_a_look_that(&scratch, "exec sleep 60");
+    let cancel = std::future::ready(());
+    let clock = clock();
+    let running = shell.run("echo > ran", 1, LIMIT, &clock, cancel, unwatched());
+    assert_eq!(within_3_seconds(running).await.ending, Ending::Cancelled);
+    assert!(!scratch.path("work/ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
+    let scratch = crate::support::Scratch::new();
+    let mut shell = with_a_look_that(&scratch, "echo '[]'");
+    let clock = clock();
+    let running = shell.run("echo > ran", 1, LIMIT, &clock, pending(), unwatched());
+    let waits = clock.advance_through_sleep(Duration::from_secs(60));
+    let (ended, ()) = within_3_seconds(async { tokio::join!(running, waits) }).await;
+    assert_eq!(ended.ending, Ending::Exited(0));
+    assert!(scratch.path("work/ran").exists());
+    assert_eq!(ended.git.not_looked.as_deref(), Some("it took too long"));
+    assert!(
+        ended.output.contains("it took too long"),
+        "{}",
+        ended.output
+    );
 }
