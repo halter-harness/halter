@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::event::CalledServer;
 use crate::helper::Helper;
+use crate::inspector::ToInspect;
 use crate::network_use::NetworkUse;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
@@ -84,24 +85,27 @@ pub enum ToolRunner {
     Tool(Arc<dyn RunTool>),
     /// A helper, which the session starts for each call. The call's `question` is what it is asked.
     Helper(Arc<Helper>),
+    /// The session itself, which checks a fault that the inspector of this work reports against its
+    /// own record.
+    Report(Arc<ToInspect>),
 }
 
 impl ToolRunner {
-    /// Ends what the calls left running until the next call, as `RunTool::rest` does. A helper
-    /// leaves nothing running.
+    /// Ends what the calls left running until the next call, as `RunTool::rest` does. Only a
+    /// `Tool` can leave something running.
     pub(crate) async fn rest(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.rest().await,
-            ToolRunner::Helper(_) => {}
+            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
         }
     }
 
-    /// Ends what the calls left running for good, as `RunTool::end` does. A helper leaves nothing
-    /// running.
+    /// Ends what the calls left running for good, as `RunTool::end` does. Only a `Tool` can
+    /// leave something running.
     pub(crate) async fn end(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.end().await,
-            ToolRunner::Helper(_) => {}
+            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
         }
     }
 }
@@ -117,6 +121,8 @@ pub enum OwnTool {
     View,
     /// One that asks a helper.
     Helper,
+    /// The one with which an inspector reports a fault.
+    ReportFinding,
 }
 
 /// Resolves when the call is to stop, and never when it is not.
