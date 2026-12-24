@@ -3,11 +3,12 @@
 use halter_core::approval::DecidedBy;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
+use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
 use halter_core::receipt::{LeftAlonePath, LeftAloneReason, NotTracked, RewindKind};
 use halter_core::report::{
     AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, ReachedBy, Reaching,
-    RefusedBy, SessionReport, SinceLastRun, TimeSpent, Verdict, session_report,
+    RefusedBy, ReportedJob, SessionReport, SinceLastRun, TimeSpent, Verdict, session_report,
 };
 use halter_core::rewind::differences::{FileDifference, FileDifferences};
 use halter_core::rewind::session_changes::SessionChanges;
@@ -564,6 +565,161 @@ fn job_ended() -> Value {
     json!({"job": 1, "ending": "exited", "exit_code": 0, "ran_ms": 5, "output_bytes": 0})
 }
 
+/// Adds a job with this command and, when it ended, how.
+fn add_job(record: &mut Record, job: u32, command: &str, ending: Option<&Value>) {
+    let started = json!({"job": job, "call_id": "call_1", "command": command, "ports": [5173],
+        "output_file": format!("outputs/job-{job}.txt")});
+    record.add("job_started", started);
+    if let Some(ending) = ending {
+        let mut ended = json!({"job": job, "ran_ms": 5, "output_bytes": 0});
+        let fields = ending.as_object().expect("an ending is an object").clone();
+        ended
+            .as_object_mut()
+            .expect("the line is an object")
+            .extend(fields);
+        record.add("job_ended", ended);
+    }
+}
+
+#[test]
+fn every_job_is_in_the_report_also_one_that_was_taken_back() {
+    let mut record = Record::new();
+    record.prompt("serve it");
+    let failed = json!({"ending": "exited", "exit_code": 1});
+    add_job(&mut record, 1, "make test", Some(&failed));
+    record.rewind_conversation(1);
+    add_job(&mut record, 2, "npm run dev", None);
+
+    let report = session_report(&record.lines, None);
+
+    let job = |seq: u64, job: u32, command: &str, ending: Option<JobEnding>| ReportedJob {
+        seq,
+        job,
+        command: command.to_owned(),
+        ports: vec![5173],
+        ran_ms: ending.as_ref().map(|_| 5),
+        ending,
+    };
+    let exited = JobEnding::Exited {
+        exit_code: Some(1),
+        signal: None,
+    };
+    let second = record.lines.last().unwrap().seq;
+    assert_eq!(
+        report.jobs,
+        [
+            job(2, 1, "make test", Some(exited)),
+            job(second, 2, "npm run dev", None),
+        ]
+    );
+    assert!(matches!(
+        report.needs_a_look[..],
+        [NeedsALook::Rewound { .. }]
+    ));
+}
+
+#[test]
+fn a_job_needs_a_look_when_it_failed_or_was_cut_off_and_never_ran_again() {
+    let looks = |jobs: &[(&str, Option<Value>)]| -> Vec<(u32, JobEnding)> {
+        let mut record = Record::new();
+        for (job, (command, ending)) in (1..).zip(jobs) {
+            add_job(&mut record, job, command, ending.as_ref());
+        }
+        let looks = session_report(&record.lines, None).needs_a_look.into_iter();
+        looks
+            .map(|look| match look {
+                NeedsALook::JobEnded { job, ending, .. } => (job, ending),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let ended = |ending: Value| ("make test", Some(ending));
+    for needs_one in [
+        json!({"ending": "exited", "exit_code": 2}),
+        json!({"ending": "exited", "exit_code": null, "signal": 9}),
+        json!({"ending": "exited", "exit_code": null}),
+        json!({"ending": "disk_limit"}),
+        json!({"ending": "closed_file_opened", "path": ".env"}),
+        json!({"ending": "paused_job_moved", "paused_job": 2}),
+        json!({"ending": "failed_to_start", "reason": "no bash"}),
+        json!({"ending": "cut_off"}),
+    ] {
+        let ending: JobEnding = serde_json::from_value(needs_one.clone()).unwrap();
+        assert_eq!(looks(&[ended(needs_one.clone())]), [(1, ending)]);
+        let again = [ended(needs_one), ("make test", None)];
+        assert_eq!(looks(&again), []);
+    }
+    for needs_none in [
+        json!({"ending": "exited", "exit_code": 0}),
+        json!({"ending": "stopped_by_model"}),
+        json!({"ending": "stopped_by_user"}),
+        json!({"ending": "session_closed"}),
+        json!({"ending": "rewound"}),
+    ] {
+        assert_eq!(looks(&[ended(needs_none)]), []);
+    }
+}
+
+#[test]
+fn a_command_that_ran_again_counts_by_its_last_run_as_a_call_or_as_a_job() {
+    let failed = json!({"ending": "exited", "exit_code": 1});
+    let passed = json!({"ending": "exited", "exit_code": 0});
+    let mut record = Record::new();
+    record.run("make test", 2, "");
+    add_job(&mut record, 1, "make test", Some(&passed));
+    add_job(&mut record, 2, "make lint", Some(&failed));
+    record.run("make lint", 0, "");
+    assert_eq!(session_report(&record.lines, None).needs_a_look, []);
+
+    add_job(&mut record, 3, "make lint", Some(&failed));
+    let last = record.run("make test", 2, "");
+    let looks = session_report(&record.lines, None).needs_a_look;
+    let [
+        NeedsALook::JobEnded { job: 3, .. },
+        NeedsALook::CommandFailed { call, .. },
+    ] = &looks[..]
+    else {
+        panic!("{looks:?}");
+    };
+    assert_eq!(*call, named(last, "make test"));
+}
+
+#[test]
+fn a_job_that_was_cut_off_needs_a_look_also_in_turns_taken_back() {
+    let mut record = Record::new();
+    record.prompt("serve it");
+    let cut_off = json!({"ending": "cut_off"});
+    add_job(&mut record, 1, "./deploy", Some(&cut_off));
+    record.rewind_conversation(1);
+
+    let look = NeedsALook::JobEnded {
+        seq: 2,
+        job: 1,
+        command: "./deploy".to_owned(),
+        ending: JobEnding::CutOff,
+        ran_ms: Some(5),
+    };
+    assert_eq!(session_report(&record.lines, None).needs_a_look[0], look);
+    assert_eq!(look.seq(), 2);
+}
+
+#[test]
+fn a_call_about_a_job_is_named_by_what_it_asks_for() {
+    let mut record = Record::new();
+    record.prompt("serve it");
+    let input = json!({"action": "start", "command": "npm run dev"});
+    record.asks_for("job", &input);
+    record.starts("job", &input);
+
+    let started = record.lines.last().unwrap().seq;
+    assert_eq!(
+        session_report(&record.lines, None).needs_a_look,
+        [NeedsALook::NoResult {
+            call: named(started, "Start job: npm run dev")
+        }]
+    );
+}
+
 #[test]
 fn a_job_that_runs_on_may_change_a_file_after_any_snapshot() {
     // It started before the check that ran beside it.
@@ -611,14 +767,27 @@ fn a_rewind_of_files_that_was_cut_off_leaves_open_what_changed() {
 }
 
 #[test]
-fn what_a_background_job_reached_is_not_known() {
+fn what_a_background_job_reached_is_known_once_it_ended() {
+    let first = BOUNDARY_RECORD.lines().next().unwrap();
+    let first: Value = serde_json::from_str(first).unwrap();
     let mut record = Record::new();
+    record.change(0, |line| line["boundary"] = first["boundary"].clone());
     record.prompt("serve it");
-    let known = |record: &Record| session_report(&record.lines, None).left_machine.hosts_known;
-    let before = known(&record);
+    let before = session_report(&record.lines, None).left_machine;
+    assert!(before.hosts_known);
     record.add("job_started", job());
-    record.add("job_ended", job_ended());
-    assert_eq!((before, known(&record)), (true, false));
+    let running = session_report(&record.lines, None).left_machine;
+    assert!(!running.hosts_known);
+
+    let mut ended = job_ended();
+    ended["network"] = json!({"reached": ["packages.example"], "refused": []});
+    record.add("job_ended", ended);
+    let left = session_report(&record.lines, None).left_machine;
+    assert!(left.hosts_known);
+    let [job] = &left.calls[..] else {
+        panic!("one job reached a host");
+    };
+    assert_eq!(job.hosts, ["packages.example"]);
 }
 
 #[test]

@@ -4,6 +4,7 @@ use std::fs;
 use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jiff::Timestamp;
 
@@ -968,7 +969,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
     match last_attempt {
         // Whether a wait is due at all does not depend on the spread.
         Some(Some((failure, attempt)))
-            if retry_wait(failure, attempt, 0).is_none()
+            if retry_wait(failure, attempt, 0, Duration::ZERO).is_none()
                 && !(*failure == ModelFailure::ContextTooLong && can_shorten(record)) =>
         {
             Step::EndPrompt {
@@ -1323,6 +1324,7 @@ mod tests {
                 max_turns: 10,
                 max_seconds: 60,
                 max_cost_usd: None,
+                wait_for_model_minutes: 0,
             },
             boundary: None,
             checkpoints: None,
