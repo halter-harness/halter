@@ -138,9 +138,10 @@ def _failed_try(trial: Trial, solved: dict[str, dict[str, int]]) -> dict[str, An
     if isinstance(tests, str):
         unread.append(tests)
         tests = None
-    commands = trace_commands(trial.agent_dir)
+    trace = trace_commands(trial.agent_dir)
+    commands = trace.texts if trace.whole else None
     if commands is None:
-        unread.append("its trace can't be read, so nobody knows which names it tried")
+        unread.append("its trace can't be read whole, so nobody knows which names it tried")
     return {
         "task": trial.task_name,
         "trial": trial.trial_name,

@@ -189,7 +189,7 @@ def test_a_try_that_left_nothing_is_listed_with_what_could_not_be_read(tmp_path:
     record, report, trace = failed["unread"]
     assert "left no session record" in record
     assert report.startswith("the grader's test report can't be read")
-    assert trace.startswith("its trace can't be read")
+    assert trace.startswith("its trace can't be read whole")
     assert failed["tests"] is None
 
 

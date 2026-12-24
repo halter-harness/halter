@@ -3,6 +3,7 @@
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ def try_row(
         row["refused_calls"] = record.refused_calls
         row["guard_messages"] = record.guard_messages
     row.update(_tokens_and_cost(trial, record, prices))
-    commands = record.commands if record is not None else trace_commands(trial.agent_dir) or ()
+    commands = record.commands if record is not None else trace_commands(trial.agent_dir).texts
     row["minutes"] = trial.minutes
     row["fetched_task_source"] = any(mark in text for text in commands for mark in source_marks)
     return row
@@ -90,12 +91,23 @@ def _tokens_and_cost(
     return {"tokens": tokens, "cost_usd": cost + reviewed}
 
 
-def trace_commands(agent_dir: Path) -> tuple[str, ...] | None:
-    """Return the arguments of every tool call in the trial's trace, each as JSON text.
+@dataclass(frozen=True)
+class TraceCommands:
+    """The arguments of the tool calls found in a trace, each as JSON text.
+
+    `whole` is false when a part of the trace is missing, or may not or can't be read, so there
+    may have been other calls.
+    """
+
+    texts: tuple[str, ...]
+    whole: bool
+
+
+def trace_commands(agent_dir: Path) -> TraceCommands:
+    """Return the arguments of every tool call in the trial's trace.
 
     Every harness leaves this trace, and one that isn't Halter leaves no session record. The calls
-    of sub-agents count, and so do those in the files that a split trace goes on in. None means
-    that a part of the trace is missing, or that it may not or can't be read.
+    of sub-agents count, and so do those in the files that a split trace goes on in.
     """
     commands: list[str] = []
     names = ["trajectory.json"]
@@ -103,12 +115,12 @@ def trace_commands(agent_dir: Path) -> tuple[str, ...] | None:
         trace = _read_trace(agent_dir / name, agent_dir)
         found = None if trace is None else _calls_of(trace)
         if trace is None or found is None:
-            return None
+            return TraceCommands(tuple(commands), whole=False)
         commands += found
         next_name = trace.get("continued_trajectory_ref")
         if isinstance(next_name, str) and next_name not in names:
             names.append(next_name)
-    return tuple(commands)
+    return TraceCommands(tuple(commands), whole=True)
 
 
 def _read_trace(path: Path, agent_dir: Path) -> dict[str, Any] | None:
