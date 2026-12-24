@@ -267,28 +267,23 @@ impl<C: Clock> Download<'_, C> {
             lock: Arc::clone(lock),
         };
         let mut response = opened.response;
-        let mut size = had;
         // A server that can't begin part way sends again what is here already.
         let mut skip = had - opened.from;
         let mut gathered = Vec::with_capacity(AT_ONCE);
         loop {
             // What came before the connection broke is kept as well.
             let piece = self.gather(&mut response, &mut skip, &mut gathered).await;
-            size += piece.as_ref().copied().unwrap_or(0) as u64;
-            let goes_on = matches!(piece, Ok(1..)) && size <= file.bytes;
-            if gathered.len() < AT_ONCE && goes_on {
+            let goes_on = matches!(piece, Ok(1..));
+            if goes_on && gathered.len() < AT_ONCE {
                 continue;
             }
             written = written.with(std::mem::take(&mut gathered)).await?;
             self.tell(DownloadStage::Downloading);
-            match piece {
-                // One that is too long is told by its checksum.
-                Ok(1..) if size > file.bytes => return Ok(()),
-                Ok(1..) => self.check_space()?,
-                Ok(0) if size == file.bytes => return Ok(()),
-                Ok(0) => return Err(Stop::NotNow),
-                Err(stop) => return Err(stop),
+            if !goes_on {
+                // The answer said how long it is, so one that ends early is a failure here.
+                return piece.map(|_| ());
             }
+            self.check_space()?;
         }
     }
 

@@ -393,7 +393,12 @@ async fn an_answer_of_another_size_is_refused_before_it_is_written() {
     let bytes = made_up_bytes(1_000);
     let longer = made_up_bytes(1_001);
     let page = b"<html>Sign in to the network</html>";
-    for reply in [Reply::whole(page), Reply::rest(&longer, 400)] {
+    // The right size of the file, but one byte more or less than the rest of it.
+    let range = "content-range: bytes 400-999/1000\r\n";
+    let too_long = Reply::new(206, range, &longer[400..]);
+    let too_short = Reply::new(206, range, &bytes[401..]);
+    let of_another = Reply::rest(&longer, 400);
+    for reply in [Reply::whole(page), of_another, too_long, too_short] {
         let server = StandIn::start([reply]).await;
         let scratch = Scratch::new();
         scratch.keep("a.gguf.part", &bytes[..400]);
