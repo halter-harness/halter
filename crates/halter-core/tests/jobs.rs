@@ -284,3 +284,20 @@ async fn dropping_the_jobs_kills_them() {
 
     assert_eq!(within_3_seconds(reading).await.unwrap(), "held\n");
 }
+
+#[tokio::test]
+async fn a_job_that_fills_the_disk_is_stopped() {
+    let place = Place::new();
+    let mut jobs = place.jobs();
+    let looks = AtomicU32::new(0);
+    let shell = place.shell().told_of_free_space(move |_| {
+        let is_first = looks.fetch_add(1, Ordering::Relaxed) == 0;
+        Some(if is_first { 50_000_000_000 } else { 1_000 })
+    });
+    jobs.start(1, "exec sleep 60".to_owned(), shell)
+        .expect("there is room for a job");
+    let time = place.clock.advance_through_sleep(Duration::from_secs(1));
+
+    let (ended, ()) = tokio::join!(next_ended(&mut jobs), time);
+    assert_eq!(ended.ending, JobEnding::DiskLimit);
+}
