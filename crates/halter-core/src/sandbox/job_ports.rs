@@ -316,14 +316,15 @@ mod tests {
     }
 
     fn free_port() -> u16 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.local_addr().unwrap().port()
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is free");
+        listener.local_addr().expect("it has an address").port()
     }
 
     fn names(folder: PathBuf) -> Vec<String> {
-        let entries = fs::read_dir(folder).unwrap();
+        let entries = fs::read_dir(folder).expect("the folder is there");
         let mut names: Vec<String> = entries
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|entry| entry.expect("the folder can be read").file_name())
+            .map(|name| name.into_string().expect("the name is text"))
             .collect();
         names.sort();
         names

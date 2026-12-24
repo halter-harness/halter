@@ -29,7 +29,7 @@ while True:
 
 fn scratch() -> Scratch {
     let scratch = Scratch::new();
-    fs::write(scratch.0.join("work/serve.py"), SERVER).unwrap();
+    fs::write(scratch.0.join("work/serve.py"), SERVER).expect("the server is written");
     scratch
 }
 
@@ -57,10 +57,12 @@ fn ask(port: u16) -> String {
 /// What the computer itself gets for `text` on `port` of its own address.
 fn ask_from_outside(port: u16, text: &[u8]) -> Vec<u8> {
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("somebody listens");
-    client.write_all(text).unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
+    client.write_all(text).expect("the server reads");
+    client
+        .shutdown(Shutdown::Write)
+        .expect("the connection is open");
     let mut got = Vec::new();
-    client.read_to_end(&mut got).unwrap();
+    client.read_to_end(&mut got).expect("the server answers");
     got
 }
 
@@ -257,12 +259,12 @@ async fn another_job_reaches_the_port_and_a_command_can_not_take_it() {
         "until {} > got; do :; done; echo up; exec sleep 1000",
         ask(port)
     );
-    let takes = format!("python3 serve.py 127.0.0.1 {port} 2>&1 | tail -n 1");
+    let own_server = format!("python3 serve.py 127.0.0.1 {port} 2>&1 | tail -n 1");
     let replies = vec![
         start_job(&format!("echo up; {asks}")),
         start_serving(&serve("127.0.0.1", port), &[port]),
         wait_until(1, "up\n"),
-        shell(&format!("cat got; {takes}")),
+        shell(&format!("cat got; {own_server}")),
         done(),
         // It is asked about the job that has no port.
         done(),

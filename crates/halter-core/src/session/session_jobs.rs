@@ -168,7 +168,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                     return;
                 }
             }
-            pending().await
+            pending::<()>().await;
         }
     }
 
