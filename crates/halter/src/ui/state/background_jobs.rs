@@ -360,6 +360,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         });
         state.picked = Some(picked.clone());
         assert_eq!(state.due(), None, "the question is on the screen");
