@@ -9,12 +9,13 @@ use halter_core::approval::Decision;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::grant_use::GrantUse;
+use halter_core::job_ending::JobEnding;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::session::{Command, SessionSetup};
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
-use super::{Open, call, completed, results, shell, start_job, with_jobs};
+use super::{Open, call, completed, endings, results, shell, start_job, with_jobs};
 use crate::host_question::{Scratch, done, send};
 use crate::support::within_3_seconds;
 
@@ -93,6 +94,38 @@ async fn jobs_stand_still_under_a_command_that_the_user_allowed_and_under_no_oth
     let paused = paused_line(&format!("job 1 ({WRITES})"));
     assert_eq!(results[1], format!("exit code 0\ndeploy\nstill\n{paused}"));
     assert_eq!(results[2], "exit code 0\nwritten\n");
+}
+
+#[tokio::test]
+async fn a_job_that_the_user_stops_during_an_allowed_command_stands_still_until_that_has_ended() {
+    let scratch = Scratch::new();
+    let traps = "trap 'echo x >> log; exit' TERM; echo up; while :; do echo x >> log; done";
+    let command = format!("echo deploy; echo hi > began; read -r word < gate; {LOOKS}");
+    let replies = vec![start_job(traps), shell(&command), done(), done()];
+    let mut open = Open::with(setup(&scratch), replies);
+    let gate = scratch.0.join("work/gate");
+    nix::unistd::mkfifo(&gate, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    open.ask("do it").await;
+    open.let_start(1).await;
+    allow(&mut open).await;
+    let began = scratch.0.join("work/began");
+    within_3_seconds(async {
+        while !began.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    send(&open.session, Command::StopJob(1)).await;
+    // A message comes back as a line, so the stop before it has been read by then.
+    send(&open.session, Command::Message("and then".to_owned())).await;
+    open.line(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+    fs::write(&gate, "go\n").unwrap();
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    assert!(completed(&scratch)[1].starts_with("exit code 0\ndeploy\nstill\n"));
+    assert_eq!(endings(&scratch), [(1, JobEnding::StoppedByUser)]);
 }
 
 #[tokio::test]
