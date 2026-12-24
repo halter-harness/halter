@@ -1,5 +1,5 @@
-# Claude Sonnet 5.6 on Anthropic's own API, which writes the questions on what was decided. The
-# prices were checked on 24 Dec 2026.
+# Claude Sonnet 5.6 on Anthropic's own API, which gave no questions on what was decided, as `notes.md`
+# tells. The prices were checked on 24 Dec 2026.
 schema_version = 1
 
 [model]
