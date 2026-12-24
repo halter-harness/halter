@@ -77,7 +77,7 @@ use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step, last_prompt_number};
-use crate::retry::{retry_wait, spread_permille};
+use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
@@ -3185,14 +3185,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Calls the model until it replies, the failure is not worth another try, the attempts run
-    /// out, the prompt's time would run out during the wait, or the prompt is cancelled.
+    /// Calls the model until it replies, the failure is not worth another try, the attempts and the
+    /// time to wait for the model run out, the prompt's time would run out during the wait, or the prompt is cancelled.
     async fn call_with_retries(
         &mut self,
         request: &ModelRequest,
         turn: u32,
     ) -> Result<CallOutcome, SessionError> {
         let mut attempt = 1;
+        // When the first attempts were used up, by the clock that stands still while the machine
+        // sleeps.
+        let mut used_up_at = None;
         loop {
             let Attempt { ended, usage } = self.call_once(request, turn, attempt).await?;
             let failure = match ended {
@@ -3211,7 +3214,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let time_left = self.limits.time_left(self.prompt_time());
             let shorten_first =
                 failure == ModelFailure::ContextTooLong && can_shorten(&self.log.lines);
-            let (wait, ends) = match retry_wait(&failure, attempt, spread) {
+            let mut patience = self.limits.wait_for_model();
+            if attempt >= MAX_ATTEMPTS {
+                let now = self.clock.awake();
+                let waited = now.saturating_sub(*used_up_at.get_or_insert(now));
+                patience = patience.saturating_sub(waited);
+            }
+            let (wait, ends) = match retry_wait(&failure, attempt, spread, patience) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
