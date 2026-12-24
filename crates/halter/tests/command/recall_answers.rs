@@ -108,8 +108,11 @@ fn a_line_that_is_no_question_and_an_unknown_session_end_the_command() {
 
     let other = json!({"session": "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90", "view": "whole",
         "asked": "notes"});
-    let (shown, _, _) = asked(&[other.to_string()], Vec::new());
+    // The session that is still open from the question before must not stand in for it.
+    let known = question(&json!("whole"), &json!("notes"));
+    let (shown, requests, _) = asked(&[known, other.to_string()], vec![text("Notes.")]);
     assert_ne!(shown.status.code(), Some(0));
     let error = last_error_line(&shown);
     assert!(error.contains("session 0194f3a2"), "{error}");
+    assert_eq!(requests.len(), 1);
 }
