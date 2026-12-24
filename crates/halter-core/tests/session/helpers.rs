@@ -361,17 +361,18 @@ async fn no_helper_starts_when_its_cost_could_not_be_counted_against_the_cap() {
 #[tokio::test]
 async fn a_call_with_no_question_starts_no_helper() {
     let scratch = Scratch::new();
-    for input in [json!({}), json!({"question": " "}), json!({"question": 1})] {
-        let model = ScriptedModel::new(vec![
-            reply(StopReason::ToolUse, vec![call("call_1", "explore", input)]),
-            done("all done"),
-        ]);
-        let mut setup = setup(&scratch, limits(), &clock());
-        setup.sessions_dir = Scratch::new().sessions();
-        let session = start_with(setup, helper(SilentModel), model).end().await;
-        assert_eq!(session.results()[0].1, ToolStatus::Failed);
-        assert_eq!(helper_ends(&session.lines), []);
-    }
+    let calls = vec![
+        call("call_1", "explore", json!({})),
+        call("call_2", "explore", json!({"question": " "})),
+        call("call_3", "explore", json!({"question": 1})),
+    ];
+    let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, calls), done("all done")]);
+    let setup = setup(&scratch, limits(), &clock());
+    let session = start_with(setup, helper(SilentModel), model).end().await;
+
+    let statuses: Vec<ToolStatus> = session.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::Failed; 3]);
+    assert_eq!(helper_ends(&session.lines), []);
 }
 
 #[tokio::test]
