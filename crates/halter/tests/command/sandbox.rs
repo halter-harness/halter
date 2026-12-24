@@ -1037,8 +1037,9 @@ fn a_command_reaches_neither_the_stored_keys_nor_a_model_that_halter_runs() {
 
         let said = &outputs(&scratch)[0];
         assert!(said.contains("probe-ended"), "{said}");
-        assert_eq!(said.contains("connected"), reaches, "{said}");
-        let keys_read = said.lines().any(|line| line == "1");
-        assert_eq!(keys_read, reaches, "{said}");
+        // A whole line, since a newer Python repeats the failing program in its error.
+        let printed = |answer: &str| said.lines().any(|line| line == answer);
+        assert_eq!(printed("connected"), reaches, "{said}");
+        assert_eq!(printed("1"), reaches, "{said}");
     }
 }
