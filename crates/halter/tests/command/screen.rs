@@ -597,8 +597,8 @@ fn the_terminal_says_that_the_session_is_made_ready_until_the_screen_opens() {
     assert_eq!(before_the_screen, format!("{said}{wiped}"));
 
     // A start that fails takes the line away too, and then says why.
-    let resumed = OnTerminal::run(&scratch, &["resume", "no-such-session"], &[]);
-    let (ended, written) = resumed.end_with(Last::Keys(""));
+    let refused = OnTerminal::run(&scratch, &["--profile", "no-such-profile.toml"], &[]);
+    let (ended, written) = refused.end_with(Last::Keys(""));
     assert_ne!(ended.status.code(), Some(0));
     assert!(
         written.starts_with(&format!("{said}{wiped}halter: ")),
