@@ -524,6 +524,21 @@ mod tests {
     }
 
     #[test]
+    fn a_search_without_a_list_finds_a_process_until_its_time_is_up() {
+        let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
+        let long = Instant::now() + Duration::from_secs(1000);
+        // This looks at the processes and signals none.
+        let found: Vec<_> = look_for_every_other(long).map(|other| other.pid).collect();
+        let too_late = look_for_every_other(Instant::now()).count();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert!(found.contains(&Pid::from_raw(child.id().cast_signed())));
+        assert!(!found.contains(&Pid::this()));
+        assert_eq!(too_late, 0);
+    }
+
+    #[test]
     fn a_request_ends_the_wait_for_a_list() {
         let (line, mut halter, _answers) = line(Phase::Changing);
         let (mut processes, _asks, _lists) = processes();
