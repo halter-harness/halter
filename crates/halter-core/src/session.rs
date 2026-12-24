@@ -1903,9 +1903,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
     /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
-    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before it, or
-    /// none when none was taken. Breaks with how the prompt goes on when the command must not run,
-    /// once its call has its result.
+    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before
+    /// it, or none when none was taken. Breaks with how the prompt goes on when the command must
+    /// not run, once its call has its result.
     async fn pass_gate(
         &mut self,
         call_id: &str,

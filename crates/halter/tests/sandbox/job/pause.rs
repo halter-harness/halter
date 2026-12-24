@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::process::Command;
 
 use halter_core::clock::ManualClock;
 use halter_core::job_ending::JobEnding;
@@ -19,9 +19,9 @@ mod linux;
 /// from a new process.
 const WRITES: &str = "writes() { while :; do bash -c \"echo x >> $1\"; done; };";
 
-/// How long a paused job gets to show that something in it still runs. No event says that nothing
-/// will happen.
-const LOOK_ON: Duration = Duration::from_millis(40);
+/// What the test itself runs to give a paused job the chance to show that something in it still
+/// runs. No event says that nothing will happen, and a job that runs writes many times during it.
+const LOOK_ON: &str = "for i in $(seq 30); do /bin/sh -c :; done";
 
 /// Two jobs or fewer, and the files they write to.
 struct Running {
@@ -76,7 +76,8 @@ impl Running {
     async fn none_grows(&self, files: &[&str]) {
         let sizes = || -> Vec<u64> { files.iter().map(|name| self.size(name)).collect() };
         let before = sizes();
-        within_3_seconds(tokio::time::sleep(LOOK_ON)).await;
+        let looked = Command::new("/bin/sh").args(["-c", LOOK_ON]).status();
+        assert!(looked.expect("a shell is there").success());
         assert_eq!(sizes(), before);
     }
 }

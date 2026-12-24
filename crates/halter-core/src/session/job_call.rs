@@ -272,8 +272,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
     /// job stands and what it printed since the last result. Jobs that were paused for the call go
-    /// on. The person is asked about the hosts
-    /// that it was refused since then.
+    /// on. The person is asked about the hosts that it was refused since then.
     async fn finish_job_call(
         &mut self,
         call: JobCall,

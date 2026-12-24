@@ -157,6 +157,41 @@ async fn an_allowed_start_pauses_the_other_jobs_until_it_returns() {
     assert_eq!(results[2], "exit code 0\nwritten\n");
 }
 
+#[tokio::test]
+async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
+    let scratch = Scratch::new();
+    let script = scratch.0.join("work/deploy.sh");
+    fs::write(&script, "echo one\n").unwrap();
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy; bash deploy.sh"),
+        shell(LOOKS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    fs::write(&script, "echo two\n").unwrap();
+    let call_id = "call_1".to_owned();
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    let results = results(&scratch);
+    assert_eq!(
+        results[1].0,
+        ToolStatus::RefusedByBoundary,
+        "{}",
+        results[1].1
+    );
+    let looked = (ToolStatus::Completed, "exit code 0\nwritten\n".to_owned());
+    assert_eq!(results[2], looked);
+}
+
 /// Sends `signal` from outside the sandbox to every process whose command line holds `word`.
 fn signal_all(signal: &str, word: &str) {
     let sent = std::process::Command::new("pkill")
