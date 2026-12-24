@@ -576,6 +576,18 @@ def test_answers_to_other_questions_are_not_graded_or_counted(
     assert "these are answers to other questions" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("name", ["questions_sha256", "decisions_sha256"])
+@pytest.mark.parametrize("sha256", ["0", "z"])
+def test_one_answer_to_another_question_is_enough_to_count_nothing(
+    setup: Setup, name: str, sha256: str
+) -> None:
+    assert setup.main("prove") == 0
+    lines = [json.loads(line) for line in setup.answers.read_text().splitlines()]
+    write(setup.answers, [*lines[1:], {**lines[0], name: sha256}])
+    with pytest.raises(MeasureFailed, match="answers to other questions"):
+        setup.counts()
+
+
 def test_grades_of_another_judge_are_not_mixed_in(
     setup: Setup, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -676,6 +688,8 @@ def test_the_proof_does_not_hold_while_something_is_missing() -> None:
     whole_run = counts_of((10, 10), 21)
     whole_run["answers"]["whole"]["decided"] = {"right": 120, "wrong": 20}
     assert proof([whole_run])["decided_holds"]
+    whole_run["answers"]["whole"]["decided"] = {"right": 98, "wrong": 42}
+    assert proof([whole_run])["decided_holds"], "98 of 140 is the limit itself"
     guess = {**fine, "missing_replies": {"nothing": 1}}
     assert not proof([fine, guess])["decided_holds"]
     assert not proof([fine, guess])["happened_holds"]
@@ -737,6 +751,8 @@ def test_each_line_of_the_plans_table_is_read_from_the_counts_of_both_models() -
     assert not decisions([fine, less], BOTH)["notes_earn_their_call"]
     ahead = counted({"digest": (100, 60), "digest_without_notes": (100, 40)})
     assert decisions([ahead], BOTH)["notes_earn_their_call"]
+    by_four = counted({"digest": (100, 60), "digest_without_notes": (100, 56)})
+    assert not decisions([*[fine] * 4, by_four], BOTH)["notes_earn_their_call"], "24 of 500"
     assert not decisions([counted({}, notes=1)] * 2, BOTH)["notes_are_believed_over_the_list"]
     assert decisions([fine, counted({}, notes=2)], BOTH)["notes_are_believed_over_the_list"]
     assert decisions([counted({}, opened=0)] * 2, BOTH)["no_saved_file_is_opened"]
