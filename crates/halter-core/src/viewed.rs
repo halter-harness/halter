@@ -61,19 +61,27 @@ pub(crate) const PAGE_LINE: &str = "To see a page of this PDF, view {file} with 
 pub(crate) const FILE_CHANGED_LINE: &str = "The file has changed since you were last shown it, so \
     this region may hold something else.";
 
+/// What comes before the size at which the model was shown a picture.
+const SHOWN_AT: &str = "shown to you at";
+
+/// What the model is told under a part of a picture.
+const REGION_PIXELS: &str = " A region is always in pixels of the whole picture as you were shown it, \
+    not of this part.";
+
+/// What a screen says for `output`, a result of the tool: a person reads there what the model got.
+pub(crate) fn for_a_person(output: &str) -> String {
+    output
+        .replace(SHOWN_AT, "sent at")
+        .replace(REGION_PIXELS, "")
+}
+
 /// What the model is told of the picture that `asked` led to.
 pub(crate) fn picture_words(asked: &ViewInput, picture: &WrittenPicture) -> String {
     let (named, size) = (asked.named(), picture.size);
     let mut words = match (asked.region, asked.page) {
-        (Some(_), _) => format!(
-            "{named}: shown to you at {size}. A region is always in pixels of the whole picture as \
-             you were shown it, not of this part."
-        ),
-        (None, Some(_)) => format!("{named}: shown to you at {size}."),
-        (None, None) => format!(
-            "{named}: picture, {}, shown to you at {size}.",
-            picture.original
-        ),
+        (Some(_), _) => format!("{named}: {SHOWN_AT} {size}.{REGION_PIXELS}"),
+        (None, Some(_)) => format!("{named}: {SHOWN_AT} {size}."),
+        (None, None) => format!("{named}: picture, {}, {SHOWN_AT} {size}.", picture.original),
     };
     if picture.is_flawed {
         words.push_str("\nThe file has a flaw, so a part of the picture may be wrong or missing.");

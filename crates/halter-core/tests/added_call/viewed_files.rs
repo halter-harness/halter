@@ -5,7 +5,7 @@ use std::future::pending;
 
 use halter_core::changed_profile::ChangedProfile;
 use halter_core::clock::Clock as _;
-use halter_core::view_tool::{ViewPlace, asked_for, is_offered, view_tool};
+use halter_core::view_tool::{ViewPlace, asked_for, is_offered, shown_to_a_person, view_tool};
 
 use super::*;
 
@@ -607,6 +607,28 @@ async fn a_resume_knows_from_the_record_whether_the_session_has_the_tool() {
 
     assert!(is_offered(with.stopped().manifest()));
     assert!(!is_offered(without.stopped().manifest()));
+}
+
+#[tokio::test]
+async fn a_person_reads_what_was_sent_where_the_model_reads_what_it_was_shown() {
+    let scratch = with_files(&[("scan.png", file(&picture(false), &png("whole")))]);
+    let whole = json!({"path": "scan.png"});
+    let region = json!({"path": "scan.png", "region": "0,0,10,10"});
+
+    let (told, _) = view(&scratch, &[whole, region]).await;
+
+    let read: Vec<String> = told
+        .iter()
+        .map(|(_, text)| shown_to_a_person(text))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            "scan.png: picture, 1440x900, sent at 720x450.",
+            "scan.png, region 0,0,10,10: sent at 720x450.",
+        ]
+    );
+    assert_eq!(shown_to_a_person("no such file"), "no such file");
 }
 
 #[test]

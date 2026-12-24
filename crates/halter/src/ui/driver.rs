@@ -53,11 +53,13 @@ use crate::skills_here::SkillsHere;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
+use crate::ui::file_list::ListedFile;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
 use crate::ui::item_lines::{conversation_lines, dollars, token_count};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
@@ -117,6 +119,20 @@ pub(crate) enum News {
     Session(Box<Event>),
     /// The session the user asked for could not take this one's place, for this reason.
     NotReplaced(String),
+    /// What is typed like this after an `@` was read.
+    FileRead {
+        /// What is typed.
+        typed: String,
+        /// What came of it.
+        answer: Answer,
+    },
+    /// The files that can follow an `@` were found.
+    FilesListed {
+        /// The folder they are in as it is typed, or none for the project.
+        folder: Option<String>,
+        /// The files.
+        files: Vec<ListedFile>,
+    },
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -158,6 +174,10 @@ pub(crate) fn run_screen(
                     match news {
                         News::Session(event) => state.take_event(*event),
                         News::NotReplaced(why) => state.not_replaced(&why),
+                        News::FileRead { typed, answer } => state.file_read(&typed, answer),
+                        News::FilesListed { folder, files } => {
+                            state.files_listed(folder.as_deref(), files);
+                        }
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
