@@ -6,6 +6,7 @@ use halter_core::notes::NoteText;
 
 use crate::skill_commands::SkillCommand;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::settings::Bell;
 use crate::ui::theme::ThemeName;
 
 /// A command the writing area runs instead of sending.
@@ -21,6 +22,8 @@ pub(crate) enum SlashCommand {
     Spacing(Spacing),
     /// Draws the screen in this theme.
     Theme(ThemeName),
+    /// Lets the terminal's bell ring, or keeps it quiet.
+    Bell(Bell),
     /// Shows the key list.
     Help,
     /// Shows the meter's row for every model call.
@@ -153,7 +156,7 @@ static COMMANDS: [Choice; 13] = [
 
 /// The commands the list shows once a letter of their names is typed. The settings page has each
 /// of them too.
-static TYPED_COMMANDS: [Choice; 3] = [
+static TYPED_COMMANDS: [Choice; 4] = [
     Choice {
         label: Cow::Borrowed("/view"),
         about: Cow::Borrowed("choose how much of each step to show"),
@@ -168,6 +171,11 @@ static TYPED_COMMANDS: [Choice; 3] = [
         label: Cow::Borrowed("/spacing"),
         about: Cow::Borrowed("choose roomy or compact spacing"),
         then: Then::Fill(Cow::Borrowed("/spacing ")),
+    },
+    Choice {
+        label: Cow::Borrowed("/bell"),
+        about: Cow::Borrowed("choose whether the terminal's bell rings"),
+        then: Then::Fill(Cow::Borrowed("/bell ")),
     },
 ];
 
@@ -206,6 +214,20 @@ static SPACINGS: [Choice; 2] = [
         label: Cow::Borrowed("compact"),
         about: Cow::Borrowed("no empty rows, for a small window"),
         then: Then::Run(SlashCommand::Spacing(Spacing::Compact)),
+    },
+];
+
+/// The choices after `/bell`.
+static BELLS: [Choice; 2] = [
+    Choice {
+        label: Cow::Borrowed("on"),
+        about: Cow::Borrowed("at a question, and when a prompt of over a minute ends"),
+        then: Then::Run(SlashCommand::Bell(Bell::On)),
+    },
+    Choice {
+        label: Cow::Borrowed("off"),
+        about: Cow::Borrowed("the bell never rings"),
+        then: Then::Run(SlashCommand::Bell(Bell::Off)),
     },
 ];
 
@@ -328,6 +350,7 @@ fn arguments(name: &str) -> &'static [Choice] {
         "/view" => &VIEWS,
         "/spacing" => &SPACINGS,
         "/theme" => &THEMES,
+        "/bell" => &BELLS,
         _ => &[],
     }
 }
@@ -466,6 +489,7 @@ mod tests {
         assert_eq!(labels("/view "), ["outline", "folded", "full"]);
         assert_eq!(labels("/view f"), ["folded", "full"]);
         assert_eq!(labels("/spacing c"), ["compact"]);
+        assert_eq!(labels("/bell o"), ["on", "off"]);
     }
 
     #[test]
