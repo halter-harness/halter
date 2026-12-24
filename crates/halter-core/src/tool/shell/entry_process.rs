@@ -17,7 +17,7 @@ use tokio::process::{Child, Command};
 
 use crate::clock::Clock;
 
-use super::{Group, STARTING, Watchdog, WhenDropped, group_of};
+use super::{Group, STARTING, Stops, Watchdog, group_of, send};
 
 /// A hidden mode that has started and waits for its first request.
 ///
@@ -60,7 +60,7 @@ impl EntryProcess {
         let mut group = Group {
             command: group_of(&child),
             watchdog: None,
-            when_dropped: WhenDropped::Kill,
+            stops: Stops::ByItself,
         };
         match Watchdog::start(group.command, &starting) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
@@ -77,7 +77,7 @@ impl EntryProcess {
     /// a process that left the mode's group is out of the reach of anything but the mode itself.
     /// Dropping it asks it to end and does not wait.
     pub(crate) fn ending_when_asked(mut self) -> EntryProcess {
-        self.group.when_dropped = WhenDropped::Ask;
+        self.group.stops = Stops::ThroughItsFirst;
         self
     }
 
@@ -107,7 +107,7 @@ impl EntryProcess {
     /// so before it is killed.
     pub(crate) async fn end_within(&mut self, limit: Duration, clock: &impl Clock) {
         if self.ends_within(limit, clock).await {
-            if self.group.when_dropped == WhenDropped::Ask {
+            if self.group.stops == Stops::ThroughItsFirst {
                 // The program can have killed the mode, which then ended nothing.
                 self.group.kill();
             }
@@ -120,7 +120,7 @@ impl EntryProcess {
     /// Ends the mode with everything it started. A mode that ends when it is asked to gets
     /// `limit` to do so before it is killed.
     pub(crate) async fn end_now(&mut self, limit: Duration, clock: &impl Clock) {
-        if self.group.when_dropped == WhenDropped::Ask {
+        if self.group.stops == Stops::ThroughItsFirst {
             self.group.ask_to_end();
             if self.ends_within(limit, clock).await {
                 self.group.kill();
@@ -167,7 +167,7 @@ impl EntryProcess {
         // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
         // only after the mode has started. Until then no kill of the group reaches it. A stopped
         // bubblewrap starts no process that is not listed here, and frees no number that is.
-        self.group.signal(&[Signal::SIGSTOP]);
+        send(self.group.command, Signal::SIGSTOP);
         for process in started_by(self.group.command) {
             // It fails only for a process that has ended.
             let _ = kill(process, Signal::SIGKILL);
@@ -182,10 +182,10 @@ impl Drop for EntryProcess {
         if self.child.id().is_none() {
             return;
         }
-        match self.group.when_dropped {
-            WhenDropped::Kill => self.kill(),
+        match self.group.stops {
+            Stops::ByItself => self.kill(),
             // The group's own end does this.
-            WhenDropped::Ask => {}
+            Stops::ThroughItsFirst => {}
         }
     }
 }

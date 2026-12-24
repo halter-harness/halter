@@ -1976,9 +1976,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
-    /// the hooks once more after a yes, and the snapshot. Goes on with the snapshot before it, or
-    /// none when none was taken. Breaks with how the prompt goes on when the command must not run,
-    /// once its call has its result.
+    /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
+    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before
+    /// it, or none when none was taken. Breaks with how the prompt goes on when the command must
+    /// not run, once its call has its result.
     async fn pass_gate(
         &mut self,
         call_id: &str,
@@ -2064,6 +2065,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .await?;
             return Ok(ControlFlow::Break(None));
         }
+        // From here until the command has ended, no job may change a file that somebody looked at
+        // or that a command with a credential reads. Under `allow` nobody looked. A process that
+        // outlived its sandbox on macOS is in no job, and nothing pauses it.
+        let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
+        if was_judged || !grants.is_empty() {
+            let paused = self.pause_jobs_for(call_id).await?;
+            if let ControlFlow::Break(over) = paused {
+                return Ok(ControlFlow::Break(over));
+            }
+        }
         // An answer covers the script files as the question showed them, so each is
         // read again just before the call starts.
         if let Some(shown) = shown
@@ -2071,6 +2082,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
+            self.inbox.jobs.go_on();
             self.write(finished(
                 call_id.to_owned(),
                 ToolStatus::RefusedByBoundary,
@@ -2585,6 +2597,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
         let mut run = self.run_command(command, self.limit_within(limit)).await?;
+        let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
@@ -2600,6 +2613,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Ending::Abandoned(_)
             | Ending::ClosedFileOpened(_) => None,
         };
+        if let Some(paused) = paused {
+            on_a_new_line(&mut run.output);
+            run.output.push_str(&paused);
+        }
         let has_run = !matches!(run.ending, Ending::CouldNotStart(_));
         if ends.is_none() && has_run {
             ends = self
@@ -2726,12 +2743,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: TimeLimit,
     ) -> Result<ShellRun, SessionError> {
         let (stop, stopped) = oneshot::channel::<()>();
-        let cancel = only_when_sent(stopped);
+        let moved = self.paused_job_moves();
+        let stop_for = async {
+            tokio::select! {
+                biased;
+                () = only_when_sent(stopped) => Ending::Cancelled,
+                reason = moved => Ending::Abandoned(reason),
+            }
+        };
         let seq = self.last_seq();
         let (live, pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
         let running = self
             .shell
-            .run(command, seq, limit, &self.clock, cancel, live);
+            .run_until(command, seq, limit, &self.clock, stop_for, live);
         let watched = Watched { seq, pieces };
         let (run, asked_to_stop) = until_done(
             running,

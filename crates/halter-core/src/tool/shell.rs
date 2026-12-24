@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
 use std::io::{self, PipeWriter, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
@@ -19,7 +19,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
@@ -41,6 +41,8 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::pause_pipes::PausePipes;
+use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
@@ -481,6 +483,23 @@ impl Shell {
         cancel: impl Future<Output = ()>,
         live: LiveOutput,
     ) -> ShellRun {
+        let stop = async {
+            cancel.await;
+            Ending::Cancelled
+        };
+        self.run_until(command, seq, limit, clock, stop, live).await
+    }
+
+    /// As [`Shell::run`], but `stop` also says how a command that it stopped counts as ended.
+    pub(crate) async fn run_until(
+        &mut self,
+        command: &str,
+        seq: u64,
+        limit: TimeLimit,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        live: LiveOutput,
+    ) -> ShellRun {
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let mut output = CommandOutput {
             cap: OutputCap::new(saver, self.mask.fresh()),
@@ -490,11 +509,11 @@ impl Shell {
             tokio::select! {
                 biased;
                 () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
-                () = cancel => Ending::Cancelled,
+                ending = stop => ending,
             }
         };
         // On the heap, so the future that holds it stays small.
-        let launched = Box::pin(self.launch(command, clock, stop, &mut output));
+        let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
         let (ending, duration) = launched.await;
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
@@ -523,12 +542,14 @@ impl Shell {
     }
 
     /// Runs `command` as [`Shell::run`] says, until it ends or `stop` gives a reason to stop it, and
-    /// passes its output on to `output`. Returns how it ended and how long it ran.
+    /// passes its output on to `output`. In a sandbox, everything it started is paused when that is
+    /// asked for over `pause`. Returns how it ended and how long it ran.
     async fn launch(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
+        pause: Option<PausePipes>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
@@ -548,7 +569,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted) {
+                match self.start(command, &granted, pause) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -581,7 +602,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new().and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -621,19 +642,32 @@ impl Shell {
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
     ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
+    ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = ()>,
+        pause: io::Result<PausePipes>,
         output: &mut impl OutputSink,
     ) -> JobRun {
+        let pause = match pause {
+            Ok(pause) => pause,
+            Err(error) => {
+                return JobRun {
+                    ending: Ending::CouldNotStart(error.to_string()),
+                    ran: Duration::ZERO,
+                    network: None,
+                };
+            }
+        };
         let stop = async {
             stop.await;
             Ending::Cancelled
         };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, output)).await;
+        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
         JobRun {
             ending,
             ran,
@@ -847,8 +881,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on.
-    fn bash(&self) -> Result<(Command, Option<Receiver>), Ending> {
+    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
+    /// system's processes.
+    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -858,27 +893,54 @@ impl Shell {
                 let (reader, writer) = io::pipe().map_err(could_not_start)?;
                 let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
                 let mut bash = Command::new(SANDBOX_EXEC);
-                // Passed at the number it has here, which the arguments name, so nothing is
-                // moved onto a number in the new process that the standard library may be
-                // using there.
-                bash.args(seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd()))
+                // Each is passed at the number it has here, which the arguments name, so nothing is
+                // moved onto a number in the new process that the standard library may be using
+                // there.
+                let (lister, lists) = match &pause {
+                    Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
+                    None => Ok((None, None)),
+                }
+                .map_err(could_not_start)?;
+                let arguments = seatbelt.arguments(
+                    GRACE.as_millis(),
+                    writer.as_raw_fd(),
+                    pause.as_ref().map(PausePipes::numbers),
+                    lists.as_ref().map(ListPipes::numbers),
+                );
+                let mut passed: Vec<OwnedFd> = vec![writer.into()];
+                passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
+                passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
+                bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
-                    .preserved_fds(vec![writer.into()]);
-                Ok((bash, Some(reader)))
+                    .preserved_fds(passed);
+                Ok(Bash {
+                    command: bash,
+                    status: Some(reader),
+                    lister,
+                })
             }
             Launch::Plain | Launch::Bubblewrap { .. } => {
                 let mut bash = Command::new("bash");
                 for name in &self.hidden_env {
                     bash.env_remove(name);
                 }
-                Ok((bash, None))
+                Ok(Bash {
+                    command: bash,
+                    status: None,
+                    lister: None,
+                })
             }
         }
     }
 
     /// Starts bash and its watchdog, or says how the command ended without running.
-    fn start(&self, command: &str, granted: &[(OsString, OsString)]) -> Result<Running, Ending> {
+    fn start(
+        &self,
+        command: &str,
+        granted: &[(OsString, OsString)],
+        pause: Option<PausePipes>,
+    ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
@@ -886,7 +948,11 @@ impl Shell {
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let (mut bash, status) = self.bash()?;
+        let Bash {
+            command: mut bash,
+            status,
+            lister,
+        } = self.bash(pause)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -913,9 +979,9 @@ impl Shell {
         let mut group = Group {
             command: group_of(&bash_process),
             watchdog: None,
-            when_dropped: match self.launch {
-                Launch::Seatbelt { .. } => WhenDropped::Ask,
-                Launch::Plain | Launch::Bubblewrap { .. } => WhenDropped::Kill,
+            stops: match self.launch {
+                Launch::Seatbelt { .. } => Stops::ThroughItsFirst,
+                Launch::Plain | Launch::Bubblewrap { .. } => Stops::ByItself,
             },
         };
         match Watchdog::start(group.command, &starting) {
@@ -946,8 +1012,18 @@ impl Shell {
             group,
             jobs,
             status,
+            lister,
         })
     }
+}
+
+/// The command that starts bash, and what Halter keeps of the pipes it passes on.
+struct Bash {
+    command: Command,
+    /// Its status pipe in a Seatbelt sandbox.
+    status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 /// What happens to the jobs a command leaves in its group when bash exits.
@@ -968,12 +1044,30 @@ struct Running {
     /// The status pipe of a command in a Seatbelt sandbox, which says how bash ended. The
     /// process Halter waits for there may have ended itself with SIGKILL once it had written.
     status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 impl Running {
     /// Waits for the command to end, or stops it when `stop` gives a reason. Returns how it ended,
     /// and the pipe if a process that it left still holds it open.
     async fn finish(
+        mut self,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        output: &mut impl OutputSink,
+    ) -> (Ending, Option<Receiver>) {
+        let Some(lister) = self.lister.take() else {
+            return self.finish_without_lists(clock, stop, output).await;
+        };
+        tokio::select! {
+            ended = self.finish_without_lists(clock, stop, output) => ended,
+            never = lister.serve(clock) => match never {},
+        }
+    }
+
+    /// The same for a command that is given no list of processes.
+    async fn finish_without_lists(
         mut self,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
@@ -1052,8 +1146,8 @@ async fn stopped_by(
     }
 }
 
-/// Stops the command's group: SIGTERM and SIGCONT, then SIGKILL once bash has exited and the
-/// output has closed, or after `GRACE`. Returns once bash has exited.
+/// Stops the command's group: asks it to end, then kills it once bash has exited and the output has
+/// closed, or after `GRACE`. Returns once bash has exited.
 async fn stop_group<F>(
     bash: &mut Child,
     group: &mut Group,
@@ -1063,7 +1157,7 @@ async fn stop_group<F>(
 ) where
     F: Future<Output = io::Result<()>>,
 {
-    group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
+    group.ask_to_end();
     let ended = async {
         let status = bash.wait().await;
         if reading.is_open() {
@@ -1075,7 +1169,7 @@ async fn stop_group<F>(
         _ = ended => {}
         () = clock.sleep(GRACE) => {}
     }
-    group.signal(&[Signal::SIGKILL]);
+    group.kill();
     // SIGKILL cannot be caught, so this returns at once, and it reaps bash. A failure here
     // leaves nothing to do: the group has already been killed.
     let _ = bash.wait().await;
@@ -1242,34 +1336,38 @@ fn group_of(child: &Child) -> Pid {
     Pid::from_raw(id)
 }
 
-/// The command's process group and its watchdog. Dropping it while the command may be running does
-/// what `when_dropped` says.
+/// The command's process group and its watchdog. Dropping it while the command may be running stops
+/// the command.
 struct Group {
     command: Pid,
     watchdog: Option<Watchdog>,
-    when_dropped: WhenDropped,
+    stops: Stops,
 }
 
-/// What becomes of a group that is dropped while its command may be running.
+/// How a group is stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WhenDropped {
-    /// It is killed at once, and the watchdog kills it again and exits.
-    Kill,
-    /// It is asked to end, and the watchdog kills it a moment later. That is for a group whose first
-    /// process then stops also what has left the group, which nobody could after a kill.
-    Ask,
+enum Stops {
+    /// Each process in it is asked to end. When it is dropped it is killed at once, and the watchdog
+    /// kills it again and exits.
+    ByItself,
+    /// Only its first process is asked, and stops the others. It reaches also what has left the
+    /// group, and it lets nothing go on that is paused. When the group is dropped it is asked too,
+    /// since nobody could reach the others after a kill, and the watchdog kills it a moment later.
+    ThroughItsFirst,
 }
 
 impl Group {
-    fn signal(&self, signals: &[Signal]) {
-        for &signal in signals {
-            send(self.command, signal);
-        }
-    }
-
     fn ask_to_end(&self) {
-        // A paused process cannot act on SIGTERM until it is woken.
-        self.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
+        // A stopped process cannot act on SIGTERM until it is woken.
+        for signal in [Signal::SIGTERM, Signal::SIGCONT] {
+            match self.stops {
+                Stops::ByItself => send(self.command, signal),
+                Stops::ThroughItsFirst => {
+                    // The one error is ESRCH: it has ended.
+                    let _ = kill(self.command, signal);
+                }
+            }
+        }
     }
 
     fn kill(&self) {
@@ -1287,12 +1385,12 @@ impl Drop for Group {
     fn drop(&mut self) {
         if let Some(mut watchdog) = self.watchdog.take() {
             // Still set only when the run was dropped part way, so the command may be running.
-            match self.when_dropped {
-                WhenDropped::Kill => {
+            match self.stops {
+                Stops::ByItself => {
                     self.kill();
                     watchdog.kill_again();
                 }
-                WhenDropped::Ask => {
+                Stops::ThroughItsFirst => {
                     self.ask_to_end();
                     // It acts as if Halter had died: it asks once more, and then kills the group.
                     drop(watchdog);
