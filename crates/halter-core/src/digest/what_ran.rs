@@ -33,6 +33,10 @@ const LAST_REPLY_CHARACTERS: usize = 8_000;
 /// What the names of the files that a call changed come after.
 pub(super) const CHANGED: &str = "changed ";
 
+/// What the list says of a call with no result in the file of its number.
+pub(super) const NOT_SAVED: &str = "its result is not saved";
+pub(super) const ONLY_SHOWN: &str = "only the part you were shown is saved: ";
+
 /// How many files it names under one call.
 const FILES_UNDER_A_CALL: usize = 20;
 
@@ -208,9 +212,9 @@ fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> 
 fn saved_lines(number: u64, saved: Option<SavedResult>) -> Vec<String> {
     let shown = format!("$HALTER_OUTPUTS/{number}-shown.txt");
     match saved {
-        None => vec!["its result is not saved".to_owned()],
+        None => vec![NOT_SAVED.to_owned()],
         Some(SavedResult::Whole) => Vec::new(),
-        Some(SavedResult::Shown) => vec![format!("only the part you were shown is saved: {shown}")],
+        Some(SavedResult::Shown) => vec![format!("{ONLY_SHOWN}{shown}")],
         Some(SavedResult::Long { has_all, has_shown }) => {
             let start =
                 (!has_all).then(|| "its file holds only the start of the output".to_owned());

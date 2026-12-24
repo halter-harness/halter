@@ -20,6 +20,11 @@ pub(crate) use shortening::fitting;
 /// Where commands find the results that Halter saved, by a call's number.
 const FILES_LINE: &str = "Each result of a call that ran is a file: $HALTER_OUTPUTS/<number>.txt";
 
+/// The line in its place in a shortened digest that no longer says which results are not in such a
+/// file.
+const SOME_FILES_LINE: &str = "Not every result could be saved. One that was is a file: \
+     $HALTER_OUTPUTS/<number>.txt, or <number>-shown.txt with the part you were shown";
+
 /// The line in its place when nothing was saved.
 const NO_FILES_LINE: &str = "The results of these calls could not be saved.";
 

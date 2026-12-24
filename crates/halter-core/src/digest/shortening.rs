@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Deserializer;
 
-use super::what_ran::{CHANGED, edited_file, is_quiet, worked};
-use super::{INDENT, LIST_HEADING, NO_NOTES, NOTES_HEADING, STOOD_HEADING};
+use super::what_ran::{CHANGED, NOT_SAVED, ONLY_SHOWN, edited_file, is_quiet, worked};
+use super::{
+    FILES_LINE, INDENT, LIST_HEADING, NO_NOTES, NOTES_HEADING, SOME_FILES_LINE, STOOD_HEADING,
+};
 use crate::compacted_view::digests_in_view;
 use crate::event::{Entry, Line, ShortenedDigest};
 use crate::past_calls::{PastCall, past_calls};
@@ -58,7 +60,7 @@ struct Written<'a> {
     number: usize,
     after_seq: u64,
     through_seq: u64,
-    /// As it was first written.
+    /// As it stands in the line of its compaction, which can have shortened it already.
     whole: &'a str,
     /// As the model reads it.
     now: String,
@@ -150,7 +152,7 @@ impl<'a> Stretches<'a> {
         }
     }
 
-    /// Takes these steps from the whole digest on, and gives how many bytes shorter that is than
+    /// Takes these steps from the text of its own compaction on, and gives how many bytes shorter that is than
     /// what the model reads now. A text that would be longer changes nothing.
     fn shorten(&self, digest: &mut Written<'_>, steps: &[Step]) -> usize {
         let shorter = if steps.contains(&Step::KeepOneLine) {
@@ -219,6 +221,13 @@ impl<'a> Stretches<'a> {
 /// What stands in place of the notes once they are gone.
 const NOTES_LEFT_OUT: &str = "The model's notes on these turns are left out.\n";
 
+/// What the count of the calls that aren't listed stands between.
+const NOT_LISTED: &str = "Not listed: ";
+const NOT_LISTED_WORKED: &str = " that worked, with no file known to have changed.\n";
+
+/// What the files come after once calls are listed under them.
+const BY_FILE_HEADING: &str = "Files that calls that worked have changed\n";
+
 /// What the list says once replies and output are gone.
 const ONLY_ENDINGS: &str =
     "What you said in between is left out, and so is what the calls that failed answered.\n";
@@ -227,6 +236,8 @@ const ONLY_ENDINGS: &str =
 struct Parts<'a> {
     /// The first line, after the number.
     opening: &'a str,
+    /// Whether a call said that no file of its number holds its result.
+    lacks_a_file: bool,
     items: Vec<Item<'a>>,
     /// How many calls the list only counts.
     quiet: usize,
@@ -255,8 +266,8 @@ impl<'a> Item<'a> {
 }
 
 impl<'a> Parts<'a> {
-    /// Takes a whole digest apart, or gives none for a text that is put together another way, as
-    /// another version of Halter may have done.
+    /// Takes a digest apart, one that was shortened before too, or gives none for a text that is put
+    /// together another way, as another version of Halter may have done.
     ///
     /// Only Halter's own lines start at the left edge, so no text of a command's or the model's can
     /// pass for a heading here.
@@ -264,6 +275,7 @@ impl<'a> Parts<'a> {
         enum In {
             Opening,
             List,
+            Files,
             Stood,
             Notes,
         }
@@ -271,6 +283,7 @@ impl<'a> Parts<'a> {
         let (_, opening) = lines.next()?.strip_prefix("Digest ")?.split_once(". ")?;
         let mut parts = Parts {
             opening,
+            lacks_a_file: false,
             items: Vec::new(),
             quiet: 0,
             by_file: BTreeMap::new(),
@@ -284,13 +297,18 @@ impl<'a> Parts<'a> {
                 place = In::List;
                 continue;
             }
+            if line == BY_FILE_HEADING.trim_end() {
+                place = In::Files;
+                continue;
+            }
+            let is_notes = [NO_NOTES, NOTES_LEFT_OUT.trim_end()].contains(&line);
             if line.starts_with(STOOD_HEADING) {
                 place = In::Stood;
-            } else if line.starts_with(NOTES_HEADING) || line == NO_NOTES {
+            } else if is_notes || line.starts_with(NOTES_HEADING) {
                 place = In::Notes;
             }
             match place {
-                In::Opening if line.is_empty() => {}
+                In::Opening | In::Files if line.is_empty() => {}
                 In::Opening => return None,
                 In::List => match line.strip_prefix('#') {
                     Some(rest) => {
@@ -302,8 +320,15 @@ impl<'a> Parts<'a> {
                             below,
                         });
                     }
-                    None => parts.items.last_mut()?.below.push(line),
+                    None => parts.take_below(line)?,
                 },
+                In::Files => {
+                    let (file, numbers) = line.rsplit_once(": ")?;
+                    let numbers = numbers.split(", ");
+                    let numbers = numbers.map(|number| number.strip_prefix('#')?.parse().ok());
+                    let numbers = numbers.collect::<Option<_>>()?;
+                    parts.by_file.insert(file.to_owned(), numbers);
+                }
                 In::Stood => {
                     parts.stood.push_str(line);
                     parts.stood.push('\n');
@@ -326,13 +351,29 @@ impl<'a> Parts<'a> {
         Some(parts)
     }
 
+    /// Takes a line of the list that has no number of its own.
+    fn take_below(&mut self, line: &'a str) -> Option<()> {
+        if let Some(item) = self.items.last_mut() {
+            let said = line.strip_prefix(INDENT).unwrap_or_default();
+            self.lacks_a_file |= said == NOT_SAVED || said.starts_with(ONLY_SHOWN);
+            item.below.push(line);
+        } else if let Some(calls) = line.strip_prefix(NOT_LISTED) {
+            self.quiet = calls.split(' ').next()?.parse().ok()?;
+        } else if line == ONLY_ENDINGS.trim_end() {
+            self.has_only_endings = true;
+        } else if !line.is_empty() {
+            return None;
+        }
+        Some(())
+    }
+
     fn count_quiet_calls(&mut self, calls: &BTreeMap<u64, &PastCall<'_>>) {
         let before = self.items.len();
         self.items.retain(|item| {
             let call = calls.get(&item.number);
             item.changed().is_some() || !call.is_some_and(|call| is_quiet(call))
         });
-        self.quiet = before - self.items.len();
+        self.quiet += before - self.items.len();
     }
 
     /// `edited` gives the file that a call edited, if that is what it did.
@@ -367,13 +408,19 @@ impl<'a> Parts<'a> {
 
     /// The text of the digest with this number, now that it is shorter.
     fn text(&self, number: usize) -> String {
-        let mut text = format!("Digest {number}, shortened. {}\n", self.opening);
+        let files_line = if self.lacks_a_file {
+            SOME_FILES_LINE
+        } else {
+            FILES_LINE
+        };
+        let opening = self.opening.replace(FILES_LINE, files_line);
+        let mut text = format!("Digest {number}, shortened. {opening}\n");
         let mut list = String::new();
         if self.quiet > 0 {
             let calls = counted(self.quiet);
-            list.push_str("Not listed: ");
+            list.push_str(NOT_LISTED);
             list.push_str(&calls);
-            list.push_str(" that worked, with no file known to have changed.\n");
+            list.push_str(NOT_LISTED_WORKED);
         }
         if self.has_only_endings {
             list.push_str(ONLY_ENDINGS);
@@ -393,7 +440,7 @@ impl<'a> Parts<'a> {
         });
         let mut by_file: String = by_file.collect();
         if !by_file.is_empty() {
-            by_file.insert_str(0, "Files that calls that worked have changed\n");
+            by_file.insert_str(0, BY_FILE_HEADING);
         }
         for part in [&list, &by_file, &self.stood, &self.notes] {
             if !part.is_empty() {

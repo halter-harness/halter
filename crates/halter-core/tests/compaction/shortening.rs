@@ -119,7 +119,7 @@ fn work(record: &mut Record) -> BTreeMap<u64, Vec<String>> {
     record.starts("crm__add", &json!({"name": "Ada"}));
     record.ends("completed", None, "added");
     record.check("make test", 1, "days is 3");
-    record.notes(&"Next: docs. ".repeat(80));
+    record.notes(&"Next: docs. ".repeat(240));
     changed
 }
 
@@ -161,6 +161,61 @@ fn an_older_digest_loses_first_what_a_later_turn_needs_least() {
         texts[4],
         "Digest 1, shortened to this line: #1 to #218, 71 calls, of which 1 did not work.\n"
     );
+}
+
+#[test]
+fn a_digest_that_was_shortened_when_it_was_new_is_read_back_whole() {
+    let compacted_at = |limit: u64| {
+        let mut record = Record::new();
+        let changed = work(&mut record);
+        let (digest, _) = record.compact_all(limit, &changed);
+        record.says("Done.");
+        (digest, record)
+    };
+    let mut first: Vec<(String, u64)> = (1..200)
+        .rev()
+        .map(|tenth| (compacted_at(tenth * 100).0, tenth * 100))
+        .collect();
+    first.dedup_by(|one, other| one.0 == other.0);
+    let line = first.pop().expect("the lowest limits give one line").0;
+    assert!(line.contains("shortened to this line"), "{line}");
+    assert_eq!(first.len(), 5, "the whole digest and four shorter ones");
+    for (digest, limit) in first {
+        let reached = (1..200).any(|tenth| {
+            let (_, mut record) = compacted_at(limit);
+            let (_, mut shortened) = record.compact_all(tenth * 100, &BTreeMap::new());
+            let now = shortened.pop_first();
+            now.map_or_else(|| digest.clone(), |(_, digest)| digest) == ONLY_ENDINGS
+        });
+        assert!(reached, "{digest}");
+    }
+}
+
+#[test]
+fn a_shortened_digest_does_not_promise_files_that_were_never_written() {
+    const EACH: &str = "Each result of a call that ran is a file";
+    const NOT_EVERY: &str = "Not every result could be saved. One that was is a file";
+    for (lacks_one, says, not) in [(false, EACH, NOT_EVERY), (true, NOT_EVERY, EACH)] {
+        // Shortened later, and shortened as soon as it was written.
+        for limit in [NO_HURRY, 8_000] {
+            let mut record = Record::new();
+            let changed = work(&mut record);
+            if lacks_one {
+                record.unsaved.insert(6);
+            }
+            let (own, _) = record.compact_all(limit, &changed);
+            record.says("Done.");
+            let (_, shortened) = record.compact_all(3_000, &BTreeMap::new());
+            let digest = text_of(&shortened, 1).expect("it is shortened");
+            assert!(digest.contains(says) && !digest.contains(not), "{digest}");
+            if limit == NO_HURRY {
+                assert!(own.contains(EACH), "{own}");
+                assert_eq!(own.contains("    its result is not saved\n"), lacks_one);
+            } else {
+                assert!(own.contains(says) && !own.contains(not), "{own}");
+            }
+        }
+    }
 }
 
 /// Digests of 3,000 bytes and a little more, each of ten commands and the notes `notes`, all but the
