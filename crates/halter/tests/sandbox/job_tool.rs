@@ -561,7 +561,7 @@ async fn calls_that_fit_no_job_start_nothing_and_say_why() {
     );
     assert_eq!(
         results[1],
-        rejected("the input does not fit the job tool: start takes command and nothing else")
+        rejected("the input does not fit the job tool: start takes command, and may take ports")
     );
     assert_eq!(
         results[3],
