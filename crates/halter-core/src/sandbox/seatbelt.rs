@@ -26,7 +26,8 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// everything leaves process information open, so it has a rule of its own, as in Apple's
 /// profiles. That rule also decides what launchd tells of its jobs. macOS shows what a process
 /// started with when either that rule or the one for system values lets it, so no system value
-/// listed here may start with `kern.procargs`.
+/// listed here may start with `kern.procargs`. Those under `kern.proc.pid.` still show a
+/// command the name, parent and user of any process, but not its arguments or environment.
 /// A command may write to its own open files by name, as `echo x > /dev/stderr` does: opening
 /// one of those names only copies a file the command already holds.
 /// The system values and services listed are the ones ordinary tools read at start: the

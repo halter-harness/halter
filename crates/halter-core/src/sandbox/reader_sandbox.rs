@@ -35,7 +35,7 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
   (literal "/dev/null")
   (literal "/dev/urandom"))
 (allow sysctl-read)
-(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
 "#;
 
 /// The command that starts the reader mode of the halter binary at `entry` in a bubblewrap
@@ -96,15 +96,15 @@ mod tests {
 
     #[test]
     fn a_reader_learns_nothing_of_the_process_that_started_it() {
-        // System call 202 is sysctl, and 38 and 49 are its two numbers for what a process
-        // started with.
+        // System call 202 is sysctl. 38 and 49 are its two numbers for what a process started
+        // with, and 14 and 1 stand for its name, parent and user. Each names this test's program.
         let script = format!(
-            r#"for my $number (38, 49) {{
+            r#"for my $about ([38], [49], [14, 1]) {{
                 my $said = "\0" x 1048576;
                 my $size = pack("Q", 1048576);
-                my $asked = pack("i3", 1, $number, {});
-                my $failed = syscall(202, $asked, 3, $said, $size, 0, 0);
-                print !$failed && index($said, "PATH=") >= 0 ? "shown " : "hidden ";
+                my @asked = (1, @$about, {});
+                my $failed = syscall(202, pack("i*", @asked), scalar(@asked), $said, $size, 0, 0);
+                print !$failed && index($said, "halter_core") >= 0 ? "shown " : "hidden ";
             }}"#,
             std::process::id()
         );
@@ -125,12 +125,12 @@ mod tests {
             String::from_utf8(looked.stdout).unwrap()
         };
         let plain = looks(&mut std::process::Command::new(&perl));
-        assert_eq!(plain, "shown shown ");
+        assert_eq!(plain, "shown shown shown ");
         let mut sandboxed = std::process::Command::new(SANDBOX_EXEC);
         sandboxed
             .args(["-p", SEATBELT_PROFILE])
             .arg(parameter)
             .arg(&perl);
-        assert_eq!(looks(&mut sandboxed), "hidden hidden ");
+        assert_eq!(looks(&mut sandboxed), "hidden hidden hidden ");
     }
 }

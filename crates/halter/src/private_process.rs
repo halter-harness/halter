@@ -14,8 +14,8 @@ pub(crate) fn make_private() -> Result<(), String> {
 }
 
 /// Does nothing. Systems other than Linux get no such switch here. On macOS the sandbox's profile
-/// lets a command ask only about processes in its own sandbox. A command outside a sandbox may
-/// still read the environment, as `ps eww` shows it.
+/// keeps a command from the environment and memory of a process outside its sandbox. A command
+/// that runs without a sandbox may still read the environment, as `ps eww` shows it.
 #[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::unnecessary_wraps,
