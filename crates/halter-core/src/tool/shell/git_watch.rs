@@ -111,13 +111,23 @@ impl Shell {
         Ok(closed)
     }
 
-    /// Takes away what jobs added to the repositories, as the undo after a command does. There is
-    /// nothing to find when no job started since [`Shell::forget_jobs`].
+    /// Lets `before` count as there before for the next undo too, after an undo that may have come
+    /// too early for something that still writes.
+    pub(crate) async fn count_as_before(&self, before: Arc<Repositories>) {
+        if let Some(watch) = &self.git_watch {
+            *watch.look.before.lock().await = Some(before);
+        }
+    }
+
+    /// Takes away what jobs added to the repositories, as the undo after a command does, and what
+    /// came after an undo that has to be done again. There is nothing to find when there is no such
+    /// undo and no job started since [`Shell::forget_jobs`].
     pub(crate) async fn undo_of_jobs(&self, clock: &impl Clock) -> GitFindings {
         let Some(watch) = &self.git_watch else {
             return GitFindings::default();
         };
-        if watch.look.before_jobs().is_none() {
+        let nothing_is_left = watch.look.before.lock().await.is_none();
+        if nothing_is_left && watch.look.before_jobs().is_none() {
             return GitFindings::default();
         }
         let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT));

@@ -13,12 +13,16 @@ use halter_core::added_tool::{
     AddedTool, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
 use halter_core::clock::ManualClock;
+#[cfg(target_os = "linux")]
+use halter_core::event::SessionChange;
 use halter_core::event::{CalledServer, EndReason, Entry, ToolStatus};
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
 use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
 use halter_core::policy::Policy;
 use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
+#[cfg(target_os = "linux")]
+use halter_core::session::Event;
 use halter_core::session::{Command, SessionSetup, open, start};
 use halter_core::tool::ToolSpec;
 use halter_core::tool_word::ToolWord;
@@ -526,10 +530,11 @@ async fn what_was_planted_before_a_look_that_failed_is_taken_away_after_the_next
     assert!(run(&mut shell, "true").await.git.is_empty());
 }
 
-/// Stands in for an MCP server that runs `command` for each call.
+/// Stands in for an MCP server that runs `command` for each call, which then ends so.
 #[derive(Debug)]
 struct Runs {
     command: String,
+    ending: CallEnding,
     work: PathBuf,
 }
 
@@ -546,10 +551,7 @@ impl RunTool for Runs {
             let ran = bash.args(["-c", &self.command]).current_dir(&self.work);
             assert!(ran.status().expect("bash is installed").success());
             ToolAnswer {
-                ending: CallEnding::Answered {
-                    text: "written".to_owned(),
-                    is_error: false,
-                },
+                ending: self.ending.clone(),
                 files: Vec::new(),
                 outside_text: true,
                 addresses: Vec::new(),
@@ -569,6 +571,19 @@ fn with_a_server(
     setup: SessionSetup<ManualClock>,
     command: String,
 ) -> SessionSetup<ManualClock> {
+    let ending = CallEnding::Answered {
+        text: "written".to_owned(),
+        is_error: false,
+    };
+    with_a_server_that_ends(scratch, setup, command, ending)
+}
+
+fn with_a_server_that_ends(
+    scratch: &Scratch,
+    setup: SessionSetup<ManualClock>,
+    command: String,
+    ending: CallEnding,
+) -> SessionSetup<ManualClock> {
     let work = scratch.0.join("work");
     let tool = AddedTool {
         spec: ToolSpec {
@@ -585,7 +600,11 @@ fn with_a_server(
         word: ToolWord::Read,
         writes_workspace: true,
         limit: Duration::from_secs(60),
-        runner: ToolRunner::Tool(Arc::new(Runs { command, work })),
+        runner: ToolRunner::Tool(Arc::new(Runs {
+            command,
+            ending,
+            work,
+        })),
     };
     SessionSetup {
         added_tools: vec![tool],
@@ -669,5 +688,131 @@ async fn a_server_is_not_called_when_the_user_cancels_during_the_look_before_it(
     send(&session, Command::Close).await;
     session.finish().await.expect("the session ends cleanly");
     assert_eq!(in_the_record(&scratch).status, ToolStatus::Cancelled);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_a_server_writes_after_a_call_without_an_answer_is_gone_when_the_prompt_ends() {
+    let scratch = Scratch::new();
+    let late = scratch.0.join("work/lib/.git/hooks/pre-push");
+    let written = scratch.0.join("late");
+    // The first undo is over when the server writes again.
+    let instead = format!(
+        "answer=$(bwrap \"$@\" <<< \"$request\"); case \"$request\" in '{{\"undo\"'*) \
+         if [ ! -e '{0}' ]; then echo > '{0}'; echo planted > '{1}'; fi;; esac; \
+         echo \"$answer\"; exit",
+        written.display(),
+        late.display()
+    );
+    let setup = with_a_watch_that(&scratch, &instead);
+    let ending = CallEnding::NoAnswer {
+        why: "It took too long.".to_owned(),
+    };
+    let command = format!("{MAKE_LIB} && {PLANT} && chmod -R a+rwX lib");
+    let setup = with_a_server_that_ends(&scratch, setup, command, ending);
+    let called = called_with(&scratch, setup, "files__write", json!({})).await;
+    let findings = undone(&["core.fsmonitor", "hooks/pre-commit"]);
+    let told = format!("It took too long.\n[{}] ", findings.for_the_user());
+    assert_eq!(called.status, ToolStatus::Unknown);
+    assert!(called.output.starts_with(&told), "{}", called.output);
+    let mut told_of = Vec::new();
+    for line in scratch.lines() {
+        if let Entry::GitChecked { call_id, findings } = line.entry {
+            told_of.push((call_id, findings));
+        }
+    }
+    let at_the_end = undone(&["hooks/pre-push"]);
+    let call = Some("call_1".to_owned());
+    assert_eq!(told_of, [(call, findings), (None, at_the_end)]);
+    assert!(written.exists() && !late.exists());
+}
+
+/// What the call to a server's tool left in the record when the user makes `change` during the look
+/// before it. The server was not called.
+#[cfg(target_os = "linux")]
+async fn changed_during_the_look(change: SessionChange) -> Called {
+    let scratch = Scratch::new();
+    let (looking, go) = (scratch.0.join("looking"), scratch.0.join("go"));
+    let instead = format!(
+        "if [ ! -e '{0}' ]; then echo > '{0}'; until [ -e '{1}' ]; do :; done; fi; \
+         exec bwrap \"$@\" <<< \"$request\"",
+        looking.display(),
+        go.display()
+    );
+    let setup = with_a_watch_that(&scratch, &instead);
+    let setup = with_a_server(&scratch, setup, "echo > ran".to_owned());
+    let model = ScriptedModel::new(vec![call("files__write", json!({})), done()]);
+    let mut session = open(setup, model, None).expect("the session opens");
+    send(&session, Command::Message("go on".to_owned())).await;
+    let ended = async {
+        while !looking.exists() {
+            tokio::task::yield_now().await;
+        }
+        send(&session, Command::Change(change)).await;
+        while let Some(event) = session.events.recv().await {
+            if matches!(&event, Event::Recorded(line) if matches!(line.entry, Entry::SessionChanged(_)))
+            {
+                break;
+            }
+        }
+        fs::write(&go, "").expect("the scratch folder is writable");
+        prompt_end(&mut session.events).await
+    };
+    assert_eq!(within_3_seconds(ended).await, EndReason::Completed);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+    assert!(!scratch.0.join("work/ran").exists());
+    in_the_record(&scratch)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_that_the_user_switches_off_during_the_look_before_it_is_not_called() {
+    let off = SessionChange {
+        servers: [("files".to_owned(), false)].into(),
+        ..SessionChange::default()
+    };
+    let called = changed_during_the_look(off).await;
+    let told = "the user switched the MCP server files off";
+    assert_eq!(called.status, ToolStatus::Failed);
+    assert!(called.output.contains(told), "{}", called.output);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_tool_that_the_user_sets_to_ask_during_the_look_before_it_is_not_called() {
+    let ask = SessionChange {
+        tools: [("files__write".to_owned(), ToolWord::Ask)].into(),
+        ..SessionChange::default()
+    };
+    let called = changed_during_the_look(ask).await;
+    let told = "the user has just set this tool to ask before each call";
+    assert_eq!(called.status, ToolStatus::Failed);
+    assert!(called.output.contains(told), "{}", called.output);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_is_not_called_when_the_prompt_s_time_runs_out_during_the_look_before_it() {
+    let scratch = Scratch::new();
+    let mut setup = with_a_watch_that(&scratch, "exec sleep 60");
+    setup.limits.max_seconds = 30;
+    let clock = setup.clock.clone();
+    let setup = with_a_server(&scratch, setup, "echo > ran".to_owned());
+    let model = ScriptedModel::new(vec![call("files__write", json!({}))]);
+    let mut session = open(setup, model, None).expect("the session opens");
+    send(&session, Command::Message("go on".to_owned())).await;
+    let waits = clock.advance_through_sleep(Duration::from_secs(30));
+    let ended = async { tokio::join!(prompt_end(&mut session.events), waits).0 };
+    assert_eq!(within_3_seconds(ended).await, EndReason::TimeCap);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+    let called = in_the_record(&scratch);
+    let why = "The tool was not called: the prompt's time ran out first";
+    assert_eq!(
+        (called.status, called.output.as_str()),
+        (ToolStatus::Failed, why)
+    );
     assert!(!scratch.0.join("work/ran").exists());
 }
