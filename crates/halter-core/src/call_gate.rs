@@ -80,11 +80,11 @@ pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command
 files it runs could not be read to check them ({problem}).";
 
 /// The result of an allowed call that would lose files of the workspace, when the question about
-/// it did not say so because a checkpoint could still be taken then.
+/// it did not say so because they were in a checkpoint then.
 pub(crate) const REFUSED_LOSS_NOT_SHOWN: &str = "Halter did not run this command. It would \
-delete or overwrite files in the workspace, and no checkpoint could be taken just before it \
-to bring them back. The question about it did not say so, and the answer does not cover it. Send \
-the same command again if it is still needed: the user is then asked about that too.";
+delete or overwrite files in the workspace that no checkpoint can bring back. The question about \
+it did not say so, and the answer does not cover it. Send the same command again if it is still \
+needed: the user is then asked about that too.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
 pub(crate) const FINDING_PHRASES: [&str; 22] = [
@@ -105,8 +105,8 @@ pub(crate) const FINDING_PHRASES: [&str; 22] = [
      already have run",
     "uses {names}, which another command held when it was cut off; that one started at {time} \
      and may already have run (`{words}`)",
-    "would delete or overwrite files in the workspace, and no checkpoint could be taken to bring \
-     them back (`{words}`)",
+    "would delete or overwrite files in the workspace that no checkpoint can bring back \
+     (`{words}`)",
     "goes to a tool that the user's policy marks `ask`",
     "goes to a tool that the user's policy marks `free`, which asks first once the session has \
      read text from a website or an MCP server, as this one has",

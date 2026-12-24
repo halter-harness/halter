@@ -14,7 +14,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::successors;
 
 use crate::checkpoint_store::difference::{AtPath, Difference, PathChange, SnapshotPair};
-use crate::checkpoint_store::snapshot_note::lies_at_or_in;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -281,9 +280,17 @@ fn changed_in<'a>(changes: &'a Changes, pair: &SnapshotPair) -> &'a [PathChange]
     changes.get(pair).map_or(&[], |found| &found.changes)
 }
 
-/// The places that one of a pair of snapshots did not know.
-fn not_known_in<'a>(changes: &'a Changes, pair: &SnapshotPair) -> &'a [WorkspacePath] {
-    changes.get(pair).map_or(&[], |found| &found.not_known)
+/// Whether one of a pair of snapshots did not know the whole workspace.
+fn knows_not_all(changes: &Changes, pair: &SnapshotPair) -> bool {
+    let found = changes.get(pair);
+    found.is_some_and(|found| !found.not_known.is_empty())
+}
+
+/// Whether one of a pair of snapshots did not know `path`.
+fn is_not_known(path: &WorkspacePath, changes: &Changes, pair: &SnapshotPair) -> bool {
+    changes
+        .get(pair)
+        .is_some_and(|found| found.not_known.holds(path))
 }
 
 /// Every pair of snapshots that the rule needs, each once. Two that are the same one count too: a
@@ -435,10 +442,9 @@ fn sort_out(
         }
     }
     // The session changed these where the first snapshot, or the last, did not know them.
-    let not_known = not_known_in(changes, &history.overall);
     let unsure = stories.into_iter().filter(|(path, story)| {
         let is_the_sessions = story.by_session || story.cut_off || story.by_a_job_or_others;
-        is_the_sessions && lies_at_or_in(path, not_known).is_some()
+        is_the_sessions && is_not_known(path, changes, &history.overall)
     });
     plan.left_alone
         .extend(unsure.map(|(path, _)| (path.clone(), LeftAloneReason::CoverageChanged)));
@@ -452,7 +458,7 @@ fn sort_out(
 fn may_be_the_sessions(path: &WorkspacePath, history: &DiskHistory, changes: &Changes) -> bool {
     history.stretches.iter().any(|stretch| match stretch.whose {
         Whose::Session(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => {
-            lies_at_or_in(path, not_known_in(changes, &stretch.between)).is_some()
+            is_not_known(path, changes, &stretch.between)
         }
         Whose::Others => false,
     })
@@ -502,8 +508,8 @@ fn stories<'a>(
             }
             // A new file can be one moved here from where nobody had looked. Nothing could put it
             // back there, so removing it here would lose it.
-            let may_be_moved = change.before == AtPath::Nothing
-                && !not_known_in(changes, &stretch.between).is_empty();
+            let may_be_moved =
+                change.before == AtPath::Nothing && knows_not_all(changes, &stretch.between);
             if may_be_moved || stored(&change.before).is_err() || stored(&change.after).is_err() {
                 story.stays = Some(LeftAloneReason::CoverageChanged);
             }
@@ -512,9 +518,7 @@ fn stories<'a>(
     for (path, story) in &mut stories {
         // Someone else can have changed it at a time when nobody looked.
         let mut unseen = history.stretches.iter();
-        if unseen
-            .any(|stretch| lies_at_or_in(path, not_known_in(changes, &stretch.between)).is_some())
-        {
+        if unseen.any(|stretch| is_not_known(path, changes, &stretch.between)) {
             story.stays = Some(LeftAloneReason::CoverageChanged);
         }
     }
@@ -522,9 +526,8 @@ fn stories<'a>(
         let OtherChanges::Between(pair) = &call.changed else {
             continue;
         };
-        let not_known = not_known_in(changes, pair);
         for (path, story) in &mut stories {
-            if lies_at_or_in(path, not_known).is_some() {
+            if is_not_known(path, changes, pair) {
                 story
                     .stays
                     .get_or_insert_with(|| LeftAloneReason::OtherSession {
@@ -618,6 +621,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::checkpoint_store::not_known::NotKnown;
     use crate::rewind_plan::disk_history::{RunEnd, Stretch};
 
     /// What a made-up snapshot holds: contents by path, with `?` for a path it does not cover.
@@ -778,6 +782,7 @@ mod tests {
             .into_iter()
             .map(|path| WorkspacePath::new(path).unwrap())
             .collect();
+        let not_known = NotKnown::new(&not_known, &[]);
 
         let held = |files: Files| files.iter().copied().collect::<BTreeMap<_, _>>();
         let (before, after) = (held(before), held(after));
@@ -800,9 +805,7 @@ mod tests {
         let changes = paths
             .into_iter()
             .filter(|path| before.get(*path) != after.get(*path))
-            .filter(|path| {
-                lies_at_or_in(&WorkspacePath::new(**path).unwrap(), &not_known).is_none()
-            })
+            .filter(|path| !not_known.holds(&WorkspacePath::new(**path).unwrap()))
             .map(|path| PathChange {
                 path: WorkspacePath::new(*path).unwrap(),
                 before: said(before.get(path)),
@@ -1670,7 +1673,7 @@ mod tests {
             pair,
             Difference {
                 changes: vec![gone],
-                not_known: Vec::new(),
+                not_known: NotKnown::default(),
             },
         )]);
         let plan = sort_out(&history, &[], &changes, Include::default());
