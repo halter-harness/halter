@@ -68,7 +68,7 @@ pub(crate) fn job_spec() -> ToolSpec {
 /// refuses that input.
 pub fn asked_for(input: &Value) -> Option<String> {
     let words = match JobInput::read(input).ok()? {
-        JobInput::Start { command } => format!("Start job: {command}"),
+        JobInput::Start { command, .. } => format!("Start job: {command}"),
         JobInput::Wait {
             job,
             until: Some(text),

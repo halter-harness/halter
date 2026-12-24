@@ -343,7 +343,8 @@ fn stopped_with(ending: Ending, ended: Option<Ending>) -> Ending {
         | Ending::Exited(_)
         | Ending::Signalled(_)
         | Ending::CouldNotStart(_)
-        | Ending::ClosedFileOpened(_) => ended.unwrap_or(ending),
+        | Ending::ClosedFileOpened(_)
+        | Ending::DiskFilled(_) => ended.unwrap_or(ending),
     }
 }
 
