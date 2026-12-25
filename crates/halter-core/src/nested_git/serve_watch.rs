@@ -3,11 +3,13 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
 use super::WatchedPlaces;
 use super::folders::search;
+use super::known_folders::KnownFolder;
 use super::search_memory::{SearchMemory, Since};
 use super::state::Repositories;
 use crate::workspace_path::WorkspacePath;
@@ -23,6 +25,9 @@ pub struct WatchRequest {
     /// What the step before this one saw at the same places, with all that changed since. None to
     /// look everywhere.
     pub since: Option<Since>,
+    /// What an earlier step at these places said of folders with many names. A step that looks
+    /// everywhere makes use of it too.
+    pub known: Vec<KnownFolder>,
 }
 
 /// One step of the watch.
@@ -46,10 +51,12 @@ pub struct Watched<A> {
     /// Every link in the workspace, after a step that looked everywhere. After another one they are
     /// the same as before it.
     pub links: Option<Vec<WorkspacePath>>,
+    /// The folders with many names that the next one need not read again while they are as they are.
+    pub known: Vec<KnownFolder>,
 }
 
 /// Takes the one step that `input` asks for in the workspace, and writes what it [`Watched`] on
-/// `output`, both as JSON.
+/// `output`, both as JSON. `now` is the time on the computer's clock.
 ///
 /// Fails with the reason when the request can't be read, or the workspace can't be found, and
 /// then nothing was done, or when the answer can't be written.
@@ -57,6 +64,7 @@ pub fn serve_watch(
     workspace: &Path,
     input: &mut impl Read,
     output: &mut impl Write,
+    now: SystemTime,
 ) -> Result<(), String> {
     let request: WatchRequest = serde_json::from_reader(input)
         .map_err(|error| format!("the request cannot be read: {error}"))?;
@@ -64,10 +72,12 @@ pub fn serve_watch(
         places,
         since,
         step,
+        known,
     } = request;
-    let mut found = search(workspace, &places, since.as_ref())
+    let mut found = search(workspace, &places, since.as_ref(), known, now)
         .map_err(|error| format!("the workspace cannot be found: {error}"))?;
     let (seen, links) = (found.memory.take(), found.links.take());
+    let known = std::mem::take(&mut found.known);
     match step {
         WatchStep::Look => {
             let answer = Repositories::look(found, &places);
@@ -77,6 +87,7 @@ pub fn serve_watch(
                     answer,
                     seen,
                     links,
+                    known,
                 },
             )
         }
@@ -88,6 +99,7 @@ pub fn serve_watch(
                     answer,
                     seen,
                     links,
+                    known,
                 },
             )
         }

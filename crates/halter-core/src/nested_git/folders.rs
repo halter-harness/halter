@@ -7,14 +7,19 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, FileType, Metadata, Permissions};
+use std::fs::{self, Metadata, Permissions};
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
+use std::time::SystemTime;
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, statat};
 
 use super::WatchedPlaces;
+use super::known_folders::{KnownFolder, KnownFolders};
 use super::leads::{end_of, is_link_to_a_file, passes_the_reader, way_of};
 use super::search_memory::{SearchMemory, Since};
 use super::settings::{SETTINGS_FILES, can_name_a_folder};
@@ -62,6 +67,8 @@ pub(crate) struct Search {
     pub(crate) memory: Option<SearchMemory>,
     /// Every link in the workspace, after a search that looked everywhere.
     pub(crate) links: Option<Vec<WorkspacePath>>,
+    /// The folders that the next search need not read again while they are as they are.
+    pub(crate) known: Vec<KnownFolder>,
 }
 
 /// Searches the workspace, which is the current folder, and the other places of `places`. The
@@ -74,10 +81,14 @@ pub(crate) struct Search {
 ///
 /// After an earlier search, `since` has what changed since then. Then this one looks only there,
 /// and still finds all that a whole search would. It is a whole one when it can't be sure of that.
+/// Either kind reads none of the `known` folders again that are as they were. `now` is the time when
+/// it begins.
 pub(crate) fn search(
     workspace: &Path,
     places: &WatchedPlaces,
     since: Option<&Since>,
+    known: Vec<KnownFolder>,
+    now: SystemTime,
 ) -> io::Result<Search> {
     let workspace = workspace.canonicalize()?;
     let mut first = places.also_searched.clone();
@@ -101,6 +112,8 @@ pub(crate) fn search(
         workspace: &workspace,
         closed: places.closed.iter().cloned().collect(),
         later: &later,
+        known: KnownFolders::new(known),
+        now,
     };
     let again = since.and_then(|since| since.look_again(&workspace, &looked_for));
     let is_whole = again.is_none();
@@ -163,6 +176,7 @@ pub(crate) fn search(
         unlisted: seen.unlisted,
         memory,
         links,
+        known: seen.known,
     })
 }
 
@@ -178,6 +192,10 @@ pub(super) struct LookedFor<'a> {
     pub(super) closed: BTreeSet<PathBuf>,
     /// The folders that are searched only when something leads there.
     later: &'a [PathBuf],
+    /// The folders that need not be read while they are as they were.
+    known: KnownFolders,
+    /// When the search began.
+    now: SystemTime,
 }
 
 /// What was seen in some folders.
@@ -199,6 +217,8 @@ pub(super) struct Seen {
     pub(super) looked_in: usize,
     /// How many files and folders were in those.
     pub(super) names: usize,
+    /// Those of the folders that the next search need not read again.
+    known: Vec<KnownFolder>,
     /// The folders in them that are to be looked in next.
     pub(super) folders: Vec<PathBuf>,
 }
@@ -253,16 +273,31 @@ impl Seen {
         self.is_unsure |= other.is_unsure;
         self.looked_in += other.looked_in;
         self.names += other.names;
+        self.known.extend(other.known);
         self.folders.extend(other.folders);
     }
 
     pub(super) fn look_in(&mut self, folder: &Path, looked_for: &LookedFor<'_>) {
         self.looked_in += 1;
-        let mut listed = list(folder);
-        if is_closed_to_its_owner(&listed) {
-            self.is_unsure = true;
-            listed = names_in(folder);
+        if let Some(known) = looked_for.known.unchanged(folder) {
+            self.names += known.names();
+            let inside = known.folders();
+            self.folders
+                .extend(inside.filter(|path| !looked_for.closed.contains(path)));
+            self.known.push(known.clone());
+            return;
         }
+        let listed = list(folder);
+        let listed = if is_closed_to_its_owner(&listed) {
+            self.is_unsure = true;
+            names_in(folder)
+        } else {
+            listed.map(|listed| {
+                let known = KnownFolder::of(folder, &listed, looked_for.now);
+                self.known.extend(known);
+                listed.names
+            })
+        };
         let names = match listed {
             Ok(names) => names,
             // It is gone, so it holds nothing.
@@ -357,7 +392,7 @@ pub(crate) struct Entry {
 
 /// Whether Git could take a folder that holds `names` for a repository's own. It asks for more of
 /// what is in them, and a command can add that later.
-fn looks_like_git_folder(names: &[Entry]) -> bool {
+pub(super) fn looks_like_git_folder(names: &[Entry]) -> bool {
     let holds = |name: &str, is_right: fn(&FileType) -> bool| {
         let mut entries = names.iter();
         entries.any(|entry| entry.name == name && is_right(&entry.kind))
@@ -383,36 +418,72 @@ pub(crate) fn names_in(folder: &Path) -> io::Result<Vec<Entry>> {
     let listed = list(folder);
     // Git can enter a folder that nobody may list.
     if !is_closed_to_its_owner(&listed) {
-        return listed;
+        return Ok(listed?.names);
     }
     let mode = fs::symlink_metadata(folder)?.permissions().mode();
     fs::set_permissions(folder, Permissions::from_mode(mode | 0o700))?;
-    let names = list(folder);
+    let listed = list(folder);
     fs::set_permissions(folder, Permissions::from_mode(mode))?;
-    names
+    Ok(listed?.names)
 }
 
-fn is_closed_to_its_owner(listed: &io::Result<Vec<Entry>>) -> bool {
+fn is_closed_to_its_owner(listed: &io::Result<Listed>) -> bool {
     let error = listed.as_ref().err();
     error.is_some_and(|error| error.kind() == ErrorKind::PermissionDenied)
 }
 
-fn list(folder: &Path) -> io::Result<Vec<Entry>> {
+/// A folder with what is in it.
+pub(super) struct Listed {
+    pub(super) names: Vec<Entry>,
+    /// The folder itself. Another one can be at its path by now.
+    pub(super) folder: Dir,
+}
+
+pub(super) fn list(folder: &Path) -> io::Result<Listed> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut folder = Dir::new(open(folder, flags, Mode::empty())?)?;
     let mut names = Vec::new();
-    for entry in fs::read_dir(folder)? {
+    while let Some(entry) = folder.read() {
         let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let Some(kind) = kind_of(&folder, name, entry.file_type())? else {
+            continue;
+        };
         names.push(Entry {
-            kind: entry.file_type()?,
-            name: entry.file_name(),
+            name: name.to_owned(),
+            kind,
         });
     }
-    add_names_of_git(folder, &mut names);
-    Ok(names)
+    add_names_of_git(&folder, &mut names);
+    Ok(Listed { names, folder })
+}
+
+/// What `name` is in `folder`, when the disk `told` this with the name. None when it is gone by now,
+/// so that the other names in the folder still count.
+fn kind_of(folder: &Dir, name: &OsStr, told: FileType) -> io::Result<Option<FileType>> {
+    // Not every disk says it with the name.
+    if told != FileType::Unknown {
+        return Ok(Some(told));
+    }
+    match kind_in(folder, name) {
+        Ok(kind) => Ok(Some(kind)),
+        Err(error) if is_absence(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What `name` is in `folder`, without following a link.
+fn kind_in(folder: &Dir, name: &OsStr) -> io::Result<FileType> {
+    let about = statat(folder.fd()?, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(FileType::from_raw_mode(about.st_mode))
 }
 
 /// Adds to `names` the ones of Git that the disk finds in `folder` under another spelling. A Mac's
 /// disk takes capitals for small letters, and some letters for others, as `ſ` for `s`.
-fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
+fn add_names_of_git(folder: &Dir, names: &mut Vec<Entry>) {
     let has_other_letters = names.iter().any(|entry| !entry.name.is_ascii());
     for name in [GIT_FOLDER, HEAD, OBJECTS, REFS, COMMON_FOLDER_FILE] {
         let is_near = |entry: &Entry| entry.name.eq_ignore_ascii_case(name);
@@ -421,11 +492,27 @@ fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
         {
             continue;
         }
-        if let Ok(metadata) = fs::symlink_metadata(folder.join(name)) {
+        if let Ok(kind) = kind_in(folder, name.as_ref()) {
             names.push(Entry {
                 name: name.into(),
-                kind: metadata.file_type(),
+                kind,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_gone_does_not_end_the_list_on_a_disk_that_tells_no_kinds() {
+        let folder = list(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap().folder;
+        let kind = |name: &str, told| kind_of(&folder, name.as_ref(), told).unwrap();
+        assert_eq!(kind("gone", FileType::Unknown), None);
+        assert_eq!(kind("src", FileType::Unknown), Some(FileType::Directory));
+        assert_eq!(kind("src", FileType::Symlink), Some(FileType::Symlink));
+        let too_long = "n".repeat(300);
+        assert!(kind_of(&folder, too_long.as_ref(), FileType::Unknown).is_err());
     }
 }

@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use super::entry_process::{NoAnswer, ask_once};
 use super::{Ending, Launch, Shell};
 use crate::clock::Clock;
+use crate::nested_git::known_folders::KnownFolder;
 use crate::nested_git::search_memory::{SearchMemory, Since};
 use crate::nested_git::serve_watch::{WatchRequest, WatchStep, Watched};
 use crate::nested_git::state::Repositories;
@@ -73,6 +74,8 @@ struct LastSearch {
     links: Vec<WorkspacePath>,
     /// Hears of every change since that search began.
     reader: Option<WatchReader>,
+    /// The folders with many names that need not be read again while they are as they were.
+    known: Vec<KnownFolder>,
 }
 
 /// Whether one of `links`, which are sorted, was at `path` or below it.
@@ -127,6 +130,10 @@ impl GitWatch {
             Some(watch) => since_last(watch, &mut last, clock).await,
             None => None,
         };
+        // It reads no others again, and what it is sent and sends back stays small so.
+        if since.is_some() {
+            last.known.retain(KnownFolder::is_in_git);
+        }
         // A new one hears of all that changes after the search has begun.
         if since.is_none() {
             last.reader = watch.map(WorkspaceWatch::reader);
@@ -374,10 +381,12 @@ impl Shell {
             step,
             places: watch.places.clone(),
             since,
+            known: mem::take(&mut last.known),
         };
         let ran: Result<Watched<A>, String> = self.run_git_watch(&request, over).await?;
         Ok(ran.map(|watched| {
             last.seen = watched.seen;
+            last.known = watched.known;
             if let Some(mut links) = watched.links {
                 links.sort();
                 last.links = links;
@@ -572,6 +581,27 @@ mod tests {
         assert!(watched.search(WORTH_ASKING).await.0.is_some());
     }
 
+    #[tokio::test]
+    async fn a_search_of_what_changed_is_told_only_of_known_folders_in_git() {
+        let known = |path: &str| -> KnownFolder {
+            let stamp = serde_json::json!({"disk": 1, "inode": 2, "changed": [3, 4]});
+            let known = serde_json::json!({
+                "path": path, "stamp": stamp, "folders": [], "names": 100,
+            });
+            serde_json::from_value(known).expect("it has every part")
+        };
+        let both = vec![known("/work/files"), known("/work/.git/objects/00")];
+        let watched = Watched::new("known");
+        watched.workspace_watch().is_watching().await.unwrap();
+        for expected in [&both[..], &both, &both[1..]] {
+            watched.watch.look.last.lock().await.known = both.clone();
+            let mut prepared = watched.watch.prepare_search(&watched.clock).await;
+            assert_eq!(prepared.last.known, expected);
+            prepared.last.seen = Some(seen(WORTH_ASKING, 0));
+            *prepared.place = prepared.last;
+        }
+    }
+
     #[test]
     fn a_link_is_known_at_a_path_and_below_it() {
         let links = ["a-b", "a/link", "a/link-2", "b/c/link"].map(path);
@@ -630,6 +660,7 @@ mod tests {
             seen: Some(seen(1, 1)),
             links: Vec::new(),
             reader: Some(watch.reader()),
+            known: Vec::new(),
         };
         // The marker is made and never told of, since its folder is another one now.
         let markers = watched.scratch.join("beside/markers/run-1");

@@ -5,6 +5,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::SystemTime;
 
 use halter_core::nested_git::serve_watch::{WatchRequest, WatchStep, Watched, serve_watch};
 use halter_core::nested_git::state::Repositories;
@@ -13,6 +14,8 @@ use serde::de::DeserializeOwned;
 
 #[path = "nested_git/after_changes.rs"]
 mod after_changes;
+#[path = "nested_git/known_folders.rs"]
+mod known_folders;
 
 const CLONED: &str = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
 const PLANTED: &str = "[core]\n\tfsmonitor = ./planted\n";
@@ -106,10 +109,20 @@ impl Project {
     }
 
     fn ask<A: DeserializeOwned>(&self, request: &WatchRequest) -> Watched<A> {
+        self.ask_at(SystemTime::now(), request)
+    }
+
+    /// As [`Project::ask`], when the computer's clock shows `now`.
+    fn ask_at<A: DeserializeOwned>(&self, now: SystemTime, request: &WatchRequest) -> Watched<A> {
         let request = serde_json::to_vec(request).expect("a request is plain data");
         let mut answer = Vec::new();
-        serve_watch(&self.path("work"), &mut request.as_slice(), &mut answer)
-            .expect("the request can be read");
+        serve_watch(
+            &self.path("work"),
+            &mut request.as_slice(),
+            &mut answer,
+            now,
+        )
+        .expect("the request can be read");
         serde_json::from_slice(&answer).expect("the answer is the one to the request")
     }
 
@@ -153,6 +166,7 @@ fn whole(places: &WatchedPlaces, step: WatchStep) -> WatchRequest {
     WatchRequest {
         places: places.clone(),
         since: None,
+        known: Vec::new(),
         step,
     }
 }
@@ -622,7 +636,13 @@ fn a_request_that_cannot_be_read_changes_nothing_and_says_so() {
     let project = Project::new();
     project.repository("work/lib/.git", PLANTED);
     let mut answer = Vec::new();
-    let problem = serve_watch(&project.path("work"), &mut &b"{"[..], &mut answer).unwrap_err();
+    let problem = serve_watch(
+        &project.path("work"),
+        &mut &b"{"[..],
+        &mut answer,
+        SystemTime::now(),
+    )
+    .unwrap_err();
     assert!(
         problem.starts_with("the request cannot be read"),
         "{problem}"
@@ -1043,8 +1063,13 @@ fn a_workspace_that_is_gone_is_told() {
     let project = Project::new();
     let request = serde_json::to_vec(&whole(&project.places(), WatchStep::Look)).unwrap();
     let mut answer = Vec::new();
-    let failure =
-        serve_watch(&project.path("gone"), &mut request.as_slice(), &mut answer).unwrap_err();
+    let failure = serve_watch(
+        &project.path("gone"),
+        &mut request.as_slice(),
+        &mut answer,
+        SystemTime::now(),
+    )
+    .unwrap_err();
     assert!(
         failure.starts_with("the workspace cannot be found: "),
         "{failure}"

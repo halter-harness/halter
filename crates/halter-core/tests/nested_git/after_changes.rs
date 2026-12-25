@@ -11,13 +11,13 @@ const UNTOLD: &str = "work/untold/.git";
 
 /// A project with one repository in it, and the places a session watches when its policy opens no
 /// folder beside the workspace.
-struct Watched {
-    project: Project,
-    places: WatchedPlaces,
+pub(crate) struct Watched {
+    pub(crate) project: Project,
+    pub(crate) places: WatchedPlaces,
 }
 
 impl Watched {
-    fn new() -> Watched {
+    pub(crate) fn new() -> Watched {
         let project = Project::new();
         project.repository("work/lib/.git", CLONED);
         let places = project.places_of_a_session();
@@ -47,7 +47,12 @@ impl Watched {
     }
 
     /// A request for a step after a look that kept `seen`, when the watch tells of `told`.
-    fn request(&self, seen: Option<SearchMemory>, told: &[&str], step: WatchStep) -> WatchRequest {
+    pub(crate) fn request(
+        &self,
+        seen: Option<SearchMemory>,
+        told: &[&str],
+        step: WatchStep,
+    ) -> WatchRequest {
         let changed = told
             .iter()
             .map(|&path| WorkspacePath::new(path).expect("the test's paths are plain"));
@@ -55,11 +60,12 @@ impl Watched {
         WatchRequest {
             places: self.places.clone(),
             since: seen.map(|seen| Since { seen, changed }),
+            known: Vec::new(),
             step,
         }
     }
 
-    fn plant(&self, folder: &str) {
+    pub(crate) fn plant(&self, folder: &str) {
         self.project
             .repository(folder, &format!("{CLONED}{PLANTED}"));
     }
