@@ -4,7 +4,7 @@
 
 Run once on each machine with the build of `main` at 6e5dfecd8b61baa0c1b00f76d5b08d3b182e1bed.
 
-**Every change ended as the plan allows, in all 8 sessions on Linux and in the 7 that ran on the Mac. Several times are over their bounds.** The causes are below, each with its fix, and then the same table on Linux with the fixes.
+**Every change ended as the plan allows, in all 8 sessions on Linux and in the 7 that ran on the Mac. Several times are over their bounds.** The causes are below, each with its fix, and then the tables of both machines with the fixes. **In a second run on the Mac, a rewind did not take back the 100,000 files written at once,** since macOS dropped reports of them. That has a fix too, which no counted run has met yet.
 
 | | Linux | Mac |
 |---|---|---|
@@ -34,7 +34,7 @@ Short runs of Halter do not complete the copy from 100,000 files on. Files in th
 
 Each run looks at every file again, since any can have changed while Halter did not run, so the number starts from zero. What an earlier run stored is not read again while the file looks the same. How far a run gets depends on how long it lasts.
 
-100,000 files written at once were all removed by the rewind on both machines, and no report was dropped. After the whole session the store takes 1.4 MB, 146 MB, 191 MB and 1.4 GB on Linux, and 1.4 MB, 141 MB, 188 MB and 1.4 GB on the Mac. After the early one it takes 1.4 MB, 40 MB, 47 MB and 420 MB on Linux, and 1.4 MB, 27 MB and 27 MB on the Mac.
+100,000 files written at once were all removed by the rewind on both machines, and no report was dropped. After the whole session the store takes 1.4 MiB, 146 MiB, 191 MiB and 1.4 GiB on Linux, and 1.4 MiB, 141 MiB, 188 MiB and 1.4 GiB on the Mac. After the early one it takes 1.4 MiB, 40 MiB, 47 MiB and 420 MiB on Linux, and 1.4 MiB, 27 MiB and 27 MiB on the Mac.
 
 ### What the rows of times hold
 
@@ -75,12 +75,12 @@ The early session at 1,000,000 files is missing. The run was stopped after 90 mi
 ### Why times are over their bounds
 
 - **The wait after a call.** From 40,000 files on, the look for planted Git settings goes only where the system reported a change, and into every folder named `.git`, where a change is not always reported. The made-up workspace stores each file as a Git object of its own, so `.git` has as many files as the workspace. A repeat of the Linux whole session at 1,000,000 files, with these objects in one pack as `git gc` leaves them, had a median of 0.105 s. Halter still visits every folder in `.git`, but no longer reads one with 100 names or more again while its time of change is the same.
-- **The slowest waits after a call on the Mac.** At 1,000,000 files five calls waited 5.2 to 9.0 s. Four of them are the first call or two after a start of Halter, and one changed a link. Those are the calls after which the look reads every folder, `.git` with its 1,000,000 objects included. After a start it did so twice, since it began to listen for changes only with the second look. It now does so once. The run did not record how long the look itself took on the Mac, and the Mac has not run the fixed build in full, so how much is left there is not known.
+- **The slowest waits after a call on the Mac.** At 1,000,000 files five calls waited 5.2 to 9.0 s. Four of them are the first call or two after a start of Halter, and one changed a link. Those are the calls after which the look reads every folder, `.git` with its 1,000,000 objects included. After a start it did so twice, since it began to listen for changes only with the second look. It now does so once. What is left of it is in the Mac's table with the fixes below.
 - **The first command after a resume.** At 1,000,000 files the copy read its list of all files read before, 84 MB, before it could begin, and the command waited for that. The copy now begins without that list.
 - **The first copy on Linux.** For each file that Git takes into a snapshot, it goes through all folders beside the file's own, and the workspace has 10,000 of them in one folder. And each step of the copy costs about 0.1 s before it copies anything, while a step was meant to take 0.06 s. Git now goes through that list three times for each folder, and a step is meant to take 0.25 s.
 - **The wait before a call at 1,000,000 files.** 0.059 s against 0.029 s. The copy that goes on during the later calls makes up the difference: git reads the notes of the snapshots before each one. Halter now sees what it needs without them.
 
-### The same table with the fixes
+### Linux with the fixes
 
 Run once more on the same Linux machine with the build of `main` at 3c1aea1d9df24b0ec9e8f9d32ce739ab4b02b569. The sha256 of the binary is e708df29a3837ab92ca96eac17ef12bddb956c111a659d9d197cceaf6576c64d. Every change ended as the plan allows in all 8 sessions, with the same outcomes as in the first run, and 100,000 files written at once were all removed again.
 
@@ -102,4 +102,47 @@ What is still over its bound is the wait after a call at 1,000,000 files.
 
 Close to its bound is the first command after a resume while no copy is whole yet, 0.9 to 1.0 s at 100,000 and 150,000 files. The likely reason is the group of files that the copy is at, which that command has to wait for. It was not traced.
 
-The Mac has not run this build in full.
+### The Mac with the fixes
+
+Run once more on the same Mac on 25 December 2026, with the same build of `main` at 3c1aea1d9df24b0ec9e8f9d32ce739ab4b02b569. The sha256 of the binary is 8381c8e1e4bc73fa18a5e58f000799a5a4e75f9ed87d5479366161dc444016ee. All 8 sessions ran to their end this time, in 1 hour 46 minutes. Every change of the table ended as the plan allows, with the same outcomes as in the first run. The 100,000 files written at once were not taken back, as told below. Other programs again used 2 to 3 of the 18 processors.
+
+| | Bound | 1,000 files | 100,000 files | 150,000 files | 1,000,000 files |
+|---|---|---|---|---|---|
+| First command | 1 (early) | 0.24 / 0.67 | 0.24 / 0.64 | 0.31 / 0.62 | 0.37 / **1.51** |
+| Longest first command after a resume | 1 (early) | 0.48 / 0.49 | 0.71 / 0.77 | 0.73 / 0.78 | 0.71 / 0.83 |
+| Wait before a call, median | 0.3 (whole) | 0.119 / 0.120 | 0.119 / 0.125 | 0.120 / 0.120 | 0.155 / 0.143 |
+| Wait before a call, 95th percentile | 0.9 (whole) | 0.163 / 0.161 | 0.169 / 0.166 | 0.166 / 0.147 | 0.202 / 0.173 |
+| Wait after a call, median | 0.3 (whole) | 0.235 / 0.236 | **0.473** / 0.493 | **0.475** / 0.476 | **0.466** / 0.468 |
+| Wait after a call, 95th percentile | 0.9 (whole) | 0.265 / 0.283 | 0.537 / 0.569 | 0.552 / 0.545 | **4.670** / 4.548 |
+| First copy | 900 at 1,000,000 | 0.7 | 18.6 | 17.5 | 252.1 |
+| Rewind | none | 1.52 / 1.58 | 3.05 / 3.18 | 3.04 / 2.87 | 7.72 / 5.82 |
+
+Files in the copy at the end of each run in the early session: 993, 29, 996, 996, 996 at 1,000 files; 6,295, 15,893, 2,297, 30,296, 4,696, 27,896 at 100,000; 7,095, 23,093, 5,497, 30,296, 4,696, 29,496 at 150,000; 16,695, 31,893, 2,297, 76,696, 25,496, 49,496 at 1,000,000. After the whole session the store takes 1.4 MiB, 125 MiB, 188 MiB and 1.3 GiB, and after the early one 1.4 MiB, 38 MiB, 38 MiB and 103 MiB.
+
+- **The median wait after a call.** Before the first resume, with no copy going on, it was 0.33 s at 100,000 and 150,000 files and 0.38 s at 1,000,000, against 0.24 s at 1,000. That alone is over the bound, and why it grows with the size was not traced. While a copy went on after a resume it was 0.49 s. The copy leaves the store alone for a while after each snapshot, so that the next command does not wait for it, but that was 0.3 s. On the Mac a quick command with its two looks for planted Git settings takes a little longer. So the copy began its next step just before the snapshot after the command. The pause is now 1 s. A look also lists the mounted disks once instead of twice, which saves time in every wait. How much the two save on the Mac was not measured.
+- **The 95th percentile at 1,000,000 files.** It is from 3 or 4 calls that waited 4.2 to 5.1 s, each the first one after a start. The look after it reads every folder, `.git` with the 1,000,000 files that hold the made-up workspace's Git objects included. It is one look now, where it was two.
+- **The first command at 1,000,000 files, early.** 1.51 s against 0.67 s on Linux. It was not traced.
+- **100,000 files written at once.** macOS dropped reports of them. The rewind named all 100,000 and removed none, and it missed none in silence. In the first run no report was dropped and all were removed. After dropped reports the copy looks at everything again, and the snapshot after the command was taken while it had only begun to. The plan asks that such a command can be taken back also then. A snapshot now waits until the copy is whole again, for a minute at most.
+
+### Linux with the later fixes
+
+Run once more on the same Linux machine on 25 December 2026 with the longer pause, the one list of the mounted disks, and the wait for the whole copy. The code is the one of `main` at 23ff965257144ee4c3ff8a1e0dcb16ef3fcc64b9. The sha256 of the binary is 5dbbdb201476048e87e0e6a08ae1db91a24a5db85224a2f35fd1547e563854de. Seven sessions ran in one go and then the disk was full. The last one, early at 1,000,000 files, ran once there was room again. Every change ended as the plan allows in all 8 sessions, and 100,000 files written at once were all removed again. No report was dropped, so this run says nothing about the wait for the whole copy. In a trial apart from it, with the kernel's queue of reports cut to 60 to make it drop some, a rewind took back all 100,000. The build before could take no snapshot after that command.
+
+| | Bound | 1,000 files | 100,000 files | 150,000 files | 1,000,000 files |
+|---|---|---|---|---|---|
+| First command | 1 (early) | 0.06 / 0.52 | 0.05 / 0.54 | 0.05 / 0.53 | 0.06 / 0.55 |
+| Longest first command after a resume | 1 (early) | 0.53 / 0.55 | 0.54 / 0.55 | 0.54 / 0.56 | 0.70 / 0.58 |
+| Wait before a call, median | 0.1 (whole) | 0.032 / 0.031 | 0.034 / 0.032 | 0.031 / 0.036 | 0.051 / 0.043 |
+| Wait before a call, 95th percentile | 0.3 (whole) | 0.054 / 0.059 | 0.052 / 0.057 | 0.047 / 0.059 | 0.070 / 0.058 |
+| Wait after a call, median | 0.1 (whole) | 0.078 / 0.076 | 0.079 / 0.077 | 0.068 / 0.085 | **0.104** / 0.085 |
+| Wait after a call, 95th percentile | 0.3 (whole) | 0.191 / 0.181 | 0.232 / 0.396 | 0.162 / 0.301 | **0.526** / 0.467 |
+| First copy | 300 at 1,000,000 | 1.3 | 12.1 | 17.1 | 200.9 |
+| Rewind | none | 1.07 / 0.67 | 2.67 / 1.82 | 3.08 / 2.02 | 16.68 / 7.44 |
+
+Files in the copy at the end of each run in the early session: 27, 993, 29, 996, 28, 996 at 1,000 files; 27, 2,293, 4,697, 18,296, 28, 34,296 at 100,000; 27, 2,293, 4,697, 24,696, 28, 38,296 at 150,000; 27, 2,293, 4,697, 234,296, 28, 62,296 at 1,000,000. After the whole session the store takes 1.4 MiB, 145 MiB, 188 MiB and 1.3 GiB, and after the early one 1.4 MiB, 43 MiB, 48 MiB and 302 MiB.
+
+- **The wait after a call at 1,000,000 files** is still over its bound, 0.004 s in the median. The causes are the ones named for the run before.
+- **The first command after a resume** took up to 1.00 s in the run before and takes 0.70 s at most now. The script resumes within a second after its last command, and the copy leaves the store alone for that second. So the command no longer waits for a group of files, and instead waits the whole 0.5 s that a first command gives the copy. At 1,000 files that is 0.53 s instead of 0.26 s. A session resumed later than that finds a copy at work and can still wait for a group, as in the run before. This run did not measure that.
+- **At 1,000 files the first copy takes 1.3 s** instead of 0.6 s, since the file that locks a new store counts as a command that has just run. In the early session, whose commands follow one another without a break, 22 of the 32 changes were made before the copy was complete, where it was 1. 4 of them are named as not restored for that reason, the same 4 as at the larger sizes.
+
+The Mac has not run these three changes.
