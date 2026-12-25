@@ -1856,16 +1856,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 closed_late(finished(call_id, status, output), after)
             }
             Checked::Other { .. } => {
-                let only_read = name == EXPLORE && in_doubt.cannot_write_workspace;
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
-                let advice = if name == VIEW || only_read {
-                    SAFE_TO_REPEAT
-                } else {
-                    MAY_HAVE_BEEN_DONE
-                };
+                let advice = advice_on_a_repeat(&name, in_doubt.cannot_write_workspace);
                 let mut text = format!("{CUT_OFF_BY_A_STOP} {advice}");
                 self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
+                let mut tools = self.added_tools.iter();
+                let tool = tools.find(|tool| tool.spec.name == name);
+                // What a tool that is gone could write, only its line says.
+                if tool.map_or(!in_doubt.cannot_write_workspace, writes_by_a_server) {
+                    self.tell_of_unwatched_git(&call_id, &mut text).await?;
+                }
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
             // Every job stopped with the process that ran it.
@@ -3823,6 +3824,22 @@ fn nobody_looked() -> GitFindings {
     GitFindings {
         not_looked: Some("Halter stopped while it ran".to_owned()),
         ..GitFindings::default()
+    }
+}
+
+/// Whether a call to `tool` changes files by the program of an MCP server, so that Git repositories
+/// are looked at around it. A tool of Halter's own writes nothing, or runs commands that are looked
+/// after one by one.
+fn writes_by_a_server(tool: &AddedTool) -> bool {
+    tool.server.is_some() && tool.writes_workspace
+}
+
+/// What to tell the model about a repeat of a cut-off call to the tool `name`.
+fn advice_on_a_repeat(name: &str, cannot_write_workspace: bool) -> &'static str {
+    if name == VIEW || (name == EXPLORE && cannot_write_workspace) {
+        SAFE_TO_REPEAT
+    } else {
+        MAY_HAVE_BEEN_DONE
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -9,11 +10,11 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, recorded_servers_off, recorded_tool_words, until_done,
+    only_when_sent, recorded_servers_off, recorded_tool_words, until_done, writes_by_a_server,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
-    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, ToolRunner, listed_names,
+    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, RunTool, ToolAnswer, ToolRunner, listed_names,
     switched_off, tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
@@ -22,6 +23,8 @@ use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
 use crate::more_tools::offered_tools;
+use crate::nested_git::GitFindings;
+use crate::nested_git::state::Repositories;
 use crate::network_use::NetworkUse;
 use crate::notes::proposal;
 use crate::person_at::PersonAt;
@@ -29,7 +32,7 @@ use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool::ToolSpec;
-use crate::tool::shell::KeptAnswer;
+use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
 use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
@@ -446,25 +449,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         call_id: &str,
         input: &serde_json::Value,
     ) -> Result<(ToolAnswer, bool), SessionError> {
-        let limit = tool.limit.min(self.limits.time_left(self.prompt_time()));
         let runner = match &tool.runner {
             ToolRunner::Tool(runner) => runner,
             ToolRunner::Helper(helper) => {
+                let limit = self.limit_of(tool);
                 return self.answer_of_helper(helper, call_id, input, limit).await;
             }
             ToolRunner::Report(work) => {
                 return Ok((self.answer_of_report(work, input), false));
             }
         };
+        if writes_by_a_server(tool) {
+            return self
+                .answer_beside_git(tool, runner.as_ref(), call_id, input)
+                .await;
+        }
+        let limit = self.limit_of(tool);
         let (stop, stopped) = oneshot::channel::<()>();
-        let running = runner.run(
-            &tool.spec.name,
-            input,
-            limit,
-            Box::pin(only_when_sent(stopped)),
-        );
+        let stopped = Box::pin(only_when_sent(stopped));
         until_done(
-            running,
+            runner.run(&tool.spec.name, input, limit, stopped),
             stop,
             Watched::nothing(),
             &mut self.inbox,
@@ -473,5 +477,152 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await
+    }
+
+    fn limit_of(&self, tool: &AddedTool) -> Duration {
+        tool.limit.min(self.limits.time_left(self.prompt_time()))
+    }
+
+    /// Makes one call to a server that may write the workspace, and takes away what it adds to Git
+    /// repositories that could start a program, as after a command.
+    ///
+    /// The look before it can take a while, so the call isn't made when the prompt was stopped, its
+    /// time ran out or the user switched the tool to off or ask meanwhile. A server that gave no
+    /// answer may still write, so the state before its call counts for the next undo too.
+    async fn answer_beside_git(
+        &mut self,
+        tool: &AddedTool,
+        runner: &dyn RunTool,
+        call_id: &str,
+        input: &serde_json::Value,
+    ) -> Result<(ToolAnswer, bool), SessionError> {
+        let was_asked_about = !self.findings_of(tool, input).is_empty();
+        let (looked, stopped_early) = self.look_before_a_server().await?;
+        let before = match looked {
+            Ok(before) => before,
+            Err(ending) => return Ok((not_called(why_not_called(&ending)), stopped_early)),
+        };
+        let refusal = if stopped_early {
+            Some(why_not_called(&Ending::Cancelled).to_owned())
+        } else if let Some((_, text)) = self.refused_as_off(tool) {
+            Some(text)
+        } else {
+            let to_ask_now = !was_asked_about && !self.findings_of(tool, input).is_empty();
+            to_ask_now.then(|| NOW_TO_ASK.to_owned())
+        };
+        let limit = self.limit_of(tool);
+        let (shell, clock) = (&self.shell, &self.clock);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let running = async {
+            let answer = if let Some(why) = refusal {
+                not_called(&why)
+            } else {
+                let stopped = Box::pin(only_when_sent(stopped));
+                runner.run(&tool.spec.name, input, limit, stopped).await
+            };
+            let Some(before) = before else {
+                return (answer, GitFindings::default());
+            };
+            // A copy, since an undo forgets a state that only it still holds.
+            let kept = matches!(answer.ending, CallEnding::NoAnswer { .. })
+                .then(|| Repositories::clone(&before));
+            let findings = shell.undo_in_git(before, clock).await;
+            if let Some(kept) = kept {
+                shell.count_as_before(kept).await;
+            }
+            (answer, findings)
+        };
+        let ((mut answer, findings), stopped_late) = until_done(
+            // On the heap, so the future that holds it stays small.
+            Box::pin(running),
+            stop,
+            Watched::nothing(),
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await?;
+        if !findings.is_empty() {
+            add_line(&mut answer.ending, &findings.for_the_model());
+            self.write(Entry::GitChecked {
+                call_id: Some(call_id.to_owned()),
+                findings,
+            })
+            .await?;
+        }
+        Ok((answer, stopped_early || stopped_late))
+    }
+
+    /// Looks at the Git repositories before a call to a server. Returns what is there, or how the
+    /// call counts as ended, and whether it was asked to stop. It gives up with the prompt's time.
+    async fn look_before_a_server(&mut self) -> Result<(Looked, bool), SessionError> {
+        let left = self.limits.time_left(self.prompt_time());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let stop_for = async {
+            tokio::select! {
+                biased;
+                () = only_when_sent(stopped) => Ending::Cancelled,
+                () = self.clock.sleep(left) => Ending::TimedOut(TimeLimit::PromptTime(left)),
+            }
+        };
+        until_done(
+            Box::pin(self.shell.look_at_git(stop_for, &self.clock)),
+            stop,
+            Watched::nothing(),
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await
+    }
+}
+
+/// What a look before a call found, or how the call counts as ended when it can't be made.
+type Looked = Result<Option<Arc<Repositories>>, Ending>;
+
+/// Why a call was not made whose tool the user set to ask during the look before it.
+const NOW_TO_ASK: &str = "the user has just set this tool to ask before each call. Make the call \
+    again if you still need it, and Halter asks then.";
+
+/// Adds `line` to what the model reads of a call that ended so.
+fn add_line(ending: &mut CallEnding, line: &str) {
+    let text = match ending {
+        CallEnding::Answered { text, .. } => text,
+        CallEnding::NotSent { why } | CallEnding::NoAnswer { why } => why,
+        // Only Halter's own tool opens a file for the model.
+        CallEnding::Viewed(_) => return,
+    };
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(line);
+}
+
+/// Why a call is not made when the look at the Git repositories before it ended so.
+fn why_not_called(ending: &Ending) -> &str {
+    match ending {
+        Ending::CouldNotStart(problem) => problem,
+        Ending::TimedOut(_) => "the prompt's time ran out first",
+        Ending::Cancelled
+        | Ending::Exited(_)
+        | Ending::Signalled(_)
+        | Ending::Abandoned(_)
+        | Ending::ClosedFileOpened(_)
+        | Ending::DiskFilled(_) => "the prompt was stopped first",
+    }
+}
+
+/// The answer for a call that was not made, and why.
+fn not_called(why: &str) -> ToolAnswer {
+    ToolAnswer {
+        ending: CallEnding::NotSent {
+            why: format!("The tool was not called: {why}"),
+        },
+        files: Vec::new(),
+        outside_text: false,
+        addresses: Vec::new(),
+        network: None,
     }
 }

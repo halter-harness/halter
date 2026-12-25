@@ -64,7 +64,7 @@ impl Shell {
     /// Fails with how the command counts as ended, since it must not run then: with what `stop`
     /// gave when that came first, or as could not start when nobody can say what is there,
     /// also after `LOOK_LIMIT`. Other shells that share its look have their turn first.
-    pub(super) async fn look_at_git(
+    pub(crate) async fn look_at_git(
         &self,
         stop: impl Future<Output = Ending>,
         clock: &impl Clock,
@@ -111,13 +111,25 @@ impl Shell {
         Ok(closed)
     }
 
-    /// Takes away what jobs added to the repositories, as the undo after a command does. There is
-    /// nothing to find when no job started since [`Shell::forget_jobs`].
+    /// Lets `before` count as there before for the next undo too, after an undo that may have come
+    /// too early for something that still writes.
+    pub(crate) async fn count_as_before(&self, before: Repositories) {
+        if let Some(watch) = &self.git_watch {
+            *watch.look.before.lock().await = Some(Arc::new(before));
+        }
+    }
+
+    /// Takes away what jobs added to the repositories, as the undo after a command does, and what
+    /// came after an undo that has to be done again. There is nothing to find when there is no such
+    /// undo and no job started since [`Shell::forget_jobs`].
     pub(crate) async fn undo_of_jobs(&self, clock: &impl Clock) -> GitFindings {
         let Some(watch) = &self.git_watch else {
             return GitFindings::default();
         };
-        if watch.look.before_jobs().is_none() {
+        // What another shell's command still holds is for the undo after that one.
+        let is_left = |before: &Arc<Repositories>| Arc::strong_count(before) == 1;
+        let left_over = watch.look.before.lock().await.as_ref().is_some_and(is_left);
+        if !left_over && watch.look.before_jobs().is_none() {
             return GitFindings::default();
         }
         let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT));
@@ -172,7 +184,7 @@ impl Shell {
     /// Takes away what a command added to the repositories since `before` that could start a
     /// program. Gives up after `LOOK_LIMIT`. The findings say so then, and the undo after the next
     /// command takes that away too.
-    pub(super) async fn undo_in_git(
+    pub(crate) async fn undo_in_git(
         &self,
         before: Arc<Repositories>,
         clock: &impl Clock,
