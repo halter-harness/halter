@@ -156,6 +156,18 @@ def _failed_try(trial: Trial, solved: dict[str, dict[str, int]]) -> dict[str, An
     }
 
 
+def failing_tests(trial_dir: Path) -> list[tuple[str, str]] | str:
+    """The name and message of each test that failed a trial's work, or why nobody knows."""
+    tests = _read_report(trial_dir)
+    if isinstance(tests, str):
+        return tests
+    return [
+        (test["name"], _both_ends(_said(test)))
+        for test in tests
+        if test["status"] not in _NOT_FAILING
+    ]
+
+
 def _read_report(trial_dir: Path) -> list[dict[str, Any]] | str:
     """Read the tests of the grader's report, or say why it can't be read.
 
@@ -197,9 +209,7 @@ def _test_counts(tests: list[dict[str, Any]], commands: tuple[str, ...] | None) 
 
 def _failing_test(test: dict[str, Any], commands: tuple[str, ...] | None) -> dict[str, Any]:
     """One failing test, with the names it mentions split by whether a tool call held them."""
-    # Some graders write what was wrong only in the trace, below a message that is always the same.
-    parts = [test[key] for key in ("message", "trace") if isinstance(test.get(key), str)]
-    said = "\n".join(part for part in parts if part)
+    said = _said(test)
     entry: dict[str, Any] = {
         "name": test["name"],
         "status": test["status"],
@@ -210,6 +220,13 @@ def _failing_test(test: dict[str, Any], commands: tuple[str, ...] | None) -> dic
         entry["names_in_calls"] = [name for name in names if _held(name, commands)]
         entry["names_in_no_call"] = [name for name in names if not _held(name, commands)]
     return entry
+
+
+def _said(test: dict[str, Any]) -> str:
+    """What a failing test says was wrong."""
+    # Some graders write what was wrong only in the trace, below a message that is always the same.
+    parts = [test[key] for key in ("message", "trace") if isinstance(test.get(key), str)]
+    return "\n".join(part for part in parts if part)
 
 
 def _held(name: str, commands: tuple[str, ...]) -> bool:
