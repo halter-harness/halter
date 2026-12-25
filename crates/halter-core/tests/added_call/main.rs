@@ -11,6 +11,8 @@ mod hooks_before;
 mod message_files;
 mod more_tools;
 mod note_proposals;
+#[path = "../fixtures/on_a_thread.rs"]
+mod on_a_thread;
 mod switched_hooks;
 mod tool_questions;
 mod viewed_files;
@@ -64,6 +66,8 @@ use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+
+use crate::on_a_thread::on_a_thread;
 
 const SESSION: &str = "example-session";
 const ISSUE: &str = "github__get_issue";
@@ -917,7 +921,7 @@ async fn changed_during_the_snapshot(
     let script = model(vec![vec![issue("call_1")]]);
     let mut handle = start(setup, "write it".to_owned(), script, None).unwrap();
 
-    let begun = tokio::task::spawn_blocking(move || fs::read(started));
+    let begun = on_a_thread(move || fs::read(started));
     within_3_seconds(begun).await.unwrap().unwrap();
     handle.commands.send(change).await.unwrap();
     within_3_seconds(async {
@@ -929,7 +933,7 @@ async fn changed_during_the_snapshot(
         }
     })
     .await;
-    let released = tokio::task::spawn_blocking(move || fs::write(go_on, "\n"));
+    let released = on_a_thread(move || fs::write(go_on, "\n"));
     within_3_seconds(released).await.unwrap().unwrap();
     end(handle).await.1
 }
