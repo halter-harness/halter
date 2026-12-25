@@ -148,20 +148,17 @@ const GRACE: Duration = Duration::from_secs(2);
 #[tokio::test]
 async fn a_result_names_the_paused_job_that_moved_too_late_to_stop_the_command() {
     let scratch = Scratch::new();
-    let rings = "echo x > bell; read -r _ < seen";
     let command = json!({
-        "command": format!("mkfifo seen; trap '{rings}' TERM; echo deploy; echo x > ready; while :; do :; done"),
+        "command": "trap 'echo x > bell' TERM; echo deploy; echo x > ready; while :; do :; done",
         "timeout_seconds": 10,
     });
     let mut open = at_the_bell(&scratch, call("shell", command), 4).await;
     until_written(&scratch, "ready").await;
-    let work = scratch.0.join("work");
-    let paused = paused_in(&work);
+    let paused = paused_in(&scratch.0.join("work"));
     let most = Duration::from_secs(10);
     within_3_seconds(open.clock.advance_through_sleep(most)).await;
     // The command is being stopped for its time when the job moves.
     until_one_has_ended(&paused).await;
-    fs::write(work.join("seen"), "x\n").unwrap();
     within_3_seconds(open.clock.advance_through_sleep(GRACE)).await;
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
