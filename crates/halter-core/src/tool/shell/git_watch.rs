@@ -126,8 +126,10 @@ impl Shell {
         let Some(watch) = &self.git_watch else {
             return GitFindings::default();
         };
-        let nothing_is_left = watch.look.before.lock().await.is_none();
-        if nothing_is_left && watch.look.before_jobs().is_none() {
+        // What another shell's command still holds is for the undo after that one.
+        let is_left = |before: &Arc<Repositories>| Arc::strong_count(before) == 1;
+        let left_over = watch.look.before.lock().await.as_ref().is_some_and(is_left);
+        if !left_over && watch.look.before_jobs().is_none() {
             return GitFindings::default();
         }
         let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT));
