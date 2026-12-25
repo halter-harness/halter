@@ -187,6 +187,8 @@ impl Written {
             .screen
             .read(&mut chunk)
             .expect("the terminal can be read");
+        // macOS gives nothing, again and again, once every other end has closed.
+        assert_ne!(read, 0, "the terminal has gone: {:?}", self.text());
         self.seen.extend(&chunk[..read]);
         if let Some(answer) = self.background
             && String::from_utf8_lossy(&self.seen).contains(ASK_BACKGROUND)
@@ -488,9 +490,11 @@ impl OnTerminal {
         );
         // Halter has gone, so everything it wrote is on its way already, and a mark written
         // from the terminal's own end arrives after all of it.
-        File::from(terminal).write_all(END_MARK.as_bytes()).unwrap();
+        let mut terminal = File::from(terminal);
+        terminal.write_all(END_MARK.as_bytes()).unwrap();
         let written = reader.join().expect("the reader saw the end mark");
-        drop(keyboard);
+        // Open until here, since macOS can drop what nobody has read when the last one closes it.
+        drop((terminal, keyboard));
         (ended, written.text().replace(END_MARK, ""))
     }
 }
@@ -566,6 +570,22 @@ fn a_frame_counts_only_once_all_of_it_has_come() {
     let whole = format!("{half}{END_FRAME}");
     assert!(shows(whole.as_bytes(), "new"));
     assert!(shows(format!("{whole}\nafter").as_bytes(), "after"));
+}
+
+#[test]
+#[should_panic(expected = "the terminal has gone: \"all it wrote\"")]
+fn a_wait_ends_when_the_terminal_has_gone() {
+    // A pipe ends the way a terminal does on macOS.
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"all it wrote").unwrap();
+    drop(writer);
+    let mut written = Written {
+        screen: File::from(OwnedFd::from(reader)),
+        seen: Vec::new(),
+        background: None,
+    };
+
+    written.wait_for("words that never come");
 }
 
 #[test]
