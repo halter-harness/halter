@@ -15,6 +15,7 @@ use crate::checkpoint_store::file_ledger::FileLook;
 use crate::checkpoint_store::file_names::{Beside, FileNames};
 use crate::checkpoint_store::index_file::IndexFile;
 use crate::checkpoint_store::index_update::next_batch;
+use crate::checkpoint_store::large_folders::store_large_folders;
 use crate::checkpoint_store::letter_case::same_file;
 use crate::checkpoint_store::linked_files::LinkedFiles;
 use crate::checkpoint_store::listing::Listing;
@@ -119,7 +120,6 @@ pub fn take_snapshot_of_changes(
     let never_told = leave_unwatched(git, &paths.never_told, &mut note);
     let mut stored = StoredTree::new(&mut reader, &base.tree);
     let (mut file_names, mut linked_files) = (FileNames::new(store), LinkedFiles::new(store));
-    let names = (&mut file_names, &mut linked_files);
     let Told {
         changed: told,
         linked,
@@ -130,7 +130,7 @@ pub fn take_snapshot_of_changes(
         &never_told,
         &note,
         last.as_ref(),
-        names,
+        (&mut file_names, &mut linked_files),
         &mut stored,
     )?;
     let Some(paths_changed) = all_that_changes(git, told.iter(), &paths.permissions, &note) else {
@@ -171,23 +171,26 @@ pub fn take_snapshot_of_changes(
     };
     import(git.store_git(), |import| {
         let limit = coverage.limits.file_bytes;
-        let stored = store_files(import, git, &sorted.store, limit, None, &mut report)?;
-        stored.add_linked(&mut linked_files, import, now)?;
-        let left_out = [sorted.left_out, stored.left_out].concat();
-        file_names.add(git.workspace(), linked, stored.seen, &left_out)?;
+        let new = store_files(import, git, &sorted.store, limit, None, &mut report)?;
+        new.add_linked(&mut linked_files, import, now)?;
+        let left_out = [sorted.left_out, new.left_out].concat();
+        file_names.add(git.workspace(), linked, new.seen, &left_out)?;
         let is_looked_at = |path: &WorkspacePath| {
             roots.contains(path) || lies_in(path, &roots) || noted_as.contains(path)
         };
-        let mut note = changed_note(note, is_looked_at, left_out, &stored.modes, git.workspace());
+        let mut note = changed_note(note, is_looked_at, left_out, &new.modes, git.workspace());
         note.not_known = not_known;
         note.changed_unknown = changed_unknown;
         let message = serde_json::to_string(&note)?;
+        let large_folders =
+            store_large_folders(git.store_git(), import, &mut stored, &roots, &new.files)?;
         let written = import.write(&NewSnapshot {
             reference: &reference,
             parent: last.as_ref().map(|last| last.id.as_str()),
             tree: &base.tree,
             removed: &roots,
-            files: &stored.files,
+            large_folders: &large_folders,
+            files: &new.files,
             message: &message,
             taken: now,
         })?;

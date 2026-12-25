@@ -762,6 +762,111 @@ fn a_hidden_file_stays_hidden_however_it_is_spelled() {
     assert_eq!(project.names(&id), ["folder/a"]);
 }
 
+/// More files than git may compare with one another in one folder.
+pub(crate) const MANY: usize = 301;
+
+impl Project {
+    /// How many objects have a file of their own. One snapshot puts all but the lists of folders with
+    /// many files into a pack when they are more than a hundred.
+    pub(crate) fn objects_with_a_file(&self) -> usize {
+        let folders = fs::read_dir(self.store().join("objects")).expect("the store can be read");
+        let folders = folders.map(|folder| folder.expect("the store can be read"));
+        let of_objects = folders.filter(|folder| folder.file_name().len() == 2);
+        let files = of_objects.map(|folder| fs::read_dir(folder.path()));
+        files
+            .map(|files| files.expect("the store can be read").count())
+            .sum()
+    }
+
+    fn assert_holds_after(&self, id: &str, paths: &[String]) -> String {
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        let id = self.changes(id, &paths);
+        assert_eq!(self.held(&id), self.on_disk());
+        id
+    }
+}
+
+#[test]
+fn many_changes_in_one_folder_are_stored_with_those_around_it() {
+    let project = Project::new();
+    project.write("around/old", "1");
+    project.write("top", "1");
+    let first = project.snapshot();
+    fs::remove_file(project.work.join("around/old")).unwrap();
+    let many = |name: &str| format!("around/many/{name}");
+    for number in 0..MANY {
+        project.write(many(&number.to_string()), format!("{number}"));
+    }
+    for name in ["inside/kept", "inside/changed", "inside/gone"] {
+        project.write(many(name), "1");
+    }
+    symlink("0", project.work.join(many("link"))).unwrap();
+    write_program(&project.work.join(many("program")), "1");
+    let files = project.objects_with_a_file();
+    let id = project.assert_holds_after(&first, &["around".to_owned()]);
+    assert_eq!(project.objects_with_a_file(), files + 1);
+
+    // Each is told by itself, and the folder keeps what is not told.
+    let mut told: Vec<_> = (0..MANY - 100)
+        .map(|number| many(&number.to_string()))
+        .collect();
+    for (number, name) in told.iter().enumerate().skip(1) {
+        if number % 2 == 0 {
+            project.write(name, format!("new {number}"));
+        } else {
+            fs::remove_file(project.work.join(name)).unwrap();
+        }
+    }
+    fs::remove_file(project.work.join(&told[0])).unwrap();
+    project.write(many("0/in a folder now"), "1");
+    fs::remove_file(project.work.join(many("inside/gone"))).unwrap();
+    project.write(many("inside/changed"), "2");
+    told.extend([many("inside/gone"), many("inside/changed")]);
+    let id = project.assert_holds_after(&id, &told);
+    assert_eq!(project.objects_with_a_file(), files + 2);
+
+    let named = project.names(&id).into_iter();
+    let all: Vec<_> = named.filter(|name| name.starts_with("around")).collect();
+    for name in &all {
+        fs::remove_file(project.work.join(name)).unwrap();
+    }
+    let id = project.assert_holds_after(&id, &all);
+    assert_eq!(project.names(&id), ["top"]);
+}
+
+#[test]
+fn what_is_gone_between_two_folders_with_many_changes_stays_gone() {
+    let project = Project::new();
+    project.write("a/b/gone", "1");
+    project.write("a/b/c/old", "1");
+    let first = project.snapshot();
+    for name in ["a/b/gone", "a/b/c/old"] {
+        fs::remove_file(project.work.join(name)).unwrap();
+    }
+    let mut told = vec!["a/b".to_owned()];
+    for number in 0..MANY {
+        project.write(format!("a/b/c/{number}"), format!("{number}"));
+        project.write(format!("{number}"), format!("{number}"));
+        told.push(number.to_string());
+    }
+    let files = project.objects_with_a_file();
+    project.assert_holds_after(&first, &told);
+    assert_eq!(project.objects_with_a_file(), files + 2);
+}
+
+#[test]
+fn a_file_that_became_a_folder_with_many_files_is_stored_as_that() {
+    let project = Project::new();
+    project.write("many", "1");
+    let first = project.snapshot();
+    fs::remove_file(project.work.join("many")).unwrap();
+    let told: Vec<_> = (0..MANY).map(|number| format!("many/{number}")).collect();
+    for name in &told {
+        project.write(name, name);
+    }
+    project.assert_holds_after(&first, &told);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_new_hidden_file_stays_hidden_in_a_folder_stored_in_other_letters() {

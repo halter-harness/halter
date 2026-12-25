@@ -14,6 +14,7 @@ pub mod git_program;
 mod ignore_rules;
 mod index_file;
 mod index_update;
+mod large_folders;
 pub mod letter_case;
 mod linked_files;
 mod listing;

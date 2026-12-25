@@ -19,6 +19,7 @@ use crate::checkpoint_store::fast_import::{Contents, NewSnapshot, OBJECTS_FOR_A_
 use crate::checkpoint_store::file_ledger::FileLedger;
 use crate::checkpoint_store::file_names::FileNames;
 use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::large_folders::store_large_folders;
 use crate::checkpoint_store::linked_files::LinkedFiles;
 use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::object_reader::ObjectReader;
@@ -188,7 +189,8 @@ impl WorkspaceCopy {
             note,
             rules,
         };
-        let stored = self.store(git, &before, &group, now);
+        let mut tree = StoredTree::new(&mut reader, before.tree);
+        let stored = self.store(git, &before, &mut tree, &group, now);
         let (files, read) = match stored {
             Ok(stored) => stored,
             Err(failure) => {
@@ -199,7 +201,7 @@ impl WorkspaceCopy {
                 self.ledger
                     .forget_contents_of(gone)
                     .map_err(|error| no_ledger(&error))?;
-                self.store(git, &before, &group, now)?
+                self.store(git, &before, &mut tree, &group, now)?
             }
         };
         let is_whole = group.not_known.is_empty();
@@ -256,6 +258,7 @@ impl WorkspaceCopy {
         &mut self,
         git: &WorkspaceGit,
         before: &Before<'_>,
+        tree: &mut StoredTree<'_, '_>,
         group: &Group,
         now: Timestamp,
     ) -> Result<(usize, usize), CheckpointFailure> {
@@ -300,11 +303,15 @@ impl WorkspaceCopy {
             // here that the store does not get, which the next one notices. The other way round,
             // names of the group's files would be missing for good.
             self.ledger.add(read.collect(), now)?;
+            let removed = BTreeSet::new();
+            let large_folders =
+                store_large_folders(git.store_git(), import, tree, &removed, &stored.files)?;
             import.write(&NewSnapshot {
                 reference: before.reference,
                 parent: before.parent,
                 tree: before.tree,
-                removed: &[].into(),
+                removed: &removed,
+                large_folders: &large_folders,
                 files: &stored.files,
                 message: &serde_json::to_string(&note)?,
                 taken: now,

@@ -15,7 +15,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 
-use crate::changed_files::{Changer, Numbers};
+use crate::changed_files::{Changer, MANY, Numbers};
 use crate::{Project, SESSION, path, set_mode, write_program};
 
 /// A time long after every file here was last changed.
@@ -211,6 +211,25 @@ fn contents_that_the_store_lost_are_read_again() {
 }
 
 #[test]
+fn lost_contents_of_many_files_in_one_folder_are_read_again() {
+    let project = Project::new();
+    for number in 0..MANY {
+        project.write(format!("{number}"), format!("{number}"));
+    }
+    assert_eq!(project.copy_all("one", LATER), MANY);
+    fs::remove_file(project.store().join("refs/programs/one")).unwrap();
+    let packs = project.store().join("objects/pack");
+    fs::remove_dir_all(&packs).unwrap();
+    fs::create_dir(&packs).unwrap();
+    assert_eq!(project.copy_all("two", LATER), MANY);
+    let id = project.copied("two");
+    assert_eq!(project.held(&id), project.on_disk());
+    // Known contents are not read again.
+    assert_eq!(project.copy_all("three", LATER), 0);
+    assert_eq!(project.held(&project.copied("three")), project.on_disk());
+}
+
+#[test]
 fn contents_that_are_damaged_in_the_store_are_read_and_stored_again() {
     let project = Project::new();
     project.write("a", "one");
@@ -289,12 +308,32 @@ fn a_group_of_many_files_has_the_store_packed_and_one_of_a_few_does_not() {
     let mut copy = project.copy("one", many);
     assert!(copy.add_group(&project.on_work(), LATER).unwrap().is_whole);
     assert!(!is_to_pack());
+    let files = project.objects_with_a_file();
     for number in 0..101 {
         project.write(format!("{number}"), format!("{number}"));
     }
     let mut copy = project.copy("two", many);
     assert!(copy.add_group(&project.on_work(), LATER).unwrap().is_whole);
     assert!(is_to_pack());
+    assert_eq!(project.objects_with_a_file(), files);
+}
+
+#[test]
+fn many_files_in_the_top_folder_are_copied_with_the_folders_in_it() {
+    let project = Project::new();
+    for number in 0..MANY {
+        project.write(format!("{number}"), format!("{number}"));
+    }
+    project.write("inside/a", "1");
+    let all = GroupSize {
+        files: 2 * MANY,
+        bytes: u64::MAX,
+    };
+    let mut copy = project.copy("one", all);
+    assert!(copy.add_group(&project.on_work(), LATER).unwrap().is_whole);
+    let id = project.copied("one");
+    assert_eq!(project.held(&id), project.on_disk());
+    assert_eq!(project.objects_with_a_file(), 1);
 }
 
 #[test]
