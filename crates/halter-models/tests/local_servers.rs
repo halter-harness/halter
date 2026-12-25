@@ -15,7 +15,7 @@ use halter_models::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::task::JoinHandle;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -344,9 +344,10 @@ async fn a_server_that_cannot_be_told_is_found_by_its_port_alone() {
 
 #[tokio::test]
 async fn a_port_where_nothing_lists_models_gives_no_server() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // It refuses every connection. While it is held, no server of another test gets its port.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let nobody = closed.local_addr().unwrap().port();
-    drop(closed);
     let web_page = MadeUpServer::start(&[("/v1/models", json!("a web page"))]).await;
     let model_server = MadeUpServer::start(&[("/v1/models", json!({"data": []}))]).await;
     let ports = [nobody, web_page.port, model_server.port];
