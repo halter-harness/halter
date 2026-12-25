@@ -108,3 +108,14 @@ def test_the_server_answers_from_the_conversation_and_keeps_what_was_out_of_scri
     assert first == again == (200, reply(FIRST))
     assert refused[0] == 400
     assert problems == ["the result of edit is unknown"]
+
+
+def test_a_reply_waits_until_it_may_and_keeps_the_connection_busy() -> None:
+    looks = iter([False, False, True, True])
+    with ScriptedModel(STEPS, lambda: next(looks)) as model:
+        body = json.dumps({"messages": []}).encode()
+        request = urllib.request.Request(f"{model.base_url}/chat/completions", body)
+        with urllib.request.urlopen(request) as answer:
+            said = answer.read()
+
+    assert said == b": waiting\n\n" * 2 + reply(STEPS[0].call)

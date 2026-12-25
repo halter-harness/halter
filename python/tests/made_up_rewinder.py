@@ -2,9 +2,12 @@
 
 It runs the commands it is asked for with no sandbox, and a rewind puts back a fixed list of paths
 from a copy of the workspace. `behaviour.json` beside it holds that list, the receipt each rewind
-leaves, a file it `litters` the workspace with, and a `fault`: `never-dies` lives through a kill by
-not sending the request that brings it, `second-fails` ends every session but the first at once,
-`call-fails` ends one command badly, `snapshot-fails` says that one could not be taken,
+leaves, a file it `litters` the workspace with, how many calls it makes `before_the_copy` of the
+workspace is whole, a call it `asks` about first, whether it `loses_track` of the workspace in each
+call, and a `fault`: `never-dies` lives through a kill by not sending the request that brings it,
+`second-fails` ends every session but the first at once, `call-fails` ends one command badly,
+`many-files-fail` the one that writes many files,
+`snapshot-fails` says that one could not be taken,
 `undo-forgets` puts nothing back the second time and `then-forgets` nothing the third time.
 """
 
@@ -13,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -33,6 +37,23 @@ def keep_copy(session: Session, line: int) -> None:
     # Nobody may read the last one once the session has changed it, and no rewind puts it back.
     left_out = shutil.ignore_patterns(".git", "data", "unreadable.txt")
     shutil.copytree(WORKSPACE, copy_of(session, line), symlinks=True, ignore=left_out)
+
+
+def git(*arguments: str, said: str = "") -> str:
+    """What git answers to `said` about the only checkpoint store of the home folder."""
+    who = ["-c", "user.name=example", "-c", "user.email=example"]
+    store = Path.home() / ".halter" / "checkpoints" / "store"
+    command = ["git", f"--git-dir={store}", *who, *arguments]
+    ended = subprocess.run(command, input=said, check=True, capture_output=True, text=True)
+    return ended.stdout.strip()
+
+
+def snapshot(files: int, **note: Any) -> str:
+    """A new snapshot of so many empty files, with `note`."""
+    empty = git("hash-object", "-w", "/dev/null")
+    names = "".join(f"100644 blob {empty}\t{number}\n" for number in range(files))
+    tree = git("mktree", said=names)
+    return git("commit-tree", tree, "-m", json.dumps(note))
 
 
 def remove(path: Path) -> None:
@@ -62,15 +83,30 @@ def do(session: Session, call: dict[str, Any]) -> int:
         return 0
     if FAULT == "call-fails" and call["call_id"] == "rename":
         return 3
+    if FAULT == "many-files-fail" and call["call_id"] == "many_files":
+        return 3
     environment = {**os.environ, "TMPDIR": str(session.path.parent)}
     return subprocess.run(["sh", "-c", asked["command"]], env=environment).returncode
 
 
-def play(session: Session, base_url: str) -> None:
-    """Go on until the model asks for nothing more."""
+def play(session: Session, base_url: str, allowed: str | None = None) -> int:
+    """Go on until the model asks for nothing more, or a call has to be allowed first. Returns the
+    exit status."""
+    # Each run of the session copies one file more.
+    files = len(session.of_kind("session_resumed")) + 1
+    partial, whole = snapshot(0, not_known=["src"]), snapshot(files)
+    copy = f"refs/programs/{session.path.parent.name}"
+    git("update-ref", copy, partial)
+    # The model may wait for the whole copy, so that comes while the first request is on its way.
+    copying = threading.Thread(target=git, args=("update-ref", copy, whole))
+    copying.start()
     while call := asked_next(session, base_url):
         session.add("assistant_message")
-        session.add("tool_call_started", **call)
+        if call["call_id"] == BEHAVIOUR["asks"] != allowed:
+            session.add("approval_requested", call_id=call["call_id"])
+            return 5
+        is_early = len(session.of_kind("tool_call_started")) < BEHAVIOUR["before_the_copy"]
+        session.add("tool_call_started", **call, workspace_before=partial if is_early else whole)
         if FAULT == "snapshot-fails" and call["call_id"] == "rename":
             session.add("checkpoint_failed", reason="made up")
         status = do(session, call)
@@ -81,8 +117,11 @@ def play(session: Session, base_url: str) -> None:
             output=f"exit code {status}",
             exit_code=status,
             duration_ms=0,
+            workspace_after=partial if BEHAVIOUR["loses_track"] else whole,
         )
+    copying.join()
     session.add("prompt_ended")
+    return 0
 
 
 def rewind(session: Session, target: int) -> None:
@@ -100,11 +139,15 @@ def main() -> int:
     """Run, resume or rewind a session in the folder `--session-dir` names."""
     command, *arguments = sys.argv[1:]
     sessions = Path(arguments[arguments.index("--session-dir") + 1])
+    allowed = None
     if command == "run":
         if FAULT == "second-fails" and sessions.exists():
             return 4
         folder = sessions / f"session-{len(list(sessions.glob('*')))}"
         folder.mkdir(parents=True)
+        if folder.name == "session-0":
+            (Path.home() / ".halter" / "checkpoints" / "store").mkdir(parents=True)
+            git("init", "--quiet", "--bare")
         session = Session(folder)
         profile = tomllib.loads(Path(arguments[arguments.index("--profile") + 1]).read_text())
         session.add("session_started", schema_version=3, base_url=profile["model"]["base_url"])
@@ -118,13 +161,14 @@ def main() -> int:
             rewind(session, int(arguments[arguments.index("--to") + 1]))
             return 0
         session.add("session_resumed")
-        if arguments[1] != "--session-dir":
+        if arguments[1] == "--allow":
+            allowed = arguments[2]
+        elif arguments[1] != "--session-dir":
             session.add("prompt_started", text=arguments[1])
         elif session.lines[-2]["type"] == "tool_call_started":
             call = session.lines[-2]["call_id"]
             session.add("tool_call_finished", call_id=call, status="unknown", output=UNKNOWN)
-    play(session, session.lines[0]["base_url"])
-    return 0
+    return play(session, session.lines[0]["base_url"], allowed)
 
 
 if __name__ == "__main__":

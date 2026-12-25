@@ -262,12 +262,12 @@ def test_the_prompts_hold_each_command_as_it_stands_and_no_double_quote() -> Non
     ],
 )
 def test_a_path_is_said_by_its_whole_name_or_its_folder(printed: str, is_said: bool) -> None:
-    change = Change("made up", Maker.HALTER, ("folder",), Outcome.RESTORED)
+    change = Change("made up", Maker.HALTER, ("folder",), Outcome.RESTORED, "a_call")
     assert says(printed, change, ["folder/one.txt"]) == is_said
 
 
 def test_a_name_with_a_newline_is_said_as_a_terminal_shows_it() -> None:
-    change = Change("made up", Maker.HALTER, ("two\nlines.txt",), Outcome.RESTORED)
+    change = Change("made up", Maker.HALTER, ("two\nlines.txt",), Outcome.RESTORED, "a_call")
     assert says("removed  two\\nlines.txt", change, ["two\nlines.txt"])
     assert says("removed  two\\x0alines.txt", change, ["two\nlines.txt"])
 

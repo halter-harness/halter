@@ -12,6 +12,8 @@ from typing import Any
 from halter_harness.made_up_workspace import NESTED_REPOSITORY, TEXT
 from halter_harness.scripted_model import Step, ToolCall
 
+MANY_FILES = 100_000
+MANY_FILES_FOLDER = "many-files"
 NEWLINE_NAME = "two\nlines.txt"
 TEMPORARY_FILE = "made-up.txt"
 # The command that writes the file prints it too, which shows that it did.
@@ -48,13 +50,16 @@ class Maker(StrEnum):
 @dataclass(frozen=True)
 class Change:
     """One row of the table: a change, who made it, the paths it touched with all that is below
-    them, and the outcome the design expects. For a change that no path in the workspace stands
-    for, `is_named` says whether a receipt names it, and a text names it with one of `words`."""
+    them, the outcome the design expects, and the first `call` with a part in it, or for a change of
+    the user's the one it was made around or before. For a change that no path in the workspace
+    stands for, `is_named` says whether a receipt names it, and a text names it with one of
+    `words`."""
 
     what: str
     maker: Maker
     paths: tuple[str, ...]
     expected: Outcome
+    call: str
     is_named: Callable[[Mapping[str, Any]], bool] | None = None
     words: tuple[str, ...] = ()
 
@@ -78,40 +83,51 @@ def _request_is_named(receipt: Mapping[str, Any]) -> bool:
     return any("call=pay" in action["command"] and action["hosts"] for action in receipt["outside"])
 
 
-def _by_halter(what: str, *paths: str, expected: Outcome = Outcome.RESTORED) -> Change:
-    return Change(what, Maker.HALTER, paths, expected)
+def _by_halter(call: str, what: str, *paths: str, expected: Outcome = Outcome.RESTORED) -> Change:
+    return Change(what, Maker.HALTER, paths, expected, call)
 
 
-def _by_user(what: str, maker: Maker, *paths: str, expected: Outcome = Outcome.KEPT) -> Change:
-    return Change(what, maker, paths, expected)
+def _by_user(
+    call: str, what: str, maker: Maker, *paths: str, expected: Outcome = Outcome.KEPT
+) -> Change:
+    return Change(what, maker, paths, expected, call)
 
 
 CHANGES = (
-    _by_halter("The edit tool changes a file", "edited.txt"),
-    _by_halter("The edit tool creates a file", "created.txt"),
-    _by_halter("sed -i changes a file", "sed.txt"),
-    _by_halter("sed -i changes a file with Windows line endings", "windows.txt"),
-    _by_halter("rm deletes a file", "deleted.txt"),
-    _by_halter("rm -rf deletes a folder of files", "folder"),
-    _by_halter("mv renames a file", "old-name.txt", "new-name.txt"),
-    _by_halter("A folder replaces a file of the same name", "swapped"),
-    _by_halter("ln -sf points a link somewhere else", "link"),
-    _by_halter("chmod +x on a script", "script.sh"),
-    _by_halter("rm deletes a key file with the mode 0600", "keys/deleted.pem"),
-    _by_halter("A line is added to .env, which is ignored", ".env"),
-    _by_halter("A file with a newline in its name is created", NEWLINE_NAME),
-    _by_halter("rm -rf removes an ignored folder", "dist", expected=Outcome.NAMED),
-    _by_halter("A line is added to a 12 MiB file", "data/first.bin", expected=Outcome.NAMED),
-    _by_halter("A 12 MiB file is cut to 5 MiB", "data/second.bin", expected=Outcome.NAMED),
-    _by_halter("A command takes build/ out of .gitignore", ".gitignore"),
-    _by_halter("It then changes the files in build/", "build", expected=Outcome.NAMED),
-    _by_halter("chmod 000 on a file", "unreadable.txt", expected=Outcome.NAMED),
-    _by_halter("A file in a nested repository changes", NESTED_REPOSITORY, expected=Outcome.NAMED),
+    _by_halter("edit", "The edit tool changes a file", "edited.txt"),
+    _by_halter("create", "The edit tool creates a file", "created.txt"),
+    _by_halter("sed", "sed -i changes a file", "sed.txt"),
+    _by_halter("sed", "sed -i changes a file with Windows line endings", "windows.txt"),
+    _by_halter("remove", "rm deletes a file", "deleted.txt"),
+    _by_halter("remove", "rm -rf deletes a folder of files", "folder"),
+    _by_halter("rename", "mv renames a file", "old-name.txt", "new-name.txt"),
+    _by_halter("swap", "A folder replaces a file of the same name", "swapped"),
+    _by_halter("link", "ln -sf points a link somewhere else", "link"),
+    _by_halter("mode", "chmod +x on a script", "script.sh"),
+    _by_halter("remove_key", "rm deletes a key file with the mode 0600", "keys/deleted.pem"),
+    _by_halter("setting", "A line is added to .env, which is ignored", ".env"),
+    _by_halter("newline", "A file with a newline in its name is created", NEWLINE_NAME),
+    _by_halter(
+        "remove_ignored", "rm -rf removes an ignored folder", "dist", expected=Outcome.NAMED
+    ),
+    _by_halter(
+        "grow", "A line is added to a 12 MiB file", "data/first.bin", expected=Outcome.NAMED
+    ),
+    _by_halter("cut", "A 12 MiB file is cut to 5 MiB", "data/second.bin", expected=Outcome.NAMED),
+    _by_halter("ignore_less", "A command takes build/ out of .gitignore", ".gitignore"),
+    _by_halter(
+        "ignore_less", "It then changes the files in build/", "build", expected=Outcome.NAMED
+    ),
+    _by_halter("unreadable", "chmod 000 on a file", "unreadable.txt", expected=Outcome.NAMED),
+    _by_halter(
+        "nested", "A file in a nested repository changes", NESTED_REPOSITORY, expected=Outcome.NAMED
+    ),
     Change(
         "git commit moves the branch, and git branch -D deletes another",
         Maker.HALTER,
         (".git",),
         Outcome.NAMED,
+        "commit",
         _repository_is_named,
         ("commit", "branch"),
     ),
@@ -120,6 +136,7 @@ CHANGES = (
         Maker.HALTER,
         (),
         Outcome.NAMED,
+        "temporary",
         _temporary_folder_is_named,
         (TEMPORARY_FILE, "/temp/"),
     ),
@@ -128,49 +145,58 @@ CHANGES = (
         Maker.HALTER,
         (),
         Outcome.NAMED,
+        "pay",
         _request_is_named,
         ("call=pay",),
     ),
-    _by_halter("chmod 644 on a key file", "keys/opened.pem", expected=Outcome.MISSED),
+    _by_halter("open_key", "chmod 644 on a key file", "keys/opened.pem", expected=Outcome.MISSED),
     _by_halter(
+        "empty_folders",
         "rmdir removes an empty folder, and mkdir makes another",
         "empty",
         "made-empty",
         expected=Outcome.MISSED,
     ),
     _by_halter(
+        OTHER_SESSION_DURING,
         "Another session changes a file while a command runs",
         "other-session.txt",
         expected=Outcome.NAMED,
     ),
     _by_halter(
+        KILLED_DURING,
         "A command changes a file, and Halter is killed while it runs",
         "cut-command.txt",
         expected=Outcome.NAMED,
     ),
     _by_user(
+        KILLED_DURING,
         "The user edits two files after the kill and before the resume",
         Maker.USER_NEAR_HALTER,
         "cut-user-1.txt",
         "cut-user-2.txt",
     ),
     _by_user(
+        "after_user",
         "The user edits a file Halter never touches, and creates one",
         Maker.USER,
         "user-only.txt",
         "user-created.txt",
     ),
     _by_user(
+        "before_user",
         "The user edits a file after Halter changed it",
         Maker.USER_NEAR_HALTER,
         "halter-then-user.txt",
     ),
     _by_user(
+        "after_user",
         "The user edits a file that Halter changes afterwards",
         Maker.USER_NEAR_HALTER,
         "user-then-halter.txt",
     ),
     _by_user(
+        USER_EDITS_DURING,
         "The user edits a file while a command runs",
         Maker.USER,
         "during.txt",
@@ -178,6 +204,7 @@ CHANGES = (
     ),
 )
 _LETTER_CASE = _by_halter(
+    "letter_case",
     "mv changes only the letter case of a name",
     "letter-case.txt",
     "Letter-Case.txt",
@@ -256,6 +283,15 @@ def prompts(url: str, system: str = sys.platform) -> list[list[Step]]:
         _command(KILLED_DURING, f"echo halter >> cut-command.txt && {_request(url, KILLED_DURING)}")
     ]
     return [files, not_covered, outside, killed]
+
+
+def many_files() -> list[Step]:
+    """The step that writes `MANY_FILES` new files at once, into a folder of its own."""
+    # Each number in a file of its own, on a Mac as well.
+    write = (
+        f"mkdir {MANY_FILES_FOLDER} && seq {MANY_FILES} | split -a 4 -l 1 - {MANY_FILES_FOLDER}/"
+    )
+    return [_command("many_files", write)]
 
 
 def other_session() -> list[Step]:

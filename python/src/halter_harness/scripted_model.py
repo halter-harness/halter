@@ -7,7 +7,8 @@ from how often it was asked, so a session that was cut off and resumed goes on w
 
 import json
 import threading
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
@@ -19,6 +20,9 @@ UNKNOWN_RESULT = "the harness stopped while this command was running"
 USAGE = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050}
 MODEL_ID = "example-model-1"
 _LAST_WORDS = "All steps are done."
+# A comment of the event stream format, which its readers pass over.
+_STILL_WAITING = b": waiting\n\n"
+_BETWEEN_LOOKS = 0.05
 
 
 @dataclass(frozen=True)
@@ -91,11 +95,13 @@ class ScriptedModel:
 
     A request it has no answer to gets the status 400, which Halter reports as the prompt's end,
     and its reason is kept in `problems`. `steps` may grow between two prompts of a session, whose
-    conversation goes on.
+    conversation goes on. A reply waits until `may_reply` says yes, however long that takes, and
+    keeps the connection busy meanwhile, so that Halter doesn't give up on it.
     """
 
-    def __init__(self, steps: Sequence[Step]) -> None:
+    def __init__(self, steps: Sequence[Step], may_reply: Callable[[], bool] = lambda: True) -> None:
         self.steps = steps
+        self._may_reply = may_reply
         self.problems: list[str] = []
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         # The server looks every hundredth of a second whether it is told to stop.
@@ -133,9 +139,11 @@ class ScriptedModel:
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 try:
+                    while not model._may_reply():
+                        self.wfile.write(_STILL_WAITING)
+                        time.sleep(_BETWEEN_LOOKS)
                     self.wfile.write(body)
                 except ConnectionError:
                     # Halter was stopped before it read the reply, which is what a table does.
