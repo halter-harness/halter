@@ -1,0 +1,44 @@
+# The inspectors of 2026-12-24-try-the-inspectors with nothing but a guard to end them. The first half of
+# the tasks chooses the instructions, and the arms of the second half read what they chose.
+commit = "1985faded68d2b226f4ca40634efb865720bd5e5"
+tries_sha256 = "39e010158a45f5937ac5675440f15ddbaaf95effbe75125412fc0a7455967fa9"
+# Ten times what an inspection cost on the dearest model in the first run.
+trial_cost_cap_usd = 5.0
+
+[judge]
+model = "claude-sonnet-5-6"
+input_usd_per_million = 2.0
+output_usd_per_million = 10.0
+# For each half.
+cost_cap_usd = 1.0
+
+[[arm]]
+name = "deepseek-flash-tries-the-points"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "tries-the-points.md"
+
+[[arm]]
+name = "deepseek-flash-looks-past-the-example"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "looks-past-the-example.md"
+
+[[arm]]
+name = "deepseek-flash"
+half = "read"
+profile = "deepseek-flash.toml"
+instructions = "chosen"
+
+[[arm]]
+name = "qwen4-35b-a3b"
+half = "read"
+profile = "qwen4-35b-a3b-deepinfra.toml"
+instructions = "chosen"
+
+[[arm]]
+name = "claude-opus-5-6"
+half = "read"
+profile = "claude-opus-5-6.toml"
+instructions = "chosen"
+most_passed_tries_of_a_task = 2
