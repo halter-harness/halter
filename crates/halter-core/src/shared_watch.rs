@@ -46,6 +46,12 @@ impl SharedWatch {
         started.as_ref().map(|(watch, _)| watch)
     }
 
+    /// The watch, when somebody has started it.
+    pub(crate) fn if_started(&self) -> Option<&WorkspaceWatch> {
+        let started = self.0.started.get()?.as_ref();
+        started.ok().map(|(watch, _)| watch)
+    }
+
     /// The folder it watches.
     pub(crate) fn workspace(&self) -> &Path {
         &self.0.workspace

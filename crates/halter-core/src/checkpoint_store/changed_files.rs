@@ -29,7 +29,7 @@ use crate::checkpoint_store::snapshot::{
 };
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, Sorted, ToStore, sort_paths};
-use crate::checkpoint_store::store_folder::remove_leftovers;
+use crate::checkpoint_store::store_folder::{PROGRAM_REFERENCES, remove_leftovers};
 use crate::checkpoint_store::store_git::output_of;
 use crate::checkpoint_store::stored_files::store_files;
 use crate::checkpoint_store::stored_tree::StoredTree;
@@ -65,8 +65,8 @@ pub struct ToSnapshot {
 /// Takes a snapshot for the session `session` that holds what `base` holds, except at the changed
 /// and the wanted paths and below them, where it holds what the workspace holds now. Returns its
 /// id. Returns none when only a snapshot of the whole workspace will do: the caller lost track of
-/// what changed, no session of the store holds the snapshot `base` any more, or a change at one of
-/// the paths can change what is ignored in the whole workspace.
+/// what changed, no reference in the store leads to the snapshot `base` any more, or a change at one
+/// of the paths can change what is ignored in the whole workspace.
 ///
 /// A folder that `base` does not know stays not known, except for the wanted files in it. Later
 /// snapshots on this one go on to know those, and look at them again when they or a folder above
@@ -379,15 +379,28 @@ fn whole_base(
     Ok(base.filter(|base| is_last || is_held(git, &base.id)))
 }
 
-/// Whether a session's reference leads to the snapshot `id`. Of any other the tidying may have
-/// removed a part, also when the snapshot itself can still be read. False when git cannot tell,
-/// and then a snapshot of the whole workspace is right too.
+/// Whether a reference leads to the snapshot `id`. Of any other the tidying may have removed a part,
+/// also when the snapshot itself can still be read. False when git cannot tell, and then a snapshot
+/// of the whole workspace is right too.
 fn is_held(git: &WorkspaceGit, id: &str) -> bool {
+    // Git goes through the notes of all snapshots, which takes long when they name many folders.
+    if is_a_copy(git.store_git().store(), id) {
+        return true;
+    }
     let listed = git.store_git().command().map(|mut command| {
         command.args(["for-each-ref", "--count=1", "--contains", id]);
         command
     });
     output_of("looking for a snapshot's session", listed).is_ok_and(|listed| !listed.is_empty())
+}
+
+/// Whether the snapshot `id` is the copy of a running program.
+fn is_a_copy(store: &Path, id: &str) -> bool {
+    let copies = fs::read_dir(store.join(PROGRAM_REFERENCES));
+    copies.into_iter().flatten().flatten().any(|copy| {
+        let name = fs::read_to_string(copy.path());
+        name.is_ok_and(|name| name.trim_end() == id)
+    })
 }
 
 /// The paths at and below which the changes can change what a snapshot holds: those that were `told`

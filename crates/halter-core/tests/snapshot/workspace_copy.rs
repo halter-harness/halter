@@ -1262,6 +1262,27 @@ fn many_lost_contents_cost_no_git_for_each() {
 }
 
 #[test]
+fn a_snapshot_on_a_copy_has_git_go_through_no_earlier_ones() {
+    let mut project = Project::new();
+    project.write("file", "1");
+    project.copy_all("other", LATER);
+    project.copy_all("one", LATER);
+    project.write("file", "2");
+    let real = project.git.clone();
+    let git = project.root.join("git");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *for-each-ref*) exit 1;; esac\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    write_program(&git, &script);
+    project.git = git;
+    let id = project.try_on_copy(&["file"]);
+    project.git = real;
+    let id = id.unwrap().expect("no git has to look for the copy");
+    assert_eq!(project.held(&id), project.on_disk());
+}
+
+#[test]
 fn an_ignored_folder_that_could_not_be_told_from_a_file_is_looked_at_again() {
     if nix::unistd::geteuid().is_root() {
         // Root can enter every folder.
