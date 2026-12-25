@@ -118,7 +118,9 @@ async fn what_a_command_plants_is_gone_after_a_look_at_what_changed() {
 #[tokio::test]
 async fn everything_is_looked_at_after_more_changes_than_a_look_goes_by() {
     let mut large = Large::new().await;
-    let many = "mkdir many && for file in $(seq 2100); do : > many/$file; done";
+    // The files of a folder that is not watched yet can all be told as one change, the folder.
+    large.run("mkdir many").await;
+    let many = "for file in $(seq 2100); do : > many/$file; done";
     let findings = large.run(&format!("{NEW_REPOSITORY} && {many}")).await;
     assert!(!large.went_by_changes());
     let findings = findings.expect("the new repository is found");
