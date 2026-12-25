@@ -73,9 +73,10 @@ pub(crate) fn list_below(
             roots.insert(path);
         }
     }
-    let mut level: Vec<WorkspacePath> = roots.iter().cloned().collect();
+    let looked_at: Vec<WorkspacePath> = roots.iter().cloned().collect();
+    let mut level = looked_at.clone();
     let places = not_known.places();
-    let is_looked_at = |path: &&WorkspacePath| roots.contains(path) || lies_in(path, &roots);
+    let is_looked_at = |path: &&WorkspacePath| lies_at_or_in(path, &looked_at).is_some();
     let mut still: Vec<_> = places
         .iter()
         .filter(|path| !is_looked_at(path))
