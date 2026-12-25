@@ -30,6 +30,7 @@ use crate::workspace_watch::fs_events::{Watcher, lies_deep_in_git};
 use crate::workspace_watch::inotify::Watcher;
 #[cfg(target_os = "macos")]
 use crate::workspace_watch::open_files::OpenFiles;
+pub use crate::workspace_watch::reports::WatchReader;
 use crate::workspace_watch::reports::{Progress, Reports};
 
 /// How long the system may take to tell of a change that was just made.
@@ -149,10 +150,34 @@ impl WorkspaceWatch {
     /// When it fails or is dropped, the next call tells of the same changes. Once the workspace was
     /// moved, removed or replaced, or a folder above it was, every call fails.
     pub async fn changes(&self, clock: &impl Clock) -> Result<Changes, WatchFailure> {
+        self.all_is_told(clock).await?;
+        Ok(self.reports.take())
+    }
+
+    /// Somebody else who can ask what changes from here on. It can be told of a change that was
+    /// made just before, too.
+    pub fn reader(&self) -> WatchReader {
+        WatchReader::new(&self.reports)
+    }
+
+    /// What changed since the last call for `reader`, which is one of this watch, or since there is
+    /// that reader. Everything else is as with [`WorkspaceWatch::changes`], and neither call
+    /// takes anything from the other.
+    pub async fn changes_for(
+        &self,
+        reader: &WatchReader,
+        clock: &impl Clock,
+    ) -> Result<Changes, WatchFailure> {
+        self.all_is_told(clock).await?;
+        Ok(reader.take())
+    }
+
+    /// Returns once every change that was finished before this call is among the reports.
+    async fn all_is_told(&self, clock: &impl Clock) -> Result<(), WatchFailure> {
         self.is_watching().await?;
         tokio::select! {
             biased;
-            told = self.everything_is_told() => told?,
+            told = self.marker_is_told() => told?,
             () = clock.sleep(REPORT_LIMIT) => return Err(WatchFailure::NothingReported),
         }
         if !self.watcher.lag.is_zero() {
@@ -162,11 +187,11 @@ impl WorkspaceWatch {
             self.reports.failed(WORKSPACE_GONE.to_owned());
             self.is_watching().await?;
         }
-        Ok(self.reports.take())
+        Ok(())
     }
 
-    /// Returns once every change so far is among the reports.
-    async fn everything_is_told(&self) -> Result<(), WatchFailure> {
+    /// Returns once the system told of a marker that is made now.
+    async fn marker_is_told(&self) -> Result<(), WatchFailure> {
         // Before the marker, since the system tells of a file that is closed after this look.
         #[cfg(target_os = "macos")]
         self.tell_of_open_files().await?;
