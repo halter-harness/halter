@@ -1,0 +1,63 @@
+schema_version = 2
+kind = "measurement"
+title = "How long inspections take when nothing but a guard ends them"
+hypothesis = """
+In 2026-12-24-try-the-inspectors a limit of 20 turns ended 16 of 20 inspections while they were
+still testing, so nothing there says how long an inspection needs to be. This run lets five arms
+with the same models and instructions go on until they have tried every point. Its build also asks
+the inspector to run commands together, to report each fault once it is shown, and names no most
+number of faults. So a difference to the first run comes from both. Two of the four tasks were in
+that run too. The other two, wasmi and valibot, are the tasks of each half with the largest
+finished sessions.
+
+Its counts set the limits of an inspection, model by model, and the size of
+2026-12-24-what-inspectors-find:
+
+- a model whose inspections all end by themselves gets no limit of its own, only those that a
+  session has;
+- a model with some that a guard of turns, time or money ended gets a limit in money: twice what its
+  dearest inspection that ended by itself cost. The spread between the small and the large tasks says
+  whether it has to grow with the work;
+- a model with more than 1 in 4 ended by a guard is left out of the long run, until someone has read
+  why it goes on.
+
+The long run can start after it when all 20 inspections are counted with none lost, no inspection
+was ended by a failed model call, every rebuilt try got the grade it had before, and the judge
+answered on every try that needs it.
+"""
+stop_rule = """
+An inspection stops at 400 turns, $5 or the 90 minutes that its task allows, which are there to end
+a loop. The judge stops at $1 for each half. Nothing else stops the batch at its cap: a person checks
+the spend, and the prepaid balance of each key is the hard stop.
+"""
+cost_cap_usd = 20.0
+
+[[counts]]
+count = "Turns, minutes and dollars of each inspection, whether it ended with a report, at a guard or by a failed call, and tries whose rebuilt work got the grade it had"
+over = ["tries", "instructions", "Halter build", "models", "judge"]
+answers = "Which limits an inspection needs, what the long run costs and whether it can start"
+
+[[inputs]]
+name = "tries"
+source = "Eight of the tries of 2026-12-24-what-inspectors-find, picked by hand to hold a failed and a passed try of two tasks in each half: one of the first run and one of the largest. Kept out of the repo, since they hold model output"
+pin = "inspector.toml holds the sha256 of the list, and notes.md records the archive's before the run"
+
+[[inputs]]
+name = "instructions"
+source = "tries-the-points.md, which is what Halter gives its inspector, and looks-past-the-example.md, both in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every inspection's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml, qwen4-35b-a3b-deepinfra.toml and claude-opus-5-6.toml in this folder"
+pin = "notes.md records the release each host names on the day"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with python/src/halter_harness/finding_judge.md, by: halter-inspector-results"
+pin = "Each answer is kept with the sha256 of its question, and uploaded with the job"
