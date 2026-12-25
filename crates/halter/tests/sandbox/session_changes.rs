@@ -76,7 +76,15 @@ fn opened(scratch: &Scratch, checkpoints: CheckpointStore, commands: &[&str]) ->
 
 async fn prompt(session: &mut OpenSessionHandle) {
     send(session, Command::Message("go on".to_owned())).await;
-    within_3_seconds(prompt_end(&mut session.events)).await;
+    loop {
+        // Each event has the time, since a busy machine starts the programs of a whole prompt slowly.
+        let event = within_3_seconds(session.events.recv()).await;
+        if let Event::Recorded(line) = event.expect("the prompt ends before the session")
+            && matches!(line.entry, Entry::PromptEnded { .. })
+        {
+            return;
+        }
+    }
 }
 
 async fn changes(session: &mut OpenSessionHandle) -> Result<Box<SessionChanges>, FilesUntouched> {
