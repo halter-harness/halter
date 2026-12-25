@@ -63,12 +63,13 @@ impl StoreLock {
         Ok(FileLock::try_take(&store.join(TIDYING_LOCK_FILE))?.map(StoreLock))
     }
 
-    /// Notes that a command waited at `now` for what is done under this lock, so that work which
-    /// nobody waits for can stay out of the way of the next one.
-    pub(crate) fn note_a_command(&self, now: Timestamp) -> io::Result<()> {
+    /// Notes that a command waits at `now` for the store in the folder `store`, or will in a moment,
+    /// so that work which nobody waits for can stay out of its way. It needs no lock, so that such
+    /// work hears of the command before it is done.
+    pub(crate) fn note_a_command(store: &Path, now: Timestamp) -> io::Result<()> {
         let since_1970 = now.duration_since(Timestamp::UNIX_EPOCH).unsigned_abs();
-        self.file()
-            .set_modified(SystemTime::UNIX_EPOCH + since_1970)
+        let file = File::options().append(true).open(store.join(LOCK_FILE))?;
+        file.set_modified(SystemTime::UNIX_EPOCH + since_1970)
     }
 
     /// When a command last waited for the store in the folder `store`, or a little before that when

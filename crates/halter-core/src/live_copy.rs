@@ -310,6 +310,7 @@ impl LiveCopy {
         for _ in 0..TRIES {
             watch.is_watching().await?;
             self.has_begun().await?;
+            self.jobs.expect_a_command(clock);
             let mut not_taken = self.shared.not_taken.lock().await;
             not_taken.add(watch.changes(clock).await?);
             self.look_at_the_limit(watch.watches_to_allow());

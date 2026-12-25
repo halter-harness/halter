@@ -4,7 +4,7 @@ use std::fs;
 use std::time::Duration;
 
 use halter_core::checkpoints::{CheckpointFailure, KEPT_FREE};
-use halter_core::clock::ManualClock;
+use halter_core::clock::{Clock as _, ManualClock};
 use halter_core::event::{EndReason, Entry};
 use halter_core::live_copy::{CopyStage, CopyState};
 use halter_core::policy::{CheckpointSettings, Policy};
@@ -15,6 +15,7 @@ use halter_core::rewind_plan::Include;
 use halter_core::session::{Event, OpenSessionHandle};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
@@ -126,6 +127,27 @@ async fn a_command_does_not_wait_for_the_whole_copy() {
             finished("call_1", DONE, Some(2))
         ]
     );
+}
+
+#[tokio::test]
+async fn a_copy_hears_of_each_command_before_that_asks_for_the_store() {
+    let scratch = Scratch::watched();
+    scratch.copying(&format!("{BEGUN}\nexec sleep 100"));
+    let noted = scratch.path("store/halter.lock");
+    fs::write(&noted, "").unwrap();
+    let clock = clock();
+    let start = clock.now();
+    let time = || {
+        let modified = fs::metadata(&noted).unwrap().modified().unwrap();
+        Timestamp::try_from(modified).unwrap()
+    };
+    let script = vec![vec![shell("call_1", "true")]];
+    let running = scratch.start(&clock, script).await;
+    assert_ne!(time(), start);
+
+    end_while_copying(running, &clock).await;
+
+    assert_eq!(time(), start + Duration::from_millis(500));
 }
 
 #[tokio::test]

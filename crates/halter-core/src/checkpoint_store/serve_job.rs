@@ -39,8 +39,8 @@ use crate::workspace_path::WorkspacePath;
 const BETWEEN_GROUPS: Duration = Duration::from_millis(40);
 
 /// How soon after one command the next one often comes. A copy leaves the store alone for so long
-/// after each, since commands that come one right after another would each wait for a group of it. It
-/// does so after it has begun too, since the first command often waits for just that.
+/// after each, since commands that come one right after another would each wait for a group of it. A
+/// command is noted a moment before it asks for the store, so that it finds the store free.
 const COMMANDS_FOLLOW: Duration = Duration::from_millis(300);
 
 /// The longest pause for that between two groups, so that a copy goes on also while commands never
@@ -236,7 +236,7 @@ pub async fn serve_job(
                 let git = workspace_git(paths, &lock)?;
                 let now = clock.now();
                 // Without the note, the next command only waits for a group of the copy.
-                let _ = lock.note_a_command(now);
+                let _ = StoreLock::note_a_command(&paths.store, now);
                 let mut report = |progress| {
                     // It only informs. A Halter that has gone away is noticed when the answer is
                     // written.
@@ -377,7 +377,6 @@ async fn copy(
     output: &mut impl Write,
 ) -> Result<(), CheckpointFailure> {
     let mut packs = 0;
-    let mut had_begun = false;
     let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, enough);
     loop {
         let free = free_on_disk(paths, &free_bytes)?;
@@ -411,15 +410,9 @@ async fn copy(
                     let room = free.saturating_sub(KEPT_FREE);
                     let _ = join_small_packs(paths, room, clock).await;
                 }
-                let begins = group.has_begun && !had_begun;
-                had_begun = group.has_begun;
-                let shortest = if begins {
-                    COMMANDS_FOLLOW
-                } else {
-                    BETWEEN_GROUPS
-                };
-                let mut waited = Duration::ZERO;
-                while waited < shortest || waited < LONGEST_PAUSE && is_busy(paths, clock) {
+                clock.sleep(BETWEEN_GROUPS).await;
+                let mut waited = BETWEEN_GROUPS;
+                while waited < LONGEST_PAUSE && is_busy(paths, clock) {
                     clock.sleep(BETWEEN_GROUPS).await;
                     waited += BETWEEN_GROUPS;
                 }
@@ -586,9 +579,6 @@ mod tests {
             let () = clock.sleep_begins(BETWEEN_GROUPS).await;
             fs::write(&half, "half").unwrap();
             clock.advance(BETWEEN_GROUPS);
-            for _ in 1..8 {
-                clock.advance_through_sleep(BETWEEN_GROUPS).await;
-            }
             clock.advance_through_sleep(UNTIL_THE_NEXT_LOOK).await;
             assert!(is_free());
         };
@@ -664,38 +654,21 @@ mod tests {
     async fn a_copy_stays_out_of_the_way_of_commands_but_goes_on() {
         let paths = project("copy-commands");
         let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let command = || {
-            let lock = StoreLock::try_take(&paths.store).unwrap().unwrap();
-            lock.note_a_command(clock.now()).unwrap();
-        };
+        let command = || StoreLock::note_a_command(&paths.store, clock.now()).unwrap();
         // As many as are enough for the second group, so that there is a third one.
         for number in 0..400 {
             fs::write(paths.workspace.join(format!("a/more/{number}")), "").unwrap();
         }
         fs::create_dir(paths.workspace.join("a/more/last")).unwrap();
         fs::write(paths.workspace.join("a/more/last/0"), "").unwrap();
-        let begins = 8;
-        assert_eq!(BETWEEN_GROUPS * begins, Duration::from_millis(320));
         let quiet = copy_with_pauses(&paths, &clock, "quiet", PLENTY, |_| ());
-        assert_eq!(quiet.await, begins + 1);
-        let later = |pause| (pause == begins + 1).then(command).unwrap_or_default();
-        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, later);
-        assert_eq!(after_one.await, begins + 8);
+        assert_eq!(quiet.await, 2);
+        let first = |pause| (pause == 1).then(command).unwrap_or_default();
+        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, first);
+        assert_eq!(BETWEEN_GROUPS * 8, Duration::from_millis(320));
+        assert_eq!(after_one.await, 8 + 1);
         let busy = copy_with_pauses(&paths, &clock, "busy", PLENTY, |_| command());
         assert_eq!(BETWEEN_GROUPS * busy.await, 2 * LONGEST_PAUSE);
-        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_copy_makes_no_room_for_commands_before_it_has_begun() {
-        let paths = project("copy-parts");
-        for name in ["1", "2", "3"] {
-            fs::write(paths.workspace.join(name), "").unwrap();
-        }
-        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let pauses = copy_with_pauses(&paths, &clock, "one", PLENTY, |_| ());
-        // Two parts of the top folder's files come before the one group, which holds everything.
-        assert_eq!(pauses.await, 2);
         fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }
 
