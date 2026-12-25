@@ -3,15 +3,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, watch};
 
 use crate::checkpoint_store::changed_files::ToSnapshot;
-use crate::checkpoint_store::marker_folder::MarkerFolder;
 use crate::checkpoint_store::serve_job::CopyProgress;
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::sorting::SnapshotLimits;
@@ -21,6 +19,7 @@ use crate::clock::Clock;
 use crate::grant::Mask;
 use crate::rewind::masked_failure;
 use crate::session::Event;
+use crate::shared_watch::SharedWatch;
 use crate::workspace_path::WorkspacePath;
 use crate::workspace_watch::{Changes, WatchFailure, WorkspaceWatch};
 
@@ -128,9 +127,7 @@ struct Copy {
     limits: SnapshotLimits,
     /// The running program's id, which no other one has.
     program: String,
-    workspace: PathBuf,
-    /// The watch, and the folder for its markers.
-    watch: OnceLock<Result<(WorkspaceWatch, MarkerFolder), WatchFailure>>,
+    watch: SharedWatch,
     /// Held by whoever does the copying.
     turn: Mutex<()>,
     progress: watch::Sender<Progress>,
@@ -161,10 +158,13 @@ impl LiveCopy {
     pub(crate) fn new(jobs: StoreJobs, program: String, limits: SnapshotLimits) -> LiveCopy {
         let paths = jobs.paths();
         let shared = Arc::new(Copy {
-            workspace: paths.workspace.clone(),
+            watch: SharedWatch::new(
+                paths.workspace.clone(),
+                paths.store.clone(),
+                program.clone(),
+            ),
             limits,
             program,
-            watch: OnceLock::new(),
             turn: Mutex::new(()),
             progress: watch::Sender::new(NOT_BEGUN),
             not_taken: Mutex::default(),
@@ -350,16 +350,13 @@ impl LiveCopy {
         Err(failure("the rules on what to ignore kept changing").into())
     }
 
+    /// The watch that it goes by, for others who want to know what changes in the workspace.
+    pub(crate) fn shared_watch(&self) -> &SharedWatch {
+        &self.shared.watch
+    }
+
     fn watch(&self) -> Result<&WorkspaceWatch, &WatchFailure> {
-        let watch = self.shared.watch.get_or_init(|| {
-            let markers = MarkerFolder::make(&self.jobs.paths().store, &self.shared.program);
-            let markers = markers.map_err(|error| WatchFailure::Failed {
-                problem: format!("the folder for the watch's markers cannot be made: {error}"),
-            })?;
-            let watch = WorkspaceWatch::start(&self.shared.workspace, markers.place())?;
-            Ok((watch, markers))
-        });
-        watch.as_ref().map(|(watch, _)| watch)
+        self.shared.watch.started()
     }
 
     /// Notes how many folders the system should let each user watch, if that is what is missing. A command can make more folders

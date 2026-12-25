@@ -48,7 +48,7 @@ pub(crate) const MAKE_LIB: &str = "mkdir -p lib/.git/objects lib/.git/refs lib/.
 pub(crate) const PLANT: &str = "printf '[core]\\n\\tfsmonitor = ./planted\\n' >> lib/.git/config && \
     echo planted > lib/.git/hooks/pre-commit";
 
-fn call(tool: &str, input: Value) -> Result<ModelReply, ModelFailure> {
+pub(crate) fn call(tool: &str, input: Value) -> Result<ModelReply, ModelFailure> {
     let call = Block::ToolCall {
         id: "call_1".to_owned(),
         name: tool.to_owned(),
@@ -435,7 +435,7 @@ fn with_a_look_that(scratch: &crate::support::Scratch, look: &str) -> Shell {
     let program = scratch.path("bwrap");
     let script = format!(
         "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n\
-         case \"$request\" in '{{\"look\"'*) {look};; *) exec sleep 60;; esac;;\n\
+         case \"$request\" in '{{\"step\":\"look\"'*) {look};; *) exec sleep 60;; esac;;\n\
          *) exec bwrap \"$@\";; esac\n"
     );
     fs::write(&program, script).expect("the scratch folder is writable");
@@ -475,7 +475,7 @@ async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
     let scratch = crate::support::Scratch::new();
     let mut shell = with_a_look_that(
         &scratch,
-        "echo '{\"found\":[],\"own_links\":[],\"leads\":[],\"unlisted\":[]}'",
+        "echo '{\"answer\":{\"found\":[],\"own_links\":[],\"leads\":[],\"unlisted\":[]}}'",
     );
     let clock = clock();
     let command = "echo > ran; until test -e go; do :; done";
@@ -507,7 +507,7 @@ async fn what_was_planted_before_a_look_that_failed_is_taken_away_after_the_next
     let failing = scratch.path("failing");
     let script = format!(
         "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n\
-         case \"$request\" in '{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac\n\
+         case \"$request\" in '{{\"step\":{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac\n\
          exec bwrap \"$@\" <<< \"$request\";;\n*) exec bwrap \"$@\";; esac\n",
         failing.display()
     );
@@ -702,7 +702,7 @@ async fn with_a_hook_after_the_undo(
     let late = scratch.0.join("work/lib/.git/hooks/pre-push");
     let written = scratch.0.join("late");
     let instead = format!(
-        "answer=$(bwrap \"$@\" <<< \"$request\"); case \"$request\" in '{{\"undo\"'*) \
+        "answer=$(bwrap \"$@\" <<< \"$request\"); case \"$request\" in '{{\"step\":{{\"undo\"'*) \
          if [ ! -e '{0}' ]; then echo > '{0}'; echo planted > '{1}'; fi;; esac; \
          echo \"$answer\"; exit",
         written.display(),

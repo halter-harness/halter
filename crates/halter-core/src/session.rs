@@ -1031,6 +1031,9 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         reads_pictures: parts.reads_pictures,
         can_view: parts.added_tools.iter().any(|tool| tool.spec.name == VIEW),
     };
+    let given_sandbox = parts
+        .sandbox
+        .map(|sandbox| sandbox.beside_checkpoints(&parts.checkpoints));
     let checkpoints = SessionCheckpoints::start(
         parts.checkpoints,
         parts.id.clone(),
@@ -1038,11 +1041,11 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         events.clone(),
     );
     // A helper that only reads could change files through a server that a job runs.
-    let sandbox_of_helpers = parts.sandbox.clone();
+    let sandbox_of_helpers = given_sandbox.clone();
     let sandbox = if parts.offers_jobs {
-        parts.sandbox.map(SessionSandbox::with_jobs)
+        given_sandbox.map(SessionSandbox::with_jobs)
     } else {
-        parts.sandbox
+        given_sandbox
     };
     let snapshots = checkpoints.snapshots().cloned();
     let session = Session {

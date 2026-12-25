@@ -16,18 +16,23 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use nix::unistd::{AccessFlags, access};
 
 use crate::clock::Clock;
+use crate::tool::shell::STARTING;
 use crate::workspace_path::WorkspacePath;
+#[cfg(target_os = "linux")]
+use crate::workspace_watch::disks::{Mounted, mounted_inside};
 #[cfg(target_os = "macos")]
 use crate::workspace_watch::fs_events::{Watcher, lies_deep_in_git};
 #[cfg(target_os = "linux")]
 use crate::workspace_watch::inotify::Watcher;
+#[cfg(target_os = "macos")]
+use crate::workspace_watch::mounted_inside::{Mounted, mounted_inside};
 #[cfg(target_os = "macos")]
 use crate::workspace_watch::open_files::OpenFiles;
 pub use crate::workspace_watch::reports::WatchReader;
@@ -92,6 +97,8 @@ pub struct WorkspaceWatch {
     markers: PathBuf,
     next_marker: AtomicU64,
     watcher: Watcher,
+    /// What was mounted in the workspace when the watch started.
+    mounted: Vec<Mounted>,
     #[cfg(target_os = "macos")]
     open_files: OpenFiles,
 }
@@ -106,6 +113,7 @@ impl WorkspaceWatch {
         let reports = Arc::new(Reports::default());
         // One that is put in its place from here on is noticed as another.
         let folder = FolderId::of(workspace).map_err(|error| cannot_watch(&error))?;
+        let mounted = mounted_inside(workspace).map_err(|error| cannot_watch(&error))?;
         let watcher = Watcher::start(workspace, markers, &reports);
         let watcher = watcher.map_err(|error| cannot_watch(&error))?;
         Ok(WorkspaceWatch {
@@ -115,6 +123,7 @@ impl WorkspaceWatch {
             markers: markers.to_owned(),
             next_marker: AtomicU64::new(1),
             watcher,
+            mounted,
             #[cfg(target_os = "macos")]
             open_files: OpenFiles::new(workspace),
         })
@@ -225,6 +234,21 @@ impl WorkspaceWatch {
         self.reports.not_watched()
     }
 
+    /// Whether an answer tells of every change that there is an event for. That is so when each folder
+    /// is watched, nothing in the workspace was mounted or unmounted since the start, and no change
+    /// can be told of late, as one on another disk than the markers can on macOS.
+    pub(crate) async fn tells_of_all(&self) -> bool {
+        let workspace = self.workspace.clone();
+        let mounted = tokio::task::spawn_blocking(move || {
+            // On macOS a program lists them.
+            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+            mounted_inside(&workspace)
+        });
+        self.watcher.lag.is_zero()
+            && self.not_watched().is_empty()
+            && matches!(mounted.await, Ok(Ok(mounted)) if mounted == self.mounted)
+    }
+
     /// How many folders the system should let each user watch, when some folder is not watched
     /// because it lets this one watch no more. It is meant for the setting
     /// `fs.inotify.max_user_watches`, since only Linux has such a limit.
@@ -312,16 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn more_watches_are_asked_for_only_once_the_system_let_no_more_through() {
-        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/tmp")
-            .join(format!("watches-to-allow-{}", std::process::id()));
-        let [workspace, markers] = ["work", "markers"].map(|name| scratch.join(name));
-        for folder in [&workspace, &markers] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        let workspace = workspace.canonicalize().unwrap();
-        let markers = markers.canonicalize().unwrap();
-        let watch = WorkspaceWatch::start(&workspace, &markers).unwrap();
+        let (watch, scratch) = watch_over("watches-to-allow");
         watch.is_watching().await.unwrap();
         assert_eq!(watch.watches_to_allow(), None);
         let folders = BTreeSet::from([WorkspacePath::new("a").unwrap()]);
@@ -329,6 +344,41 @@ mod tests {
         assert_eq!(watch.watches_to_allow(), None);
         watch.reports.cannot_watch(folders, true);
         assert!(watch.watches_to_allow() >= Some(1_048_576));
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A watch over a new folder in the build's own one, and that folder.
+    fn watch_over(name: &str) -> (WorkspaceWatch, PathBuf) {
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        for folder in ["work", "markers"] {
+            fs::create_dir_all(scratch.join(folder)).expect("the build's folder is writable");
+        }
+        let scratch = scratch.canonicalize().expect("it was just made");
+        let watch = WorkspaceWatch::start(&scratch.join("work"), &scratch.join("markers"));
+        (watch.expect("the system watches the folder"), scratch)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_watch_tells_of_all_until_something_is_mounted_or_not_watched() {
+        let (mut watch, scratch) = watch_over("tells-of-all");
+        watch.is_watching().await.unwrap();
+        assert!(watch.tells_of_all().await);
+        let at_the_start = std::mem::take(&mut watch.mounted);
+        assert_eq!(at_the_start, []);
+        // The root has something mounted in it on every Linux.
+        watch.mounted = mounted_inside(Path::new("/")).unwrap();
+        assert!(!watch.tells_of_all().await);
+        watch.mounted = at_the_start;
+        watch.watcher.lag = Duration::from_millis(1);
+        assert!(!watch.tells_of_all().await);
+        watch.watcher.lag = Duration::ZERO;
+        assert!(watch.tells_of_all().await);
+        let folders = BTreeSet::from([WorkspacePath::new("a").unwrap()]);
+        watch.reports.cannot_watch(folders, false);
+        assert!(!watch.tells_of_all().await);
         fs::remove_dir_all(&scratch).unwrap();
     }
 }

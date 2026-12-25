@@ -6,10 +6,13 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use halter_core::nested_git::serve_watch::{WatchRequest, serve_watch};
+use halter_core::nested_git::serve_watch::{WatchRequest, WatchStep, Watched, serve_watch};
 use halter_core::nested_git::state::Repositories;
 use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
 use serde::de::DeserializeOwned;
+
+#[path = "nested_git/after_changes.rs"]
+mod after_changes;
 
 const CLONED: &str = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
 const PLANTED: &str = "[core]\n\tfsmonitor = ./planted\n";
@@ -102,7 +105,7 @@ impl Project {
         }
     }
 
-    fn ask<A: DeserializeOwned>(&self, request: &WatchRequest) -> A {
+    fn ask<A: DeserializeOwned>(&self, request: &WatchRequest) -> Watched<A> {
         let request = serde_json::to_vec(request).expect("a request is plain data");
         let mut answer = Vec::new();
         serve_watch(&self.path("work"), &mut request.as_slice(), &mut answer)
@@ -110,13 +113,20 @@ impl Project {
         serde_json::from_slice(&answer).expect("the answer is the one to the request")
     }
 
+    fn look_at(&self, places: &WatchedPlaces) -> Repositories {
+        self.ask(&whole(places, WatchStep::Look)).answer
+    }
+
+    fn undo_at(&self, places: &WatchedPlaces, before: Repositories) -> GitFindings {
+        self.ask(&whole(places, WatchStep::Undo(before))).answer
+    }
+
     fn look(&self) -> Repositories {
-        self.ask(&WatchRequest::Look(self.places()))
+        self.look_at(&self.places())
     }
 
     fn undo(&self, before: Repositories) -> GitFindings {
-        let places = self.places();
-        self.ask(&WatchRequest::Undo { places, before })
+        self.undo_at(&self.places(), before)
     }
 
     /// What is undone when `command` changes the project. Nothing is left to undo after that.
@@ -135,6 +145,15 @@ impl Drop for Project {
     fn drop(&mut self) {
         // What stays behind lies in the build's own temporary folder.
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A request for a step that looks everywhere.
+fn whole(places: &WatchedPlaces, step: WatchStep) -> WatchRequest {
+    WatchRequest {
+        places: places.clone(),
+        since: None,
+        step,
     }
 }
 
@@ -546,7 +565,7 @@ fn a_repository_in_the_sessions_own_folders_is_found_when_the_project_leads_ther
     for lead in ["file", "link", "link to the folder above"] {
         let project = Project::new();
         let places = project.places_of_a_session();
-        let before = project.ask(&WatchRequest::Look(places.clone()));
+        let before = project.look_at(&places);
         project.repository("home/cache/a/b/.git", PLANTED);
         project.repository("home/other/.git", PLANTED);
         fs::create_dir(project.path("work/lib")).unwrap();
@@ -556,7 +575,7 @@ fn a_repository_in_the_sessions_own_folders_is_found_when_the_project_leads_ther
             _ => symlink("../../home/cache/a", project.path("work/lib/a")).unwrap(),
         }
         symlink("../home/other", project.path("work/other")).unwrap();
-        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        let findings = project.undo_at(&places, before);
         assert_eq!(findings.undone.len(), 1, "{lead}: {findings:?}");
         assert_eq!(findings.left, [], "{lead}");
         let config = project.read("home/cache/a/b/.git/config");
@@ -631,11 +650,11 @@ fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
     ] {
         let project = Project::new();
         let places = project.places_of_a_session();
-        let before = project.ask(&WatchRequest::Look(places.clone()));
+        let before = project.look_at(&places);
         project.repository("home/cache/a/.git", PLANTED);
         project.write("work/lib/x/HEAD", "ref: refs/heads/main\n");
         project.write(file, &text);
-        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        let findings = project.undo_at(&places, before);
         assert_eq!(findings.left, [], "{file}");
         let config = project.read("home/cache/a/.git/config");
         assert!(!config.contains("planted"), "{file}");
@@ -643,12 +662,12 @@ fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
     // The way goes through the session's folder and on by a link in it.
     let project = Project::new();
     let places = project.places_of_a_session();
-    let before = project.ask(&WatchRequest::Look(places.clone()));
+    let before = project.look_at(&places);
     project.repository("home/cache/a/.git", PLANTED);
     symlink("../../work", project.path("home/cache/way")).unwrap();
     symlink("../home/cache/way/lib", project.path("work/link")).unwrap();
     fs::create_dir(project.path("work/lib")).unwrap();
-    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    let findings = project.undo_at(&places, before);
     assert_eq!(findings.undone.len(), 1);
 }
 
@@ -656,13 +675,13 @@ fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
 fn what_a_command_makes_in_the_sessions_own_folders_is_left_alone_when_nothing_leads_there() {
     let project = Project::new();
     let places = project.places_of_a_session();
-    let before = project.ask(&WatchRequest::Look(places.clone()));
+    let before = project.look_at(&places);
     project.repository("home/cache/a/.git", PLANTED);
     project.write("work/lib/file", "x");
     symlink("lib/file", project.path("work/link")).unwrap();
     project.write("work/sub/.git", "gitdir: ../lib/.git/modules/sub\n");
     fs::create_dir_all(project.path("work/lib/.git/modules/sub")).unwrap();
-    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    let findings = project.undo_at(&places, before);
     assert_eq!(findings, GitFindings::default());
     assert_eq!(project.read("home/cache/a/.git/config"), PLANTED);
 }
@@ -675,11 +694,11 @@ fn a_session_folder_in_a_closed_folder_of_the_project_is_searched_when_something
         closed: vec![project.path("work/home")],
         also_searched: Vec::new(),
     };
-    let before = project.ask(&WatchRequest::Look(places.clone()));
+    let before = project.look_at(&places);
     project.repository("work/home/other/.git", PLANTED);
     project.repository("work/home/cache/.git", PLANTED);
     symlink("home/cache", project.path("work/link")).unwrap();
-    let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+    let findings = project.undo_at(&places, before);
     assert_eq!(findings.undone, [found("home/cache", &["core.fsmonitor"])]);
 }
 
@@ -1022,7 +1041,7 @@ fn settings_out_of_reach_that_a_new_repository_shares_are_not_the_commands() {
 #[test]
 fn a_workspace_that_is_gone_is_told() {
     let project = Project::new();
-    let request = serde_json::to_vec(&WatchRequest::Look(project.places())).unwrap();
+    let request = serde_json::to_vec(&whole(&project.places(), WatchStep::Look)).unwrap();
     let mut answer = Vec::new();
     let failure =
         serve_watch(&project.path("gone"), &mut request.as_slice(), &mut answer).unwrap_err();
@@ -1072,12 +1091,12 @@ fn an_address_that_is_a_folder_leads_to_the_sessions_own_folders() {
     for (address, is_found) in [("/anywhere", true), ("https://example.com/x", false)] {
         let project = Project::new();
         let places = project.places_of_a_session();
-        let before = project.ask(&WatchRequest::Look(places.clone()));
+        let before = project.look_at(&places);
         project.repository("home/cache/a", CLONED);
         project.write("home/cache/a/hooks/pre-receive", "planted");
         let remote = format!("{CLONED}[remote \"origin\"]\n\turl = {address}\n");
         project.repository("work/lib/.git", &remote);
-        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        let findings = project.undo_at(&places, before);
         let hook = project.path("home/cache/a/hooks/pre-receive");
         assert_eq!(!hook.exists(), is_found, "{address}");
         assert_eq!(findings.undone.len(), usize::from(is_found), "{address}");

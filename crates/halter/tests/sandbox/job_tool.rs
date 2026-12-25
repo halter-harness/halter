@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::free_port::port;
-use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::host_question::{SESSION, Scratch, done, reply, resume_setup, send};
 use crate::on_a_thread::on_a_thread;
 use crate::support::within_3_seconds;
 
@@ -176,9 +176,18 @@ impl Open {
         self.outputs.join(format!("job-{job}.txt"))
     }
 
-    /// Reads events until the prompt ends, and says how it did.
+    /// Reads events until the prompt ends, and says how it did. Each event may take 3 seconds, since
+    /// a prompt can start many programs, and a slow Mac takes longer for all of them.
     async fn end(&mut self) -> EndReason {
-        within_3_seconds(prompt_end(&mut self.session.events)).await
+        loop {
+            let event = within_3_seconds(self.session.events.recv()).await;
+            let event = event.expect("the prompt ends before the session");
+            if let Event::Recorded(line) = event
+                && let Entry::PromptEnded { end, .. } = line.entry
+            {
+                return end;
+            }
+        }
     }
 
     /// Reads events until the next call has its result.

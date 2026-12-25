@@ -129,6 +129,7 @@ pub mod session_checkpoints;
 pub mod session_list;
 pub mod session_skills;
 pub mod sha256;
+mod shared_watch;
 mod shell_invocation;
 mod shell_word;
 pub mod skills;

@@ -7,6 +7,7 @@
 
 pub(crate) mod folders;
 pub(crate) mod leads;
+pub mod search_memory;
 pub mod serve_watch;
 pub(crate) mod settings;
 pub mod state;

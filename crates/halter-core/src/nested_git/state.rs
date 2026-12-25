@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::folders::{FolderId, GitFolder, Search, is_absence, is_git_name, names_in, search};
+use super::folders::{FolderId, GitFolder, Search, is_absence, is_git_name, names_in};
 use super::leads::{LinkIn, end_of_lead, is_own_worktree, links_out, may_be_followed};
 use super::settings::{SETTINGS_FILES, without_new_programs, worktrees};
 use super::{GitFinding, GitFindings, WatchedPlaces};
@@ -131,20 +131,21 @@ pub struct Repositories {
 }
 
 impl Repositories {
-    /// Looks at every repository that `search` finds from `workspace`, the current folder.
-    pub(crate) fn look(workspace: &Path, places: &WatchedPlaces) -> io::Result<Repositories> {
-        let found = search(workspace, places)?;
+    /// Looks at every repository that a search has `found`.
+    pub(crate) fn look(found: Search, places: &WatchedPlaces) -> Repositories {
         let Search {
             own,
             leads,
             folders,
             unlisted,
+            memory: _,
+            links: _,
         } = found;
         let state_of = |lead: PathBuf| {
             let state = LeadState::read(&lead, places);
             (lead.into_os_string(), state)
         };
-        Ok(Repositories {
+        Repositories {
             found: folders
                 .iter()
                 .map(|folder| Repository::read(folder, places))
@@ -152,7 +153,7 @@ impl Repositories {
             own_links: own.map_or_else(Vec::new, |own| links_out(&own, places)),
             leads: leads.into_iter().map(state_of).collect(),
             unlisted: unlisted.into_iter().map(PathBuf::into_os_string).collect(),
-        })
+        }
     }
 
     /// The folders of the repositories that a sandbox can close to a job.
@@ -166,20 +167,22 @@ impl Repositories {
         paths.filter(|path| path.ends_with(".git")).collect()
     }
 
-    /// Looks again, and takes away what is new since and could start a program. A repository that
-    /// was moved meanwhile counts as the same one, and all of one that was made counts as new. A
-    /// folder that can't be listed since then is told as left, since anything can be in it.
+    /// Takes away what is new in what a later search has `found` and could start a program. A
+    /// repository that was moved meanwhile counts as the same one, and all of one that was made counts
+    /// as new. A folder that can't be listed since then is told as left, since anything can be in it.
     pub(crate) fn undo_what_is_new(
         &self,
+        found: Search,
         workspace: &Path,
         places: &WatchedPlaces,
-    ) -> io::Result<GitFindings> {
-        let found = search(workspace, places)?;
+    ) -> GitFindings {
         let Search {
             own,
             leads,
             folders,
             unlisted,
+            memory: _,
+            links: _,
         } = found;
         let by_id: BTreeMap<FolderId, &Repository> =
             self.found.iter().map(|old| (old.id, old)).collect();
@@ -236,7 +239,7 @@ impl Repositories {
         for found in [&mut findings.undone, &mut findings.left] {
             found.sort_by(|one, other| one.folder.cmp(&other.folder));
         }
-        Ok(findings)
+        findings
     }
 }
 
