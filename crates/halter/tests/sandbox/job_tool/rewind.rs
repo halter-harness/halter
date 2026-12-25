@@ -498,7 +498,7 @@ async fn a_command_with_a_credential_does_not_wait_for_the_snapshot_after_a_job(
 case $(cat) in
 *'"job":"open"'*) echo '{"answer":{"Ok":"2.43.0"}}' ;;
 *'"job":"copy"'*)
-    echo '{"progress":{"copied":{"files":1,"read":1,"is_whole":true}}}'
+    echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":true}}}'
     echo '{"answer":{"Ok":null}}'
     ;;
 *'"job":"snapshot'*)

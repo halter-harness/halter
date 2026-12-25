@@ -594,6 +594,7 @@ mod tests {
             CopyProgress::Copied(CopiedGroup {
                 files,
                 read: files,
+                has_begun: true,
                 is_whole,
             })
         };
