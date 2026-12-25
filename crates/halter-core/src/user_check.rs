@@ -154,7 +154,7 @@ fn last_run<'a>(lines: &'a [Line], command: &str) -> Option<CheckRun<'a>> {
 }
 
 /// Whether the line starts or ends a run of the check.
-fn is_of_a_run(line: &Line) -> bool {
+pub(crate) fn is_of_a_run(line: &Line) -> bool {
     matches!(
         line.entry,
         Entry::CheckStarted { .. } | Entry::CheckFinished { .. }

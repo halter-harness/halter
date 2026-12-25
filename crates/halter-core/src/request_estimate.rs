@@ -8,7 +8,7 @@ use crate::event::{Entry, LargestPart, Line, RequestPart};
 use crate::job_texts::ended_line;
 use crate::message_file::sent_as_pictures;
 use crate::model::{Provider, Usage};
-use crate::more_tools::{offered_tools, system_prompt_now};
+use crate::more_tools::{last_added, offered_tools, system_prompt_now};
 use crate::picture_clearing::{
     MissingPictures, cleared_through, pictures_on, results_cleared_through,
 };
@@ -40,10 +40,10 @@ pub fn conversation_tokens(lines: &[Line]) -> Option<u64> {
 ///
 /// It is the size the provider reported for the last call that reported one, its reply's output
 /// included, plus a token for every 4 bytes of text and 1,600 for every picture the record gained
-/// since, less what was cleared since. With no reported size since the last compaction, with none at
-/// all, or when another model than the one now reported it, everything that the request holds is
-/// counted that way, the system prompt, the tool specs, the project's instructions, the list of
-/// skills and the user's notes included.
+/// since, less what was cleared since and the reasoning that no longer goes back. With no reported
+/// size since the last compaction, with none at all, or when another model than the one now reported
+/// it, everything that the request holds is counted that way, the system prompt, the tool specs, the
+/// project's instructions, the list of skills and the user's notes included.
 pub(crate) fn estimated_tokens(lines: &[Line], path: &[&Line]) -> u64 {
     let of_other_models = RepliesNow::of(lines).of_other_models;
     match last_report(path) {
@@ -94,6 +94,16 @@ fn tokens_since(report: Report, lines: &[Line], path: &[&Line]) -> u64 {
     let (before, now) = (Cleared::on(&path[..start]), Cleared::on(path));
     let pictures = now.pictures(path) - before.pictures(path);
     cleared = cleared.saturating_add(picture_bytes(pictures));
+    let reported = &path[..start];
+    let until = lines.partition_point(|line| line.seq <= by);
+    let (then, now) = (
+        LineSizes::on(&lines[..until], reported),
+        LineSizes::on(lines, path),
+    );
+    let reasoning = reported
+        .iter()
+        .map(|line| then.reasoning(line).saturating_sub(now.reasoning(line)));
+    cleared = cleared.saturating_add(reasoning.sum());
     tokens
         .saturating_add(added / BYTES_PER_TOKEN)
         .saturating_sub(cleared / BYTES_PER_TOKEN)
@@ -197,7 +207,7 @@ pub(crate) struct LineSizes<'a> {
     replies: RepliesNow,
     missing: MissingPictures<'a>,
     cleared: Cleared,
-    /// The newest line that changed an earlier message of the request.
+    /// The newest line that changed the tools or an earlier message of the request.
     changed_by: Option<u64>,
 }
 
@@ -216,7 +226,7 @@ impl<'a> LineSizes<'a> {
             replies: RepliesNow::of(lines),
             missing: MissingPictures::on(path),
             cleared: Cleared::on(path),
-            changed_by: changes.map(|line| line.seq).max(),
+            changed_by: changes.map(|line| line.seq).max().max(last_added(lines)),
         }
     }
 
@@ -241,8 +251,13 @@ impl<'a> LineSizes<'a> {
         self.with_reasoning(line, self.changed_by.is_none_or(|by| line.seq > by))
     }
 
-    /// The same, with the reasoning that a reply goes back with once older turns have left the view.
-    /// What comes before every reply that stays is another then.
+    /// The bytes of the reasoning alone that a reply goes back with in the next request.
+    fn reasoning(&self, line: &Line) -> u64 {
+        self.of_next_request(line).saturating_sub(self.text(line))
+    }
+
+    /// The bytes of the line, with the reasoning that a reply goes back with once older turns have
+    /// left the view. What comes before every reply that stays is another then.
     pub(crate) fn once_compacted(&self, line: &Line) -> u64 {
         self.with_reasoning(line, false)
     }
@@ -336,6 +351,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
@@ -408,6 +424,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ToolCallStarted { .. }
         | Entry::CheckpointFailed { .. }
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }

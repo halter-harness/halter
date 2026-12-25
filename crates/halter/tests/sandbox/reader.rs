@@ -168,10 +168,75 @@ async fn a_reader_says_what_a_file_is_in_a_sandbox_and_without_one() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_reader_may_use_1_gib_of_memory() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut reader = tokio::process::Command::new(halter())
+        .arg(READER_MODE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut request = serde_json::to_vec(&ReaderRequest::Identify).unwrap();
+    request.push(b'\n');
+    let mut input = reader.stdin.take().unwrap();
+    input.write_all(&request).await.unwrap();
+    drop(input);
+    let mut answer = String::new();
+    let mut output = reader.stdout.take().unwrap();
+    within_3_seconds(output.read_to_string(&mut answer))
+        .await
+        .unwrap();
+    assert!(answer.contains("identified"), "{answer}");
+
+    // The kernel keeps the limits of a process that has ended until someone waits for it.
+    let limits = fs::read_to_string(format!("/proc/{}/limits", reader.id().unwrap())).unwrap();
+
+    let memory = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max address space"))
+        .unwrap();
+    let most: Vec<&str> = memory.split_whitespace().take(2).collect();
+    assert_eq!(most, ["1073741824", "1073741824"]);
+}
+
+/// A script called `name` that starts `program` with 200 MiB of memory at most.
+#[cfg(target_os = "linux")]
+fn with_little_memory(scratch: &Scratch, name: &str, program: &str) -> PathBuf {
+    let script = scratch.path(&format!("outside/{name}"));
+    write_program(
+        &script,
+        &format!("#!/bin/sh\nulimit -v 204800\nexec '{program}' \"$@\"\n"),
+    );
+    script
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_reader_that_needs_more_memory_than_it_may_use_is_said_to() {
-    // A buffer grows by doubling, so the reader asks for 1 GiB once it holds half of that.
-    let file = vec![0; 513 * 1024 * 1024];
-    for reader in [sandboxed(), FileReader::outside(halter())] {
+    let scratch = Scratch::new();
+    // A reader keeps a limit that is lower than its own. Filling the whole GiB it may have takes
+    // seconds on a busy machine.
+    let sandboxed = FileReader::sandboxed(SandboxProgram::Bubblewrap {
+        program: with_little_memory(&scratch, "sandbox", "bwrap"),
+        version: String::new(),
+        entry: halter(),
+    });
+    let outside = FileReader::outside(with_little_memory(
+        &scratch,
+        "reader",
+        env!("CARGO_BIN_EXE_halter"),
+    ));
+    // A buffer grows by doubling, so the reader would ask for about 256 MiB to hold this.
+    let file = vec![0; 129 * 1024 * 1024];
+    for reader in [sandboxed, outside] {
+        // It works with the memory it has, so only the file is too much for it.
+        assert_eq!(
+            identify(&reader, b"%PDF-1.7").await,
+            Ok(identified(FileKind::Pdf))
+        );
         assert_eq!(
             identify(&reader, &file).await,
             Err(ReadFailure::OutOfMemory)

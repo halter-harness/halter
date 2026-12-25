@@ -21,6 +21,7 @@ use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE}
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::inherited_files::take_status_pipe;
 use crate::sandbox_members::MemberNumbers;
@@ -115,17 +116,23 @@ fn could_not_run(problem: &str) -> ExitCode {
 /// SIGTERM is caught rather than blocked: a blocked signal stays blocked in every program
 /// started from here, so no command could be stopped politely, and a caught one is back to its
 /// default in bash. Once caught, the last sweep's own SIGTERM does not end this process.
+///
+/// SIGHUP is caught too. The system sends it to this process's group when Halter is killed while
+/// something in the group is stopped, as in a pause. This process has to outlive that, since nobody
+/// else can end what has left the group.
 pub(crate) fn listen_for_stop() -> Result<StopSignal, String> {
     check_signals_stay_inside()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
         .map_err(|error| format!("cannot wait for a stop: {error}"))?;
-    let signal = {
+    let listen = |kind| {
         let _inside = runtime.enter();
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|error| format!("cannot wait for a stop: {error}"))?
+        signal(kind).map_err(|error| format!("cannot wait for a stop: {error}"))
     };
+    let signal = listen(SignalKind::terminate())?;
+    // Nothing reads this one. To be caught is enough to outlive it.
+    listen(SignalKind::hangup())?;
     Ok(StopSignal { runtime, signal })
 }
 

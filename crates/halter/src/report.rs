@@ -66,6 +66,11 @@ fn changes(
         let credentials = Credentials::of_this_user();
         let (policy, sandbox) = prepare(manifest, lines, sessions_dir, &[], &credentials)
             .map_err(|outcome| outcome.status_and_last_line().1)?;
+        // The policy is today's, and the session took its checkpoints all the same.
+        if !policy.checkpoints.enabled {
+            let why = "checkpoints are off in your policy file, so the session's were not read";
+            return Err(why.to_owned());
+        }
         let workspace = Path::new(&manifest.workspace);
         let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, sandbox.as_ref());
         if let Some(warning) = warning {

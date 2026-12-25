@@ -15,6 +15,7 @@ from halter_harness.failed_tries import (
     MOST_NAMES,
     ListFailed,
     failed_tries,
+    failing_tests,
     main,
     names_in,
 )
@@ -309,3 +310,19 @@ def test_the_command_prints_the_list(tmp_path: Path, capsys: pytest.CaptureFixtu
     job = write_job(tmp_path, [made_up_try()])
     assert main([str(job)]) == 0
     assert json.loads(capsys.readouterr().out) == failed_tries([job])
+
+
+def test_the_tests_that_failed_one_try_are_told_with_their_messages(tmp_path: Path) -> None:
+    job = write_job(tmp_path, [made_up_try()])
+    [trial] = [path for path in job.iterdir() if path.is_dir()]
+    assert isinstance(failing_tests(trial), str)
+    long = "a" * 5000 + "z"
+    write_report(
+        trial,
+        [entry_of("wrong", long), entry_of("cut", status="other"), entry_of("ok", status="passed")],
+    )
+    told = failing_tests(trial)
+    assert not isinstance(told, str)
+    assert [name for name, _ in told] == ["wrong", "cut"]
+    assert told[0][1].endswith("z")
+    assert len(told[0][1]) < len(long)

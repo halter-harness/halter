@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command as Program;
 use std::sync::Arc;
@@ -22,13 +23,17 @@ use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
 use halter_core::network_use::{HostRefusal, NetworkUse};
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
+use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionSetup, open};
+use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
 use crate::free_port::port;
-use crate::host_question::{SESSION, Scratch, decide_hosts, done, prompt_end, reply, send};
+use crate::host_question::{
+    SESSION, Scratch, decide_hosts, done, prompt_end, reply, resume_setup, send,
+};
 use crate::job_tool::ports::while_halter_looks;
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;
@@ -493,6 +498,77 @@ async fn the_users_hooks_see_a_helpers_commands() {
         let status = helper_results(&scratch)[0].status;
         assert_eq!(status, ToolStatus::RefusedByBoundary);
         assert!(!scratch.0.join("work/new.txt").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_helper_that_was_cut_off_during_a_command_is_told_as_one_nobody_looked_after() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let helper = vec![runs("h1", "true"), done()];
+        let setup = with_helper(scratch.setup(Policy::default()), helper);
+        run(setup, vec![asks("call_1"), done()], 0).await;
+        let session = scratch.sessions().join(SESSION);
+        for (record, last) in [
+            ("record.jsonl", "\"helper_started\""),
+            ("helpers/1/record.jsonl", "\"tool_call_started\""),
+        ] {
+            let record = session.join(record);
+            let text = fs::read_to_string(&record).unwrap();
+            let end = text.find(last).unwrap();
+            let line_end = end + text[end..].find('\n').unwrap() + 1;
+            fs::write(&record, &text[..line_end]).unwrap();
+        }
+
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+        let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
+        let resumed = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
+        resumed.unwrap().finish().await.unwrap();
+
+        let told: Vec<_> = scratch
+            .lines()
+            .into_iter()
+            .filter_map(|line| match line.entry {
+                Entry::GitChecked { call_id, findings } => Some((call_id, findings.not_looked)),
+                _ => None,
+            })
+            .collect();
+        let why = "Halter stopped while it ran".to_owned();
+        assert_eq!(told, [(Some("call_1".to_owned()), Some(why))]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_a_helper_plants_in_a_nested_repository_is_told_in_the_session_too() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        // The sandbox maps root to another user, who must still be able to use the folder.
+        let open = fs::Permissions::from_mode(0o777);
+        fs::set_permissions(scratch.0.join("work"), open).unwrap();
+        let plant = "mkdir -p lib/.git/objects lib/.git/refs && echo x > lib/.git/HEAD && \
+                     printf '[core]\\n\\tpager = ./planted\\n' > lib/.git/config";
+        let helper = vec![runs("h1", plant), done()];
+        let setup = with_role(
+            HelperRole::Inspector,
+            scratch.setup(Policy::default()),
+            helper,
+        );
+        run(setup, vec![asks("call_1"), done()], 0).await;
+        let told: Vec<_> = scratch
+            .lines()
+            .into_iter()
+            .filter_map(|line| match line.entry {
+                Entry::GitChecked { call_id, findings } => Some((call_id, findings)),
+                _ => None,
+            })
+            .collect();
+        let [(Some(call), findings)] = &told[..] else {
+            panic!("one line for the call: {told:?}");
+        };
+        assert_eq!(call, "call_1");
+        assert_eq!(findings.undone[0].names, ["core.pager"]);
     })
     .await;
 }

@@ -9,7 +9,7 @@ use halter_core::message_file::{MessageFile, MessageFileKind};
 use halter_core::model::{
     Block, CLEARED_LINE, Effort, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
-use halter_core::more_tools::manifest_now;
+use halter_core::more_tools::{MoreTools, manifest_now};
 use halter_core::picture::SavedPicture;
 use halter_core::profile::ModelSettings;
 use halter_core::project_instructions::ProjectInstructions;
@@ -1634,6 +1634,36 @@ fn marks(lines: &[Line]) -> Vec<bool> {
             Message::User { .. } | Message::ToolResults { .. } => None,
         })
         .collect()
+}
+
+#[test]
+fn the_replies_before_more_tools_came_are_marked_also_once_that_was_rewound() {
+    let mut lines = lines_of(RECORD);
+    let before = marks(&lines);
+    assert_eq!(before, vec![false; 3]);
+    let last = lines.last().expect("the record has lines").seq;
+
+    let more = MoreTools {
+        prompt_end: Some("You have a page tool.".to_owned()),
+        ..MoreTools::default()
+    };
+    let come = Entry::SessionChanged(Box::new(SessionChange {
+        more_tools: Some(Box::new(more)),
+        ..SessionChange::default()
+    }));
+    push(&mut lines, come.clone());
+    let mut expected = vec![true; before.len()];
+    expected.push(false);
+    let mut on_another_branch = lines.clone();
+    assert_eq!(marks_after_one_more_reply(&mut lines), expected);
+    push(&mut lines, come);
+    assert_eq!(marks(&lines), vec![true; expected.len()]);
+
+    // The tools stay when the conversation goes back to before they came.
+    let next = on_another_branch.len();
+    marks_after_one_more_reply(&mut on_another_branch);
+    on_another_branch[next].parent = Some(last);
+    assert_eq!(marks(&on_another_branch), expected);
 }
 
 #[test]

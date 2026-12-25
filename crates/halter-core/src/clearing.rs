@@ -142,6 +142,7 @@ pub(crate) fn retry_promised(path: &[&Line]) -> bool {
             | Entry::CheckpointFailed { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
+            | Entry::GitChecked { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::PicturesCleared { .. }

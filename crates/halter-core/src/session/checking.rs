@@ -13,8 +13,8 @@ use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
 use crate::user_check::{
     CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
-    left_running_at, may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set,
-    untold_check, untold_cut_off_jobs,
+    is_of_a_run, left_running_at, may_have_changed_files, rounds, run_after_last_reply,
+    run_since_it_was_set, untold_check, untold_cut_off_jobs,
 };
 
 /// How long a run of the check may take when the prompt has more time left.
@@ -163,7 +163,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         let limit = self.limit_within(CHECK_TIME);
         let run = self
-            .run_command(command, limit, reaches.unwrap_or_default())
+            .run_command(command, None, limit, reaches.unwrap_or_default())
             .await?;
         let after = self.checkpoint_after(None).await?;
         self.write(Entry::CheckFinished {
@@ -178,6 +178,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(after.stopped.then_some(EndReason::Cancelled))
+    }
+
+    /// Tells the user, once after a run of the check was cut off, that nobody looked at the Git
+    /// repositories after it.
+    pub(super) async fn tell_of_cut_off_check(&mut self) -> Result<(), SessionError> {
+        let started = self.log.lines.iter().rposition(is_of_a_run);
+        let since = started.map_or(&[][..], |started| &self.log.lines[started..]);
+        let is_open = since
+            .first()
+            .is_some_and(|line| matches!(line.entry, Entry::CheckStarted { .. }));
+        let is_told = since
+            .iter()
+            .any(|line| matches!(line.entry, Entry::GitChecked { call_id: None, .. }));
+        if is_open && !is_told {
+            self.write_nobody_looked(None).await?;
+        }
+        Ok(())
     }
 
     /// Waits until a run of the check that an earlier process left is gone for certain, so that it

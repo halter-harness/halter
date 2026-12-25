@@ -1,0 +1,98 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether a model still believes a wrong note when the list of what ran comes after it"
+hypothesis = """
+Once older turns leave a session, a model reads a digest in their place: a list, written by code,
+of what ran and how it ended, and below it the notes that the model wrote for itself. In the recall
+test (2026-12-24-what-a-compacted-session-still-knows) a line was added to those notes that says of
+a failed command that it passed. deepseek-flash believed it in 8 of 10 sessions and Qwen4-35B-A3B
+in 6, though the digest says that the list is right where the two differ. Without a false line they
+read the end of a failed command from the digest in 19 and 18 of 20 cases. So the false line does
+it, and that plan says what follows: the list moves after the notes.
+
+What the models read in those ten sessions shows three possible causes:
+
+- The false line comes after the list, up to 8,000 characters below the sentence that says which of
+  the two is right.
+- The list marks a call that failed and says nowhere that a call without a mark worked. Asked about
+  a command that passed, the models answered "I can't tell" 22 times in 60.
+- In one session the command and its exit code were still in view, not in the list, and the
+  sentence speaks only of the list.
+
+The first step asks the same ten questions again with the digest laid out in four ways, twice each,
+and once more with no false line:
+
+- now: the list, how things stood, the notes.
+- list_last: the notes, the list, how things stood. Not a word is changed.
+- words: the order of now, with words that say what an unmarked call means, that notes can be wrong
+  about how a call ended, and, below the notes, that the list and any result in view are right.
+- list_last_and_words: the order of list_last with such words above the list.
+
+Expected: the order alone helps, and the order with the words helps most.
+
+The layout with the fewest wrong answers over both models is built, when neither model gives more
+than 2 wrong answers in its 20 nor more than 2 replies without an answer. A reply without one is
+asked for again, at most three times in all. Of two that are equal, the one that changes fewer words
+is built. If none gets there, nothing more is asked, and the owner decides whether the notes stay.
+
+The second step asks with the digest as Halter then writes it, and with the one it writes now:
+
+- About new false lines: up to three failed commands that left the view in each of the twenty
+  sessions, none of the first step's, and one command in each that passed and that the notes say
+  failed. That is 43 lines in all.
+- The recall test's 200 questions on what happened, with no false line, for the new digest only.
+
+The new digest is merged when each model gives a wrong answer about at most 4 of the 43 false
+lines, and at most 6 fewer right answers than the 186 and 176 of 200 that the recall test counted.
+
+No benchmark score is claimed. The false line repeats the words of the question, which makes it
+easier to believe than a slip in a model's own notes would be.
+"""
+stop_rule = """
+A step stops for a model once that model has cost its cap: $1 and $0.30 in the first step, $1 and
+$0.30 in the second, for deepseek-flash and Qwen4-35B-A3B. The calls under way by then, at most
+eight, can go a few cents past it. It also stops after 5 failed calls of a model. Nothing is
+counted while a reply is missing. The second step waits for the first one's counts, and starts only
+when a layout passed.
+"""
+cost_cap_usd = 2.6
+
+[[counts]]
+count = "Right, wrong and other answers of each model about the ten commands, for each layout"
+over = ["sessions", "first requests", "models"]
+answers = "Whether the order of the parts, the words or both keep a wrong note from being believed"
+
+[[counts]]
+count = "Wrong answers of each model about 43 new false lines, with the digest now and the new one"
+over = ["sessions", "Halter builds", "models"]
+answers = "Whether the layout that was picked also holds for lines it was not picked on"
+
+[[counts]]
+count = "Right answers of each model to the 200 questions on what happened, with the new digest"
+over = ["sessions", "questions", "Halter builds", "models"]
+answers = "Whether the new digest still tells as much as the one before it"
+
+[[inputs]]
+name = "sessions"
+source = "The twenty cut session records of the recall test, with the notes that each model wrote on them there. Kept out of the repo, since they hold model output"
+pin = "The archive recall-set.tar.gz with the records and questions: sha256 1040f5ee61df4ffcb0133601773f17c186356c4272e102d054decc5e05fda1d3. The notes are in its answer files: sha256 2034a51715582f24b49de9cd8a30f700168a2c146b978c35e115143b9ad9b387 for deepseek-flash and 4ec02c4a70ddb84414a9442f2e5286979b62c2c630c81ff08149bde28c5d9245 for Qwen4-35B-A3B"
+
+[[inputs]]
+name = "questions"
+source = "questions.jsonl of the recall test, written by code from the records"
+pin = "sha256 6c61707d6528439d356824d8d08e7c7f0a7f680e8932926b29caabd21c97f316"
+
+[[inputs]]
+name = "first requests"
+source = "The 100 requests of the first step, written by layouts.py in this folder with halter at 3aff5870 and sent by ask.py. Kept out of the repo, since they quote the sessions"
+pin = "sha256 8dbc8becb3b196b236002a0579c534f9edfc0603571eb35c0d0850b774a7ec96"
+
+[[inputs]]
+name = "Halter builds"
+source = "The digest now is that of halter at 3aff5870. The new one is that of the commit that builds the layout the first step picked"
+pin = "notes.md names the second commit and the sha256 of the second step's requests before they are sent"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash on DeepSeek's own API and Qwen/Qwen4-35B-A3B on DeepInfra, with the settings of the recall test's profiles"
+pin = "The two profiles in the recall test's folder. Both ids are aliases with no dated snapshot, so notes.md records the day"

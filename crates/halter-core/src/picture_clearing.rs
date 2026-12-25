@@ -259,6 +259,7 @@ pub(crate) fn pictures_on(line: &Line) -> Vec<&SavedPicture> {
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
