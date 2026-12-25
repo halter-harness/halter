@@ -101,6 +101,8 @@ def play(session: Session, base_url: str, allowed: str | None = None) -> int:
     copying = threading.Thread(target=git, args=("update-ref", copy, whole))
     copying.start()
     while call := asked_next(session, base_url):
+        # The call may bring the kill, and the copy has to be there by then.
+        copying.join()
         session.add("assistant_message")
         if call["call_id"] == BEHAVIOUR["asks"] != allowed:
             session.add("approval_requested", call_id=call["call_id"])
@@ -119,7 +121,6 @@ def play(session: Session, base_url: str, allowed: str | None = None) -> int:
             duration_ms=0,
             workspace_after=partial if BEHAVIOUR["loses_track"] else whole,
         )
-    copying.join()
     session.add("prompt_ended")
     return 0
 
