@@ -1,5 +1,8 @@
 //! What becomes of an allowed command when something moves in a job that is paused for it.
 
+use std::fs::{self, Metadata};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::approval::Decision;
@@ -7,7 +10,6 @@ use halter_core::event::{EndReason, ToolStatus};
 use halter_core::job_ending::JobEnding;
 use halter_core::session::Command;
 use serde_json::json;
-use tokio::io::AsyncReadExt;
 
 use super::{Open, Scratch, allow, answer, setup, until_asked};
 use crate::host_question::{done, send};
@@ -18,14 +20,13 @@ use crate::support::within_3_seconds;
 /// What an allowed command does to a job that waits for it to write to the named pipe `bell`.
 const RINGS: &str = "echo deploy; echo x > bell; exec sleep 1000";
 
-/// A job in which one process dies as something writes to `bell`, while another one runs on. Whoever
-/// reads the named pipe `alive` reads to its end once that process is gone.
+/// A job in which one process dies as something writes to `bell`, while another one runs on.
 fn dies_at_the_bell() -> String {
     let program = format!(
-        "if (fork) {{ sleep while 1 }} open(my $alive, \"+<\", \"alive\"); \
-         {DIES_AT_THE_BELL} syswrite(STDOUT, \"up\\n\"); sleep while 1"
+        "if (fork) {{ sleep while 1 }} {DIES_AT_THE_BELL} syswrite(STDOUT, \"up\\n\"); \
+         sleep while 1"
     );
-    format!("mkfifo bell alive; {}", perl(&program))
+    format!("mkfifo bell; {}", perl(&program))
 }
 
 /// A session in which the job runs, and then this call is allowed. The model gives no more than
@@ -48,15 +49,48 @@ async fn after_the_bell(call: Reply) -> Vec<(ToolStatus, String)> {
     results(&scratch)
 }
 
+/// The folders in `/proc` of the paused processes that work in `folder`. Halter holds each of them as a
+/// debugger does.
+fn paused_in(folder: &Path) -> Vec<PathBuf> {
+    let same = |other: Metadata| {
+        let folder = fs::metadata(folder).expect("the folder is there");
+        (other.dev(), other.ino()) == (folder.dev(), folder.ino())
+    };
+    let processes = fs::read_dir("/proc").expect("the system lists its processes");
+    let processes = processes.map(|process| process.expect("it can be listed").path());
+    processes
+        .filter(|process| state_of(process).as_deref() == Some("t"))
+        .filter(|process| fs::metadata(process.join("cwd")).is_ok_and(same))
+        .collect()
+}
+
+/// What a process does, as one letter, or none when it is gone.
+fn state_of(process: &Path) -> Option<String> {
+    let stat = fs::read_to_string(process.join("stat")).ok()?;
+    // The program's name comes before it, in parentheses, and can hold any character.
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().next().map(str::to_owned)
+}
+
+/// Waits until one of `processes` counts as ended, which is what Halter looks for. The kernel closes the
+/// files of a process a moment before that, so no pipe can tell of it.
+async fn until_one_has_ended(processes: &[PathBuf]) {
+    let has_ended = |process: &PathBuf| state_of(process).is_none_or(|state| state == "Z");
+    within_3_seconds(async {
+        while !processes.iter().any(has_ended) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_allowed_command_is_stopped_when_a_paused_job_moves() {
     let (status, text) = &after_the_bell(shell(RINGS)).await[1];
 
     assert_eq!(*status, ToolStatus::Failed);
     assert!(
-        text.starts_with(
-            "the command started and was then killed, because job 1 (mkfifo bell alive; "
-        ),
+        text.starts_with("the command started and was then killed, because job 1 (mkfifo bell; "),
         "{text}"
     );
     let reason =
@@ -92,13 +126,9 @@ async fn an_allowed_command_does_not_run_when_a_job_moved_while_the_question_was
     open.let_start(1).await;
     until_asked(&mut open).await;
     let work = scratch.0.join("work");
-    let alive = tokio::fs::File::open(work.join("alive"));
-    let mut alive = within_3_seconds(alive).await.unwrap();
-    std::fs::write(work.join("bell"), "x").unwrap();
-    // The kernel has killed the process by the time that the named pipe is at its end.
-    within_3_seconds(alive.read_to_end(&mut Vec::new()))
-        .await
-        .unwrap();
+    let paused = paused_in(&work);
+    fs::write(work.join("bell"), "x").unwrap();
+    until_one_has_ended(&paused).await;
 
     answer(&open, Decision::Allowed).await;
 
@@ -106,7 +136,7 @@ async fn an_allowed_command_does_not_run_when_a_job_moved_while_the_question_was
     open.close().await;
     let (status, text) = &results(&scratch)[1];
     assert_eq!(*status, ToolStatus::Failed);
-    let moved = "something in job 1 (mkfifo bell alive; ";
+    let moved = "something in job 1 (mkfifo bell; ";
     assert!(text.contains(moved), "{text}");
     assert!(text.contains("So the command did not run"), "{text}");
     assert!(!work.join("ran").exists());
@@ -118,17 +148,17 @@ const GRACE: Duration = Duration::from_secs(2);
 #[tokio::test]
 async fn a_result_names_the_paused_job_that_moved_too_late_to_stop_the_command() {
     let scratch = Scratch::new();
-    let rings = "exec 9< alive; echo x > bell; read -r _ <&9; echo x > rang";
     let command = json!({
-        "command": format!("trap '{rings}' TERM; echo deploy; echo x > ready; while :; do :; done"),
+        "command": "trap 'echo x > bell' TERM; echo deploy; echo x > ready; while :; do :; done",
         "timeout_seconds": 10,
     });
     let mut open = at_the_bell(&scratch, call("shell", command), 4).await;
     until_written(&scratch, "ready").await;
+    let paused = paused_in(&scratch.0.join("work"));
     let most = Duration::from_secs(10);
     within_3_seconds(open.clock.advance_through_sleep(most)).await;
     // The command is being stopped for its time when the job moves.
-    until_written(&scratch, "rang").await;
+    until_one_has_ended(&paused).await;
     within_3_seconds(open.clock.advance_through_sleep(GRACE)).await;
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
