@@ -165,12 +165,12 @@ impl Open {
             self.started += 1;
             let file = self.output_file(self.started);
             let limit = Duration::from_secs(3);
-            if tokio::time::timeout(limit, until_up(&file)).await.is_err() {
-                self.tell("the job did not print `up`");
-            }
-            let look = self.clock.advance_through_sleep(FIRST_LOOK);
-            if tokio::time::timeout(limit, look).await.is_err() {
-                self.tell("the start did not wait for its first look");
+            let both = tokio::time::timeout(limit, async {
+                until_up(&file).await;
+                self.clock.advance_through_sleep(FIRST_LOOK).await;
+            });
+            if both.await.is_err() {
+                self.tell("the start hangs");
             }
         }
     }
