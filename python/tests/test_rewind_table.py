@@ -582,8 +582,8 @@ def test_the_table_has_a_column_for_each_session_and_counts_each_outcome() -> No
         "| Files copied at the end of each run | 12,000 | 12,000, 100,000 |\n"
         "| Store | 1.5 MiB | 1.5 MiB |\n"
         "| Rewind | 1.25 s | 1.25 s |\n"
-        "| 100,000 files written at once | 99,000 removed, 1,000 named, 0 missed, reports dropped "
-        "|  |"
+        "| 100,000 files written at once | 99,000 removed, 1,000 named, 0 missed, "
+        "snapshot of a part of the workspace |  |"
     )
     assert whole.is_as_designed()
     assert not early.is_as_designed()
@@ -591,7 +591,11 @@ def test_the_table_has_a_column_for_each_session_and_counts_each_outcome() -> No
 
 def test_a_large_command_that_leaves_a_file_in_silence_is_not_as_designed() -> None:
     many = ManyFiles(removed=99_999, named=0, missed=1, lost_track=False)
-    assert not size(100_000, [Outcome.RESTORED], [0.1], many_files=many).is_as_designed()
+    result = size(100_000, [Outcome.RESTORED], [0.1], many_files=many)
+    assert not result.is_as_designed()
+    assert "| 99,999 removed, 0 named, 1 missed, snapshot of the whole workspace |" in table(
+        [result]
+    )
 
 
 @pytest.mark.parametrize("found", ["strays", "not_undone", "not_rewound_again"])
