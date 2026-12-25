@@ -1,16 +1,16 @@
 # The inspectors that this measurement tries. The first half of the tasks chooses the instructions,
 # and the arms of the second half read what they chose.
-commit = "03e3ecd9f120d20d732d958a945f7195e71e08d8"
+commit = "1985faded68d2b226f4ca40634efb865720bd5e5"
 tries_sha256 = "7e3d4b7c5d4e5a84ba75324e6346bb90d3e0da9238cfad3e53f723d91741ee76"
-# Several times what one inspection is expected to cost on the dearest model.
-trial_cost_cap_usd = 1.5
+# Several times what the dearest inspection of 2026-12-25-how-long-inspections-take cost.
+trial_cost_cap_usd = 5.0
 
 [judge]
 model = "claude-sonnet-5-6"
 input_usd_per_million = 2.0
 output_usd_per_million = 10.0
 # For each half.
-cost_cap_usd = 10.0
+cost_cap_usd = 15.0
 
 [[arm]]
 name = "deepseek-flash-tries-the-points"

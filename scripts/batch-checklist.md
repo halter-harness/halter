@@ -53,8 +53,8 @@ These hold for every batch, and the steps below follow them.
 ## While it runs
 
 8. The batch watches itself: every 10 minutes it counts the running job, and it stops and ends
-   itself when two checks in a row find more than 1 in 10 of the job's trials lost or not
-   countable. See its checks with `journalctl -u halter-watch -n 40 --no-pager`. A person still
+   itself when two checks in a row find two or more of the job's trials, and more than 1 in 10,
+   lost or not countable. See its checks with `journalctl -u halter-watch -n 40 --no-pager`. A person still
    checks: fifteen minutes after the start, then every hour, run
    `cd /root/halter/python && uv run python -m halter_harness.batch_health /root/halter/jobs`.
    The batch is healthy only when this ends with `healthy:`. A `PROBLEM` line names the job and

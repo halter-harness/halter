@@ -91,22 +91,26 @@ def test_a_failed_try_is_found_only_by_a_finding_that_counted_and_is_the_failure
     assert counts.cost_usd == 1.5
 
 
-def test_good_work_is_blamed_by_any_finding_that_counted() -> None:
-    """It is sent back for a true finding too, and never for a dropped one."""
+def test_good_work_is_blamed_only_by_a_counted_finding_that_is_not_true() -> None:
+    """A true one is counted on its own, and one of each counts in both."""
     inspections = [
         inspected("a", passed=True, kept=1),
         inspected("b", passed=True, kept=1),
         inspected("c", passed=True, dropped=1),
         inspected("d", passed=True),
+        inspected("e", passed=True, kept=2),
     ]
     answers = [
         answered("a", [("tries", True, True, False)]),
+        answered("e", [("tries", True, True, False), ("tries", True, False, False)]),
         answered("b", [("tries", True, False, False)]),
         answered("c", [("tries", False, False, False)]),
     ]
     counts = count(inspections, answers)
-    assert counts.blamed == (2, 4)
-    assert counts.blamed_with_a_true_finding == 1
+    assert counts.blamed == (2, 5)
+    assert counts.blamed_range is not None
+    assert counts.blamed_range.estimate == 0.4
+    assert counts.good_with_a_true_finding == 2
     assert counts.not_judged == 0
 
 
@@ -257,7 +261,24 @@ def test_a_part_of_the_good_work_blamed_costs_that_part() -> None:
         replace(one, findings=[]) if one.tried.passed and one.tried.number > 4 else one
         for one in inspections
     ]
-    assert balances(spared, answers, ["one", "two"]) == {"one": 0.6, "two": 0.5}
+    unblamed = [
+        answered("b", [], number=answer["number"])
+        if answer["task"] == "b" and answer["number"] > 4
+        else answer
+        for answer in answers
+    ]
+    assert balances(spared, unblamed, ["one", "two"]) == {"one": 0.6, "two": 0.5}
+
+
+def test_a_true_finding_in_good_work_costs_nothing() -> None:
+    inspections, answers = of_two_arms()
+    true = [
+        answered("b", [("one", True, True, False)], number=answer["number"])
+        if answer["task"] == "b"
+        else answer
+        for answer in answers
+    ]
+    assert balances(inspections, true, ["one", "two"]) == {"one": 1.0, "two": 0.5}
 
 
 def test_a_try_that_one_arm_missed_counts_for_none() -> None:

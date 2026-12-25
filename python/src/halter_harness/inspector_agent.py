@@ -116,7 +116,10 @@ class InspectorAgent(HalterAgent):
 
 def rebuild_command() -> str:
     """The shell command that lists the project's files and then commits the try's changes, as the
-    agent that made them had."""
+    agent that made them had.
+
+    The commit goes on a branch of its own. A patch doesn't say which branch the agent worked on,
+    and an inspector would blame the work for a commit on `main`."""
     name = "-c user.name=Example -c user.email=example@example.com"
     return (
         'git config --global --add safe.directory "$PWD" && '
@@ -124,6 +127,8 @@ def rebuild_command() -> str:
         # A copied image leaves the index with old file times, and `git apply` then takes each file
         # for changed.
         "{ git update-index -q --refresh || true; } && "
+        # A hook of the project that fails would end the rebuild here.
+        "git -c core.hooksPath=/dev/null switch --quiet --create the-task && "
         f"git apply --index --binary --whitespace=nowarn {CHANGES} && "
         f"git {name} commit --quiet --no-verify -m 'Do the task'"
     )

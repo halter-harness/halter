@@ -271,13 +271,36 @@ def test_claude_is_asked_with_the_instructions_and_paid_by_its_tokens(
 
 
 @pytest.mark.parametrize(
-    "answer", [answered("{}"), answered(verdict(1).model_dump_json(), "refusal")]
+    ("answer", "error"),
+    [
+        (answered("{}"), None),
+        (answered(verdict(1).model_dump_json(), "refusal"), "refusal"),
+        (answered('{"findings": [', "max_tokens"), "max_tokens"),
+    ],
 )
-def test_words_of_another_shape_and_a_refusal_give_no_verdict_and_still_cost(
-    monkeypatch: pytest.MonkeyPatch, answer: Any
+def test_words_of_another_shape_and_a_reply_cut_short_give_no_verdict_and_still_cost(
+    monkeypatch: pytest.MonkeyPatch, answer: Any, error: str | None
 ) -> None:
     judge, _ = of_claude(monkeypatch, answer)
-    assert judge("a question") == Reply(None, 3.5)
+    assert judge("a question") == Reply(None, 3.5, error)
+
+
+def test_the_library_sends_a_question_whose_reply_may_be_long(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It refuses one that could take over ten minutes when it isn't told how long to wait."""
+    sent: list[dict[str, Any]] = []
+
+    def post(_: Any, _path: str, *, body: dict[str, Any], options: Any, **_rest: Any) -> Any:
+        sent.append({**body, "timeout": options["timeout"]})
+        return answered(verdict(1).model_dump_json())
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "example")
+    monkeypatch.setattr(anthropic.Anthropic, "post", post)
+    assert claude("example-judge", 2.0, 10.0)("a question").judged == verdict(1)
+    assert sent[0]["max_tokens"] == 32_000
+    # A host that can't be reached is given up on soon.
+    assert sent[0]["timeout"].connect == 5.0
 
 
 def host_error(form: type[anthropic.APIStatusError], status: int) -> Exception:
