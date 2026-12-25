@@ -2,8 +2,11 @@
 
 use std::io;
 
+use jiff::Timestamp;
+
 use crate::checkpoint_store::fast_import::{Contents, FastImport, StoredAs, StoredFile};
 use crate::checkpoint_store::file_ledger::{FileLedger, FileLook};
+use crate::checkpoint_store::linked_files::LinkedFiles;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
 use crate::checkpoint_store::workspace_files::{Found, Seen, WorkspaceFiles};
@@ -76,6 +79,29 @@ pub(crate) fn store_files(
 }
 
 impl StoredFiles {
+    /// Adds those that have or had other names to `linked`. They were read at `now` or later.
+    pub(crate) fn add_linked(
+        &self,
+        linked: &mut LinkedFiles,
+        import: &mut FastImport,
+        now: Timestamp,
+    ) -> io::Result<()> {
+        let files = self.files.iter();
+        let files = files.filter(|file| file.stored_as != StoredAs::Link);
+        let with_other_names = files
+            .zip(&self.seen)
+            .filter(|(_, (path, seen))| linked.holds(path, seen));
+        let (contents, seen): (Vec<Contents>, Vec<_>) = with_other_names
+            .map(|(file, seen)| (file.contents.clone(), seen))
+            .unzip();
+        let ids = import.ids_of(&contents)?;
+        let files = seen.into_iter().zip(ids);
+        linked.add(
+            files.map(|((path, seen), id)| (path.clone(), seen.look, id)),
+            now,
+        )
+    }
+
     fn add_file(&mut self, path: &WorkspacePath, seen: Seen, contents: Contents) {
         // Git takes a file for a program when its owner may execute it.
         let is_program = seen.mode & 0o100 != 0;

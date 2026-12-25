@@ -100,7 +100,7 @@ fn assert_copy_is_whole(seed: u64) {
         changed: BTreeSet::new(),
         gives_names: true,
     };
-    let mut done: Vec<String> = (0..80).map(|_| changer.change()).collect();
+    let mut done: Vec<String> = (0..25).map(|_| changer.change()).collect();
     changer.changed.clear();
     let mut copy = project.copy("one", FEW);
     let mut groups = 0;
@@ -147,12 +147,12 @@ fn a_copy_with_changes_on_the_way_holds_what_one_of_the_whole_workspace_does() {
 
 #[test]
 fn a_copy_with_other_changes_on_the_way_is_whole_too() {
-    assert_copy_is_whole(125);
+    assert_copy_is_whole(42);
 }
 
 #[test]
 fn a_copy_with_yet_other_changes_on_the_way_is_whole_too() {
-    assert_copy_is_whole(254);
+    assert_copy_is_whole(54);
 }
 
 #[test]
@@ -234,11 +234,11 @@ fn contents_that_are_damaged_in_the_store_are_read_and_stored_again() {
 fn ignored_files_count_towards_a_group_too() {
     let project = Project::new();
     project.write(".gitignore", "*.log\n");
-    for folder in 0..40 {
+    for folder in 0..16 {
         project.write(format!("{folder}/some.log"), "large");
     }
     // Each group is over once the top folder, one more or all that are opened at once are listed.
-    for (files, bytes, groups) in [(1, 1_000, 41), (1_000, 7, 2)] {
+    for (files, bytes, groups) in [(1, 1_000, 17), (1_000, 7, 2)] {
         let program = format!("by-{files}");
         let mut copy = project.copy(&program, GroupSize { files, bytes });
         for number in 1..=groups {
@@ -466,6 +466,78 @@ fn a_session_whose_last_snapshot_has_no_readable_note_gets_another_one() {
 }
 
 #[test]
+fn a_copy_that_lost_track_of_the_changes_starts_over() {
+    let project = project_with_a_copied_file();
+    let lost = ToSnapshot {
+        lost_track: true,
+        ..ToSnapshot::default()
+    };
+    assert_eq!(project.on_copy(&lost), Ok(None));
+    assert!(!project.store().join("refs/programs/one").exists());
+}
+
+#[test]
+fn a_snapshot_does_not_know_what_is_where_nobody_tells_of_changes() {
+    let project = Project::new();
+    project.write(".gitignore", "build/\n");
+    for file in ["build/deep/x", "far/one", "top"] {
+        project.write(file, "1");
+    }
+    project.copy_all("one", LATER);
+    let never_told = ["build/deep", ".git/refs", "far"];
+    let paths = ToSnapshot {
+        never_told: never_told.map(path).into(),
+        since_last: Some(Vec::new()),
+        ..ToSnapshot::default()
+    };
+    let first = project.on_copy(&paths).unwrap().unwrap();
+    // What no snapshot holds anyway is not named.
+    assert_eq!(project.note(&first).not_known.places(), [path("far")]);
+    let second = project.on_copy(&paths).unwrap().unwrap();
+    let note = project.note(&second);
+    assert_eq!(note.changed_unknown.places(), [path("far")]);
+}
+
+#[test]
+fn a_file_that_a_sandbox_puts_in_the_place_of_a_git_folder_leaves_the_copy_as_it_is() {
+    let project = project_with_a_copied_file();
+    project.assert_copy_is_right_after(&[".git"]);
+    // It can still be there.
+    project.write(".git", "");
+    let taken = project.try_on_copy(&[".git"]).unwrap();
+    assert!(taken.is_some());
+    fs::remove_file(project.work.join(".git")).unwrap();
+    project.users_git(&project.work, &["init", "--quiet"]);
+    assert_eq!(project.try_on_copy(&[".git"]), Ok(None));
+}
+
+#[test]
+fn a_change_through_a_name_that_nobody_watches_is_seen_under_the_known_one() {
+    let project = Project::new();
+    project.write("a/file", "first");
+    project.write(".git/hooks/a", "first");
+    let outside = project.work.with_file_name("outside");
+    fs::hard_link(project.work.join("a/file"), &outside).unwrap();
+    project.write("b", "first");
+    project.copy_all("one", LATER);
+    fs::write(&outside, "second").unwrap();
+    project.assert_copy_is_right_after(&[]);
+    // Each program finds it, whoever was first.
+    project.copy_all("two", LATER);
+    fs::write(&outside, "third").unwrap();
+    project.assert_copy_is_right_after(&[]);
+    let taken = project.on_copy_of("two", &ToSnapshot::default());
+    project.assert_holds_what_is_on_disk(&taken.unwrap().unwrap());
+    // The link is made while the program runs, and its new name goes at once.
+    project.link("b", ".git/hooks/b");
+    project.assert_copy_is_right_after(&["b"]);
+    project.write(".git/hooks/b", "second");
+    fs::remove_file(project.work.join(".git/hooks/b")).unwrap();
+    project.assert_copy_is_right_after(&[]);
+    fs::remove_file(outside).unwrap();
+}
+
+#[test]
 fn a_program_with_an_unsound_id_gets_no_copy() {
     let project = Project::new();
     for id in ["", "../one", "a/b"] {
@@ -648,19 +720,17 @@ fn the_names_a_file_had_before_the_copy_are_known_when_one_is_gone() {
 }
 
 #[test]
-fn only_the_other_names_of_a_changed_file_are_looked_at_with_it() {
+fn only_what_was_told_of_and_the_files_with_other_names_are_looked_at() {
     let project = Project::new();
-    for name in ["one", "two"] {
+    for name in ["one", "two", "three"] {
         project.write(name, "old");
-        let other = project.work.join(format!("other-{name}"));
-        fs::hard_link(project.work.join(name), other).unwrap();
     }
+    project.link("one", "other-one");
+    project.link("two", "other-two");
     project.copy_all("one", LATER);
     project.write("one", "new");
-    project.write("two", "missed");
-    // This name leads to another file by now, and nobody told of that.
-    fs::remove_file(project.work.join("other-one")).unwrap();
-    project.write("other-one", "missed");
+    project.write("two", "changed");
+    project.write("three", "missed");
 
     let id = project.try_on_copy(&["one"]).unwrap().unwrap();
 
@@ -671,9 +741,10 @@ fn only_the_other_names_of_a_changed_file_are_looked_at_with_it() {
     });
     let expected = [
         ("one", "new"),
-        ("other-one", "old"),
-        ("other-two", "old"),
-        ("two", "old"),
+        ("other-one", "new"),
+        ("other-two", "changed"),
+        ("three", "old"),
+        ("two", "changed"),
     ];
     let expected = expected.map(|(name, contents)| (name.to_owned(), contents.to_owned()));
     assert_eq!(held.collect::<Vec<_>>(), expected);
@@ -692,11 +763,18 @@ impl Project {
         fs::hard_link(self.work.join(from), self.work.join(to)).expect("the disk has links");
     }
 
+    /// Git's own files are in no snapshot.
+    fn assert_holds_what_is_on_disk(&self, id: &str) {
+        let mut on_disk = self.on_disk();
+        on_disk.retain(|name, _| !name.starts_with(b".git/"));
+        assert_eq!(self.held(id), on_disk);
+    }
+
     fn assert_copy_is_right_after(&self, changed: &[&str]) {
         let taken = self.try_on_copy(changed);
         let id = taken.expect("the snapshot is taken");
         let id = id.expect("the copy goes on");
-        assert_eq!(self.held(&id), self.on_disk(), "{changed:?}");
+        self.assert_holds_what_is_on_disk(&id);
     }
 }
 

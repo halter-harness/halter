@@ -46,6 +46,15 @@ impl<'a, 'store> StoredTree<'a, 'store> {
 
     /// Whether the snapshot holds a file or a link at `path`.
     pub(crate) fn holds(&mut self, path: &WorkspacePath) -> Result<bool, CheckpointFailure> {
+        Ok(self.contents_at(path)?.is_some())
+    }
+
+    /// The id of the contents that the snapshot holds at `path`, or none when it has no file or link
+    /// there.
+    pub(crate) fn contents_at(
+        &mut self,
+        path: &WorkspacePath,
+    ) -> Result<Option<String>, CheckpointFailure> {
         let mut folder = self.top.clone();
         let mut parts = path.parts().peekable();
         while let Some(part) = parts.next() {
@@ -54,12 +63,14 @@ impl<'a, 'store> StoredTree<'a, 'store> {
                 .iter()
                 .find(|entry| entry.name == part.as_encoded_bytes());
             match found {
-                Some(entry) if parts.peek().is_none() => return Ok(!entry.is_folder),
+                Some(entry) if parts.peek().is_none() => {
+                    return Ok((!entry.is_folder).then(|| entry.id.clone()));
+                }
                 Some(entry) if entry.is_folder => folder.clone_from(&entry.id.clone()),
-                _ => return Ok(false),
+                _ => return Ok(None),
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The names the snapshot may hold under which the disk of `workspace`, which ignores letter

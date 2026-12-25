@@ -98,6 +98,16 @@ impl StoreJobs {
         }
     }
 
+    /// Whether these jobs and `other` cover the same files of one workspace, in one store.
+    pub(crate) fn cover_the_same(&self, other: &StoreJobs) -> bool {
+        self.paths == other.paths && self.hidden == other.hidden
+    }
+
+    /// What the jobs work with.
+    pub(crate) fn paths(&self) -> &StorePaths {
+        &self.paths
+    }
+
     /// These jobs, with the `hidden` paths of the workspace left out of every snapshot.
     #[must_use]
     pub fn hiding(mut self, hidden: Vec<WorkspacePath>) -> StoreJobs {
@@ -212,13 +222,13 @@ impl StoreJobs {
     /// what the workspace holds now at the `paths` it looks at. Returns its id, or none when the
     /// copy has to be made first, as after a change of what the whole workspace ignores. It has as
     /// long as [`StoreJobs::snapshot`], and `progress` hears how far it is when thousands of files
-    /// changed.
+    /// changed. It fails when the disk has fewer than `least_free` bytes free.
     pub async fn snapshot_on_copy(
         &self,
-        session: &str,
-        program: &str,
+        (session, program): (&str, &str),
         paths: ToSnapshot,
         limits: &SnapshotLimits,
+        least_free: u64,
         clock: &impl Clock,
         progress: &mut (impl FnMut(SnapshotProgress) + Send),
     ) -> Result<Option<String>, CheckpointFailure> {
@@ -227,6 +237,7 @@ impl StoreJobs {
             program: program.to_owned(),
             paths,
             coverage: self.coverage(limits),
+            least_free,
         };
         self.snapshot_answer(&job, clock, progress).await
     }

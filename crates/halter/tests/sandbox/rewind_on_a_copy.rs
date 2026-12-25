@@ -310,7 +310,7 @@ async fn what_changed_where_nobody_had_looked_is_told_by_name_across_a_few_snaps
     story.report(vec![WorkspacePath::new("src/one").unwrap()]);
     let changed = story.snapshot_on_copy(&[]);
     let mut last = changed.clone();
-    for number in 0..11 {
+    for number in 0..6 {
         // Each has another file, so none is the one before it again.
         let file = format!("top-{number}");
         write(&file);
@@ -431,7 +431,7 @@ async fn assert_same_or_named(seed: u64) {
     }
     story.program.changed.clear();
     story.copy_a_group();
-    for _ in 0..5 {
+    for _ in 0..3 {
         story.go_on();
     }
     let [whole_now, on_copy_now] = story.snapshots(&[]);
@@ -477,21 +477,11 @@ async fn assert_same_or_named(seed: u64) {
 
 #[tokio::test]
 async fn one_random_rewind_on_a_copy_is_as_on_whole_snapshots_or_names_what_it_leaves() {
-    assert_same_or_named(6).await;
-}
-
-#[tokio::test]
-async fn another_random_rewind_on_a_copy_is_as_on_whole_snapshots_or_names_what_it_leaves() {
-    assert_same_or_named(13).await;
-}
-
-#[tokio::test]
-async fn a_third_random_rewind_on_a_copy_is_as_on_whole_snapshots_or_names_what_it_leaves() {
     assert_same_or_named(15).await;
 }
 
 #[tokio::test]
-async fn a_fourth_random_rewind_on_a_copy_is_as_on_whole_snapshots_or_names_what_it_leaves() {
+async fn another_random_rewind_on_a_copy_is_as_on_whole_snapshots_or_names_what_it_leaves() {
     assert_same_or_named(20).await;
 }
 

@@ -2425,6 +2425,26 @@
           ]
         },
         {
+          "description": "The disk that holds the store has less room left than Halter leaves free.",
+          "type": "object",
+          "properties": {
+            "free": {
+              "description": "How many bytes are free.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "low_disk"
+            }
+          },
+          "required": [
+            "kind",
+            "free"
+          ]
+        },
+        {
           "description": "Another session held the store's lock for too long.",
           "type": "object",
           "properties": {

@@ -69,6 +69,7 @@ use crate::job_ending::JobEnding;
 use crate::job_input::ports_of_a_start;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
+use crate::live_copy::SnapshotNeeds;
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
@@ -114,7 +115,8 @@ use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
-use crate::workspace_loss::{WorkspaceLoss, findings_of, workspace_losses};
+use crate::workspace_loss::{WorkspaceLoss, findings_of, links_followed, workspace_losses};
+use crate::workspace_path::WorkspacePath;
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -1440,7 +1442,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let taken = match limit.filter(|_| any_ran) {
             None => None,
             Some(limit) => {
-                let taking = in_time(self.checkpoints.take(&self.clock), limit, &self.clock);
+                let taking = in_time(
+                    self.checkpoints
+                        .take(SnapshotNeeds::of_a_call(&[]), &self.clock),
+                    limit,
+                    &self.clock,
+                );
                 if let Some(taken) = taking.await {
                     taken
                 } else {
@@ -2220,7 +2227,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut unsaved = Vec::new();
         let losses = self.losses_to_ask_about(command);
         if !losses.is_empty() {
-            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+            before = match self.checkpoint_before(Some(call_id), &losses, &[]).await? {
                 Before::Ready { snapshot, lost } => {
                     unsaved = lost;
                     snapshot
@@ -2255,7 +2262,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(shown)
         };
         if before.is_none() {
-            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+            before = match self.checkpoint_before(Some(call_id), &losses, &[]).await? {
                 Before::Ready { snapshot, lost } => {
                     unsaved = lost;
                     snapshot
@@ -3081,7 +3088,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+        let file = links_followed(&self.workspace.join(&edit.path));
+        let file = WorkspacePath::of(&file, &self.workspace);
+        let checkpoint = self.checkpoint_before(Some(&call_id), &[], file.as_slice());
+        let before = match checkpoint.await? {
             Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
@@ -3207,13 +3217,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when
-    /// it is none, once the process's first one has ended. Each failure gets its line, and the call
-    /// goes on without a snapshot. The prompt's time runs meanwhile. `losses` are what the call
-    /// would lose for good.
+    /// it is none, once the process's first one has ended. Each failure gets its line, and the
+    /// call goes on without a snapshot. The prompt's time runs meanwhile. `losses` are what the
+    /// call would lose for good. The `wanted` files are in the snapshot even when they are not
+    /// copied yet.
     async fn checkpoint_before(
         &mut self,
         call_id: Option<&str>,
         losses: &[WorkspaceLoss],
+        wanted: &[WorkspacePath],
     ) -> Result<Before, SessionError> {
         let left = self.limits.time_left(self.prompt_time());
         let Session {
@@ -3224,7 +3236,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt,
             ..
         } = self;
-        let waiting = in_time(checkpoints.first_failure(), left, &*clock);
+        let waiting = in_time(checkpoints.first_failure(&*clock), left, &*clock);
         let first_failure = match unless_cancelled(waiting, inbox, log, &*clock, *prompt).await? {
             None => return Ok(Before::Ended(EndReason::Cancelled)),
             Some(None) => return Ok(Before::Ended(EndReason::TimeCap)),
@@ -3250,7 +3262,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ..
         } = self;
         let taking = async {
-            let taken = checkpoints.take(&*clock).await;
+            let taken = checkpoints
+                .take(SnapshotNeeds::of_a_call(wanted), &*clock)
+                .await;
             let not_known = match &taken {
                 Some(Ok(snapshot)) if !losses.is_empty() => {
                     checkpoints.not_known(snapshot, &*clock).await
@@ -3294,7 +3308,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt,
             ..
         } = self;
-        let taking = in_time(checkpoints.take(&*clock), left.max(SNAPSHOT_GRACE), &*clock);
+        let taking = in_time(
+            checkpoints.take(SnapshotNeeds::of_a_call(&[]), &*clock),
+            left.max(SNAPSHOT_GRACE),
+            &*clock,
+        );
         let ended = unless_cancelled(taking, inbox, log, &*clock, *prompt).await?;
         if cancelled_before {
             self.inbox.cancel_waiting = true;
@@ -3340,7 +3358,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } = self;
         let ready = async {
             clock.sleep(until_gone).await;
-            checkpoints.first_failure().await
+            checkpoints.first_failure(&*clock).await
         };
         let ready = in_time(ready, left.max(SNAPSHOT_GRACE), &*clock);
         let first_failure = match unless_cancelled(ready, inbox, log, &*clock, *prompt).await? {

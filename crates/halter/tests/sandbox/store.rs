@@ -157,7 +157,7 @@ async fn a_snapshot_on_a_copy_tells_how_far_it_is_when_thousands_of_files_change
     };
     let mut heard = Vec::new();
     let mut hear = |progress| heard.push(progress);
-    let taken = jobs.snapshot_on_copy("s-1", "one", at, &limits, &clock, &mut hear);
+    let taken = jobs.snapshot_on_copy(("s-1", "one"), at, &limits, 0, &clock, &mut hear);
     assert!(taken.await.unwrap().is_some());
     let first = SnapshotProgress {
         stored: 0,
@@ -165,6 +165,26 @@ async fn a_snapshot_on_a_copy_tells_how_far_it_is_when_thousands_of_files_change
     };
     assert_eq!(heard.first(), Some(&first));
     assert_eq!(heard.last().unwrap().stored, 5_000);
+}
+
+#[tokio::test]
+async fn a_snapshot_on_a_copy_needs_as_much_room_on_the_disk_as_it_is_told() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let limits = SnapshotLimits::DEFAULT;
+    let [_, jobs] = both_places(&scratch, &find_git().unwrap(), halter());
+    jobs.open(&clock).await.unwrap();
+    jobs.copy("one", &limits, &mut |_| ()).await.unwrap();
+    for (least_free, is_taken) in [(u64::MAX, false), (0, true)] {
+        let (whose, at) = (("s-1", "one"), ToSnapshot::default());
+        let mut quiet = |_| ();
+        let taken = jobs.snapshot_on_copy(whose, at, &limits, least_free, &clock, &mut quiet);
+        match taken.await {
+            Ok(taken) => assert!(taken.is_some() && is_taken),
+            Err(CheckpointFailure::LowDisk { .. }) => assert!(!is_taken),
+            Err(failure) => panic!("{failure}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -185,7 +205,8 @@ async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
             ..ToSnapshot::default()
         };
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
-        let early = jobs.snapshot_on_copy("s-1", program, at.clone(), &limits, &clock, &mut quiet);
+        let early =
+            jobs.snapshot_on_copy(("s-1", program), at.clone(), &limits, 0, &clock, &mut quiet);
         assert_eq!(early.await, Ok(None));
         let mut heard = Vec::new();
         let mut hear = |progress| heard.push(progress);
@@ -195,7 +216,8 @@ async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
         };
         assert!(group.is_whole && group.files == 1, "{group:?}");
         fs::write(scratch.path("work/a.txt"), program).unwrap();
-        let taken = jobs.snapshot_on_copy("s-1", program, at.clone(), &limits, &clock, &mut quiet);
+        let taken =
+            jobs.snapshot_on_copy(("s-1", program), at.clone(), &limits, 0, &clock, &mut quiet);
         let taken = taken.await.unwrap().unwrap();
         if let Some(before) = before.replace(taken.clone()) {
             let pair = SnapshotPair {

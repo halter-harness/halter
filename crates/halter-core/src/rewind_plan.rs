@@ -26,7 +26,7 @@ use crate::event::Line;
 use crate::receipt::{
     FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction, RestoredPath,
 };
-use crate::rewind_plan::disk_history::{DiskHistory, Span, Whose};
+use crate::rewind_plan::disk_history::{DiskHistory, Span, Stretch, Whose};
 use crate::rewind_plan::later_known::{add_what_later_ones_know, pairs_to_now};
 use crate::rewind_plan::not_covered::{not_tracked, repository_change};
 use crate::rewind_plan::other_calls::{OtherCall, OtherChanges};
@@ -229,12 +229,7 @@ const NOTES_AT_ONCE: usize = 20;
 
 /// Where a call or a rewind of the session can have changed something without anyone knowing.
 fn untold_places<'a>(history: &DiskHistory, changes: &'a Changes) -> BTreeSet<&'a WorkspacePath> {
-    let stretches = history.stretches.iter();
-    let own = stretches.filter(|stretch| match stretch.whose {
-        Whose::Session(_) | Whose::Rewind(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => true,
-        Whose::Others => false,
-    });
-    let found = own.filter_map(|stretch| changes.get(&stretch.between));
+    let found = own_stretches(history).filter_map(|stretch| changes.get(&stretch.between));
     found.flat_map(|found| found.untold.places()).collect()
 }
 
@@ -303,6 +298,37 @@ pub(crate) async fn changed_by_session(
         repository,
         not_covered_unread,
         calls_without_checkpoint: plan.calls_without_checkpoint,
+    })
+}
+
+/// The paths that changed during the calls, jobs and rewinds of the session of `lines` after the
+/// line `target`, as far as its snapshots tell, sorted. One that changed back is among them. Fails
+/// when the record names no snapshot and when the store can't be read.
+pub(crate) async fn touched_by_session(
+    lines: &[Line],
+    target: u64,
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<Vec<WorkspacePath>, FilesUntouched> {
+    let latest =
+        disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
+    let history = DiskHistory::since(lines, target, latest);
+    let own: Vec<SnapshotPair> = own_stretches(&history)
+        .map(|stretch| stretch.between.clone())
+        .collect();
+    let mut changes = Changes::new();
+    compare_more(&mut changes, &own, jobs, clock).await?;
+    let paths = changes.into_values().flat_map(|found| found.changes);
+    let paths: BTreeSet<_> = paths.map(|change| change.path).collect();
+    Ok(paths.into_iter().collect())
+}
+
+/// The stretches in which a call, a job or a rewind of the session ran.
+fn own_stretches(history: &DiskHistory) -> impl Iterator<Item = &Stretch> {
+    let stretches = history.stretches.iter();
+    stretches.filter(|stretch| match stretch.whose {
+        Whose::Session(_) | Whose::Rewind(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => true,
+        Whose::Others => false,
     })
 }
 

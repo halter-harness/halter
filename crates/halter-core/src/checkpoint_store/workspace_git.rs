@@ -68,6 +68,8 @@ impl WorkspaceGit {
         let above = above.take_while(|folder| folder.starts_with(&self.rules_top));
         let files = above.map(|folder| folder.join(".gitignore"));
         let mut rules = Sha256::new();
+        // With another repository around the workspace, or one less, other files hold rules.
+        rules.update(format!("{:?}\n", repository_top(&self.workspace)));
         for file in files.chain(self.exclude_file.clone()) {
             let look = |found: io::Result<Metadata>| {
                 let look = found.ok()?;

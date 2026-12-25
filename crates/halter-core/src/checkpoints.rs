@@ -55,12 +55,22 @@ pub enum CheckpointsOff {
     },
 }
 
+/// How much of a disk the checkpoints leave free.
+pub const KEPT_FREE: u64 = 2 * GIBIBYTE;
+
+const GIBIBYTE: u64 = 1024 * 1024 * 1024;
+
 /// Why a snapshot of the workspace could not be taken, or the store not be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckpointFailure {
     /// The disk that holds the store is full.
     DiskFull,
+    /// The disk that holds the store has less room left than Halter leaves free.
+    LowDisk {
+        /// How many bytes are free.
+        free: u64,
+    },
     /// Another session held the store's lock for too long.
     LockBusy,
     /// The snapshot, or the reading, ran past its time limit.
@@ -87,6 +97,16 @@ impl fmt::Display for CheckpointFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CheckpointFailure::DiskFull => f.write_str("the disk is full"),
+            CheckpointFailure::LowDisk { free } => {
+                let tenths = free * 10 / GIBIBYTE;
+                write!(
+                    f,
+                    "the disk has only {}.{} GB left, and Halter leaves {} GB free",
+                    tenths / 10,
+                    tenths % 10,
+                    KEPT_FREE / GIBIBYTE
+                )
+            }
             CheckpointFailure::LockBusy => f.write_str("another session kept the store busy"),
             CheckpointFailure::TimedOut => f.write_str("it took too long"),
             CheckpointFailure::Stopped => f.write_str("it was stopped"),
@@ -95,5 +115,21 @@ impl fmt::Display for CheckpointFailure {
                 write!(f, "the project has {files} files, which is over the limit")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nearly_full_disk_is_told_with_the_room_there_is_and_the_room_kept() {
+        let failure = CheckpointFailure::LowDisk {
+            free: 1_610_612_736,
+        };
+        assert_eq!(
+            failure.to_string(),
+            "the disk has only 1.5 GB left, and Halter leaves 2 GB free"
+        );
     }
 }

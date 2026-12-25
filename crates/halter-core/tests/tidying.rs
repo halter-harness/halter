@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::serve_job::{StoreJob, StorePaths, serve_job};
@@ -259,12 +259,25 @@ fn an_old_programs_copy_goes_as_a_session_does_and_is_not_counted_as_one() {
     for (program, taken) in [("old", day(0)), ("new", day(1))] {
         let git = WorkspaceGit::new(project.store_git(), project.root.join("work"));
         let store = project.store();
-        let mut copy = WorkspaceCopy::new(&store, program, &coverage, GroupSize::DEFAULT);
+        let mut copy = WorkspaceCopy::new(&store, program, &coverage, GroupSize::FIRST);
         copy.add_group(&git.unwrap(), taken).unwrap();
     }
     assert_eq!(project.dropped(30, day(31)), 0);
     let left = |program: &str| project.store().join("refs/programs").join(program).exists();
     assert!(!left("old") && left("new"));
+}
+
+#[test]
+fn a_sweep_removes_the_markers_of_a_program_that_is_gone() {
+    let project = Project::new();
+    project.write("a", "1");
+    project.snapshot("s", day(0));
+    let markers = project.store().join("markers/left-behind");
+    fs::create_dir_all(&markers).unwrap();
+    let folder = File::open(&markers).unwrap();
+    folder.set_modified(UNIX_EPOCH).unwrap();
+    assert_eq!(project.dropped(8, day(1)), 0);
+    assert!(!markers.exists());
 }
 
 #[test]

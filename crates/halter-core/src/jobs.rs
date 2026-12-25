@@ -15,6 +15,7 @@ use tokio::task::{JoinError, JoinSet};
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::job_ending::JobEnding;
+use crate::live_copy::SnapshotNeeds;
 use crate::network_use::NetworkUse;
 use crate::sandbox::pause_pipes::{PAUSE_LIMIT, PauseAnswer, PauseLine, pause_pipes};
 use crate::session_checkpoints::Snapshots;
@@ -261,7 +262,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                     biased;
                     // It fails only when `Jobs` is gone, and this task with it.
                     _ = stopping_all.wait_for(|stopping| *stopping) => None,
-                    taken = snapshots.take(&clock) => taken,
+                    taken = snapshots.take(SnapshotNeeds::of_a_call(&[]), &clock) => taken,
                 },
                 Some(_) | None => None,
             };

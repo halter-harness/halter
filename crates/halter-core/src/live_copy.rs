@@ -1,0 +1,354 @@
+//! The copy of a workspace that a running program keeps in the checkpoint store, so that a
+//! checkpoint costs only what changed.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use tokio::sync::{Mutex, watch};
+
+use crate::checkpoint_store::changed_files::ToSnapshot;
+use crate::checkpoint_store::marker_folder::MarkerFolder;
+use crate::checkpoint_store::serve_job::CopyProgress;
+use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
+use crate::checkpoint_store::sorting::SnapshotLimits;
+use crate::checkpoint_store::store_jobs::StoreJobs;
+use crate::checkpoints::{CheckpointFailure, KEPT_FREE};
+use crate::clock::Clock;
+use crate::workspace_path::WorkspacePath;
+use crate::workspace_watch::{Changes, WatchFailure, WorkspaceWatch};
+
+/// How often a snapshot starts over because the ignore rules changed under it.
+const TRIES: usize = 5;
+
+/// How far the copy is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyStage {
+    /// Nothing is copied yet.
+    Starting,
+    /// It goes on in the background.
+    Copying,
+    /// It waits, since the disk has less room than Halter leaves free.
+    LowDisk {
+        /// How many bytes are free.
+        free: u64,
+    },
+    /// Every folder has been looked at.
+    Whole,
+    /// It stopped. The next snapshot has it try again.
+    Failed(CheckpointFailure),
+}
+
+/// How far the copy is, and what of it can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Progress {
+    stage: CopyStage,
+    /// Whether a snapshot can go on top of it. It leaves out what is not copied yet.
+    has_begun: bool,
+    /// How many files it holds.
+    files: u64,
+}
+
+const NOT_BEGUN: Progress = Progress {
+    stage: CopyStage::Starting,
+    has_begun: false,
+    files: 0,
+};
+
+/// What a snapshot is for, as far as it changes how it is taken.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SnapshotNeeds<'a> {
+    /// The files that are in it even when the workspace is still being copied.
+    pub(crate) wanted: &'a [WorkspacePath],
+    /// How many bytes the disk has to have free.
+    pub(crate) least_free: u64,
+}
+
+impl<'a> SnapshotNeeds<'a> {
+    /// Those of one around a command or an edit.
+    pub(crate) fn of_a_call(wanted: &'a [WorkspacePath]) -> SnapshotNeeds<'a> {
+        SnapshotNeeds {
+            wanted,
+            least_free: KEPT_FREE,
+        }
+    }
+
+    /// Those of one around a rewind. It is taken on a disk that is nearly full too, since what the
+    /// rewind takes back can be what filled it.
+    pub(crate) fn of_a_rewind(wanted: &'a [WorkspacePath]) -> SnapshotNeeds<'a> {
+        SnapshotNeeds {
+            wanted,
+            least_free: 0,
+        }
+    }
+}
+
+/// Why there is no snapshot on the copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoSnapshot {
+    /// Nobody can tell what changed in the workspace, now or ever, so the copy cannot be relied on.
+    NotWatched,
+    /// It failed. The next one can succeed.
+    Failed(CheckpointFailure),
+}
+
+/// The copy of one workspace, for as long as the program runs. Its clones are the same copy, so
+/// all the program's sessions can share it.
+#[derive(Clone)]
+pub struct LiveCopy {
+    /// What works on the store. Each session has its own, since they run in its sandbox.
+    jobs: StoreJobs,
+    shared: Arc<Copy>,
+}
+
+struct Copy {
+    limits: SnapshotLimits,
+    /// The running program's id, which no other one has.
+    program: String,
+    workspace: PathBuf,
+    /// The watch, and the folder for its markers.
+    watch: OnceLock<Result<(WorkspaceWatch, MarkerFolder), WatchFailure>>,
+    /// Held by whoever does the copying.
+    turn: Mutex<()>,
+    progress: watch::Sender<Progress>,
+    /// What changed and is in no snapshot yet. Held while one is taken.
+    not_taken: Mutex<NotTaken>,
+}
+
+#[derive(Default)]
+struct NotTaken {
+    changed: BTreeSet<WorkspacePath>,
+    permissions: BTreeSet<WorkspacePath>,
+    lost_track: bool,
+    /// What changed since the last snapshot of each session that has one on this copy.
+    since: HashMap<String, BTreeSet<WorkspacePath>>,
+}
+
+impl fmt::Debug for LiveCopy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("LiveCopy")
+            .field(&self.shared.program)
+            .finish()
+    }
+}
+
+impl LiveCopy {
+    /// A copy in the store that `jobs` works on, for the running program with the id `program`.
+    /// Nothing happens before somebody asks for something.
+    pub(crate) fn new(jobs: StoreJobs, program: String, limits: SnapshotLimits) -> LiveCopy {
+        let paths = jobs.paths();
+        let shared = Arc::new(Copy {
+            workspace: paths.workspace.clone(),
+            limits,
+            program,
+            watch: OnceLock::new(),
+            turn: Mutex::new(()),
+            progress: watch::Sender::new(NOT_BEGUN),
+            not_taken: Mutex::default(),
+        });
+        LiveCopy { jobs, shared }
+    }
+
+    /// The copy that `earlier` has, worked on by the jobs of this one, when both cover the same
+    /// files of one workspace.
+    pub(crate) fn shared_with(&self, earlier: &LiveCopy) -> Option<LiveCopy> {
+        let is_the_same =
+            self.jobs.cover_the_same(&earlier.jobs) && self.shared.limits == earlier.shared.limits;
+        is_the_same.then(|| LiveCopy {
+            jobs: self.jobs.clone(),
+            shared: earlier.shared.clone(),
+        })
+    }
+
+    /// Whether the copy can be relied on: whether the system tells what changes in the workspace.
+    /// The first call starts to listen, and each waits until every folder is watched.
+    pub(crate) async fn is_watched(&self) -> bool {
+        match self.watch() {
+            Ok(watch) => watch.is_watching().await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// Copies the workspace, and goes on whenever a part of the copy is missing again. It returns
+    /// only when nobody can tell what changes in the workspace.
+    ///
+    /// Several can call this at once, and one of them does the work. When its future is dropped,
+    /// the next one goes on from the last group of files.
+    pub(crate) async fn keep(&self) {
+        let _turn = self.shared.turn.lock().await;
+        let mut progress = self.shared.progress.subscribe();
+        // What changes from here on is told, so the copy may look at the workspace.
+        while self.is_watched().await {
+            let is_wanted = |progress: &Progress| match progress.stage {
+                CopyStage::Starting | CopyStage::Copying | CopyStage::LowDisk { .. } => true,
+                CopyStage::Whole | CopyStage::Failed(_) => false,
+            };
+            let wanted = progress.wait_for(is_wanted).await;
+            drop(wanted.expect("the sender lives as long as this"));
+            let mut hear = |copied| self.now(|progress| progress.go_on(copied));
+            let copying = self
+                .jobs
+                .copy(&self.shared.program, &self.shared.limits, &mut hear);
+            if let Err(failure) = copying.await {
+                self.now(|progress| progress.stage = CopyStage::Failed(failure));
+            }
+        }
+    }
+
+    /// Waits until the copy holds the whole workspace, or returns why it stopped before. One that
+    /// had stopped or waited for room is asked to go on first, since the reason can be gone.
+    /// Somebody has to call [`LiveCopy::keep`] meanwhile.
+    pub(crate) async fn is_whole(&self) -> Result<(), CheckpointFailure> {
+        self.now(|progress| {
+            if let CopyStage::Failed(_) | CopyStage::LowDisk { .. } = progress.stage {
+                progress.stage = CopyStage::Starting;
+            }
+        });
+        self.until(|progress| progress.stage == CopyStage::Whole)
+            .await
+    }
+
+    /// Waits until a snapshot can go on top of the copy, or returns why none can. That takes a
+    /// moment after the start. A copy that stopped is asked to go on. Somebody has to call
+    /// [`LiveCopy::keep`] meanwhile.
+    pub(crate) async fn has_begun(&self) -> Result<(), CheckpointFailure> {
+        self.now(|progress| {
+            if let CopyStage::Failed(_) = progress.stage {
+                progress.stage = CopyStage::Starting;
+            }
+        });
+        self.until(|progress| progress.has_begun).await
+    }
+
+    async fn until(&self, is_there: impl Fn(&Progress) -> bool) -> Result<(), CheckpointFailure> {
+        let mut progress = self.shared.progress.subscribe();
+        let ended = |progress: &Progress| match &progress.stage {
+            CopyStage::Failed(failure) => Some(failure.clone()),
+            CopyStage::LowDisk { free } => Some(CheckpointFailure::LowDisk { free: *free }),
+            CopyStage::Starting | CopyStage::Copying | CopyStage::Whole => None,
+        };
+        let there = progress.wait_for(|progress| is_there(progress) || ended(progress).is_some());
+        let there = there.await.expect("the sender lives as long as this");
+        if is_there(&there) {
+            return Ok(());
+        }
+        ended(&there).map_or(Ok(()), Err)
+    }
+
+    /// Takes a snapshot for `session` of the workspace as it is now, with all that was finished
+    /// before this call and for what it `needs`. It leaves out by name what is not copied yet,
+    /// except for the wanted files. Returns its id. Somebody has to call [`LiveCopy::keep`]
+    /// meanwhile.
+    ///
+    /// `progress` hears how far it is when thousands of files changed. When it fails or its future
+    /// is dropped, the next one holds what this one would have. After one that took too long, that
+    /// is once the copy holds the many files that changed.
+    pub(crate) async fn snapshot(
+        &self,
+        session: &str,
+        needs: SnapshotNeeds<'_>,
+        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<String, NoSnapshot> {
+        let watch = self.watch().map_err(|_| NoSnapshot::NotWatched)?;
+        for _ in 0..TRIES {
+            watch.is_watching().await?;
+            self.has_begun().await?;
+            let mut not_taken = self.shared.not_taken.lock().await;
+            not_taken.add(watch.changes(clock).await?);
+            let paths = ToSnapshot {
+                changed: not_taken.changed.iter().cloned().collect(),
+                permissions: not_taken.permissions.iter().cloned().collect(),
+                wanted: needs.wanted.to_vec(),
+                never_told: watch.not_watched(),
+                since_last: not_taken
+                    .since
+                    .get(session)
+                    .map(|paths| paths.iter().cloned().collect()),
+                lost_track: not_taken.lost_track,
+            };
+            let jobs = &self.jobs;
+            let program = &self.shared.program;
+            let limits = &self.shared.limits;
+            let whose = (session, program.as_str());
+            let least_free = needs.least_free;
+            let taken = jobs.snapshot_on_copy(whose, paths, limits, least_free, clock, progress);
+            let taken = taken.await;
+            if taken == Err(CheckpointFailure::TimedOut) {
+                // The next try would take as long. The copy gets there group by group.
+                not_taken.lost_track = true;
+            }
+            let taken = taken?;
+            let Some(id) = taken else {
+                // The copy looks at everything again.
+                *not_taken = NotTaken::default();
+                self.now(|progress| *progress = NOT_BEGUN);
+                continue;
+            };
+            not_taken.changed.clear();
+            not_taken.permissions.clear();
+            not_taken.since.insert(session.to_owned(), BTreeSet::new());
+            return Ok(id);
+        }
+        Err(failure("the rules on what to ignore kept changing").into())
+    }
+
+    fn watch(&self) -> Result<&WorkspaceWatch, &WatchFailure> {
+        let watch = self.shared.watch.get_or_init(|| {
+            let markers = MarkerFolder::make(&self.jobs.paths().store, &self.shared.program);
+            let markers = markers.map_err(|error| WatchFailure::Failed {
+                problem: format!("the folder for the watch's markers cannot be made: {error}"),
+            })?;
+            let watch = WorkspaceWatch::start(&self.shared.workspace, markers.place())?;
+            Ok((watch, markers))
+        });
+        watch.as_ref().map(|(watch, _)| watch)
+    }
+
+    fn now(&self, change: impl FnOnce(&mut Progress)) {
+        self.shared.progress.send_modify(change);
+    }
+}
+
+impl Progress {
+    fn go_on(&mut self, copied: CopyProgress) {
+        self.stage = match copied {
+            CopyProgress::LowDisk { free } => CopyStage::LowDisk { free },
+            CopyProgress::Copied(group) => {
+                self.has_begun = true;
+                self.files += group.files as u64;
+                if group.is_whole {
+                    CopyStage::Whole
+                } else {
+                    CopyStage::Copying
+                }
+            }
+        };
+    }
+}
+
+impl NotTaken {
+    fn add(&mut self, changes: Changes) {
+        for paths in self.since.values_mut() {
+            paths.extend(changes.changed.iter().cloned());
+        }
+        self.changed.extend(changes.changed);
+        self.permissions.extend(changes.permissions);
+        self.lost_track |= changes.lost_track;
+    }
+}
+
+impl From<CheckpointFailure> for NoSnapshot {
+    fn from(failure: CheckpointFailure) -> NoSnapshot {
+        NoSnapshot::Failed(failure)
+    }
+}
+
+impl From<WatchFailure> for NoSnapshot {
+    fn from(why: WatchFailure) -> NoSnapshot {
+        match why {
+            WatchFailure::NothingReported | WatchFailure::Failed { .. } => NoSnapshot::NotWatched,
+        }
+    }
+}

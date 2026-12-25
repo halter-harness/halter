@@ -191,7 +191,7 @@ pub(crate) fn compare(
 
 /// How many snapshots may lie between two before nobody looks through all of them. Each has a note
 /// that names every file it leaves out.
-const LOOKED_THROUGH: usize = 10;
+const LOOKED_THROUGH: usize = 5;
 
 /// Where something may have changed between the snapshots of `pair`, in what the earlier one did
 /// not know. That is all of it when the later one does not go on from the earlier one, does so
