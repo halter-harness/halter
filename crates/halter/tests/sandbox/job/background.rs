@@ -41,6 +41,10 @@ const STARTS_SUCCESSORS: &str = "exec 3> held; \
     perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
         while (-e \"held\") { _exit(0) if fork }' 2>&3";
 
+/// Starts a process that leaves the job's session, and says so with the file `left`.
+const HAS_A_CHILD_THAT_LEFT: &str = "exec 3> held; \
+    exec perl -MPOSIX -e 'if (!fork) { setsid(); open(F, \">\", \"left\") } sleep 600'";
+
 /// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
 /// closes once every process that held the pipe open is gone.
 fn lines_of_pipe(path: &Path) -> Receiver<String> {
@@ -110,6 +114,39 @@ async fn stand_in_for_halter(root: PathBuf) {
     panic!("a job ended by itself: {ended:?}");
 }
 
+/// Pauses a job in the folder that the test made, says so in the named pipe `paused`, and then does
+/// nothing until it is killed.
+#[tokio::main(flavor = "current_thread")]
+async fn stand_in_for_halter_in_a_pause(root: PathBuf) {
+    let place = Place::in_scratch(Scratch::of_another_process(root));
+    let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+    let shell = numbered_job_shell(&place, 1);
+    jobs.start(1, HAS_A_CHILD_THAT_LEFT.to_owned(), shell)
+        .expect("there is room");
+    let left = place.path("work/left");
+    within_3_seconds(async {
+        while !left.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let paused = within_3_seconds(jobs.pause()).await;
+    paused.expect("the job can be paused");
+    std::fs::write(place.path("paused"), "paused\n").expect("the test reads the pipe");
+    std::future::pending().await
+}
+
+/// Runs the test `name` once more in a process of its own, where it stands in for a Halter whose jobs
+/// are in `place`.
+fn stand_in_running(name: &str, place: &Place) -> Started {
+    let halter = Command::new(std::env::current_exe().expect("the test is a program"))
+        .args(["--exact", name, "--nocapture"])
+        .env(STAND_IN, place.path(""))
+        .stdout(Stdio::null())
+        .spawn();
+    Started(halter.expect("the test's program starts"))
+}
+
 #[test]
 fn no_process_of_a_job_is_left_when_halter_is_killed() {
     if let Some(root) = std::env::var_os(STAND_IN) {
@@ -118,18 +155,31 @@ fn no_process_of_a_job_is_left_when_halter_is_killed() {
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let name = "job::background::no_process_of_a_job_is_left_when_halter_is_killed";
-    let halter = Command::new(std::env::current_exe().expect("the test is a program"))
-        .args(["--exact", name, "--nocapture"])
-        .env(STAND_IN, place.path(""))
-        .stdout(Stdio::null())
-        .spawn();
-    let mut halter = Started(halter.expect("the test's program starts"));
+    let mut halter = stand_in_running(name, &place);
     both_hold_it(&lines);
 
     halter.0.kill().unwrap();
 
     let status = halter.0.wait().unwrap();
     assert_eq!(status.signal(), Some(9));
+    nothing_holds_it(&lines);
+}
+
+#[test]
+fn no_process_of_a_paused_job_is_left_when_halter_is_killed() {
+    if let Some(root) = std::env::var_os(STAND_IN) {
+        return stand_in_for_halter_in_a_pause(root.into());
+    }
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let paused = lines_of_pipe(&place.path("paused"));
+    let name = "job::background::no_process_of_a_paused_job_is_left_when_halter_is_killed";
+    let mut halter = stand_in_running(name, &place);
+    let said = paused.recv_timeout(Duration::from_secs(3));
+    assert_eq!(said.as_deref(), Ok("paused"));
+
+    halter.0.kill().unwrap();
+
     nothing_holds_it(&lines);
 }
 
