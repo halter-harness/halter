@@ -58,6 +58,17 @@ impl SharedWatch {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+impl SharedWatch {
+    /// The watch, which has started and has no other owner.
+    pub(crate) fn started_mut(&mut self) -> &mut WorkspaceWatch {
+        let source = Arc::get_mut(&mut self.0).expect("nobody else has it");
+        let started = source.started.get_mut().expect("it has started");
+        let (watch, _) = started.as_mut().expect("it watches");
+        watch
+    }
+}
+
 impl fmt::Debug for SharedWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SharedWatch")

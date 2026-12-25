@@ -38,13 +38,13 @@ use crate::workspace_path::WorkspacePath;
 /// asks for it at least once in that time.
 const BETWEEN_GROUPS: Duration = Duration::from_millis(40);
 
-/// How soon after one command the next one often comes. A copy leaves the store alone for so long
-/// after each, since commands that come one right after another would each wait for a group of it. A
-/// command is noted a moment before it asks for the store, so that it finds the store free.
-const COMMANDS_FOLLOW: Duration = Duration::from_millis(300);
-
-/// The longest pause for that between two groups, so that a copy goes on also while commands never
-/// stop.
+/// How long a copy leaves the store alone after a snapshot for a command, and at most between two
+/// groups, so that it goes on also while commands never stop.
+///
+/// A command takes one before it runs and one after it, and the next command often follows. Each
+/// would wait for a group that had just begun. After a command that runs longer than this, that wait
+/// is short beside the command. A command is noted a moment before it asks for the store, so that it
+/// finds the store free.
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// How long the copy waits to look at the disk again when it is nearly full.
@@ -243,7 +243,13 @@ pub async fn serve_job(
                     let _ = write_line(output, &JobLine::<()>::Progress(progress));
                 };
                 let whose = (session.as_str(), program.as_str());
-                take_snapshot_on_copy(&git, whose, &changed, &coverage, now, &mut report)
+                let taken =
+                    take_snapshot_on_copy(&git, whose, &changed, &coverage, now, &mut report);
+                if matches!(taken, Ok(None)) {
+                    // The command waits for the copy now. With the note, it only waits longer.
+                    let _ = StoreLock::forget_the_command(&paths.store);
+                }
+                taken
             };
             let answer = answer.await;
             write_answer(output, &JobLine::Answer(answer))
@@ -422,11 +428,11 @@ async fn copy(
     }
 }
 
-/// Whether a command waited for the store so short ago that the next one is likely to come soon.
+/// Whether a command waited for the store so short ago that the next snapshot is likely to come soon.
 fn is_busy(paths: &StorePaths, clock: &impl Clock) -> bool {
     // Without that time, the next command only waits for a group.
     StoreLock::last_command(&paths.store)
-        .is_ok_and(|last| clock.now().duration_since(last).unsigned_abs() < COMMANDS_FOLLOW)
+        .is_ok_and(|last| clock.now().duration_since(last).unsigned_abs() < LONGEST_PAUSE)
 }
 
 /// How many bytes `free_bytes` says are free on the store's disk.
@@ -653,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn a_copy_stays_out_of_the_way_of_commands_but_goes_on() {
         let paths = project("copy-commands");
-        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let clock = ManualClock::new("2100-01-01T00:00:00Z".parse().unwrap());
         let command = || StoreLock::note_a_command(&paths.store, clock.now()).unwrap();
         // As many as are enough for the second group, so that there is a third one.
         for number in 0..400 {
@@ -663,12 +669,57 @@ mod tests {
         fs::write(paths.workspace.join("a/more/last/0"), "").unwrap();
         let quiet = copy_with_pauses(&paths, &clock, "quiet", PLENTY, |_| ());
         assert_eq!(quiet.await, 2);
-        let first = |pause| (pause == 1).then(command).unwrap_or_default();
-        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, first);
-        assert_eq!(BETWEEN_GROUPS * 8, Duration::from_millis(320));
-        assert_eq!(after_one.await, 8 + 1);
+        let early = |pause| (pause == 11).then(command).unwrap_or_default();
+        command();
+        let after_two = copy_with_pauses(&paths, &clock, "two", PLENTY, early);
+        // The pause ends a second after it began, and the second one that long after the command.
+        assert_eq!(
+            BETWEEN_GROUPS * after_two.await,
+            LONGEST_PAUSE + 10 * BETWEEN_GROUPS
+        );
+        command();
+        StoreLock::forget_the_command(&paths.store).unwrap();
+        let forgotten = copy_with_pauses(&paths, &clock, "forgotten", PLENTY, |_| ());
+        assert_eq!(forgotten.await, 2);
         let busy = copy_with_pauses(&paths, &clock, "busy", PLENTY, |_| command());
         assert_eq!(BETWEEN_GROUPS * busy.await, 2 * LONGEST_PAUSE);
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_copy_does_not_wait_for_a_command_that_waits_for_it() {
+        let paths = project("copy-forgets");
+        let now: Timestamp = "2100-01-01T00:00:00Z".parse().unwrap();
+        let clock = ManualClock::new(now);
+        let last_command = || StoreLock::last_command(&paths.store).unwrap();
+        let job = StoreJob::SnapshotOnCopy {
+            session: "session".to_owned(),
+            program: "one".to_owned(),
+            paths: ToSnapshot::default(),
+            coverage: EVERYTHING.clone(),
+            least_free: 0,
+        };
+        let job = serde_json::to_vec(&job).unwrap();
+        let snapshot = async || {
+            let mut output = Vec::new();
+            let served = serve_job(&paths, &clock, &mut job.as_slice(), &mut output).await;
+            served.unwrap();
+            let answer: JobLine<Result<Option<String>, CheckpointFailure>> =
+                serde_json::from_slice(&output).unwrap();
+            let JobLine::Answer(taken) = answer else {
+                panic!("a small snapshot tells of no progress");
+            };
+            taken.unwrap().is_some()
+        };
+
+        StoreLock::note_a_command(&paths.store, now).unwrap();
+        assert!(!snapshot().await);
+        assert!(last_command() < now);
+
+        copy_with_pauses(&paths, &clock, "one", PLENTY, |_| ()).await;
+        let now = clock.now();
+        assert!(snapshot().await);
+        assert_eq!(last_command(), now);
         fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }
 

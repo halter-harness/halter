@@ -72,6 +72,12 @@ impl StoreLock {
         file.set_modified(SystemTime::UNIX_EPOCH + since_1970)
     }
 
+    /// Takes back the last note of a command on the store in the folder `store`, for a command that
+    /// waits for the very work that the note keeps away.
+    pub(crate) fn forget_the_command(store: &Path) -> io::Result<()> {
+        StoreLock::note_a_command(store, Timestamp::UNIX_EPOCH)
+    }
+
     /// When a command last waited for the store in the folder `store`, or a little before that when
     /// the lock's file is new.
     pub(crate) fn last_command(store: &Path) -> io::Result<Timestamp> {

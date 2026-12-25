@@ -16,14 +16,13 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use nix::unistd::{AccessFlags, access};
 
 use crate::clock::Clock;
-use crate::tool::shell::STARTING;
 use crate::workspace_path::WorkspacePath;
 #[cfg(target_os = "linux")]
 use crate::workspace_watch::disks::{Mounted, mounted_inside};
@@ -239,14 +238,14 @@ impl WorkspaceWatch {
     /// can be told of late, as one on another disk than the markers can on macOS.
     pub(crate) async fn tells_of_all(&self) -> bool {
         let workspace = self.workspace.clone();
-        let mounted = tokio::task::spawn_blocking(move || {
-            // On macOS a program lists them.
-            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-            mounted_inside(&workspace)
-        });
-        self.watcher.lag.is_zero()
-            && self.not_watched().is_empty()
-            && matches!(mounted.await, Ok(Ok(mounted)) if mounted == self.mounted)
+        let mounted = tokio::task::spawn_blocking(move || mounted_inside(&workspace));
+        self.watches_all() && matches!(mounted.await, Ok(Ok(mounted)) if mounted == self.mounted)
+    }
+
+    /// Whether [`WorkspaceWatch::tells_of_all`] holds but for what was mounted or unmounted since the
+    /// start, which takes longer to find out.
+    pub(crate) fn watches_all(&self) -> bool {
+        self.watcher.lag.is_zero() && self.not_watched().is_empty()
     }
 
     /// How many folders the system should let each user watch, when some folder is not watched
@@ -256,6 +255,26 @@ impl WorkspaceWatch {
         self.reports
             .ran_out()
             .then(|| twice_the_limit(fs::read_to_string(WATCH_LIMIT).ok().as_deref()))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl WorkspaceWatch {
+    /// Has the watch go by it that something was unmounted since the start.
+    pub(crate) fn miss_a_mounted_disk(&mut self) {
+        // The root has something mounted in it on every Linux.
+        self.mounted = mounted_inside(Path::new("/")).expect("the disks can be read");
+    }
+
+    /// Has the watch go by it that what is mounted now was so at the start.
+    pub(crate) fn miss_no_disk(&mut self) {
+        self.mounted = mounted_inside(&self.workspace).expect("the disks can be read");
+    }
+
+    /// Has the watch go by it that a folder is not watched.
+    pub(crate) fn miss_a_folder(&self) {
+        let folder = WorkspacePath::new("a").expect("the path is plain");
+        self.reports.cannot_watch([folder].into(), false);
     }
 }
 
@@ -366,18 +385,15 @@ mod tests {
         let (mut watch, scratch) = watch_over("tells-of-all");
         watch.is_watching().await.unwrap();
         assert!(watch.tells_of_all().await);
-        let at_the_start = std::mem::take(&mut watch.mounted);
-        assert_eq!(at_the_start, []);
-        // The root has something mounted in it on every Linux.
-        watch.mounted = mounted_inside(Path::new("/")).unwrap();
+        assert_eq!(watch.mounted, []);
+        watch.miss_a_mounted_disk();
         assert!(!watch.tells_of_all().await);
-        watch.mounted = at_the_start;
+        watch.miss_no_disk();
         watch.watcher.lag = Duration::from_millis(1);
         assert!(!watch.tells_of_all().await);
         watch.watcher.lag = Duration::ZERO;
         assert!(watch.tells_of_all().await);
-        let folders = BTreeSet::from([WorkspacePath::new("a").unwrap()]);
-        watch.reports.cannot_watch(folders, false);
+        watch.miss_a_folder();
         assert!(!watch.tells_of_all().await);
         fs::remove_dir_all(&scratch).unwrap();
     }
