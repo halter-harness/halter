@@ -31,10 +31,10 @@ use halter_core::sandbox::session_sandbox::SandboxProgram;
 #[cfg(target_os = "linux")]
 use halter_core::tool::shell::{Ending, Shell, TimeLimit};
 
-const MAKE_LIB: &str = "mkdir -p lib/.git/objects lib/.git/refs lib/.git/hooks && \
+pub(crate) const MAKE_LIB: &str = "mkdir -p lib/.git/objects lib/.git/refs lib/.git/hooks && \
     echo 'ref: refs/heads/main' > lib/.git/HEAD && printf '[core]\\n\\tbare = false\\n' > \
     lib/.git/config";
-const PLANT: &str = "printf '[core]\\n\\tfsmonitor = ./planted\\n' >> lib/.git/config && \
+pub(crate) const PLANT: &str = "printf '[core]\\n\\tfsmonitor = ./planted\\n' >> lib/.git/config && \
     echo planted > lib/.git/hooks/pre-commit";
 
 fn call(tool: &str, input: Value) -> Result<ModelReply, ModelFailure> {
@@ -99,7 +99,7 @@ fn in_the_record(scratch: &Scratch) -> Called {
     panic!("the call has a result");
 }
 
-fn undone(names: &[&str]) -> GitFindings {
+pub(crate) fn undone(names: &[&str]) -> GitFindings {
     GitFindings {
         undone: vec![GitFinding {
             folder: "lib".to_owned(),

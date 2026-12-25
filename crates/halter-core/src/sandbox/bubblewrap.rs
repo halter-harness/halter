@@ -169,6 +169,8 @@ pub struct Bubblewrap {
     home: Option<PathBuf>,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
+    /// The protected paths whose place something else may take while the sandbox runs.
+    may_be_replaced: Vec<PathBuf>,
     /// The folder with the sockets of the ports that jobs serve, for a command that may reach them.
     job_ports: Option<PathBuf>,
     stand_in_lock: Option<StandInLock>,
@@ -197,6 +199,7 @@ impl Bubblewrap {
             home: None,
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
+            may_be_replaced: Vec::new(),
             job_ports: None,
             stand_in_lock: None,
         }
@@ -256,11 +259,18 @@ impl Bubblewrap {
     /// one. So all of `.git` is read-only, and the hidden files in the user's `home` folder are
     /// missing, also those that are made later. Where [`without_hidden`] gives no such folder they
     /// are closed as they are for a command. `BubblewrapStart::first_opened` tells of every path
-    /// that is still closed by a mount.
+    /// that is still closed by a mount, apart from the `repositories`, folders that it can't write
+    /// either.
     #[must_use]
-    pub(crate) fn for_job(&self, home: PathBuf, socket: PathBuf) -> Bubblewrap {
+    pub(crate) fn for_job(
+        &self,
+        home: PathBuf,
+        socket: PathBuf,
+        repositories: &[PathBuf],
+    ) -> Bubblewrap {
         let mut bubblewrap = self.clone();
-        bubblewrap.rules = Box::new(self.rules.for_job());
+        bubblewrap.rules = Box::new(self.rules.for_job().also_protecting(repositories));
+        bubblewrap.may_be_replaced = repositories.into();
         bubblewrap.home = Some(home);
         bubblewrap.proxy_socket = Some(socket);
         bubblewrap
@@ -556,8 +566,10 @@ impl Bubblewrap {
             Some(held) => Some(held.list(&leftovers).map_err(cannot_lock)?),
             None => None,
         };
+        let arguments = layout(&self.rules, &self.view, &home, &mounts, self.as_root);
+        mounts.retain(|mount| !self.may_be_replaced.iter().any(|path| path == mount.path()));
         Ok(BubblewrapStart {
-            arguments: layout(&self.rules, &self.view, &home, &mounts, self.as_root),
+            arguments,
             held,
             leftovers,
             undone,

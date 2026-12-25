@@ -432,8 +432,9 @@ pub enum Entry {
     /// outside the sandbox. Written just after the command ended, and before its result. One for a
     /// command of a helper stands in the helper's record and in the session's.
     GitChecked {
-        /// The id of the tool call that ran the command or asked the helper, or none for the user's
-        /// check.
+        /// The id of the tool call that ran the command, asked the helper or started the job that was
+        /// cut off. It is none for the user's check, and for what is found once a prompt or the jobs
+        /// have ended.
         call_id: Option<String>,
         /// What it added, and whether it is gone.
         findings: GitFindings,

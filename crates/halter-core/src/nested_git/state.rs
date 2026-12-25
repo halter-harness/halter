@@ -155,6 +155,17 @@ impl Repositories {
         })
     }
 
+    /// The folders of the repositories that a sandbox can close to a job.
+    ///
+    /// One whose settings or hooks are a link is not among them, since what it leads to would stay
+    /// open. Neither is one with a name other than `.git`, which can hold the files that the job works
+    /// on, as a bare repository with its worktrees in it does.
+    pub(crate) fn to_close_to_a_job(&self) -> Vec<PathBuf> {
+        let own_folders = self.found.iter().filter(|found| found.has_no_links());
+        let paths = own_folders.map(|found| PathBuf::from(&found.path));
+        paths.filter(|path| path.ends_with(".git")).collect()
+    }
+
     /// Looks again, and takes away what is new since and could start a program. A repository that
     /// was moved meanwhile counts as the same one, and all of one that was made counts as new. A
     /// folder that can't be listed since then is told as left, since anything can be in it.
@@ -298,6 +309,12 @@ impl Repository {
             settings,
             hooks: Hooks::read(&folder.path.join(HOOKS)),
         }
+    }
+
+    /// Whether neither its settings nor its hooks are a link.
+    fn has_no_links(&self) -> bool {
+        let is_no_link = |settings: &Settings| settings.link.is_none();
+        self.settings.iter().all(is_no_link) && !matches!(self.hooks, Hooks::Link(_))
     }
 
     /// Takes away what is in this repository and was not in `before`, which is none for a new one.

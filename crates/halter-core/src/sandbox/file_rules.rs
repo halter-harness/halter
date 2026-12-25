@@ -489,6 +489,26 @@ impl FileRules {
         rules
     }
 
+    /// Those of the folders `repositories` that commands may write under these rules, for
+    /// [`FileRules::also_protecting`]. In a workspace that is read-only there are none.
+    pub(crate) fn still_open(&self, repositories: &[PathBuf]) -> Vec<PathBuf> {
+        let is_closed = |path: &&PathBuf| {
+            let is_in_read_only = self.workspace_access == WorkspaceAccess::ReadOnly
+                && path.starts_with(&self.workspace);
+            is_in_read_only || self.protected.iter().any(|closed| path.starts_with(closed))
+        };
+        let open = repositories.iter().filter(|path| !is_closed(path));
+        open.cloned().collect()
+    }
+
+    /// These rules, under which no command writes `paths` either.
+    #[must_use]
+    pub(crate) fn also_protecting(&self, paths: &[PathBuf]) -> FileRules {
+        let mut rules = self.clone();
+        rules.protected.extend_from_slice(paths);
+        rules
+    }
+
     /// These rules with a workspace that commands can only read, as for a session that began so. The
     /// project's cache stays writable where it lies in there.
     #[must_use]
@@ -1179,6 +1199,32 @@ mod tests {
             ..rules
         };
         assert_eq!(read_only.for_job(), read_only);
+    }
+
+    #[test]
+    fn only_repositories_that_commands_may_write_are_still_to_be_closed_to_a_job() {
+        let repositories = [
+            "/work/lib/.git",
+            "/work/.git/modules/lib",
+            "/extra/lib/.git",
+        ];
+        let repositories = repositories.map(PathBuf::from);
+        let writable = FileRules {
+            workspace: "/work".into(),
+            protected: vec!["/work/.git".into()],
+            ..rules()
+        };
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            protected: Vec::new(),
+            ..writable.clone()
+        };
+        let open = writable.still_open(&repositories);
+        assert_eq!(
+            open,
+            [&repositories[0], &repositories[2]].map(PathBuf::clone)
+        );
+        assert_eq!(read_only.still_open(&repositories), repositories[2..]);
     }
 
     #[test]

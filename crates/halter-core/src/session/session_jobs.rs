@@ -170,7 +170,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
 
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
     /// line is in the record. It also reaches the ports in `reaches`, which
-    /// [`SessionJobs::look_at_ports`] found. Fails with why it can't start, and then no line about its
+    /// [`SessionJobs::look_at_ports`] found, and can't write the folders `repositories`. Fails with why it can't start, and then no line about its
     /// end follows by itself.
     pub(super) fn start(
         &mut self,
@@ -178,6 +178,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         command: String,
         ports: Vec<u16>,
         reaches: &[u16],
+        repositories: &[PathBuf],
     ) -> Result<(), String> {
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
@@ -187,7 +188,13 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             reaches,
         };
         let shell = sandbox
-            .job_shell(job, wanted, self.workspace.clone(), self.outputs.clone())
+            .job_shell(
+                job,
+                wanted,
+                repositories,
+                self.workspace.clone(),
+                self.outputs.clone(),
+            )
             .map_err(|error| error.to_string())?;
         let answering = shell.answering_ports();
         let started = self.jobs.start(job, command, shell);
@@ -523,6 +530,14 @@ pub(super) struct RecordedJob<'a> {
     pub(super) ended: Option<(&'a JobEnding, Option<u64>)>,
 }
 
+/// The call that started the job with the number `number`, if one did.
+pub(super) fn call_of_job(lines: &[Line], number: u32) -> Option<String> {
+    lines.iter().find_map(|line| match &line.entry {
+        Entry::JobStarted { job, call_id, .. } if *job == number => Some(call_id.clone()),
+        _ => None,
+    })
+}
+
 /// What `lines` say of the job with the number `number`, or none when there was no such job.
 pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_>> {
     let mut found = None;
@@ -555,6 +570,49 @@ pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_
         }
     }
     found
+}
+
+/// The calls that started the jobs of a prompt with no end that ended by themselves in it or were
+/// stopped there, so nobody can say whether the Git repositories were looked at after them. One that
+/// the user was told of is left out.
+pub(super) fn calls_of_jobs_not_looked_after(lines: &[Line]) -> Vec<String> {
+    let mut calls = Vec::new();
+    let mut in_a_prompt = false;
+    for line in lines {
+        match &line.entry {
+            Entry::PromptStarted { .. } => in_a_prompt = true,
+            Entry::PromptEnded { .. } => {
+                in_a_prompt = false;
+                calls.clear();
+            }
+            Entry::JobEnded { job, ending, .. } if in_a_prompt && ran_unwatched(ending) => {
+                calls.extend(call_of_job(lines, *job));
+            }
+            Entry::GitChecked {
+                call_id: Some(told),
+                findings,
+            } if findings.not_looked.is_some() => calls.retain(|call| call != told),
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// Whether a job with this ending ran, and nobody looked at the Git repositories before its line was
+/// written.
+fn ran_unwatched(ending: &JobEnding) -> bool {
+    match ending {
+        JobEnding::Exited { .. }
+        | JobEnding::StoppedByModel
+        | JobEnding::StoppedByUser
+        | JobEnding::DiskLimit
+        | JobEnding::ClosedFileOpened { .. }
+        | JobEnding::PausedJobMoved { .. } => true,
+        JobEnding::SessionClosed
+        | JobEnding::Rewound
+        | JobEnding::FailedToStart { .. }
+        | JobEnding::CutOff => false,
+    }
 }
 
 /// The numbers of the jobs that have started and have no line about their end, in order.

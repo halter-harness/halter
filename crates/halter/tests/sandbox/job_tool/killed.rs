@@ -152,7 +152,7 @@ async fn a_session_opened_again_tells_of_a_lost_job_before_the_user_says_anythin
         .expect("the session opens");
     let mut lines = Vec::new();
     within_3_seconds(async {
-        while lines.len() < 2 {
+        while lines.len() < 3 {
             if let Event::Recorded(line) = session.events.recv().await.expect("the line comes") {
                 lines.push(line.entry);
             }
@@ -160,8 +160,9 @@ async fn a_session_opened_again_tells_of_a_lost_job_before_the_user_says_anythin
     })
     .await;
     assert!(matches!(lines[0], Entry::SessionResumed { .. }));
+    assert!(matches!(lines[1], Entry::GitChecked { .. }));
     assert!(matches!(
-        lines[1],
+        lines[2],
         Entry::JobEnded {
             job: 1,
             ending: JobEnding::CutOff,
@@ -255,12 +256,7 @@ async fn a_session_goes_on_at_once_after_its_jobs_were_cut_off() {
     );
     assert_eq!(
         since_the_resume(&scratch)[..4],
-        [
-            "session_resumed",
-            "job_ended",
-            "job_ended",
-            "prompt_started"
-        ]
+        ["session_resumed", "git_checked", "job_ended", "git_checked"]
     );
 }
 
@@ -334,7 +330,13 @@ async fn a_rewind_after_a_kill_puts_back_what_changed_beside_the_job_only_when_a
         assert_eq!(log.ok().as_deref(), left);
         assert_eq!(
             since_the_resume(&scratch),
-            ["session_resumed", "job_ended", "rewind_started", "rewound"]
+            [
+                "session_resumed",
+                "git_checked",
+                "job_ended",
+                "rewind_started",
+                "rewound"
+            ]
         );
     }
 }

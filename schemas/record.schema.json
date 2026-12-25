@@ -700,7 +700,7 @@
       "type": "object",
       "properties": {
         "call_id": {
-          "description": "The id of the tool call that ran the command or asked the helper, or none for the user's\ncheck.",
+          "description": "The id of the tool call that ran the command, asked the helper or started the job that was\ncut off. It is none for the user's check, and for what is found once a prompt or the jobs\nhave ended.",
           "type": [
             "string",
             "null"

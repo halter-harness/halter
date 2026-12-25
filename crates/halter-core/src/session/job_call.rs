@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -13,7 +14,8 @@ use super::session_jobs::{
     OthersPorts, Starts, an_end_is_unseen, next_job_number, recorded_job, was_told_of_running_jobs,
 };
 use super::{
-    Arrival, GatedCommand, MayStart, SNAPSHOT_GRACE, Session, SessionError, Shown, finished, millis,
+    Arrival, GatedCommand, MayStart, SNAPSHOT_GRACE, Session, SessionError, Shown, finished,
+    millis, unless_cancelled,
 };
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
@@ -189,11 +191,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             (WaitsFor::Ports, PORTS_LOOK)
         };
-        if let Err(reason) = self
-            .inbox
-            .jobs
-            .start(job, command, ports, &reaches.answering)
-        {
+        let started = match self.repositories_to_close().await? {
+            Ok(repositories) => {
+                let reaches = &reaches.answering;
+                let jobs = &mut self.inbox.jobs;
+                jobs.start(job, command, ports, reaches, &repositories)
+            }
+            Err(why) => Err(why),
+        };
+        if let Err(reason) = started {
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::FailedToStart { reason },
@@ -213,6 +219,44 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             unknown_ports: reaches.unknown,
         };
         self.finish_job_call(call, followed, began).await
+    }
+
+    /// The folders of Git repositories that a job which starts now must not write, or why it can't
+    /// start. A cancel ends the look at them, and is left for the next step.
+    async fn repositories_to_close(
+        &mut self,
+    ) -> Result<Result<Vec<PathBuf>, String>, SessionError> {
+        let look = self.shell.look_before_a_job(&self.clock);
+        let looked = unless_cancelled(
+            look,
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await?;
+        Ok(looked.unwrap_or_else(|| {
+            self.inbox.cancel_waiting = true;
+            Err("the prompt was cancelled".to_owned())
+        }))
+    }
+
+    /// Takes away what jobs added to Git repositories, if any ran since the last time, and writes
+    /// the line about it.
+    pub(super) async fn undo_of_jobs_in_git(&mut self) -> Result<(), SessionError> {
+        let none_runs = self.inbox.jobs.running().next().is_none();
+        let findings = self.shell.undo_of_jobs(&self.clock).await;
+        if none_runs && findings.not_looked.is_none() {
+            self.shell.forget_jobs();
+        }
+        if !findings.is_empty() {
+            self.write(Entry::GitChecked {
+                call_id: None,
+                findings,
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// Writes the result of a start whose ports can't be had for the reason `taken`.

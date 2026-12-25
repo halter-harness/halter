@@ -445,7 +445,7 @@ impl SessionSandbox {
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
         match self.rules.git_places() {
-            Some(places) => shell.watching_git_together(places, Arc::clone(&self.git_look)),
+            Some(places) => shell.watching_git_together(places, self.git_look.clone()),
             None => shell,
         }
     }
@@ -500,6 +500,9 @@ impl SessionSandbox {
     /// - Its server on one of `ports` is reached from the computer itself, and from the commands and
     ///   the other jobs of the session, on macOS from those jobs that `ports` says so of. No other
     ///   port of it is. On Linux nothing else can listen on them on the computer from now on.
+    /// - It can't write the `repositories`, folders of Git repositories in the project. One of them
+    ///   may be removed or replaced while it runs, which doesn't end the job. What comes in its place
+    ///   is open to the job on Linux and stays closed on macOS.
     ///
     /// Use it for this one job. Its proxy runs until the shell is dropped.
     ///
@@ -510,11 +513,13 @@ impl SessionSandbox {
         &self,
         job: u32,
         ports: JobShellPorts<'_>,
+        repositories: &[PathBuf],
         workspace: PathBuf,
         outputs: OutputFolder,
     ) -> Result<Shell, JobShellError> {
         let JobShellPorts { serves, reaches } = ports;
         let rules = self.rules.for_job();
+        let repositories = rules.still_open(repositories);
         let environment = self.environment.clone();
         let (shell, proxy, ports) = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
@@ -531,7 +536,7 @@ impl SessionSandbox {
                     .proxy
                     .another_at_socket(&socket)
                     .map_err(JobShellError::Proxy)?;
-                let bubblewrap = bubblewrap.for_job(self.home.clone(), socket);
+                let bubblewrap = bubblewrap.for_job(self.home.clone(), socket, &repositories);
                 let shell = Shell::in_bubblewrap(bubblewrap, environment.passed, outputs);
                 (shell, proxy, ports)
             }
@@ -542,7 +547,7 @@ impl SessionSandbox {
                     loopback: self.loopback == LoopbackPorts::Open,
                 };
                 let seatbelt = seatbelt
-                    .for_job(&rules, network)
+                    .for_job(&rules.also_protecting(&repositories), network)
                     .reaching(reaches)
                     .serving(serves);
                 let ports = if serves.is_empty() {
@@ -595,7 +600,7 @@ impl SessionSandbox {
         (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
             (self.rules.for_job(), SharedLook::default())
         } else {
-            (self.rules.read_only(), Arc::clone(&self.explorers_git_look))
+            (self.rules.read_only(), self.explorers_git_look.clone())
         };
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
