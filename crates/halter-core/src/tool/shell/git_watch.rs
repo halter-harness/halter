@@ -117,10 +117,9 @@ pub(super) struct GitWatch {
 }
 
 impl GitWatch {
-    /// The watch over the workspace, when the last search found it worth to ask and it can tell of
-    /// every change from now on. The first call for a large workspace starts it, and it takes a
-    /// while to get there. While no search has said how large the workspace is, only one that runs
-    /// already will do.
+    /// The watch over the workspace, when the last search found it worth to ask and it watches every
+    /// folder. The first call for a large workspace starts it, and it takes a while to get there.
+    /// While no search has said how large the workspace is, only one that runs already will do.
     async fn reliable(&self, last: &LastSearch) -> Option<&WorkspaceWatch> {
         let is_worth_it =
             |seen: &SearchMemory| seen.folders >= WORTH_ASKING || seen.names >= NAMES_WORTH_ASKING;
@@ -136,7 +135,8 @@ impl GitWatch {
             watching = watch.is_watching() => watching.ok()?,
             () = ready(()) => return None,
         }
-        watch.tells_of_all().await.then_some(watch)
+        // Who needs to know what was mounted since asks for that too, which takes longer.
+        watch.watches_all().then_some(watch)
     }
 
     /// Gets the next search ready. The place for what it leaves is empty until then, so the one after
@@ -153,9 +153,14 @@ impl GitWatch {
         if since.is_some() {
             last.known.retain(KnownFolder::is_in_git);
         }
-        // A new one hears of all that changes after the search has begun.
         if since.is_none() {
-            last.reader = watch.map(WorkspaceWatch::reader);
+            last.reader = match watch {
+                // A new one hears of all that changes after the search has begun. While a disk that
+                // was mounted later hides something, the search can't see it, and nothing tells when
+                // the disk is gone. So the one after such a search looks everywhere too.
+                Some(watch) if watch.tells_of_all().await => Some(watch.reader()),
+                _ => None,
+            };
         }
         Prepared { place, last, since }
     }
@@ -181,21 +186,19 @@ async fn since_last(
 ) -> Option<Since> {
     let seen = last.seen.take()?;
     let reader = last.reader.as_ref()?;
-    let told = tokio::select! {
+    let asked = async { tokio::join!(watch.changes_for(reader, clock), watch.tells_of_all()) };
+    let (told, tells_of_all) = tokio::select! {
         biased;
-        told = watch.changes_for(reader, clock) => told.ok()?,
+        answers = asked => answers,
         () = clock.sleep(ANSWER_LIMIT) => return None,
     };
-    let changed = all_changes(told)?;
+    let changed = all_changes(told.ok()?)?;
     // An older link can lead elsewhere once one on its way is gone.
     if changed.iter().any(|path| had_a_link(path, &last.links)) {
         return None;
     }
     // Asked again, since a folder that is new can be one that the system does not watch.
-    watch
-        .tells_of_all()
-        .await
-        .then_some(Since { seen, changed })
+    (tells_of_all && watch.watches_all()).then_some(Since { seen, changed })
 }
 
 /// The path of each of `changes`. None when the system lost track of some, or when there are so many
@@ -682,6 +685,52 @@ mod tests {
         assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
     }
 
+    /// What a search leaves when `watch` hears of what changes after it.
+    #[cfg(target_os = "linux")]
+    fn heard_by(watch: &WorkspaceWatch) -> LastSearch {
+        LastSearch {
+            seen: Some(seen(1, 1)),
+            reader: Some(watch.reader()),
+            ..LastSearch::default()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_search_looks_everywhere_when_the_watch_cannot_tell_of_all() {
+        let watched = Watched::new("not-all");
+        let markers = watched.scratch.join("markers");
+        fs::create_dir(&markers).unwrap();
+        let watch = WorkspaceWatch::start(&watched.scratch.join("work"), &markers).unwrap();
+        watch.is_watching().await.unwrap();
+        let since = async |watch: &WorkspaceWatch| {
+            since_last(watch, &mut heard_by(watch), &watched.clock).await
+        };
+        assert!(since(&watch).await.is_some());
+        watch.miss_a_folder();
+        assert_eq!(since(&watch).await, None);
+        let mut watch = WorkspaceWatch::start(&watched.scratch.join("work"), &markers).unwrap();
+        watch.is_watching().await.unwrap();
+        watch.miss_a_mounted_disk();
+        assert_eq!(since(&watch).await, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_search_looks_everywhere_after_a_disk_that_was_mounted_for_a_while() {
+        let mut watched = Watched::new("mounted");
+        watched.workspace_watch().is_watching().await.unwrap();
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
+        assert!(watched.search(WORTH_ASKING).await.0.is_some());
+        let shared = watched.watch.watch.as_mut().unwrap();
+        shared.started_mut().miss_a_mounted_disk();
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
+        let shared = watched.watch.watch.as_mut().unwrap();
+        shared.started_mut().miss_no_disk();
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
+        assert!(watched.search(WORTH_ASKING).await.0.is_some());
+    }
+
     /// macOS tells of a marker in any folder that is at the path, so this can't be done there.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -689,13 +738,7 @@ mod tests {
         let watched = Watched::new("silent");
         let watch = watched.workspace_watch();
         watch.is_watching().await.unwrap();
-        let mut last = LastSearch {
-            seen: Some(seen(1, 1)),
-            is_no_use: false,
-            links: Vec::new(),
-            reader: Some(watch.reader()),
-            known: Vec::new(),
-        };
+        let mut last = heard_by(watch);
         // The marker is made and never told of, since its folder is another one now.
         let markers = watched.scratch.join("beside/markers/run-1");
         fs::rename(&markers, watched.scratch.join("away")).unwrap();

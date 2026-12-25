@@ -2,8 +2,10 @@
 
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::PoisonError;
 
+use crate::tool::shell::STARTING;
 use crate::workspace_path::WorkspacePath;
 
 /// A disk that is mounted on a folder of the workspace.
@@ -16,7 +18,17 @@ pub(super) struct Mounted {
 
 /// The disks mounted inside `workspace` now. The program that lists them asks no other machine.
 pub(super) fn mounted_inside(workspace: &Path) -> io::Result<Vec<Mounted>> {
-    let listed = Command::new("/sbin/mount").output()?;
+    let mut mount = Command::new("/sbin/mount");
+    mount
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let running = {
+        // The lock guards no data, so one a panicking thread left poisoned is still sound.
+        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        mount.spawn()?
+    };
+    let listed = running.wait_with_output()?;
     if !listed.status.success() {
         let problem = String::from_utf8_lossy(&listed.stderr);
         return Err(io::Error::other(format!(
