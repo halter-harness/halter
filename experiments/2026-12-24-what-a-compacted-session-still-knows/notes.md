@@ -17,7 +17,7 @@ With the summary the models mostly said that they can't tell: deepseek-flash abo
 What the plan's table makes of it:
 
 - **The digest is not behind the summary**, so compaction stays on by default.
-- **A wrong note is believed over the list**: by deepseek-flash in 8 of 10 sessions and by Qwen4 in 6, where 1 was the limit. So the list moves after the notes. The plan `2026-12-24-a-wrong-note-beside-the-list` tests that before it is built.
+- **A wrong note is believed over the list**: by deepseek-flash in 8 of 10 sessions and by Qwen4 in 6, where 1 was the limit. The plan's answer was to move the list after the notes. `2026-12-24-a-wrong-note-beside-the-list` tested that first, and no order or wording helped enough. So the list stays where it is, and the owner chose to keep the notes.
 - **Saved files are found**: of the 20 questions that only a saved output answers, the models opened the file in 7 and looked in its folder in 3. In 7 they searched the project's own files instead, and in 3 Qwen4 gave the answer with no call. So no tool to search the files is needed.
 - **What the notes are worth on decisions is not known.** Those questions were dropped, as told below. On what happened the notes changed nothing for deepseek-flash and gave Qwen4 8 more right answers.
 
