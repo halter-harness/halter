@@ -28,8 +28,12 @@ KEY_VARIABLE = "ANTHROPIC_API_KEY"
 # As much of the work as the inspector is shown at most.
 _MOST_CHANGED = 160_000
 _MOST_TESTS = 40
-_MOST_REPLY_TOKENS = 16_000
-_AT_ONCE = 8
+# The reasoning counts too, and a large change with several findings takes more than 16,000.
+_MOST_REPLY_TOKENS = 32_000
+# Long enough for the longest reply. The library refuses to wait for one that long without a time.
+_REPLY_TIME = anthropic.Timeout(1_200.0, connect=5.0)
+# The cost cap is looked at before a question is asked, so what is asked at once can go over it.
+_AT_ONCE = 4
 # What the host says when no question will do better.
 _REFUSED_BY_HOST = (
     anthropic.AuthenticationError,
@@ -65,7 +69,8 @@ class Judged(BaseModel):
 @dataclass(frozen=True)
 class Reply:
     """The judge's reply to one question, None when it gave none that can be used, and its cost.
-    `error` names what went wrong when the host gave no reply at all."""
+    `error` names what went wrong when the host gave no reply at all or one that didn't end by
+    itself."""
 
     judged: Judged | None
     cost_usd: float
@@ -110,6 +115,7 @@ def claude(model: str, input_usd: float, output_usd: float) -> Judge:
             reply = client.messages.create(
                 model=model,
                 max_tokens=_MOST_REPLY_TOKENS,
+                timeout=_REPLY_TIME,
                 system=instructions,
                 output_config={
                     "effort": "high",
@@ -128,12 +134,13 @@ def claude(model: str, input_usd: float, output_usd: float) -> Judge:
             return Reply(None, 0.0, type(error).__name__)
         usage = reply.usage
         cost = (usage.input_tokens * input_usd + usage.output_tokens * output_usd) / 1e6
+        if reply.stop_reason != "end_turn":
+            return Reply(None, cost, reply.stop_reason)
         said = "".join(block.text for block in reply.content if block.type == "text")
         try:
-            judged = Judged.model_validate_json(said) if reply.stop_reason == "end_turn" else None
+            return Reply(Judged.model_validate_json(said), cost)
         except ValidationError:
-            judged = None
-        return Reply(judged, cost)
+            return Reply(None, cost)
 
     return ask
 
