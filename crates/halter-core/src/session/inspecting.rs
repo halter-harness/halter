@@ -12,7 +12,7 @@ use crate::context::last_words;
 use crate::event::{EndReason, Entry, Line, SessionChange};
 use crate::helper::Helper;
 use crate::inspection::TaskPoint;
-use crate::inspector::{LIMIT, ToInspect, answer_to_a_report, faults_in, points_in, report_tool};
+use crate::inspector::{ToInspect, answer_to_a_report, faults_in, points_in, report_tool};
 use crate::model::ModelClient;
 use crate::more_tools::MoreTools;
 use crate::tool::shell_alone;
@@ -95,7 +95,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return Ok(end),
         };
-        let limit = LIMIT.min(self.limits.time_left(self.prompt_time()));
+        let limit = self.limits.time_left(self.prompt_time());
         let mut start = self
             .prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1)
             .map_err(|why| SessionError::InspectorNotStarted { why })?;

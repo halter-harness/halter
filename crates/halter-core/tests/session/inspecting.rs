@@ -16,6 +16,7 @@ use halter_core::inspector::{INSTRUCTIONS, ToInspect, inspector};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::record::read_lines;
 use halter_core::session::inspect;
+use tokio::time::timeout;
 
 use super::*;
 
@@ -89,14 +90,31 @@ struct Inspected {
     own: Vec<Line>,
 }
 
+/// Waits for the end, and fails when neither the session nor the inspector does anything for as long
+/// as `PATIENCE`. The session tells nothing while its inspector works, and a busy disk takes long for
+/// the many lines of a whole inspection.
+async fn end_of_inspection(mut running: Running, helpers: &Path) -> Ended {
+    let mut lines_before = 0;
+    loop {
+        match timeout(PATIENCE, running.handle.events.recv()).await {
+            Ok(Some(event)) => running.events.push(event),
+            Ok(None) => return running.end().await,
+            Err(_) => {
+                let lines = read_lines(helpers, "1").map_or(0, |own| own.len());
+                assert!(lines > lines_before, "the inspection does nothing");
+                lines_before = lines;
+            }
+        }
+    }
+}
+
 /// Runs an inspection whose inspector lists `POINTS` and then answers with `script`.
 async fn inspected(script: Vec<Reply>) -> Inspected {
     let scratch = Scratch::new();
     let model = ScriptedModel::new([vec![done(POINTS)], script].concat());
-    let session = start_inspecting(&scratch, &clock(), inspector_with(model.clone()))
-        .end()
-        .await;
+    let running = start_inspecting(&scratch, &clock(), inspector_with(model.clone()));
     let helpers = scratch.sessions().join(SESSION).join("helpers");
+    let session = end_of_inspection(running, &helpers).await;
     Inspected {
         session,
         requests: model.requests(),
@@ -721,6 +739,34 @@ async fn both_messages_count_against_one_limit_of_turns_and_what_was_shown_by_th
     assert_eq!(found, Some(1));
 }
 
+#[tokio::test]
+async fn an_inspector_is_not_stopped_while_it_still_tries_things() {
+    // Reports that no command bears out stand for the tries, since they start no program.
+    let tries = (1..=25).map(|_| reports(good_report()));
+    let script = tries.chain([done("All points hold.")]).collect();
+
+    assert_eq!(inspected(script).await.session.end, EndReason::Completed);
+}
+
+#[tokio::test]
+async fn the_turn_cap_of_a_profile_holds_for_an_inspector_too() {
+    let mut profile = Profile::from_toml(PROFILE).unwrap();
+    profile.model.max_turns = Some(3);
+    let model = ScriptedModel::new(vec![
+        done(POINTS),
+        reports(good_report()),
+        reports(good_report()),
+        done("never sent"),
+    ]);
+    let inspector = inspector(profile, SharedModel::new(model.clone()));
+    let session = start_inspecting(&Scratch::new(), &clock(), inspector)
+        .end()
+        .await;
+
+    assert_eq!(session.end, EndReason::TurnCap);
+    assert_eq!(model.requests().len(), 3);
+}
+
 /// Answers the first call with `POINTS`, `after` having passed, and never answers another.
 struct SlowThenSilent {
     clock: ManualClock,
@@ -746,16 +792,16 @@ impl ModelClient for SlowThenSilent {
 }
 
 #[tokio::test]
-async fn an_inspection_ends_after_10_minutes_the_first_message_included() {
+async fn an_inspection_ends_with_the_time_of_the_prompt_the_first_message_included() {
     let scratch = Scratch::new();
     let clock = clock();
     let model = SlowThenSilent {
         clock: clock.clone(),
-        after: Duration::from_mins(4),
+        after: Duration::from_mins(70),
         answered: false.into(),
     };
     let running = start_inspecting(&scratch, &clock, inspector_with(model));
-    within_3_seconds(clock.advance_through_sleep(Duration::from_mins(6))).await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_mins(50))).await;
     let session = running.end().await;
 
     assert_eq!(session.end, EndReason::TimeCap);
