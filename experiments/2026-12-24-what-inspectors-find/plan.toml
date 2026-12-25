@@ -19,11 +19,17 @@ Qwen4-35B-A3B and Claude Opus 5.6 at medium effort. Opus gets every failed try a
 
 Claude Sonnet 5.6 judges each finding with the hidden tests' output in hand, the dropped ones too. It
 isn't told which arm made a finding or whether it was dropped. A failed try is found when a finding
-that counts is a cause of the hidden tests' failure. A passed one is blamed when any finding counts,
-true or not. The judge also says of each failed try whether the task and the work alone could show
+that counts is a cause of the hidden tests' failure. A passed one is blamed when a finding that
+counts is not true. True findings in passed tries are counted on their own, since the hidden tests
+don't check all that a task asks for. The judge also says of each failed try whether the task and the work alone could show
 the fault.
 
 Expected: 15% to 35% of failed work found and 10% to 20% of good work blamed.
+
+What was known before this plan was fixed: in 2026-12-25-how-long-inspections-take, with four tasks,
+deepseek-flash reported something in 5 of 6 passed tries, and in each the judge took at least one
+finding for true. A finding of any kind blamed the work until then. All its inspections ended by
+themselves, so an inspection has no limit of its own here.
 
 What the second half decides:
 
@@ -38,7 +44,9 @@ What the second half decides:
 - What Opus finds decides only whether the docs name a stronger inspector for daily use.
 """
 stop_rule = """
-An inspection stops at 20 turns, 10 minutes or $1.50. The judge stops at $10 for each half.
+An inspection stops at 400 turns, $5 or the 90 minutes that its task allows, which are there to end
+a loop. One that runs into the 90 minutes was broken off and is left out of the counts. The judge
+stops at $15 for each half.
 Nothing else stops the batch at its cap: a person checks the spend, and the prepaid balance of each
 key is the hard stop.
 
@@ -47,7 +55,7 @@ inspected and judged. When an arm of the first half isn't read or its judge stop
 and the second half reads the first version. When an open model isn't read in the second half, its
 missing tries are run again before anything is decided on it.
 """
-cost_cap_usd = 80.0
+cost_cap_usd = 140.0
 
 [[counts]]
 count = "Failed tries found for the right reason, out of all rebuilt and out of those that can be found"
@@ -55,7 +63,7 @@ over = ["tries", "instructions", "Halter build", "models", "judge"]
 answers = "Whether an inspector finds enough of failed work to be worth building in"
 
 [[counts]]
-count = "Passed tries blamed, and how many of those with a finding that is true"
+count = "Passed tries blamed for a fault that isn't real, and passed tries with a real one"
 over = ["tries", "instructions", "Halter build", "models", "judge"]
 answers = "How often it would send good work back"
 
