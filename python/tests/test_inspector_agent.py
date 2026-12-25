@@ -190,6 +190,11 @@ def test_the_rebuild_commits_what_the_try_changed_and_lists_what_was_there(
     git(project, "reset", "-q", "--hard")
     # A copied image has files of another time than its index says.
     (project / "src/dates.py").touch()
+    # The project's own hook may need a program that isn't there.
+    hook = project / ".git/hooks/post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 2\n")
+    hook.chmod(0o755)
 
     assert rebuild(project) == 0
 
@@ -198,6 +203,7 @@ def test_the_rebuild_commits_what_the_try_changed_and_lists_what_was_there(
     assert not (project / "logo.bin").exists()
     assert git(project, "status", "--short") == "?? ignored.txt\n"
     assert git(project, "rev-list", "--count", "HEAD") == "2\n"
+    assert git(project, "branch", "--show-current") == "the-task\n"
     listed = (tmp_path / "files.txt").read_text().splitlines()
     assert sorted(listed) == ["ignored.txt", "logo.bin", "src/dates.py"]
 

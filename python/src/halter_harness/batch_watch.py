@@ -7,7 +7,8 @@ that has ended, nor one an earlier batch left on the server.
 
 It stops a batch only for trials that say the setup is broken: lost ones, such as a key the
 model host refuses, and ones the eval tool can't count, such as a sandbox that failed to start.
-When those pass 1 in 10 of the job's planned trials, the job is a problem. That is looser than
+When two or more of them pass 1 in 10 of the job's planned trials, the job is a problem. One alone
+never is, since in a job of fewer than ten it says nothing of the setup. That is looser than
 batch_health's limit for a person to look, since the job's resume runs lost tries again, and a
 crashed job's cut-off trials are cleared for that resume. A job that fails every try it grades
 is left to run: a hard task is not a broken batch.
@@ -41,7 +42,7 @@ def setup_problem(health: JobHealth) -> str | None:
         base, of = health.planned, "planned"
     else:
         base, of = health.ended, "ended"
-    if broken * WATCH_LOST_ONE_IN <= base:
+    if broken <= 1 or broken * WATCH_LOST_ONE_IN <= base:
         return None
     return f"{broken} lost or can't be counted of {base} {of}, over 1 in {WATCH_LOST_ONE_IN}"
 
