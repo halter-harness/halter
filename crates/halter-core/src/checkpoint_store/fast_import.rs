@@ -1,11 +1,12 @@
 //! Writes contents and one snapshot into the store through a single `git fast-import`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use jiff::Timestamp;
 
+use crate::checkpoint_store::large_folders::LargeFolder;
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::store_git::{StoreGit, why_it_failed};
 use crate::checkpoints::CheckpointFailure;
@@ -36,6 +37,17 @@ pub(crate) enum StoredAs {
     Link,
 }
 
+impl StoredAs {
+    /// Git's own word for it.
+    pub(crate) fn mode(self) -> &'static str {
+        match self {
+            StoredAs::File => "100644",
+            StoredAs::Program => "100755",
+            StoredAs::Link => "120000",
+        }
+    }
+}
+
 /// One file or link of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredFile {
@@ -54,6 +66,8 @@ pub(crate) struct NewSnapshot<'a> {
     pub(crate) tree: &'a str,
     /// The paths taken out of it, with all below them.
     pub(crate) removed: &'a BTreeSet<WorkspacePath>,
+    /// The folders whose new lists the store has already, for these removed paths and files.
+    pub(crate) large_folders: &'a [LargeFolder],
     /// The files put in after that.
     pub(crate) files: &'a [StoredFile],
     pub(crate) message: &'a str,
@@ -181,16 +195,32 @@ impl FastImport {
             writeln!(self.orders, "from {parent}")?;
         }
         writeln!(self.orders, "M 040000 {} \"\"", snapshot.tree)?;
-        for path in snapshot.removed {
-            self.orders.write_all(b"D ")?;
-            self.path(path)?;
+        let large = snapshot.large_folders;
+        let with_new_list: HashSet<_> = large.iter().map(|folder| folder.path.clone()).collect();
+        let is_left = |path: &&WorkspacePath| {
+            with_new_list.is_empty() || !with_new_list.contains(&path.folder())
+        };
+        // A new list says nothing of the changes further down, and it takes the place of all that is
+        // there. So the orders go from the top down, and a folder goes before its new list comes.
+        let mut orders: Vec<_> = large
+            .iter()
+            .map(|folder| (folder.path.as_ref(), Some(folder.id.as_str())))
+            .collect();
+        let removed = snapshot.removed.iter().filter(is_left);
+        orders.extend(removed.map(|path| (Some(path), None)));
+        orders.sort_unstable();
+        for (path, new_list) in orders {
+            match new_list {
+                Some(id) => write!(self.orders, "M 040000 {id} ")?,
+                None => self.orders.write_all(b"D ")?,
+            }
+            match path {
+                Some(path) => self.path(path)?,
+                None => self.orders.write_all(b"\"\"\n")?,
+            }
         }
-        for file in snapshot.files {
-            let mode = match file.stored_as {
-                StoredAs::File => "100644",
-                StoredAs::Program => "100755",
-                StoredAs::Link => "120000",
-            };
+        for file in snapshot.files.iter().filter(|file| is_left(&&file.path)) {
+            let mode = file.stored_as.mode();
             match &file.contents {
                 Contents::Given(number) => write!(self.orders, "M {mode} :{number} ")?,
                 Contents::Stored(id) => write!(self.orders, "M {mode} {id} ")?,

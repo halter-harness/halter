@@ -11,10 +11,11 @@ mod workspace_copy;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -115,22 +116,53 @@ impl Project {
         let entries = listed
             .split(|&byte| byte == 0)
             .filter(|entry| !entry.is_empty());
-        entries
-            .map(|entry| {
-                let tab = entry
-                    .iter()
-                    .position(|&byte| byte == b'\t')
-                    .expect("git puts a tab before the name");
-                let about = String::from_utf8_lossy(&entry[..tab]).into_owned();
-                let [mode, _, blob] = about
-                    .split(' ')
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("git prints three words");
-                let contents = self.read(&["cat-file", "blob", blob]);
-                (entry[tab + 1..].to_vec(), (mode.to_owned(), contents))
-            })
+        let (mut names, mut blobs) = (Vec::new(), Vec::new());
+        for entry in entries {
+            let tab = entry
+                .iter()
+                .position(|&byte| byte == b'\t')
+                .expect("git puts a tab before the name");
+            let about = String::from_utf8_lossy(&entry[..tab]).into_owned();
+            let [mode, _, blob] = about
+                .split(' ')
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("git prints three words");
+            names.push((entry[tab + 1..].to_vec(), mode.to_owned()));
+            blobs.push(blob.to_owned());
+        }
+        let contents = self.contents_of(&blobs);
+        let held = names.into_iter().zip(contents);
+        held.map(|((name, mode), contents)| (name, (mode, contents)))
             .collect()
+    }
+
+    /// What each of `blobs` holds, read by one git, since starting one for each takes seconds.
+    fn contents_of(&self, blobs: &[String]) -> Vec<Vec<u8>> {
+        let mut command = self.store_git().command().expect("the lock can be copied");
+        let mut git = command
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("git starts");
+        let mut ids = git.stdin.take().expect("its input is a pipe");
+        let mut answers = BufReader::new(git.stdout.take().expect("its output is a pipe"));
+        let contents = blobs.iter().map(|blob| {
+            writeln!(ids, "{blob}").expect("git reads the ids");
+            let mut about = String::new();
+            answers.read_line(&mut about).expect("git answers");
+            let size = about.trim_end().rsplit(' ').next();
+            let size = size.and_then(|size| size.parse().ok());
+            let mut contents = vec![0; size.expect("the store has the contents")];
+            answers.read_exact(&mut contents).expect("git answers");
+            answers.read_exact(&mut [0]).expect("a line break follows");
+            contents
+        });
+        let contents = contents.collect();
+        drop(ids);
+        assert!(git.wait().expect("git ends").success());
+        contents
     }
 
     fn names(&self, id: &str) -> Vec<String> {

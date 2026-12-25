@@ -1,5 +1,6 @@
 //! Looks single paths up in a snapshot, without reading the rest of it.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -21,17 +22,65 @@ pub(crate) struct StoredTree<'a, 'store> {
     reader: &'a mut ObjectReader<'store>,
     /// The id of the snapshot's top folder.
     top: String,
-    folders: HashMap<String, Vec<Entry>>,
+    folders: HashMap<String, Folder>,
     /// The names in the workspace's folders, each listed when it is first asked for.
     on_disk: HashMap<PathBuf, BTreeSet<OsString>>,
 }
 
 /// One name in a stored folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    name: Vec<u8>,
-    is_folder: bool,
-    id: String,
+pub(crate) struct Entry {
+    pub(crate) name: Vec<u8>,
+    /// Git's word for what it is.
+    pub(crate) mode: String,
+    pub(crate) id: String,
+}
+
+impl Entry {
+    /// The mode of a folder.
+    pub(crate) const FOLDER: &str = "40000";
+
+    fn is_folder(&self) -> bool {
+        self.mode == Entry::FOLDER
+    }
+}
+
+/// A stored folder in which a name is found without a look at all the others.
+struct Folder {
+    entries: Vec<Entry>,
+    by_name: HashMap<Vec<u8>, usize>,
+    /// The entries whose names a disk may take for one, by what those have in common. Made when it is
+    /// first asked for.
+    alike: OnceCell<HashMap<Vec<u8>, Vec<usize>>>,
+}
+
+impl Folder {
+    fn new(entries: Vec<Entry>) -> Folder {
+        let names = entries.iter().map(|entry| entry.name.clone());
+        Folder {
+            by_name: names.zip(0..).collect(),
+            alike: OnceCell::new(),
+            entries,
+        }
+    }
+
+    fn named(&self, name: &OsStr) -> Option<&Entry> {
+        let at = self.by_name.get(name.as_bytes())?;
+        Some(&self.entries[*at])
+    }
+
+    /// The entries whose names a disk may take for `name`, in the order in which they are stored.
+    fn like(&self, name: &OsStr) -> impl Iterator<Item = &Entry> + Clone {
+        let alike = self.alike.get_or_init(|| {
+            let mut alike: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+            for (at, entry) in self.entries.iter().enumerate() {
+                alike.entry(loose_part(&entry.name)).or_default().push(at);
+            }
+            alike
+        });
+        let found = alike.get(&loose_part(name.as_bytes()));
+        found.into_iter().flatten().map(|at| &self.entries[*at])
+    }
 }
 
 impl<'a, 'store> StoredTree<'a, 'store> {
@@ -58,19 +107,31 @@ impl<'a, 'store> StoredTree<'a, 'store> {
         let mut folder = self.top.clone();
         let mut parts = path.parts().peekable();
         while let Some(part) = parts.next() {
-            let entries = self.entries(&folder)?;
-            let found = entries
-                .iter()
-                .find(|entry| entry.name == part.as_encoded_bytes());
-            match found {
+            match self.folder(&folder)?.named(part) {
                 Some(entry) if parts.peek().is_none() => {
-                    return Ok((!entry.is_folder).then(|| entry.id.clone()));
+                    return Ok((!entry.is_folder()).then(|| entry.id.clone()));
                 }
-                Some(entry) if entry.is_folder => folder.clone_from(&entry.id.clone()),
+                Some(entry) if entry.is_folder() => folder = entry.id.clone(),
                 _ => return Ok(None),
             }
         }
         Ok(None)
+    }
+
+    /// What the snapshot holds in the folder at `path`, or in its top folder for none. Nothing when
+    /// it has no folder there.
+    pub(crate) fn names_in(
+        &mut self,
+        path: Option<&WorkspacePath>,
+    ) -> Result<&[Entry], CheckpointFailure> {
+        let mut folder = self.top.clone();
+        for part in path.into_iter().flat_map(WorkspacePath::parts) {
+            match self.folder(&folder)?.named(part) {
+                Some(entry) if entry.is_folder() => folder = entry.id.clone(),
+                _ => return Ok(&[]),
+            }
+        }
+        Ok(&self.folder(&folder)?.entries)
     }
 
     /// The names the snapshot may hold under which the disk of `workspace`, which ignores letter
@@ -91,21 +152,19 @@ impl<'a, 'store> StoredTree<'a, 'store> {
         let mut folder = Some(self.top.clone());
         let mut spelled: Option<WorkspacePath> = None;
         for part in path.parts() {
-            let entries = match &folder {
-                Some(id) => self.entries(id)?,
-                None => &[],
+            let stored = match &folder {
+                Some(id) => Some(self.folder(id)?),
+                None => None,
             };
-            let is_exact = |entry: &&Entry| entry.name == part.as_encoded_bytes();
-            let is_alike =
-                |entry: &&Entry| entry.name.eq_ignore_ascii_case(part.as_encoded_bytes());
-            let mut found = entries.iter().find(is_exact);
-            found = found.or_else(|| entries.iter().find(is_alike));
+            let mut found = stored.and_then(|stored| stored.named(part));
+            let like = stored.into_iter().flat_map(|stored| stored.like(part));
+            let is_alike = |entry: &&Entry| entry.name.eq_ignore_ascii_case(part.as_bytes());
+            found = found.or_else(|| like.clone().find(is_alike));
             let mut listed = None;
             if found.is_none() {
                 let place = spelled.as_ref().map_or(Path::new(""), |it| it.as_path());
                 let place = workspace.join(place);
-                let loose = loose_part(part.as_encoded_bytes());
-                for entry in entries.iter().filter(|e| loose_part(&e.name) == loose) {
+                for entry in like {
                     let name = OsStr::from_bytes(&entry.name);
                     match is_one_name(&place, name, part) {
                         Some(true) => found = Some(entry),
@@ -123,7 +182,7 @@ impl<'a, 'store> StoredTree<'a, 'store> {
             let name = stored.or(listed).unwrap_or(part);
             spelled = Some(WorkspacePath::below(spelled.as_ref(), name));
             folder = found
-                .filter(|entry| entry.is_folder)
+                .filter(|entry| entry.is_folder())
                 .map(|entry| entry.id.clone());
         }
         self.on_disk = on_disk;
@@ -131,7 +190,7 @@ impl<'a, 'store> StoredTree<'a, 'store> {
         Ok(names)
     }
 
-    fn entries(&mut self, id: &str) -> Result<&[Entry], CheckpointFailure> {
+    fn folder(&mut self, id: &str) -> Result<&Folder, CheckpointFailure> {
         if !self.folders.contains_key(id) {
             let bytes = self.reader.read(id)?;
             let entries = bytes.as_deref().and_then(entries_in);
@@ -140,7 +199,7 @@ impl<'a, 'store> StoredTree<'a, 'store> {
                     "the checkpoint store's folder {id} is missing or damaged"
                 ))
             })?;
-            self.folders.insert(id.to_owned(), entries);
+            self.folders.insert(id.to_owned(), Folder::new(entries));
         }
         Ok(&self.folders[id])
     }
@@ -156,7 +215,7 @@ fn entries_in(mut bytes: &[u8]) -> Option<Vec<Entry>> {
         let id = bytes.get(end + 1..=end + ID_BYTES)?;
         entries.push(Entry {
             name: bytes[space + 1..end].to_vec(),
-            is_folder: &bytes[..space] == b"40000",
+            mode: String::from_utf8_lossy(&bytes[..space]).into_owned(),
             id: hex(id),
         });
         bytes = &bytes[end + 1 + ID_BYTES..];
@@ -205,6 +264,7 @@ mod tests {
                 parent: None,
                 tree: EMPTY,
                 removed: &[].into(),
+                large_folders: &[],
                 files: &files,
                 message: "",
                 taken: Timestamp::UNIX_EPOCH,
@@ -284,11 +344,11 @@ mod tests {
         let entries = entries_in(&whole).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(
-            (&entries[0].name[..], entries[0].is_folder),
+            (&entries[0].name[..], entries[0].is_folder()),
             (&b"a b"[..], true)
         );
         assert_eq!(
-            (&entries[1].name[..], entries[1].is_folder),
+            (&entries[1].name[..], entries[1].is_folder()),
             (&b"c"[..], false)
         );
         assert_eq!(entries[1].id, "ab".repeat(20));
