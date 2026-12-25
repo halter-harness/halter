@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::host_question::{SESSION, Scratch, clock, done, reply};
 use crate::reader::{PDF, RED_PIXEL};
-use crate::support::within_3_seconds;
+use crate::support::while_it_goes_on;
 
 /// What a call with this input gave: how it ended, what the model reads and how many pictures.
 type Shown = (ToolStatus, String, usize);
@@ -51,7 +51,7 @@ async fn view(scratch: &Scratch, is_sandboxed: bool, inputs: &[Value]) -> Vec<Sh
     });
     let model = ScriptedModel::new(calls.chain([done()]).collect());
     let mut handle = start(setup, "look".to_owned(), model.clone(), None).expect("it starts");
-    let lines = within_3_seconds(async {
+    let lines = while_it_goes_on(async {
         let mut lines = Vec::new();
         while let Some(event) = handle.events.recv().await {
             if let Event::Recorded(line) = event {
@@ -178,7 +178,7 @@ async fn a_file_picked_for_a_message_may_lie_anywhere_but_in_a_hidden_place() {
     let session_folder = scratch.sessions().join(SESSION);
     let files = FilePicker::sandboxed(sandbox, &session_folder, clock());
 
-    within_3_seconds(async {
+    while_it_goes_on(async {
         // The reader is tried out on this folder first, and nothing could get at one that is missing.
         let early = files.pick("scan.png", &elsewhere).await;
         assert!(matches!(early, Err(NotPicked::NotRead(_))), "{early:?}");

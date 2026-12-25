@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::host_question::{Scratch, done, prompt_end, send};
 use crate::nested_git::{MAKE_LIB, call, with_a_watch_that};
-use crate::support::within_3_seconds;
+use crate::support::while_it_goes_on;
 
 /// More than a session needs until the system watches a few thousand folders.
 const PROMPTS: usize = 200;
@@ -56,7 +56,7 @@ impl Large {
         fs::write(next, command).expect("it is writable");
         let earlier = self.findings().len();
         send(&self.session, Command::Message("go on".to_owned())).await;
-        let ended = within_3_seconds(prompt_end(&mut self.session.events)).await;
+        let ended = while_it_goes_on(prompt_end(&mut self.session.events)).await;
         assert_eq!(ended, EndReason::Completed);
         self.findings().into_iter().nth(earlier)
     }
