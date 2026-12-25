@@ -1,6 +1,6 @@
 //! Copies the workspace into the store group by group, so that nobody waits for all of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::ops::RangeInclusive;
@@ -15,7 +15,7 @@ use crate::checkpoint_store::changed_files::{
     ToSnapshot, changed_note, hidden_as_listed, last_snapshot, objects_at_most,
     take_snapshot_of_changes,
 };
-use crate::checkpoint_store::fast_import::{Contents, NewSnapshot, OBJECTS_FOR_A_PACK, import};
+use crate::checkpoint_store::fast_import::{FastImport, NewSnapshot, OBJECTS_FOR_A_PACK, import};
 use crate::checkpoint_store::file_ledger::FileLedger;
 use crate::checkpoint_store::file_names::FileNames;
 use crate::checkpoint_store::index_file::IndexFile;
@@ -26,13 +26,14 @@ use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{
     SnapshotProgress, StoredSnapshot, failure, program_reference,
 };
-use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
-use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, Sorted, sort_paths};
+use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, SnapshotNote};
+use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, Sorted, ToStore, sort_paths};
 use crate::checkpoint_store::store_folder::remove_leftovers;
 use crate::checkpoint_store::store_git::StoreGit;
-use crate::checkpoint_store::stored_files::store_files;
+use crate::checkpoint_store::stored_files::{StoredFiles, store_files, unchanged};
 use crate::checkpoint_store::stored_tree::StoredTree;
 use crate::checkpoint_store::tidying::{cannot_pack, note_packing, remove_half_packs};
+use crate::checkpoint_store::workspace_files::WorkspaceFiles;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
@@ -40,8 +41,8 @@ use crate::workspace_path::WorkspacePath;
 /// The id of a folder with nothing in it, which git knows in every store.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// What is enough for one group. The files that lie in one folder are never split, so a group can
-/// have more.
+/// What is enough for one group. The files that lie in one folder come into the copy together, so a
+/// group can have more. Most of their contents are stored before, in groups that are enough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupSize {
     /// How many files.
@@ -64,6 +65,9 @@ impl GroupSize {
     /// The size of the first group, when nobody knows yet how fast this machine is.
     pub const FIRST: GroupSize = GroupSize::of(1_000);
 
+    /// The size of a first group with only the files that lie in the workspace's top folder.
+    const TOP_FOLDER: GroupSize = GroupSize::of(0);
+
     const fn of(files: usize) -> GroupSize {
         GroupSize {
             files,
@@ -85,10 +89,13 @@ impl GroupSize {
 /// What one more group brought.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CopiedGroup {
-    /// How many files and links it holds.
+    /// How many files and links it holds. None when it only stored contents ahead of the group that
+    /// holds them.
     pub files: usize,
     /// How many of the files were read, since the store did not have them as they are.
     pub read: usize,
+    /// Whether there is a copy by now that a snapshot can go on top of.
+    pub has_begun: bool,
     /// Whether every folder of the workspace has been looked at.
     pub is_whole: bool,
 }
@@ -106,6 +113,19 @@ pub struct WorkspaceCopy {
     ledger: FileLedger,
     file_names: FileNames,
     linked_files: LinkedFiles,
+    ahead: Ahead,
+}
+
+/// The files of the next group whose contents are stored ahead of it, since they are too many to be
+/// read at once.
+#[derive(Default)]
+struct Ahead {
+    /// The copy and the rules outside the workspace that they were listed for.
+    listed_for: Option<(Option<String>, String)>,
+    /// Those that are still to be stored.
+    left: Vec<ToStore>,
+    /// All others. Each is stored ahead only once, however often it changes.
+    done: HashSet<WorkspacePath>,
 }
 
 impl WorkspaceCopy {
@@ -129,6 +149,7 @@ impl WorkspaceCopy {
             ledger: FileLedger::new(store),
             file_names: FileNames::new(store),
             linked_files: LinkedFiles::new(store),
+            ahead: Ahead::default(),
         }
     }
 
@@ -139,6 +160,10 @@ impl WorkspaceCopy {
 
     /// Adds the next group of files. The first one starts at the workspace's top folder. Once the
     /// copy is whole, this does nothing.
+    ///
+    /// When a folder has many more files than are enough, some calls only store contents of them, and
+    /// the one after those adds the group. It looks at every file of it again, so what changed
+    /// meanwhile is right.
     ///
     /// When the ignore rules outside the workspace have changed since the first group, the copy
     /// starts over with this one.
@@ -170,6 +195,7 @@ impl WorkspaceCopy {
         }
         if note.as_ref().is_some_and(|note| note.not_known.is_empty()) {
             return Ok(CopiedGroup {
+                has_begun: true,
                 is_whole: true,
                 ..CopiedGroup::default()
             });
@@ -178,7 +204,34 @@ impl WorkspaceCopy {
         self.linked_files
             .catch_up()
             .map_err(|error| no_ledger(&error))?;
-        let group = self.next_group(git, note.as_ref(), &mut reader)?;
+        let on = (last.as_ref().map(|last| last.id.clone()), rules.clone());
+        if self.ahead.listed_for.as_ref() != Some(&on) {
+            // They may be ignored by now.
+            self.ahead.left.clear();
+        }
+        let mut group = None;
+        if self.ahead.left.is_empty() {
+            let mut next = self.next_group(git, note.as_ref(), self.enough, &mut reader)?;
+            let mut unread = self.unread(git, &next)?;
+            if last.is_none() && self.are_far_too_many(&unread) {
+                // A copy that holds only the top folder's own files can begin much sooner.
+                next = self.next_group(git, None, GroupSize::TOP_FOLDER, &mut reader)?;
+                unread = self.unread(git, &next)?;
+            }
+            if self.are_far_too_many(&unread) {
+                self.ahead.left = unread;
+                self.ahead.listed_for = Some(on);
+            } else {
+                group = Some(next);
+            }
+        }
+        let Some(group) = group else {
+            return Ok(CopiedGroup {
+                read: self.store_ahead(git, now)?,
+                has_begun: last.is_some(),
+                ..CopiedGroup::default()
+            });
+        };
         if objects_at_most(&[].into(), &group.sorted.store) > OBJECTS_FOR_A_PACK {
             note_packing(store).map_err(|error| cannot_pack(&error))?;
         }
@@ -204,6 +257,7 @@ impl WorkspaceCopy {
                 self.store(git, &before, &mut tree, &group, now)?
             }
         };
+        self.ahead = Ahead::default();
         let is_whole = group.not_known.is_empty();
         if is_whole {
             self.file_names
@@ -213,8 +267,86 @@ impl WorkspaceCopy {
         Ok(CopiedGroup {
             files,
             read,
+            has_begun: true,
             is_whole,
         })
+    }
+
+    /// The files of `group` to store ahead of it: those that the ledger does not know as they look
+    /// now. No link is among them.
+    fn unread(&self, git: &WorkspaceGit, group: &Group) -> Result<Vec<ToStore>, CheckpointFailure> {
+        let workspace = WorkspaceFiles::open(git.workspace())
+            .map_err(|error| failure(&format!("opening the workspace failed: {error}")))?;
+        let is_unread = |file: &&ToStore| {
+            file.mode.is_some()
+                && !self.ahead.done.contains(&file.path)
+                && unchanged(&self.ledger, &workspace, &file.path).is_none()
+        };
+        let files = group.sorted.store.iter().filter(is_unread);
+        Ok(files.cloned().collect())
+    }
+
+    /// Whether a command would wait long for a group that reads `files`.
+    fn are_far_too_many(&self, files: &[ToStore]) -> bool {
+        let bytes: u64 = files.iter().map(|file| file.bytes).sum();
+        files.len() > 2 * self.enough.files || bytes > self.enough.bytes.saturating_mul(2)
+    }
+
+    /// Stores the contents of as many of the files that are left ahead as are enough. The ledger then
+    /// has them, so that the group that holds them need not read them. Returns how many it read.
+    fn store_ahead(
+        &mut self,
+        git: &WorkspaceGit,
+        now: Timestamp,
+    ) -> Result<usize, CheckpointFailure> {
+        let mut files = std::mem::take(&mut self.ahead.left);
+        let mut bytes = 0;
+        let enough = self.enough;
+        let next = files.iter().take(enough.files).take_while(|file| {
+            let is_first = bytes == 0;
+            bytes += file.bytes;
+            is_first || bytes <= enough.bytes
+        });
+        let rest = files.split_off(next.count());
+        if files.len() > OBJECTS_FOR_A_PACK {
+            note_packing(git.store_git().store()).map_err(|error| cannot_pack(&error))?;
+        }
+        let limit = self.coverage.limits.file_bytes;
+        let read = import(git.store_git(), |import| {
+            let stored = store_files(import, git, &files, limit, Some(&self.ledger), &mut |_| ())?;
+            self.note_stored(git, import, &stored, &[], now)?;
+            Ok(stored.read.len())
+        })?;
+        self.ahead.left = rest;
+        self.ahead
+            .done
+            .extend(files.into_iter().map(|file| file.path));
+        Ok(read)
+    }
+
+    /// Notes the names of the `stored` files and of those that were `left_out`, and what those that
+    /// were read hold.
+    ///
+    /// What they hold comes last, and before their contents count. A Halter that is killed in between
+    /// names contents that the store does not get, which the next one notices. The other way round,
+    /// names would be missing for good.
+    fn note_stored(
+        &mut self,
+        git: &WorkspaceGit,
+        import: &mut FastImport,
+        stored: &StoredFiles,
+        left_out: &[LeftOut],
+        now: Timestamp,
+    ) -> io::Result<()> {
+        stored.add_linked(&mut self.linked_files, import, now)?;
+        self.file_names
+            .add_copied(git.workspace(), stored.seen.clone(), left_out, now)?;
+        let contents = stored.read.iter();
+        let contents = contents.map(|(at, _)| stored.files[*at].contents.clone());
+        let ids = import.ids_of(&contents.collect::<Vec<_>>())?;
+        let read = stored.read.iter().zip(ids);
+        let read = read.map(|((at, look), id)| (stored.files[*at].path.clone(), *look, id));
+        self.ledger.add(read.collect(), now)
     }
 
     /// Lists the next group and decides what is stored of it.
@@ -222,12 +354,13 @@ impl WorkspaceCopy {
         &self,
         git: &WorkspaceGit,
         note: Option<&SnapshotNote>,
+        enough: GroupSize,
         reader: &mut ObjectReader<'_>,
     ) -> Result<Group, CheckpointFailure> {
         let mut nothing_stored = StoredTree::new(reader, EMPTY_TREE);
         let folders = note.map(|note| note.not_known.places().to_vec());
         let NewlyListed { listing, folders } =
-            list_group(git, folders, &mut nothing_stored, self.enough)?;
+            list_group(git, folders, &mut nothing_stored, enough)?;
         let mut hidden = self.coverage.hidden.clone();
         if git.ignores_letter_case() {
             // Each group names them, so they are always spelled in one way.
@@ -277,9 +410,7 @@ impl WorkspaceCopy {
                 outside_rules: Some(before.rules.clone()),
             });
             let left_out = [&group.sorted.left_out[..], &stored.left_out].concat();
-            stored.add_linked(&mut self.linked_files, import, now)?;
-            self.file_names
-                .add_copied(git.workspace(), stored.seen, &left_out, now)?;
+            self.note_stored(git, import, &stored, &left_out, now)?;
             // The hidden paths are named again by each group.
             let named: BTreeSet<_> = left_out.iter().map(|entry| entry.path.clone()).collect();
             let is_named_again = |path: &WorkspacePath| named.contains(path);
@@ -291,18 +422,6 @@ impl WorkspaceCopy {
                 git.workspace(),
             );
             note.not_known.clone_from(&group.not_known);
-            let contents: Vec<Contents> = stored
-                .read
-                .iter()
-                .map(|(at, _)| stored.files[*at].contents.clone())
-                .collect();
-            let ids = import.ids_of(&contents)?;
-            let read = stored.read.iter().zip(ids);
-            let read = read.map(|((at, look), id)| (stored.files[*at].path.clone(), *look, id));
-            // This comes before the group counts. A Halter that is killed in between names contents
-            // here that the store does not get, which the next one notices. The other way round,
-            // names of the group's files would be missing for good.
-            self.ledger.add(read.collect(), now)?;
             let removed = BTreeSet::new();
             let large_folders =
                 store_large_folders(git.store_git(), import, tree, &removed, &stored.files)?;

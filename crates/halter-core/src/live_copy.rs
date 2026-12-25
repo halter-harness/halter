@@ -395,7 +395,7 @@ impl Progress {
         self.stage = match copied {
             CopyProgress::LowDisk { free } => CopyStage::LowDisk { free },
             CopyProgress::Copied(group) => {
-                self.has_begun = true;
+                self.has_begun = group.has_begun;
                 self.files += group.files as u64;
                 if group.is_whole {
                     CopyStage::Whole
