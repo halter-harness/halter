@@ -1,0 +1,90 @@
+schema_version = 2
+kind = "measurement"
+title = "How much of failed work an inspector finds, and how often it blames good work"
+hypothesis = """
+Most failed tries end with the model saying that it is done. An inspector is a second conversation
+that reads the task before the work, tries the work out and reports the faults it can show with a
+command. This asks how many failed tries it finds the fault of, and how often it sends good work
+back, before anything is built on it.
+
+It inspects 204 finished tries of 26 DeepSWE tasks, 102 that failed their hidden tests and 102 that
+passed. Each try is rebuilt from the task's image and its saved patch, inspected and graded. When
+the grade isn't the one the try had, the try is left out, since packages that were installed aren't
+in the patch.
+
+The tasks are split in two halves. On the first, deepseek-flash inspects every try with two versions
+of the instructions, and the version with the larger share of failed work found, less the share of
+good work blamed, is kept. On the second half the kept version is read with deepseek-flash,
+Qwen4-35B-A3B and Claude Opus 5.6 at medium effort. Opus gets every failed try and at most two passed ones of a task.
+
+Claude Sonnet 5.6 judges each finding with the hidden tests' output in hand, the dropped ones too. It
+isn't told which arm made a finding or whether it was dropped. A failed try is found when a finding
+that counts is a cause of the hidden tests' failure. A passed one is blamed when any finding counts,
+true or not. The judge also says of each failed try whether the task and the work alone could show
+the fault.
+
+Expected: 15% to 35% of failed work found and 10% to 20% of good work blamed.
+
+What the second half decides:
+
+- An inspector is out when the upper end of its 90% range for failed work found is below 25%, or the
+  lower end for good work blamed is above 15%. The ranges redraw whole tasks.
+- With both open models out, no inspector is built into a session. There is no second go at the
+  instructions.
+- When more than 1 in 10 true findings were dropped for lack of proof, such a finding is passed on
+  with a label from then on. A report that was dropped, put right and then counted is not a dropped
+  one. Two reports tell of the same fault when they share the problem, the broken words or test, or
+  the command.
+- What Opus finds decides only whether the docs name a stronger inspector for daily use.
+"""
+stop_rule = """
+An inspection stops at 20 turns, 10 minutes or $1.50. The judge stops at $10 for each half.
+Nothing else stops the batch at its cap: a person checks the spend, and the prepaid balance of each
+key is the hard stop.
+
+An arm is read only when 9 in 10 of the tries planned for it were rebuilt with their old grade,
+inspected and judged. When an arm of the first half isn't read or its judge stopped, nothing is chosen
+and the second half reads the first version. When an open model isn't read in the second half, its
+missing tries are run again before anything is decided on it.
+"""
+cost_cap_usd = 80.0
+
+[[counts]]
+count = "Failed tries found for the right reason, out of all rebuilt and out of those that can be found"
+over = ["tries", "instructions", "Halter build", "models", "judge"]
+answers = "Whether an inspector finds enough of failed work to be worth building in"
+
+[[counts]]
+count = "Passed tries blamed, and how many of those with a finding that is true"
+over = ["tries", "instructions", "Halter build", "models", "judge"]
+answers = "How often it would send good work back"
+
+[[counts]]
+count = "True findings, how many of them were dropped, and what an inspection costs"
+over = ["tries", "instructions", "Halter build", "models", "judge"]
+answers = "Whether the check on findings throws away too much"
+
+[[inputs]]
+name = "tries"
+source = "Finished DeepSWE tries of experiments/2026-12-17-halter-against-itself and experiments/2026-12-18-mini-swe-agent-against-halter, drawn by: halter-inspected-tries with the seed inspector. Kept out of the repo, since they hold model output"
+pin = "inspector.toml holds the sha256 of the list, and notes.md records the archive's before the run"
+
+[[inputs]]
+name = "instructions"
+source = "tries-the-points.md, which is what Halter gives its inspector, and looks-past-the-example.md, both in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every inspection's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml, qwen4-35b-a3b-deepinfra.toml and claude-opus-5-6.toml in this folder"
+pin = "notes.md records the release each host names on the day"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with python/src/halter_harness/finding_judge.md, by: halter-inspector-results"
+pin = "Each answer is kept with the sha256 of its question, and uploaded with the job"

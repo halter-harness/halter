@@ -2,8 +2,11 @@
 
 A comparison gets one job per benchmark of its split, with both arms in each, and so does a run
 whose tries are graded twice. A task-check plan gets one job per dataset with Harbor's do-nothing
-and reference-solution agents. The files go to
-a folder git ignores, since they follow from the plan and the split and can be written again.
+and reference-solution agents. A measurement of inspectors gets the jobs of each half of its tasks,
+and after them the command that judges them and chooses the instructions for the other half.
+
+The files go to a folder git ignores, since they follow from the plan and the split and can be
+written again.
 """
 
 import argparse
@@ -27,6 +30,13 @@ from halter_harness.check_experiments import (
     schema_errors,
 )
 from halter_harness.held_tasks import graded_by, held_tasks
+from halter_harness.inspected_tries import CHOOSE, READ, NotChosen
+from halter_harness.inspector_plan import (
+    BadInspectorPlan,
+    has_arms,
+    inspection_jobs,
+    read_inspector_plan,
+)
 from halter_harness.job_files import (
     BenchmarkTasks,
     HalterArm,
@@ -65,7 +75,8 @@ class WrittenJob:
     run: list[str]
     resume: list[str]
     grade: list[str] | None
-    """Grades the job's tries a second time. Only a run graded twice has one."""
+    """Grades the job's tries a second time, or judges what the inspectors of a half found. Only
+    those runs have one."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -103,6 +114,8 @@ def write_job_files(
     experiments_dir = experiment.parent
     repository = experiments_dir.parent
     plan = _read_plan(experiment / PLAN_FILE, experiments_dir / SCHEMA_FOLDER)
+    if plan["kind"] == "measurement":
+        return _write_inspections(experiment, builds, out)
     run = RunSettings(
         experiment=experiment.name,
         jobs_dir=repository / "jobs",
@@ -123,7 +136,13 @@ def write_job_files(
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise Refused("\n".join(f"two jobs of the plan would both be named {n}" for n in repeated))
-    folder = out or repository / "job-files" / experiment.name
+    return _write(jobs, grades, run, out or repository / "job-files" / experiment.name)
+
+
+def _write(
+    jobs: list[dict[str, Any]], grades: dict[str, list[str]], run: RunSettings, folder: Path
+) -> list[WrittenJob]:
+    """Write each job's file in `folder`. `grades` holds what grades a job's tries, by its name."""
     written = []
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -142,6 +161,32 @@ def write_job_files(
         done = "".join(f"\n{job.path} was written before it" for job in written)
         raise Refused(f"{folder}: a job file can't be written: {error}{done}") from None
     return written
+
+
+def _write_inspections(experiment: Path, builds: Path | None, out: Path | None) -> list[WrittenJob]:
+    """Write the jobs of a measurement of inspectors, the half that chooses first."""
+    repository = experiment.parent.parent
+    try:
+        plan = read_inspector_plan(experiment)
+    except (BadInspectorPlan, NotChosen) as error:
+        raise Refused(str(error)) from None
+    problems: list[str] = []
+    halters = {}
+    for arm in plan.arms:
+        named = {"commit": plan.commit, "profile": arm.profile}
+        halter = _halter_arm(named, arm.name, None, repository, builds, problems)
+        if halter is not None:
+            halters[arm.name] = halter
+    if problems:
+        raise Refused("\n".join(problems))
+    run = RunSettings(experiment.name, jobs_dir=repository / "jobs", tries=1, sandbox="docker")
+    jobs = []
+    grades = {}
+    for half in (CHOOSE, READ):
+        jobs += inspection_jobs(plan, half, run, halters)
+        judged = ["halter-inspector-results", str(experiment), "--half", half]
+        grades[jobs[-1]["job_name"]] = judged
+    return _write(jobs, grades, run, out or repository / "job-files" / experiment.name)
 
 
 def planned_tasks(
@@ -192,7 +237,7 @@ def _read_plan(path: Path, schema_dir: Path) -> dict[str, Any]:
     problems = schema_errors(load_validator(schema_dir / PLAN_SCHEMAS[2]), plan, str(path))
     if problems:
         raise Refused("\n".join(problems))
-    if plan["kind"] == "measurement":
+    if plan["kind"] == "measurement" and not has_arms(path.parent):
         raise Refused(f"{path}: a measurement runs no Harbor jobs, so it has no job files")
     return plan
 
@@ -361,12 +406,14 @@ def _arm(
 def _halter_arm(
     arm: dict[str, Any],
     name: str,
-    model_id: str,
+    model_id: str | None,
     repository: Path,
     builds: Path | None,
     problems: list[str],
 ) -> HalterArm | None:
-    """A Halter arm with its build folder and its profile's host, or None after a problem."""
+    """A Halter arm with its build folder and its profile's host, or None after a problem.
+
+    With no `model_id` the profile alone says which model runs."""
     if builds is None:
         problems.append(f"{name}: a Halter arm needs --builds, the folder of builds by commit")
         return None
@@ -384,7 +431,7 @@ def _halter_arm(
     if host is None:
         problems.append(f"{name}: profile {profile_path} names no host for its model")
         return None
-    if profile.get("model", {}).get("id") != model_id:
+    if model_id is not None and profile.get("model", {}).get("id") != model_id:
         problems.append(f"{name}: profile {profile_path} names another model than {model_id!r}")
         return None
     return HalterArm(binaries=binaries, profile=profile_path, model_host=host)

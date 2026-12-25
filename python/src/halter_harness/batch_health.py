@@ -10,7 +10,8 @@ job stopped waits for the job's resume. A comparison job is a problem when:
 - more than 1 in 40 of its planned trials were lost, or of its ended ones while its lock can't
   be read. A run is void past 1 in 20 of one arm's tries, and both arms share a job, so 1 in 40
   of the job is that limit if every lost try falls in the same arm;
-- 10 or more trials ended and none passed.
+- 10 or more trials ended and none passed. A job of inspectors is never a problem for this, since
+  it rebuilds work that failed.
 
 A task-check job is shown with its counts and never a problem, since any reward or class is an
 outcome of the check.
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
-from halter_harness.job_files import CHECK_AGENTS
+from halter_harness.job_files import CHECK_AGENTS, INSPECTOR
 from halter_harness.job_folder import planned_trial_count, read_trial, trial_end
 
 # One lost try in this many planned trials is the most a job can hold and stay clear of the void.
@@ -44,6 +45,7 @@ class JobHealth:
     running: int = 0
     cancelled: int = 0
     task_check: bool = False
+    inspects: bool = False
     passed: int = 0
     failed: int = 0
     lost: Counter[str] = field(default_factory=Counter)
@@ -69,6 +71,8 @@ def job_health(folder: Path) -> JobHealth:
             continue
         if end.agent_name in CHECK_AGENTS:
             health.task_check = True
+        if end.agent_name == INSPECTOR:
+            health.inspects = True
         if end.exception_class is not None:
             health.exceptions[end.exception_class] += 1
             if COUNTED_FOR_CLASS.get(end.exception_class) is Counted.UNFINISHED:
@@ -109,7 +113,7 @@ def problems(health: JobHealth) -> list[str]:
         base, of = health.ended, "ended"
     if lost * LOST_ONE_IN > base:
         found.append(f"{lost} lost of {base} {of}, over 1 in {LOST_ONE_IN}")
-    if health.ended >= ENDED_BEFORE_A_PASS and health.passed == 0:
+    if health.ended >= ENDED_BEFORE_A_PASS and health.passed == 0 and not health.inspects:
         found.append(f"{health.ended} ended and none passed")
     return found
 

@@ -28,7 +28,7 @@ pub(crate) fn off(reason: CheckpointsOff) -> Checkpoints {
     Checkpoints::Off { reason }
 }
 
-fn switch_off_in_the_policy(scratch: &Scratch) {
+pub(crate) fn switch_off_in_the_policy(scratch: &Scratch) {
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().expect("it is in a folder")).expect("the folder is made");
     fs::write(&policy, "[checkpoints]\nenabled = false\n").expect("the policy is written");

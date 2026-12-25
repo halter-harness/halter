@@ -1,0 +1,54 @@
+schema_version = 2
+kind = "measurement"
+title = "Smoke run: the inspectors on eight finished tries"
+hypothesis = """
+The measurement in 2026-12-24-what-inspectors-find inspects 204 finished tries with five arms. This
+run uses its exact build, profiles, instructions and judge on eight of its tries, a failed and a
+passed one of two tasks from each half, so a fault in the build, a key, a host or the judge costs
+cents before the long run. Nothing is decided from its counts.
+
+The smoke run passes when all of these hold, and the long run waits for it:
+
+- all 20 inspections are counted, with none lost and no error that the eval tool's table does not
+  list;
+- no inspection was ended by a failed model call, and at least 16 of the 20 ended with a report
+  rather than at a limit;
+- every rebuilt try got the grade it had before;
+- the judge answered on every try that needs it, and the first half chose its instructions.
+"""
+stop_rule = """
+An inspection stops at 20 turns, 10 minutes or $1.50, and the judge at $1 for each half.
+Nothing else stops the batch at its cap: a person checks the spend, and the prepaid balance of each
+key is the hard stop.
+"""
+cost_cap_usd = 8.0
+
+[[counts]]
+count = "Inspections that ended with a report, at a limit or by a failed call, and tries whose rebuilt work got the grade it had"
+over = ["tries", "instructions", "Halter build", "models", "judge"]
+answers = "Whether the long run can start"
+
+[[inputs]]
+name = "tries"
+source = "Eight of the tries of 2026-12-24-what-inspectors-find, picked by hand to hold a failed and a passed try of two tasks in each half, from Halter and from mini-swe-agent. Kept out of the repo, since they hold model output"
+pin = "inspector.toml holds the sha256 of the list, and notes.md records the archive's before the run"
+
+[[inputs]]
+name = "instructions"
+source = "tries-the-points.md, which is what Halter gives its inspector, and looks-past-the-example.md, both in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every inspection's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml, qwen4-35b-a3b-deepinfra.toml and claude-opus-5-6.toml in this folder"
+pin = "notes.md records the release each host names on the day"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with python/src/halter_harness/finding_judge.md, by: halter-inspector-results"
+pin = "Each answer is kept with the sha256 of its question, and uploaded with the job"

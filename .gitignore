@@ -14,3 +14,5 @@ __pycache__/
 # Static Halter builds and benchmark task folders a batch server fetched for a comparison.
 /builds/
 /datasets/
+# Finished tries for the inspector, which hold real traces.
+/inspected-tries/

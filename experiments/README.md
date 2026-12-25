@@ -47,6 +47,8 @@ Changes are screened on the development split as often as needed. A held-out run
 | `halter-second-grades` | A finished job of a run graded twice and the tasks folder | Two more jobs, `<job>-end` and `<job>-first`, with the grades at the end and at the first "done" |
 | `halter-result` | The experiment's folder and its finished job folders | The experiment's `result.json`, never over an old one |
 | `halter-graded-twice` | The experiment's folder and its finished job folders, each with its second grades beside it | The experiment's `graded-twice.json`, never over an old one |
+| `halter-inspected-tries` | Finished job folders | `inspected-tries/`, which git ignores: the failed tries and as many passed ones of the same tasks, for a measurement of inspectors |
+| `halter-inspector-results` | The experiment's folder, `inspected-tries/` and the finished jobs of one half of its tasks | The judge's answers and the counts beside the tries and, after the first half, the instructions that the second half reads |
 
 `halter-result` refuses to count until every check passes. The plan, its split file and its profiles must be the copies on `origin/main`, so fetch first. Every trial must be a planned task with the split file's digest, run by one of the two arms, with the planned number of tries. A Halter trial's session record must name the plan's commit, a clean build and the plan's profile. A run is void when more than 1 in 20 of an arm's planned tries were lost, and then nothing is written. A grader that runs out of time counts as a failed try, not a lost one, and is not run again: on the task checks no grader came near its limit on the reference solution, so a timeout means the agent's code hangs.
 
