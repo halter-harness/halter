@@ -5,7 +5,7 @@ use std::fs;
 use halter_core::record::lock_session;
 use serde_json::json;
 
-use crate::checkpoints_off::{resume, run, switch_off_in_the_policy};
+use crate::checkpoints_off::{resume, run};
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{KEY, Scratch, last_error_line, output};
 
@@ -138,20 +138,6 @@ fn a_session_without_checkpoints_says_why_its_commands_changes_are_missing() {
 
     let missing =
         "- Changes that commands made are missing, because the session took no checkpoints.";
-    assert!(report.contains(missing), "{report}");
-}
-
-#[test]
-fn checkpoints_switched_off_after_the_session_are_not_taken_for_none() {
-    let server = ModelServer::start(vec![command("call_1", "touch new.txt"), text("Done.")]);
-    let scratch = Scratch::with_checkpoints(&server.base_url);
-    run(&scratch, &[]);
-    switch_off_in_the_policy(&scratch);
-
-    let report = reported(&scratch);
-
-    let missing = "- Changes that commands made are missing, because checkpoints are off in your \
-                   policy file, so the session's were not read.";
     assert!(report.contains(missing), "{report}");
 }
 

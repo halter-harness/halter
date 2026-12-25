@@ -339,7 +339,6 @@ impl EventUpdates {
                 let words = failure_after_a_call(&entry).or_else(|| left_by_an_inspection(&entry));
                 words.map(Told::Notice).into_iter().collect()
             }
-            Entry::GitChecked { findings, .. } => vec![Told::Notice(findings.for_the_user())],
             // The rest is what the editor sent, what shows in a call's own result, what only the
             // terminal's settings or the next request change, what the prompt's end says, or a
             // checkpoint the user stopped with their prompt.
@@ -683,7 +682,6 @@ mod tests {
     use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::job_ending::JobEnding;
     use halter_core::model::{Provider, ProviderContent};
-    use halter_core::nested_git::{GitFinding, GitFindings};
     use serde_json::json;
 
     use super::*;
@@ -836,27 +834,6 @@ mod tests {
         let nothing: [String; 0] = [];
         assert_eq!(told(HookTime::AfterCall, 0), nothing);
         assert_eq!(told(HookTime::BeforeCall, 3), nothing);
-    }
-
-    #[test]
-    fn what_was_taken_out_of_a_repository_is_told_in_a_sentence() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
-        let findings = GitFindings {
-            undone: vec![GitFinding {
-                folder: "lib".to_owned(),
-                names: vec!["core.pager".to_owned()],
-            }],
-            ..GitFindings::default()
-        };
-        let words = findings.for_the_user();
-        let told = updates.of(recorded(Entry::GitChecked {
-            call_id: None,
-            findings,
-        }));
-        assert!(
-            matches!(&told[..], [Told::Notice(notice)] if *notice == words),
-            "{told:?}"
-        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sand
 use crate::sha256::sha256_hex;
 use crate::skills::SKILLS_VARIABLE;
 use crate::tool::output_file::{OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
-use crate::tool::shell::{GIT_PROMPT_VARIABLE, SharedLook, Shell};
+use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
 
 /// The program that builds the sandbox on this system.
@@ -96,11 +96,6 @@ pub struct SessionSandbox {
     file_reader: FileReader,
     /// Where the ports of its jobs are, for a session that has jobs. None on macOS.
     job_ports: Option<Arc<PortFolder>>,
-    /// The look at Git repositories that the shells of this sandbox go by.
-    git_look: SharedLook,
-    /// The one that its helpers share that may not write the workspace, since they can run side by
-    /// side.
-    explorers_git_look: SharedLook,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -278,8 +273,6 @@ impl SessionSandbox {
             granted: GrantedValues::default(),
             file_reader,
             job_ports: None,
-            git_look: SharedLook::default(),
-            explorers_git_look: SharedLook::default(),
         })
     }
 
@@ -443,11 +436,7 @@ impl SessionSandbox {
     /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
-        match self.rules.git_places() {
-            Some(places) => shell.watching_git_together(places, Arc::clone(&self.git_look)),
-            None => shell,
-        }
+        self.shell_with(self.environment.passed.clone(), workspace, outputs)
     }
 
     fn shell_with(
@@ -592,10 +581,10 @@ impl SessionSandbox {
         let own = session.join(helper_folder(helper));
         let mut sandbox = self.clone();
         sandbox.grants = Grants::default();
-        (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
-            (self.rules.for_job(), SharedLook::default())
+        sandbox.rules = if role.writes_workspace() {
+            self.rules.for_job()
         } else {
-            (self.rules.read_only(), Arc::clone(&self.explorers_git_look))
+            self.rules.read_only()
         };
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));

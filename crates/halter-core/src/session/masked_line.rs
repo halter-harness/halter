@@ -73,7 +73,6 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::ApprovalDecided { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::HookFinished { .. }
-        | Entry::GitChecked { .. }
         | Entry::SessionChanged(_)
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }

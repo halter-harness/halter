@@ -598,32 +598,6 @@ fn the_benchmark_profiles_load_and_name_the_window() {
     assert!(loaded > 0);
 }
 
-// An experiment's run loads its profiles only once the server is paid for.
-#[test]
-fn the_profiles_in_the_folders_of_experiments_load() {
-    let experiments = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../experiments");
-    let mut loaded = 0;
-    for folder in std::fs::read_dir(experiments).unwrap() {
-        let folder = folder.unwrap().path();
-        if !folder.is_dir() {
-            continue;
-        }
-        for file in std::fs::read_dir(folder).unwrap() {
-            let path = file.unwrap().path();
-            // A plan has a table for its model too, in a format of its own.
-            if path.extension() != Some("toml".as_ref()) || path.ends_with("plan.toml") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            if text.lines().any(|line| line == "[model]") {
-                read(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"));
-                loaded += 1;
-            }
-        }
-    }
-    assert!(loaded > 0);
-}
-
 #[test]
 fn the_guards_table_turns_the_finish_check_on_and_is_off_when_left_out() {
     assert_eq!(read(EXAMPLE).unwrap().guards, None);

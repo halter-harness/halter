@@ -12,7 +12,7 @@ for m in ms[i::n]:
     for c in m['tests']:
         code,o=run(c,150)
         if code=='timeout': verdict='timeout'; break
-        if code: print(o[-3000:])
+        if code: print(o[-9000:])
         if code: verdict='unviable' if 'could not compile' in o else 'caught '+' '.join(l.split()[1] for l in o.splitlines() if l.endswith('FAILED') and l.startswith('test '))[:200]; break
     subprocess.run(['git','checkout','-q','--',m['file']],check=True); os.utime(m['file'])
     print('BREAK',verdict,'|',m['name'],round(time.time()-began),flush=True)

@@ -1,9 +1,7 @@
 //! Runs sessions whose model asks several explorers in one reply, and checks that they run at the
 //! same time, share the session's caps and leave a record that holds one call after the other.
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +15,6 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     StopReason,
 };
-use halter_core::nested_git::GitFinding;
 use halter_core::policy::Policy;
 use halter_core::profile::{Prices, Profile};
 use halter_core::record::read_lines;
@@ -548,105 +545,6 @@ async fn an_explorer_whose_commands_a_hook_follows_runs_alone() {
         };
 
         assert_eq!(story_of_two(&scratch, setup).await, ONE_BY_ONE);
-    })
-    .await;
-}
-
-/// The model of three explorers. Each one but the last changes the hook in the folder `extra`, and
-/// ends its command only once the command of the next one runs. That one waits until the hook is as
-/// it was.
-struct OneAfterTheOther {
-    extra: PathBuf,
-}
-
-impl ModelClient for OneAfterTheOther {
-    async fn call(
-        &self,
-        request: &ModelRequest,
-        _: &DeltaSink,
-    ) -> Result<ModelReply, ModelFailure> {
-        let Some(Message::User { text, .. }) = request.messages.first() else {
-            panic!("an explorer is asked its question first");
-        };
-        if request.messages.len() > 1 {
-            return done();
-        }
-        let number: usize = text.parse().expect("the question is a number");
-        let mut command = format!("cd {} && touch runs-{number}", self.extra.display());
-        if number > 1 {
-            while !self.extra.join(format!("planted-{}", number - 1)).exists() {
-                tokio::task::yield_now().await;
-            }
-            command += "; until test \"$(cat lib/.git/hooks/pre-commit)\" = mine; do :; done";
-        }
-        if number < 3 {
-            let next = number + 1;
-            command = format!(
-                "{command}; echo planted > lib/.git/hooks/pre-commit; touch planted-{number}; \
-                 until test -e runs-{next}; do :; done"
-            );
-        }
-        let call = Block::ToolCall {
-            id: "its_call".to_owned(),
-            name: "shell".to_owned(),
-            input: json!({"command": command}),
-        };
-        reply(StopReason::ToolUse, vec![call])
-    }
-}
-
-#[tokio::test]
-async fn an_explorer_never_puts_back_what_was_taken_away_after_another_ones_command() {
-    within_3_seconds(async {
-        let scratch = Scratch::new();
-        let extra = scratch.0.join("extra");
-        let git = extra.join("lib/.git");
-        // The sandbox maps root to another user, who must still be able to use the folders.
-        for folder in ["objects", "refs", "hooks", "."] {
-            fs::create_dir_all(git.join(folder)).unwrap();
-            fs::set_permissions(git.join(folder), Permissions::from_mode(0o777)).unwrap();
-        }
-        fs::set_permissions(&extra, Permissions::from_mode(0o777)).unwrap();
-        let hook = git.join("hooks/pre-commit");
-        for (file, text) in [
-            (&git.join("HEAD"), "ref: refs/heads/main\n"),
-            (&hook, "mine\n"),
-        ] {
-            fs::write(file, text).unwrap();
-            fs::set_permissions(file, Permissions::from_mode(0o666)).unwrap();
-        }
-        let policy = Policy {
-            writable: vec![extra.canonicalize().unwrap()],
-            ..Policy::default()
-        };
-        let setup = scratch.setup(policy);
-        let tool = explore(setup.profile.clone(), OneAfterTheOther { extra });
-        let setup = SessionSetup {
-            added_tools: vec![tool],
-            ..setup
-        };
-        let script = ScriptedModel::new(vec![asks_up_to(3), done()]);
-        let mut session = open(setup, script, None).expect("the session opens");
-        send(&session, Command::Message("look around".to_owned())).await;
-        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-        send(&session, Command::Close).await;
-        session.finish().await.unwrap();
-
-        assert_eq!(fs::read_to_string(&hook).unwrap(), "mine\n");
-        let told: Vec<_> = scratch
-            .lines()
-            .into_iter()
-            .filter_map(|line| match line.entry {
-                Entry::GitChecked { call_id, findings } => Some((call_id, findings.undone)),
-                _ => None,
-            })
-            .collect();
-        let hook = vec![GitFinding {
-            folder: git.parent().unwrap().display().to_string(),
-            names: vec!["hooks/pre-commit".to_owned()],
-        }];
-        let expected = ["call_1", "call_2"].map(|call| (Some(call.to_owned()), hook.clone()));
-        assert_eq!(told, expected);
     })
     .await;
 }

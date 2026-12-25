@@ -40,13 +40,6 @@ pub(crate) fn added(lines: &[Line]) -> impl Iterator<Item = &MoreTools> {
     })
 }
 
-/// The number of the newest line of `lines` that added something. Every request since then has other
-/// tools or another system prompt than the ones before it, and still has after a rewind.
-pub(crate) fn last_added(lines: &[Line]) -> Option<u64> {
-    let adds = |line: &&Line| matches!(&line.entry, Entry::SessionChanged(change) if change.more_tools.is_some());
-    lines.iter().rfind(adds).map(|line| line.seq)
-}
-
 /// The tools the model is offered after `lines`, whose session began as `manifest` says.
 pub(crate) fn offered_tools<'a>(manifest: &'a Manifest, lines: &'a [Line]) -> Cow<'a, [ToolSpec]> {
     let more: Vec<&ToolSpec> = added(lines).flat_map(|more| &more.specs).collect();

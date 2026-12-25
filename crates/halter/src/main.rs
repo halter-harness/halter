@@ -20,7 +20,6 @@ mod extensions_setup;
 mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
-mod git_watch_entry;
 mod grant_warning;
 mod halter_home;
 mod held_prompts;
@@ -299,10 +298,6 @@ enum Command {
     /// person never does.
     #[command(hide = true)]
     RestoreEntry,
-    /// Look at the settings and hooks of the project's Git repositories inside the session's
-    /// sandbox, or undo what a command added to them. Halter starts this; a person never does.
-    #[command(hide = true)]
-    GitWatchEntry,
     /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
     #[command(hide = true)]
     SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
@@ -736,27 +731,6 @@ fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
     )
 }
 
-/// Runs `command` when it is a hidden mode whose output is its reply to Halter, and returns how it
-/// ended. None for every other command.
-fn answer_halter(command: &Command) -> Option<ExitCode> {
-    if let Command::EditEntry = command {
-        return Some(edit_entry::edit_entry());
-    }
-    if let Command::ReaderEntry = command {
-        return Some(reader_entry::reader_entry());
-    }
-    if let Command::RestoreEntry = command {
-        return Some(restore_entry::restore_entry());
-    }
-    if let Command::GitWatchEntry = command {
-        return Some(git_watch_entry::git_watch_entry());
-    }
-    if let Command::SnapshotEntry(args) = command {
-        return Some(snapshot_entry::snapshot_entry(args));
-    }
-    None
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
@@ -773,9 +747,21 @@ fn main() -> ExitCode {
     if let Some(Command::ModelEntry(args)) = &cli.command {
         return model_entry::model_entry(args);
     }
-    // Halter reads the output of these as their reply, so they skip that last line too.
-    if let Some(ended) = cli.command.as_ref().and_then(answer_halter) {
-        return ended;
+    // The edit mode's output is its reply, read by Halter, so it skips that last line too.
+    if let Some(Command::EditEntry) = &cli.command {
+        return edit_entry::edit_entry();
+    }
+    // So is the reader mode's.
+    if let Some(Command::ReaderEntry) = &cli.command {
+        return reader_entry::reader_entry();
+    }
+    // And the restore mode's.
+    if let Some(Command::RestoreEntry) = &cli.command {
+        return restore_entry::restore_entry();
+    }
+    // And the snapshot mode's.
+    if let Some(Command::SnapshotEntry(args)) = &cli.command {
+        return snapshot_entry::snapshot_entry(args);
     }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
@@ -828,9 +814,6 @@ fn main() -> ExitCode {
             }
             Some(Command::RestoreEntry) => {
                 Outcome::Bug("the restore mode is handled before this".to_owned())
-            }
-            Some(Command::GitWatchEntry) => {
-                Outcome::Bug("the git watch mode is handled before this".to_owned())
             }
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())

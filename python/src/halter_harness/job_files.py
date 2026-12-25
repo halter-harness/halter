@@ -5,7 +5,6 @@ refuse is never written.
 """
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,8 +36,6 @@ HALTER_FORM = {
 
 # Harbor's agents that do nothing and that run the task's own solution.
 CHECK_AGENTS = ("nop", "oracle")
-# The agent that inspects finished tries.
-INSPECTOR = "halter-inspector"
 
 # With retries on, Harbor also retries any class it doesn't know, so the file names the classes
 # to retry: those the eval tool counts as lost and Harbor's own table marks as worth a retry.
@@ -116,7 +113,7 @@ def comparison_job(
         _agent(arm_name, arm, max_seconds, trial_cost_cap_usd)
         for arm_name, arm in (("baseline", baseline), ("candidate", candidate))
     ]
-    return _checked_job(run, tasks.benchmark, agents, {"datasets": [_dataset(tasks)]})
+    return _checked_job(run, tasks.benchmark, agents, _dataset(tasks))
 
 
 def graded_twice_job(
@@ -137,7 +134,7 @@ def graded_twice_job(
         agent = _agent(arm_name, arm, _most_seconds(tasks), trial_cost_cap_usd)
         agent["kwargs"]["save_first_done"] = tasks.graded_by
         agents.append(agent)
-    job = _checked_job(run, tasks.benchmark, agents, {"datasets": [_dataset(tasks)]})
+    job = _checked_job(run, tasks.benchmark, agents, _dataset(tasks))
     # Without it Harbor copies a try's record out only once the try is over.
     job["environment"]["kwargs"] = {"auto_mounting": True}
     return job
@@ -147,16 +144,7 @@ def task_check_job(run: RunSettings, dataset_name: str, dataset_version: str) ->
     """The job of the do-nothing agent and the reference solutions on every task of a dataset."""
     agents = [{"name": name} for name in CHECK_AGENTS]
     dataset = {"name": dataset_name, "version": dataset_version}
-    return _checked_job(run, dataset_name.replace("/", "-"), agents, {"datasets": [dataset]})
-
-
-def inspection_job(
-    run: RunSettings, part: str, agents: list[dict[str, Any]], tasks: Sequence[tuple[str, str]]
-) -> dict[str, Any]:
-    """The job of `agents` that inspect finished tries of `tasks`, each a name and a digest, so
-    every try is rebuilt in the version of the task it was made for."""
-    named = [{"name": name, "ref": digest} for name, digest in tasks]
-    return _checked_job(run, part, agents, {"tasks": named})
+    return _checked_job(run, dataset_name.replace("/", "-"), agents, dataset)
 
 
 def _most_seconds(tasks: BenchmarkTasks) -> int:
@@ -222,9 +210,9 @@ def _agent(
 
 
 def _checked_job(
-    run: RunSettings, part: str, agents: list[dict[str, Any]], tasks: dict[str, Any]
+    run: RunSettings, part: str, agents: list[dict[str, Any]], dataset: dict[str, Any]
 ) -> dict[str, Any]:
-    """The job on `tasks` as Harbor's config model reads it back, so a wrong field fails here."""
+    """The job as Harbor's config model reads it back, so a field it would refuse fails here."""
     job = {
         "schema_version": 2,
         "job_name": job_name(run, part),
@@ -234,7 +222,7 @@ def _checked_job(
         "retry": {"max_retries": MOST_RETRIES, "include_exceptions": list(RETRIED_CLASSES)},
         "environment": {"type": run.sandbox, "delete": True},
         "agents": agents,
-        **tasks,
+        "datasets": [dataset],
     }
     config = JobConfig.model_validate(job)
     return config.model_dump(mode="json", exclude_unset=True)

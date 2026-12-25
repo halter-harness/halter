@@ -696,31 +696,6 @@
       ]
     },
     {
-      "description": "A command had added something to Git repositories in the workspace that could start a program\noutside the sandbox. Written just after the command ended, and before its result. One for a\ncommand of a helper stands in the helper's record and in the session's.",
-      "type": "object",
-      "properties": {
-        "call_id": {
-          "description": "The id of the tool call that ran the command or asked the helper, or none for the user's\ncheck.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "findings": {
-          "description": "What it added, and whether it is gone.",
-          "$ref": "#/$defs/GitFindings"
-        },
-        "type": {
-          "type": "string",
-          "const": "git_checked"
-        }
-      },
-      "required": [
-        "type",
-        "findings"
-      ]
-    },
-    {
       "description": "A snapshot of the workspace could not be taken. The work goes on without it.",
       "type": "object",
       "properties": {
@@ -3390,51 +3365,6 @@
           ]
         }
       ]
-    },
-    "GitFinding": {
-      "description": "Something in a repository that could start a program.",
-      "type": "object",
-      "properties": {
-        "folder": {
-          "description": "The repository's folder, as a path inside the workspace when it lies there.",
-          "type": "string"
-        },
-        "names": {
-          "description": "The settings and hooks, such as `core.fsmonitor` and `hooks/pre-commit`.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "folder",
-        "names"
-      ]
-    },
-    "GitFindings": {
-      "description": "What a command had added to the settings and hooks of repositories.",
-      "type": "object",
-      "properties": {
-        "left": {
-          "description": "What could not be taken away, so it is still there.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/GitFinding"
-          }
-        },
-        "not_looked": {
-          "description": "Why the repositories could not be looked at after the command, when they couldn't.",
-          "type": "string"
-        },
-        "undone": {
-          "description": "What was taken away again.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/GitFinding"
-          }
-        }
-      }
     },
     "Guard": {
       "description": "A rule that Halter's code applies during a session, when its profile switches it on.",

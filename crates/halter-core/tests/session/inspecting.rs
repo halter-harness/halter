@@ -182,14 +182,6 @@ async fn the_second_request_adds_the_work_and_the_tools() {
     };
     assert_eq!(second.messages[..1], first.messages);
     assert_eq!(second.messages.len(), 3);
-    // Claude refuses reasoning that it gave when it had other tools.
-    assert!(matches!(
-        second.messages[1],
-        Message::Assistant {
-            earlier_changed: true,
-            ..
-        }
-    ));
     assert_eq!(tool_names(second), ["shell", "report_finding"]);
     let expected = "Here is the work.\n\n\
          <what_the_other_agent_ran>\n$ make test\n    12 passed\n</what_the_other_agent_ran>\n\n\

@@ -135,7 +135,6 @@ pub(super) fn section(
             | Entry::ApprovalDecided { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::HookFinished { .. }
-            | Entry::GitChecked { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }

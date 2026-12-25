@@ -784,7 +784,6 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
-                    | Entry::GitChecked { .. }
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
             )
@@ -967,7 +966,6 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
-        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }

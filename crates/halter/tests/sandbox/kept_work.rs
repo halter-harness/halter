@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
-use std::time::Duration;
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::helper::SharedModel;
@@ -21,7 +20,6 @@ use halter_core::session::{Command, SessionHandle, SessionSetup, inspect};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
-use tokio::time::timeout;
 
 use crate::host_question::{SESSION, Scratch, clock, done, reply};
 use crate::session_changes::real_store;
@@ -138,9 +136,11 @@ struct Left {
 }
 
 /// An inspection that is over: why it ended, what it left and what its commands answered.
+///
+/// Each event has a time limit of its own, since a busy machine starts the many programs of a whole
+/// inspection slowly.
 async fn over(scratch: &Scratch, mut handle: SessionHandle) -> (EndReason, Left, Vec<Line>) {
-    let helpers = scratch.sessions().join(SESSION).join("helpers");
-    all_events(&mut handle, &helpers).await;
+    while within_3_seconds(handle.events.recv()).await.is_some() {}
     let end = within_3_seconds(handle.finish())
         .await
         .expect("the session ends cleanly");
@@ -169,26 +169,9 @@ async fn over(scratch: &Scratch, mut handle: SessionHandle) -> (EndReason, Left,
             }),
             _ => None,
         });
+    let helpers = scratch.sessions().join(SESSION).join("helpers");
     let own = read_lines(&helpers, "1").expect("the inspector has a record");
     (end, left.expect("the inspection has a line"), own)
-}
-
-/// Waits until the session tells of nothing more. It fails when neither the session nor the inspector
-/// does anything for 3 seconds: the session tells nothing while its inspector works, and a busy
-/// machine starts the many programs of a whole inspection slowly.
-async fn all_events(handle: &mut SessionHandle, helpers: &Path) {
-    let mut lines_before = 0;
-    loop {
-        match timeout(Duration::from_secs(3), handle.events.recv()).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return,
-            Err(_) => {
-                let lines = read_lines(helpers, "1").map_or(0, |own| own.len());
-                assert!(lines > lines_before, "the inspection does nothing");
-                lines_before = lines;
-            }
-        }
-    }
 }
 
 fn answers(own: &[Line]) -> Vec<(ToolStatus, &str)> {

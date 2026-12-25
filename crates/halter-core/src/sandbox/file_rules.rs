@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::nested_git::WatchedPlaces;
 use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
 use crate::sandbox::bare_repository::HEAD;
 use crate::sandbox::changeable_link::{
@@ -397,26 +396,6 @@ impl FileRules {
             .chain(self.writable.iter().map(PathBuf::as_path))
     }
 
-    /// Where a command could change the settings and hooks of Git repositories that the user works
-    /// in, or none when the workspace is read-only and there is no other such folder. The temporary
-    /// and the cache folder are the session's own.
-    pub(crate) fn git_places(&self) -> Option<WatchedPlaces> {
-        // The cache is the first.
-        let of_the_policy = self.writable.iter().skip(1);
-        let also_searched: Vec<PathBuf> = of_the_policy
-            .filter(|path| !path.starts_with(&self.workspace))
-            .cloned()
-            .collect();
-        if self.workspace_access == WorkspaceAccess::ReadOnly && also_searched.is_empty() {
-            return None;
-        }
-        Some(WatchedPlaces {
-            also_searched,
-            writable: self.all_writable().map(Path::to_path_buf).collect(),
-            closed: self.protected.iter().chain(&self.hidden).cloned().collect(),
-        })
-    }
-
     /// Whether no command can change what is at `path`, or where it leads. A command of another
     /// session can write a workspace that is read-only in this one. A path that can't be followed
     /// to its end counts as in their reach, since nobody can say where it leads later.
@@ -712,24 +691,6 @@ mod tests {
                 .all_writable()
                 .any(|path| path == Path::new("/work/shop"))
         );
-    }
-
-    #[test]
-    fn repositories_are_searched_for_in_the_folders_of_the_policy_that_a_command_can_write() {
-        let searched = |writable: &[&str], access| {
-            let policy = PolicyPaths {
-                writable: writable.iter().map(PathBuf::from).collect(),
-                ..PolicyPaths::default()
-            };
-            let rules = FileRules::for_session(&session_paths(), &policy, access).unwrap();
-            rules.git_places().map(|places| places.also_searched)
-        };
-        let both = ["/work/shop/build", "/data"];
-        let outside = Some(vec![PathBuf::from("/data")]);
-        assert_eq!(searched(&both, WorkspaceAccess::Writable), outside);
-        assert_eq!(searched(&both, WorkspaceAccess::ReadOnly), outside);
-        assert_eq!(searched(&[], WorkspaceAccess::Writable), Some(Vec::new()));
-        assert_eq!(searched(&[], WorkspaceAccess::ReadOnly), None);
     }
 
     #[test]

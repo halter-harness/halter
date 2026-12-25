@@ -182,7 +182,6 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         | Entry::NotesWritten { .. }
         | Entry::Compacted { .. }
         | Entry::JobStarted { .. }
-        | Entry::GitChecked { .. }
         | Entry::JobEnded { .. }
         // The other helpers run inside a call, and an inspection goes on until its files are put back.
         | Entry::HelperStarted {

@@ -113,37 +113,24 @@ fn commands_of_the_inspector(scratch: &Scratch) -> Vec<ToolStatus> {
     statuses(&own)
 }
 
-/// How a command that Halter can't read ends without a sandbox, under `policy` and with `flags`.
-fn unreadable_command_ends_as(policy: &str, flags: &[&str]) -> ToolStatus {
-    let replies = vec![
-        text("- one day works\n  words: It must work for one day."),
-        tool_call("h1", "shell", &json!({"command": "eval \"$(echo true)\""})),
-        text("All points hold."),
-    ];
-    let extra = [&["--sandbox", "outside"], flags].concat();
-    let (shown, scratch, _) = inspected(replies, policy, &extra);
-    assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
-    let ended = commands_of_the_inspector(&scratch);
-    assert_eq!(ended.len(), 1, "{ended:?}");
-    ended[0]
-}
-
 #[test]
-fn a_command_that_can_not_be_read_does_not_run_without_a_sandbox() {
-    let ended = unreadable_command_ends_as("", &[]);
-    assert_eq!(ended, ToolStatus::RefusedByBoundary);
-}
-
-#[test]
-fn a_command_that_can_not_be_read_runs_when_the_policy_says_refuse() {
-    let ended = unreadable_command_ends_as("when_asked = \"refuse\"\n", &[]);
-    assert_eq!(ended, ToolStatus::Completed);
-}
-
-#[test]
-fn a_command_that_can_not_be_read_runs_when_the_flag_says_refuse() {
-    let ended = unreadable_command_ends_as("", &["--when-asked", "refuse"]);
-    assert_eq!(ended, ToolStatus::Completed);
+fn a_command_that_can_not_be_read_runs_without_a_sandbox_only_when_the_user_says_refuse() {
+    for (policy, flags, expected) in [
+        ("", vec![], ToolStatus::RefusedByBoundary),
+        ("when_asked = \"refuse\"\n", vec![], ToolStatus::Completed),
+        ("", vec!["--when-asked", "refuse"], ToolStatus::Completed),
+    ] {
+        let replies = vec![
+            text("- one day works\n  words: It must work for one day."),
+            tool_call("h1", "shell", &json!({"command": "eval \"$(echo true)\""})),
+            text("All points hold."),
+        ];
+        let mut extra = vec!["--sandbox", "outside"];
+        extra.extend(&flags);
+        let (shown, scratch, _) = inspected(replies, policy, &extra);
+        assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
+        assert_eq!(commands_of_the_inspector(&scratch), [expected], "{flags:?}");
+    }
 }
 
 #[test]

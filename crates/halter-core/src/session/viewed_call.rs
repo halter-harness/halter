@@ -102,7 +102,6 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
             | Entry::ToolCallFinished { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
-            | Entry::GitChecked { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }

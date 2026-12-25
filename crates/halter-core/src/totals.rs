@@ -184,7 +184,6 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
-        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }

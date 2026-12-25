@@ -20,8 +20,7 @@
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
 # Each job runs, then gets its one resume, which also runs again the trials a crashed run cut
 # off. A crashed resume's cut-off trials are left for a person, and the watch counts them. The
-# tries of a run graded twice are then graded again by halter-second-grades, and the findings of
-# inspectors are judged by halter-inspector-results after each half of their tasks. Every
+# tries of a run graded twice are then graded again by halter-second-grades. Every
 # 10 minutes a watch counts the running job, and when two checks in a row find its setup broken
 # it stops the batch and ends it. A run on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
@@ -352,16 +351,13 @@ run_batch() {
       continue
     fi
     # Only this server holds the images and tasks the tries are graded with. A grading that fails
-    # is named and the batch goes on, since it can run again from the jobs on Harbor Hub. So it
-    # does when the inspectors of a half can't all be judged.
-    case "${words[0]}" in
-      halter-second-grades | halter-inspector-results)
-        rm -f "$current_job"
-        echo "== ${words[*]}"
-        uv run "${words[@]}" </dev/null || echo "== ${words[0]} did not finish its work"
-        continue
-        ;;
-    esac
+    # is named and the batch goes on, since it can run again from the jobs on Harbor Hub.
+    if [ "${words[0]}" = halter-second-grades ]; then
+      rm -f "$current_job"
+      echo "== ${words[*]}"
+      uv run "${words[@]}" </dev/null || echo "== not every try was graded a second time"
+      continue
+    fi
     # A run line names its job only by its job file, and the resume line after it names the
     # same job's folder.
     job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"

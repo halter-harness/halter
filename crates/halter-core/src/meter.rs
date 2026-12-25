@@ -280,7 +280,6 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
-        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::SessionResumed { .. }

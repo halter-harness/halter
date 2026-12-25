@@ -1462,10 +1462,6 @@ impl State {
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
-            // A step shows only the first lines of its result.
-            Entry::GitChecked { findings, .. } => {
-                self.notice(crate::text_log::shown(&findings.for_the_user()));
-            }
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
             Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
@@ -6153,24 +6149,6 @@ mod tests {
             });
             assert_eq!(shown, wanted);
         }
-    }
-
-    #[test]
-    fn what_was_taken_out_of_a_repository_shows_as_a_notice() {
-        let mut state = working();
-        state.take_event(line(
-            5,
-            "00:02.000",
-            "git_checked",
-            serde_json::json!({
-                "call_id": "call-1",
-                "findings": {"undone": [{"folder": "lib", "names": ["core.pager"]}]}
-            }),
-        ));
-        let Some(Item::Notice { text }) = state.items.last() else {
-            panic!("no notice");
-        };
-        assert!(text.contains("removed new Git settings or hooks: core.pager in lib."));
     }
 
     #[test]

@@ -585,10 +585,8 @@ async fn a_wait_returns_at_once_when_the_model_has_not_read_a_message() {
     open.ask("look at the log").await;
     open.line(|entry| matches!(entry, Entry::UserMessage { .. }))
         .await;
-    // The write waits until the command reads, and Halter starts the command on this thread.
-    let opened = tokio::task::spawn_blocking(|| fs::write(gate, "go\n"));
+    fs::write(&gate, "go\n").unwrap();
     assert_eq!(open.end().await, EndReason::Completed);
-    opened.await.unwrap().unwrap();
     open.close().await;
 
     let waited = &completed(&scratch)[2];

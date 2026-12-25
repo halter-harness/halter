@@ -38,29 +38,6 @@ def test_each_ended_trial_is_counted_as_passed_failed_or_lost_with_its_exception
     assert health.cannot_count == []
 
 
-def test_only_a_job_of_inspectors_may_hold_no_pass(tmp_path: Path):
-    """It rebuilds work that failed, which then fails again."""
-    said = {
-        agent: problems(
-            job_health(
-                write_job(
-                    tmp_path,
-                    trials(10, "fail", rewards={"reward": 0}, agent=agent),
-                    name=agent,
-                    planned=20,
-                )
-            )
-        )
-        for agent in ("halter", "halter-inspector", "mini-swe-agent")
-    }
-    none_passed = ["10 ended and none passed"]
-    assert said == {
-        "halter": none_passed,
-        "halter-inspector": [],
-        "mini-swe-agent": none_passed,
-    }
-
-
 def test_a_class_the_table_does_not_list_cant_be_counted_and_is_a_problem(tmp_path: Path):
     job = write_job(tmp_path, trials(2, "crash", rewards=None, exception="RuntimeError"))
 

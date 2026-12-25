@@ -23,7 +23,7 @@ use crate::model::{
     Block, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
     Message, ModelRequest, ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
 };
-use crate::more_tools::{last_added, offered_tools, system_prompt_now};
+use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
 use crate::picture::{Picture, PictureBytes, SavedPicture};
 use crate::project_instructions::ProjectInstructions;
@@ -110,8 +110,6 @@ pub enum ContextError {
 ///   line is at or before the `through_seq` of a `pictures_cleared` line. The text ends with a line in
 ///   its place. The replies between it and what left it out are marked, since what came before them
 ///   has changed.
-/// - The replies from before the newest line that gave the session more tools are marked too, since
-///   the tools and the system prompt come before every message.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let path = active_path(lines);
     let Some((first, rest)) = path.split_first() else {
@@ -132,7 +130,6 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         missing_pictures: missing_pictures(rest),
         cleared_pictures: cleared_pictures(rest),
         offered: &tools,
-        changed_by: last_added(lines),
         replies: RepliesNow::of(lines),
         ..Messages::default()
     };
@@ -255,8 +252,8 @@ struct Messages<'a> {
     cleared_pictures: Vec<(u64, u64)>,
     /// Whether a result or a message so far has a picture that isn't missing, shown or left out.
     has_pictures: bool,
-    /// The newest line that changed the tools or a message which is built already. The replies before
-    /// that line were given when these were as they had been.
+    /// The newest line that changed a message which is built already. The replies before that line
+    /// were given when the message was as it had been.
     changed_by: Option<u64>,
     /// The tools the model is offered.
     offered: &'a [ToolSpec],
@@ -444,7 +441,6 @@ impl Messages<'_> {
             | Entry::CheckpointFailed { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
-            | Entry::GitChecked { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }

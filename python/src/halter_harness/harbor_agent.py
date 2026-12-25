@@ -161,8 +161,6 @@ class HalterAgent(BaseInstalledAgent):
     """
 
     options_model = HalterAgentOptions
-    # Halter's own command that does the work.
-    subcommand = "run"
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         """Check the settings, and refuse a model given to Harbor instead of the profile."""
@@ -218,16 +216,21 @@ class HalterAgent(BaseInstalledAgent):
         context: AgentContext,
     ) -> None:
         """Run the prompt to its end and raise the Harbor error for an ending that failed."""
-        await self.bring_work(self.render_instruction(instruction), environment)
-        run_help = await environment.exec(command=f"{BINARY} {self.subcommand} --help")
+        await self._upload_config_text(
+            environment,
+            content=self.render_instruction(instruction),
+            remote_path=INSTRUCTION,
+            filename="instruction.md",
+        )
+        run_help = await environment.exec(command=f"{BINARY} run --help")
         if run_help.return_code != 0:
             # Without the help text the flags can't be chosen, and running without them would
             # leave the trial waiting for an answer nobody gives.
             raise NonZeroAgentExitCodeError(
-                f"halter {self.subcommand} --help exited with status {run_help.return_code}: "
+                f"halter run --help exited with status {run_help.return_code}: "
                 f"{self._truncate_output(run_help.stdout)}"
             )
-        self._boundary_flags = self.boundary_flags(run_help.stdout or "")
+        self._boundary_flags = boundary_flags(run_help.stdout or "")
         saver = None
         if self._settings.save_first_done:
             keeper = KEEPERS[self._settings.save_first_done](environment, self.logs_dir)
@@ -265,24 +268,6 @@ class HalterAgent(BaseInstalledAgent):
             self._first_done = await saving
             raise
 
-    async def bring_work(self, instruction: str, environment: BaseEnvironment) -> None:
-        """Put into the sandbox what Halter is to work on."""
-        await self.upload_text(environment, instruction, INSTRUCTION)
-
-    async def upload_text(self, environment: BaseEnvironment, text: str, target: str) -> None:
-        """Write a file in the sandbox that Halter's user can read."""
-        await self._upload_config_text(
-            environment, content=text, remote_path=target, filename=Path(target).name
-        )
-
-    def boundary_flags(self, run_help: str) -> list[str]:
-        """The flags of the benchmark setting that this build knows, by the command's help."""
-        return boundary_flags(run_help)
-
-    def work_arguments(self) -> list[str]:
-        """What Halter's command is given besides its flags: here, to read standard input."""
-        return ["-"]
-
     def command(self) -> str:
         """The shell command that runs Halter and prints its last line on standard error.
 
@@ -291,7 +276,7 @@ class HalterAgent(BaseInstalledAgent):
         also takes as a cancel.
         """
         flags = [
-            self.subcommand,
+            "run",
             "--profile",
             PROFILE,
             "--output",
@@ -305,7 +290,7 @@ class HalterAgent(BaseInstalledAgent):
             flags += ["--max-cost-usd", str(self._settings.max_cost_usd)]
         flags += self._boundary_flags
         # The instruction comes on standard input, so its text never meets the shell.
-        halter = shlex.join([BINARY, *flags, *self.work_arguments()])
+        halter = shlex.join([BINARY, *flags, "-"])
         return (
             f"{halter} < {INSTRUCTION} > {EVENTS} 2> {STDERR} & echo $! > {PID_FILE}; "
             f"wait $!; status=$?; tail -n 1 {STDERR}; exit $status"
@@ -366,17 +351,12 @@ class HalterAgent(BaseInstalledAgent):
         A missing trace costs only the viewer, so it never fails a trial that ran.
         """
         try:
-            self.write_trace(
-                trace_from_record(read_record(record), self.helper_traces(record.parent))
-            )
+            trace = trace_from_record(read_record(record), self.helper_traces(record.parent))
+            text = json.dumps(trace, indent=2) + "\n"
+            write_new_file(self.logs_dir / TRACE_FILENAME, text.encode())
         # The trial's tokens and cost must still reach Harbor.
         except NOT_TRACED as error:
             self.logger.warning("no trace for Halter's record %s: %s", record, error)
-
-    def write_trace(self, trace: dict[str, Any]) -> None:
-        """Write a trace where Harbor looks for it."""
-        text = json.dumps(trace, indent=2) + "\n"
-        write_new_file(self.logs_dir / TRACE_FILENAME, text.encode())
 
     def helper_traces(self, session: Path) -> dict[int, dict[str, Any]]:
         """The traces of the helpers in a session's folder, by the helpers' numbers.

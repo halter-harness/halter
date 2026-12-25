@@ -3,11 +3,10 @@
 A comparison, or a run graded twice, needs the key each arm reads, a static Linux build of each
 Halter commit its arms name, and the task folders of each dataset its split file was drawn from. A
 Halter arm reads the key its profile names. A reference harness reads the one Harbor names for its
-model's provider. A measurement of inspectors needs its arms' keys, the judge's and one build. A
-task-check plan needs none of these, since Harbor reads its datasets by name and calls no model. A
-run on the held-out split is a confirm, and a confirm also needs the judge, which reads every
-passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the plan's
-hash like every other draw of a result. Each need is printed as one line for the batch
+model's provider. A task-check plan needs none of these, since Harbor reads its datasets by name and
+calls no model. A run on the held-out split is a confirm, and a confirm also needs the judge, which
+reads every passing try once the jobs end. Its line gives the seed of the judge's draw, taken from
+the plan's hash like every other draw of a result. Each need is printed as one line for the batch
 script to act on, keys and the judge first, so the script asks for their keys before the builds
 take their minutes:
 
@@ -29,14 +28,6 @@ from pathlib import Path
 from harbor.agents.agent_auth_resolution import PROVIDERS, provider_aliases
 
 from halter_harness.decision import Split
-from halter_harness.finding_judge import KEY_VARIABLE
-from halter_harness.inspector_plan import (
-    ARMS_FILE,
-    BadInspectorPlan,
-    has_arms,
-    profiles_of,
-    read_arms,
-)
 from halter_harness.result_settings import bootstrap_seed
 
 PLAN_FILE = "plan.toml"
@@ -70,8 +61,6 @@ def batch_inputs(experiment: Path) -> list[str]:
         plan = tomllib.loads(plan_bytes.decode())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"{experiment / PLAN_FILE}: can't be read: {error}") from None
-    if plan.get("kind") == "measurement" and has_arms(experiment):
-        return _inspector_inputs(experiment)
     arms = ARMS_OF_KIND.get(str(plan.get("kind")))
     if arms is None:
         return []
@@ -112,21 +101,6 @@ def batch_inputs(experiment: Path) -> list[str]:
             raise Refused(f"{split_path}: a dataset's benchmark, name or version is malformed")
         lines.append("dataset " + " ".join(fields))
     return lines
-
-
-def _inspector_inputs(experiment: Path) -> list[str]:
-    """What a measurement of inspectors needs: the arms' keys, the judge's and one build. The judge
-    works between the jobs, so it reads its key where the arms' keys are."""
-    try:
-        profiles = profiles_of(experiment)
-        commit = str(read_arms(experiment).get("commit"))
-    except BadInspectorPlan as error:
-        raise Refused(str(error)) from None
-    if not COMMIT_SHAPE.fullmatch(commit):
-        raise Refused(f"{ARMS_FILE}: {commit!r} is not a full commit id")
-    keys = [profile_key_variable(profile, name) for name, profile in profiles]
-    keys.append(KEY_VARIABLE)
-    return [f"key {key}" for key in dict.fromkeys(keys) if key] + [f"build {commit}"]
 
 
 def profile_key_variable(profile_path: Path, arm: str) -> str | None:
