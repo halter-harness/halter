@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use halter_core::nested_git::serve_watch::serve_watch;
 
@@ -14,6 +15,7 @@ pub(crate) fn git_watch_entry() -> ExitCode {
         Path::new("."),
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
+        SystemTime::now(),
     );
     match served {
         Ok(()) => ExitCode::SUCCESS,

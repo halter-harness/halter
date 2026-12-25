@@ -140,6 +140,7 @@ impl Repositories {
             unlisted,
             memory: _,
             links: _,
+            known: _,
         } = found;
         let state_of = |lead: PathBuf| {
             let state = LeadState::read(&lead, places);
@@ -183,6 +184,7 @@ impl Repositories {
             unlisted,
             memory: _,
             links: _,
+            known: _,
         } = found;
         let by_id: BTreeMap<FolderId, &Repository> =
             self.found.iter().map(|old| (old.id, old)).collect();
