@@ -22,12 +22,17 @@ pub(crate) struct MarkerFolder {
 }
 
 impl MarkerFolder {
-    /// Makes the folder of the program `program` in the store in the folder `store`.
+    /// Makes the folder of the program `program` in the store in the folder `store`. It is empty, also
+    /// when it was there.
     pub(crate) fn make(store: &Path, program: &str) -> io::Result<MarkerFolder> {
         let place = store.join(MARKERS_FOLDER).join(program);
         fs::create_dir_all(&place)?;
         let locked = File::open(&place)?;
         locked.try_lock()?;
+        // A program that was killed can have left one, and the watch would take it for its own.
+        for marker in fs::read_dir(&place)? {
+            fs::remove_file(marker?.path())?;
+        }
         Ok(MarkerFolder {
             place,
             _locked: locked,
@@ -92,6 +97,11 @@ mod tests {
         fs::create_dir(folder.join("gone")).unwrap();
         fs::write(folder.join("gone/marker"), "").unwrap();
         fs::write(folder.join("file"), "").unwrap();
+        fs::create_dir(folder.join("again")).unwrap();
+        fs::write(folder.join("again/marker"), "").unwrap();
+        let again = MarkerFolder::make(&store, "again").unwrap();
+        assert_eq!(fs::read_dir(again.place()).unwrap().count(), 0);
+        drop(again);
         let names = || {
             let entries = fs::read_dir(&folder).unwrap();
             let mut names: Vec<_> = entries

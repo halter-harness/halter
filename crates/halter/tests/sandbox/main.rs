@@ -18,6 +18,8 @@ mod job;
 mod job_tool;
 mod kept_work;
 #[cfg(target_os = "linux")]
+mod large_workspace;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_proxy;

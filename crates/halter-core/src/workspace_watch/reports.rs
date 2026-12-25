@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{fmt, fs};
 
 use tokio::sync::watch;
 
@@ -83,6 +83,12 @@ impl From<Unread> for Changes {
 pub struct WatchReader {
     number: u64,
     reports: Arc<Reports>,
+}
+
+impl fmt::Debug for WatchReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WatchReader").field(&self.number).finish()
+    }
 }
 
 impl WatchReader {

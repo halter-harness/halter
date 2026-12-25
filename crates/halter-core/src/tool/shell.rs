@@ -49,6 +49,7 @@ use crate::sandbox::own_ports::MemberPipes;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{PassedPipes, SANDBOX_EXEC, Seatbelt};
+use crate::shared_watch::SharedWatch;
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::error_lines::shown_between;
@@ -440,19 +441,30 @@ impl Shell {
     /// This shell, which takes away after each command what that command added to Git repositories
     /// in `places` and that could start a program outside the sandbox. A job is not watched.
     #[must_use]
-    pub fn watching_git(self, places: WatchedPlaces) -> Shell {
-        self.watching_git_together(places, SharedLook::default())
+    pub fn watching_git(mut self, places: WatchedPlaces) -> Shell {
+        self.git_watch = Some(GitWatch {
+            places,
+            look: SharedLook::default(),
+            watch: None,
+        });
+        self
     }
 
     /// As [`Shell::watching_git`], for one of the shells that share `look`. Their commands may run
-    /// side by side, and `places` are the same for all of them.
+    /// side by side, and `places` are the same for all of them. In a large workspace they look only
+    /// where `watch` tells of a change, as long as it tells of all.
     #[must_use]
     pub(crate) fn watching_git_together(
         mut self,
         places: WatchedPlaces,
         look: SharedLook,
+        watch: SharedWatch,
     ) -> Shell {
-        self.git_watch = Some(GitWatch { places, look });
+        self.git_watch = Some(GitWatch {
+            places,
+            look,
+            watch: Some(watch),
+        });
         self
     }
 

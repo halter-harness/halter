@@ -29,6 +29,7 @@ use crate::policy::CheckpointSettings;
 use crate::rewind::{masked_failure, masked_summary};
 use crate::rewind_plan::PAIRS_AT_ONCE;
 use crate::session::Event;
+use crate::shared_watch::SharedWatch;
 use crate::workspace_path::WorkspacePath;
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -158,6 +159,14 @@ impl CheckpointSetup {
         match self {
             CheckpointSetup::Off(CheckpointsOff::Flag | CheckpointsOff::Policy) => true,
             CheckpointSetup::On(_) | CheckpointSetup::Off(_) => false,
+        }
+    }
+
+    /// The watch over the workspace that the checkpoints go by, or none when the process takes none.
+    pub(crate) fn shared_watch(&self) -> Option<&SharedWatch> {
+        match self {
+            CheckpointSetup::On(store) => Some(store.copy.shared_watch()),
+            CheckpointSetup::Off(_) => None,
         }
     }
 

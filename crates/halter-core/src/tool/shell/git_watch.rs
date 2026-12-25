@@ -1,25 +1,45 @@
 //! The watch over the project's Git repositories around one command, taken in the session's sandbox
 //! through the halter binary's git watch mode.
 
+use std::future::ready;
+use std::mem;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use super::entry_process::{NoAnswer, ask_once};
 use super::{Ending, Launch, Shell};
 use crate::clock::Clock;
-use crate::nested_git::serve_watch::WatchRequest;
+use crate::nested_git::search_memory::{SearchMemory, Since};
+use crate::nested_git::serve_watch::{WatchRequest, WatchStep, Watched};
 use crate::nested_git::state::Repositories;
 use crate::nested_git::{GIT_WATCH_MODE, GitFindings, WatchedPlaces};
 use crate::sandbox::seatbelt::SANDBOX_EXEC;
+use crate::shared_watch::SharedWatch;
+use crate::workspace_path::WorkspacePath;
+use crate::workspace_watch::{Changes, WatchReader, WorkspaceWatch};
 
 /// How long one look may take. It takes a second or so in the largest projects.
 const LOOK_LIMIT: Duration = Duration::from_secs(60);
+
+/// The fewest folders in a workspace for which it is worth to ask what changed. In a smaller one a
+/// look at all of them is as fast: on a Mac it takes 12 ms for each thousand, and the question 30 ms.
+const WORTH_ASKING: usize = 4_000;
+
+/// The fewest files and folders for which it is worth to ask what changed, however few folders they
+/// lie in. Reading 100,000 names takes as long as reading 12,000 folders with little in them.
+const NAMES_WORTH_ASKING: usize = 40_000;
+
+/// How long the watch may take to say what changed. A look everywhere takes less.
+const ANSWER_LIMIT: Duration = Duration::from_secs(1);
+
+/// The most changes that a search goes by.
+const MOST_CHANGES: usize = 2_000;
 
 const TOO_LONG: &str = "it took too long";
 
@@ -41,10 +61,32 @@ pub(crate) struct SharedLook {
     /// user's, not even in a repository that the jobs can't write: a command can give a job a way
     /// in, as by a second name for a file.
     before_jobs: Arc<std::sync::Mutex<Option<Repositories>>>,
+    /// What the last search left for the next one.
+    last: Arc<Mutex<LastSearch>>,
+}
+
+/// What a search left for the next one, so that it can look only where something changed.
+#[derive(Debug, Default)]
+struct LastSearch {
+    seen: Option<SearchMemory>,
+    /// Every link in the workspace, sorted.
+    links: Vec<WorkspacePath>,
+    /// Hears of every change since that search began.
+    reader: Option<WatchReader>,
+}
+
+/// Whether one of `links`, which are sorted, was at `path` or below it.
+fn had_a_link(path: &WorkspacePath, links: &[WorkspacePath]) -> bool {
+    let inside = [path.as_bytes(), b"/"].concat();
+    let first = links.partition_point(|link| link.as_bytes() < inside.as_slice());
+    links.binary_search(path).is_ok()
+        || links
+            .get(first)
+            .is_some_and(|link| link.as_bytes().starts_with(&inside))
 }
 
 impl SharedLook {
-    fn before_jobs(&self) -> MutexGuard<'_, Option<Repositories>> {
+    fn before_jobs(&self) -> std::sync::MutexGuard<'_, Option<Repositories>> {
         self.before_jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -56,6 +98,90 @@ impl SharedLook {
 pub(super) struct GitWatch {
     pub(super) places: WatchedPlaces,
     pub(super) look: SharedLook,
+    /// What tells where something changed, if anything does.
+    pub(super) watch: Option<SharedWatch>,
+}
+
+impl GitWatch {
+    /// The watch over the workspace, when the last search found it worth to ask and it can tell of
+    /// every change from now on. The first call for a large workspace starts it, and it takes a
+    /// while to get there.
+    async fn reliable(&self, last: Option<&SearchMemory>) -> Option<&WorkspaceWatch> {
+        last.filter(|seen| seen.folders >= WORTH_ASKING || seen.names >= NAMES_WORTH_ASKING)?;
+        let watch = self.watch.as_ref()?.started().ok()?;
+        tokio::select! {
+            biased;
+            watching = watch.is_watching() => watching.ok()?,
+            () = ready(()) => return None,
+        }
+        watch.tells_of_all().await.then_some(watch)
+    }
+
+    /// Gets the next search ready. The place for what it leaves is empty until then, so the one after
+    /// a search that failed or was ended looks everywhere.
+    async fn prepare_search(&self, clock: &impl Clock) -> Prepared<'_> {
+        let mut place = self.look.last.lock().await;
+        let mut last = mem::take(&mut *place);
+        let watch = self.reliable(last.seen.as_ref()).await;
+        let since = match watch {
+            Some(watch) => since_last(watch, &mut last, clock).await,
+            None => None,
+        };
+        // A new one hears of all that changes after the search has begun.
+        if since.is_none() {
+            last.reader = watch.map(WorkspaceWatch::reader);
+        }
+        Prepared { place, last, since }
+    }
+}
+
+/// A search that is about to begin.
+struct Prepared<'a> {
+    /// Where to put what it leaves.
+    place: MutexGuard<'a, LastSearch>,
+    /// What the last one left and still holds after this one.
+    last: LastSearch,
+    /// What it can go on from, if anything.
+    since: Option<Since>,
+}
+
+/// What the next search can go on from: what the `last` one saw, which is taken out of it, and all
+/// that its reader heard of since. None when `watch` can't tell, or something could have changed
+/// without a word.
+async fn since_last(
+    watch: &WorkspaceWatch,
+    last: &mut LastSearch,
+    clock: &impl Clock,
+) -> Option<Since> {
+    let seen = last.seen.take()?;
+    let reader = last.reader.as_ref()?;
+    let told = tokio::select! {
+        biased;
+        told = watch.changes_for(reader, clock) => told.ok()?,
+        () = clock.sleep(ANSWER_LIMIT) => return None,
+    };
+    let changed = all_changes(told)?;
+    // An older link can lead elsewhere once one on its way is gone.
+    if changed.iter().any(|path| had_a_link(path, &last.links)) {
+        return None;
+    }
+    // Asked again, since a folder that is new can be one that the system does not watch.
+    watch
+        .tells_of_all()
+        .await
+        .then_some(Since { seen, changed })
+}
+
+/// The path of each of `changes`. None when the system lost track of some, or when there are so many
+/// that a search everywhere is as fast.
+fn all_changes(changes: Changes) -> Option<Vec<WorkspacePath>> {
+    let Changes {
+        mut changed,
+        permissions,
+        lost_track,
+    } = changes;
+    changed.extend(permissions);
+    (!lost_track && changed.len() <= MOST_CHANGES).then_some(changed)
 }
 
 impl Shell {
@@ -79,7 +205,7 @@ impl Shell {
                 () = clock.sleep(LOOK_LIMIT) => could_not(TOO_LONG.to_owned()),
             }
         };
-        let looked = self.repositories_before(watch, over).await?;
+        let looked = self.repositories_before(watch, over, clock).await?;
         looked.map(Some).map_err(could_not)
     }
 
@@ -96,8 +222,9 @@ impl Shell {
         let Some(watch) = &self.git_watch else {
             return Ok(Vec::new());
         };
-        let request = WatchRequest::Look(watch.places.clone());
-        let asked = self.ask_git_watch(&request, clock.sleep(LOOK_LIMIT)).await;
+        let asked = self
+            .ask_git_watch(watch, WatchStep::Look, clock.sleep(LOOK_LIMIT), clock)
+            .await;
         let now: Repositories = asked
             .unwrap_or_else(|()| Err(TOO_LONG.to_owned()))
             .map_err(|why| could_not_look(&why))?;
@@ -132,7 +259,7 @@ impl Shell {
         if !left_over && watch.look.before_jobs().is_none() {
             return GitFindings::default();
         }
-        let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT));
+        let looked = self.repositories_before(watch, clock.sleep(LOOK_LIMIT), clock);
         match looked.await.unwrap_or_else(|()| Err(TOO_LONG.to_owned())) {
             Ok(before) => self.undo_in_git(before, clock).await,
             Err(why) => GitFindings {
@@ -157,6 +284,7 @@ impl Shell {
         &self,
         watch: &GitWatch,
         over: impl Future<Output = T>,
+        clock: &impl Clock,
     ) -> Result<Result<Arc<Repositories>, String>, T> {
         let mut over = pin!(over);
         let mut look = tokio::select! {
@@ -171,8 +299,10 @@ impl Shell {
         let before = if let Some(before) = before_jobs {
             Arc::new(before)
         } else {
-            let request = WatchRequest::Look(watch.places.clone());
-            match self.ask_git_watch(&request, over).await? {
+            match self
+                .ask_git_watch(watch, WatchStep::Look, over, clock)
+                .await?
+            {
                 Ok(now) => Arc::new(now),
                 Err(why) => return Ok(Err(why)),
             }
@@ -192,10 +322,7 @@ impl Shell {
         let Some(watch) = &self.git_watch else {
             return GitFindings::default();
         };
-        let request = WatchRequest::Undo {
-            places: watch.places.clone(),
-            before: Repositories::clone(&before),
-        };
+        let step = WatchStep::Undo(Repositories::clone(&before));
         let mut over = pin!(clock.sleep(LOOK_LIMIT));
         let turn = tokio::select! {
             biased;
@@ -205,7 +332,7 @@ impl Shell {
         let too_long = || Err(TOO_LONG.to_owned());
         let asked = match turn {
             Some(mut look) => {
-                let asked = self.ask_git_watch(&request, over).await;
+                let asked = self.ask_git_watch(watch, step, over, clock).await;
                 // The other shells whose commands still run hold it too.
                 let is_last = Arc::strong_count(&before) == 2;
                 if is_last && matches!(asked, Ok(Ok(_))) {
@@ -222,9 +349,46 @@ impl Shell {
         findings.shown(&self.mask)
     }
 
-    /// Asks the git watch mode, in the sandbox, for one step. When `over` comes first, the mode is
-    /// ended, and what `over` gave is the error.
+    /// Has the git watch mode take one `step`, in the sandbox. When `over` comes first, the mode is
+    /// ended, and what `over` gave is the error. The search after one that failed or was ended looks
+    /// everywhere.
     async fn ask_git_watch<A: DeserializeOwned, T>(
+        &self,
+        watch: &GitWatch,
+        step: WatchStep,
+        over: impl Future<Output = T>,
+        clock: &impl Clock,
+    ) -> Result<Result<A, String>, T> {
+        let mut over = pin!(over);
+        let prepared = tokio::select! {
+            biased;
+            prepared = watch.prepare_search(clock) => prepared,
+            why = &mut over => return Err(why),
+        };
+        let Prepared {
+            mut place,
+            mut last,
+            since,
+        } = prepared;
+        let request = WatchRequest {
+            step,
+            places: watch.places.clone(),
+            since,
+        };
+        let ran: Result<Watched<A>, String> = self.run_git_watch(&request, over).await?;
+        Ok(ran.map(|watched| {
+            last.seen = watched.seen;
+            if let Some(mut links) = watched.links {
+                links.sort();
+                last.links = links;
+            }
+            *place = last;
+            watched.answer
+        }))
+    }
+
+    /// Runs the git watch mode for one request, until `over` comes first.
+    async fn run_git_watch<A: DeserializeOwned, T>(
         &self,
         request: &WatchRequest,
         over: impl Future<Output = T>,
@@ -264,4 +428,216 @@ impl Shell {
 
 fn could_not_look(why: &str) -> String {
     format!("the project's Git repositories could not be looked at: {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::clock::ManualClock;
+
+    fn path(path: &str) -> WorkspacePath {
+        WorkspacePath::new(path).expect("the tests use plain paths")
+    }
+
+    fn changes(changed: usize) -> Changes {
+        Changes {
+            changed: (0..changed).map(|file| path(&file.to_string())).collect(),
+            permissions: vec![path("opened")],
+            lost_track: false,
+        }
+    }
+
+    #[test]
+    fn changes_are_gone_by_only_when_all_are_told() {
+        let told = [path("0"), path("opened")];
+        assert_eq!(all_changes(changes(1)).as_deref(), Some(&told[..]));
+        let lost = Changes {
+            lost_track: true,
+            ..changes(1)
+        };
+        assert_eq!(all_changes(lost), None);
+        assert!(all_changes(changes(MOST_CHANGES - 1)).is_some());
+        assert_eq!(all_changes(changes(MOST_CHANGES)), None);
+    }
+
+    /// A workspace with a watch, and what the last search in it left. Its folder goes with it.
+    struct Watched {
+        scratch: PathBuf,
+        watch: GitWatch,
+        clock: ManualClock,
+    }
+
+    impl Watched {
+        fn new(name: &str) -> Watched {
+            let folder = format!("git-watch-{name}-{}", std::process::id());
+            let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/tmp")
+                .join(folder);
+            fs::create_dir_all(scratch.join("work")).expect("the build's folder is writable");
+            let scratch = scratch.canonicalize().expect("it was just made");
+            let watch = GitWatch {
+                places: WatchedPlaces::default(),
+                look: SharedLook::default(),
+                watch: Some(SharedWatch::new(
+                    scratch.join("work"),
+                    scratch.join("beside"),
+                    "run-1".to_owned(),
+                )),
+            };
+            Watched {
+                scratch,
+                watch,
+                clock: ManualClock::new(Timestamp::UNIX_EPOCH),
+            }
+        }
+
+        fn workspace_watch(&self) -> &WorkspaceWatch {
+            let watch = self.watch.watch.as_ref().expect("it has one");
+            watch.started().expect("the system watches the folder")
+        }
+
+        /// What the next search goes on from, and whether somebody hears of what changes after it.
+        /// The search then leaves that it saw `folders` with nothing in them.
+        async fn search(&self, folders: usize) -> (Option<Vec<WorkspacePath>>, bool) {
+            self.search_that_leaves(seen(folders, 0)).await
+        }
+
+        /// As [`Watched::search`], with what the search leaves.
+        async fn search_that_leaves(
+            &self,
+            seen: SearchMemory,
+        ) -> (Option<Vec<WorkspacePath>>, bool) {
+            let Prepared {
+                mut place,
+                mut last,
+                since,
+            } = self.watch.prepare_search(&self.clock).await;
+            let hears = last.reader.is_some();
+            last.seen = Some(seen);
+            last.links = vec![path("a/link"), path("link")];
+            *place = last;
+            (since.map(|since| since.changed), hears)
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            // What stays behind lies in the build's own temporary folder.
+            let _ = fs::remove_dir_all(&self.scratch);
+        }
+    }
+
+    fn seen(folders: usize, names: usize) -> SearchMemory {
+        let nothing = serde_json::json!({
+            "leads": [], "git_folders": [], "named_git": [], "led_on_by": null, "folders": folders,
+            "names": names,
+        });
+        serde_json::from_value(nothing).expect("it has every part")
+    }
+
+    #[tokio::test]
+    async fn a_search_goes_on_from_the_last_one_in_a_large_workspace_that_is_watched() {
+        let watched = Watched::new("large");
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
+        watched.workspace_watch().is_watching().await.unwrap();
+        fs::write(watched.scratch.join("work/early"), "").unwrap();
+        // This search looks everywhere, since nobody heard of what changed before.
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
+        watched.search(WORTH_ASKING).await;
+        fs::write(watched.scratch.join("work/file"), "").unwrap();
+        let (since, hears) = watched.search(WORTH_ASKING).await;
+        assert!(since.unwrap().contains(&path("file")));
+        assert!(hears);
+        // One that failed or was ended leaves nothing.
+        drop(watched.watch.prepare_search(&watched.clock).await);
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
+    }
+
+    #[tokio::test]
+    async fn a_search_looks_everywhere_when_a_link_is_gone() {
+        let watched = Watched::new("links");
+        watched.workspace_watch().is_watching().await.unwrap();
+        for expected in [(None, false), (None, true)] {
+            assert_eq!(watched.search(WORTH_ASKING).await, expected);
+        }
+        let folder = watched.scratch.join("work/a");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
+        fs::write(folder.join("file"), "").unwrap();
+        assert!(watched.search(WORTH_ASKING).await.0.is_some());
+    }
+
+    #[test]
+    fn a_link_is_known_at_a_path_and_below_it() {
+        let links = ["a-b", "a/link", "a/link-2", "b/c/link"].map(path);
+        for had in ["a", "a-b", "a/link", "b", "b/c", "b/c/link"] {
+            assert!(had_a_link(&path(had), &links), "{had}");
+        }
+        for never in ["a/lin", "a/link/below", "a-", "b/c/link-3", "c", "0"] {
+            assert!(!had_a_link(&path(never), &links), "{never}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_watched_in_a_small_workspace() {
+        let watched = Watched::new("small");
+        for _ in 0..3 {
+            let left = seen(WORTH_ASKING - 1, NAMES_WORTH_ASKING - 1);
+            assert_eq!(watched.search_that_leaves(left).await, (None, false));
+        }
+        assert!(!watched.scratch.join("beside").exists());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_with_many_files_in_one_folder_is_watched() {
+        let watched = Watched::new("files");
+        watched.workspace_watch().is_watching().await.unwrap();
+        let left = || seen(1, NAMES_WORTH_ASKING);
+        let first = watched.search_that_leaves(left()).await;
+        assert_eq!(first, (None, false));
+        let second = watched.search_that_leaves(left()).await;
+        assert_eq!(second, (None, true));
+        let (since, _) = watched.search_that_leaves(left()).await;
+        assert!(since.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_search_looks_everywhere_once_the_watch_has_ended() {
+        let watched = Watched::new("ended");
+        watched.workspace_watch().is_watching().await.unwrap();
+        for expected in [(None, false), (None, true)] {
+            assert_eq!(watched.search(WORTH_ASKING).await, expected);
+        }
+        let moved = watched.scratch.join("moved");
+        fs::rename(watched.scratch.join("work"), moved).unwrap();
+        assert!(!matches!(watched.search(WORTH_ASKING).await, (Some(_), _)));
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
+    }
+
+    /// macOS tells of a marker in any folder that is at the path, so this can't be done there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_search_looks_everywhere_when_the_watch_does_not_answer_in_time() {
+        let watched = Watched::new("silent");
+        let watch = watched.workspace_watch();
+        watch.is_watching().await.unwrap();
+        let mut last = LastSearch {
+            seen: Some(seen(1, 1)),
+            links: Vec::new(),
+            reader: Some(watch.reader()),
+        };
+        // The marker is made and never told of, since its folder is another one now.
+        let markers = watched.scratch.join("beside/markers/run-1");
+        fs::rename(&markers, watched.scratch.join("away")).unwrap();
+        fs::create_dir(&markers).unwrap();
+        let clock = &watched.clock;
+        let asked = since_last(watch, &mut last, clock);
+        let (since, ()) = tokio::join!(asked, clock.advance_through_sleep(ANSWER_LIMIT));
+        assert_eq!(since, None);
+    }
 }

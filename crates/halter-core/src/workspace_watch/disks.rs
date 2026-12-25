@@ -34,7 +34,7 @@ pub(super) struct Disks {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Mounted {
+pub(super) struct Mounted {
     number: u32,
     /// The number of the one that holds the place where this is mounted.
     on: u32,
@@ -117,6 +117,13 @@ impl Disks {
             .filter(|disk| place.starts_with(&disk.at) && is_on(disk));
         above.min_by_key(|disk| disk.at.components().count())
     }
+}
+
+/// What is mounted inside `workspace` now.
+pub(super) fn mounted_inside(workspace: &Path) -> io::Result<Vec<Mounted>> {
+    let mut mounted = mounted_around(workspace, &fs::read(MOUNTED)?);
+    mounted.retain(|disk| disk.at != workspace && disk.at.starts_with(workspace));
+    Ok(mounted)
 }
 
 /// What of `list` is mounted in `workspace` or above it.

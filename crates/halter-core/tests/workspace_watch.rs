@@ -500,3 +500,29 @@ async fn whatever_differs_after_random_changes_was_told() {
         before = after;
     }
 }
+
+#[tokio::test]
+async fn two_folders_that_trade_places_are_told_of_and_watched_on() {
+    let workspace = Workspace::new();
+    workspace.make_folder("one/deep");
+    workspace.make_folder("other/below");
+    let watch = workspace.watch().await;
+    let folder = File::open(workspace.at("")).unwrap();
+    rustix::fs::renameat_with(
+        &folder,
+        "one",
+        &folder,
+        "other",
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .unwrap();
+    let tells_of = async |expected: &[&str]| {
+        let changed = told(&watch).await.changed;
+        let are_told = paths(expected).iter().all(|path| changed.contains(path));
+        assert!(are_told, "{changed:?}");
+    };
+    tells_of(&["one", "other"]).await;
+    workspace.write("other/deep/file", "new");
+    workspace.write("one/below/file", "new");
+    tells_of(&["one/below/file", "other/deep/file"]).await;
+}

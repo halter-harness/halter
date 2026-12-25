@@ -39,7 +39,9 @@ use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
+use crate::session_checkpoints::CheckpointSetup;
 use crate::sha256::sha256_hex;
+use crate::shared_watch::SharedWatch;
 use crate::skills::SKILLS_VARIABLE;
 use crate::tool::output_file::{OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, SharedLook, Shell};
@@ -101,6 +103,8 @@ pub struct SessionSandbox {
     /// The one that its helpers share that may not write the workspace, since they can run side by
     /// side.
     explorers_git_look: SharedLook,
+    /// What tells them where something changed since the last look.
+    watch: SharedWatch,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -265,8 +269,14 @@ impl SessionSandbox {
                 )
             }
         };
+        let watch = SharedWatch::new(
+            rules.workspace.clone(),
+            beside(&rules.temp, WATCH_FOLDER_ENDING),
+            "session".to_owned(),
+        );
         Ok(SessionSandbox {
             rules,
+            watch,
             launcher,
             environment,
             tool,
@@ -281,6 +291,17 @@ impl SessionSandbox {
             git_look: SharedLook::default(),
             explorers_git_look: SharedLook::default(),
         })
+    }
+
+    /// This sandbox for a session with these `checkpoints`. The look at Git repositories goes by the
+    /// watch that they have, when they have one, so that there are not two.
+    #[must_use]
+    pub(crate) fn beside_checkpoints(mut self, checkpoints: &CheckpointSetup) -> SessionSandbox {
+        let of_the_same_files = |watch: &&SharedWatch| watch.workspace() == self.rules.workspace;
+        if let Some(watch) = checkpoints.shared_watch().filter(of_the_same_files) {
+            self.watch = watch.clone();
+        }
+        self
     }
 
     /// This sandbox for a session that offers background jobs. On Linux its commands and its jobs
@@ -445,7 +466,9 @@ impl SessionSandbox {
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
         match self.rules.git_places() {
-            Some(places) => shell.watching_git_together(places, self.git_look.clone()),
+            Some(places) => {
+                shell.watching_git_together(places, self.git_look.clone(), self.watch.clone())
+            }
             None => shell,
         }
     }
@@ -973,6 +996,10 @@ fn server_proxy_socket(temp: &Path, name: &str) -> PathBuf {
     let hash = sha256_hex(name.as_bytes());
     beside(temp, &format!(".mcp-{}.proxy", &hash[..8]))
 }
+
+/// What the name of the folder for the watch's markers has after that of the session's temporary
+/// folder, which it lies beside, where no command can write.
+pub const WATCH_FOLDER_ENDING: &str = ".watch";
 
 /// The path beside `folder` whose name is the folder's with `ending` after it.
 fn beside(folder: &Path, ending: &str) -> PathBuf {

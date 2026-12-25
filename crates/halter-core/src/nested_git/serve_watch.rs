@@ -1,33 +1,55 @@
 //! The two steps of a watch over the repositories, which the halter binary's hidden mode takes in
 //! the session's sandbox: a look before a command, and the undo after it.
 
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use super::WatchedPlaces;
+use super::folders::search;
+use super::search_memory::{SearchMemory, Since};
 use super::state::Repositories;
+use crate::workspace_path::WorkspacePath;
 
 /// What the hidden mode is asked for. Halter keeps what the look found while the command runs, out
 /// of the command's reach.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatchRequest {
-    /// Look at the repositories. The answer is what is there, as [`Repositories`].
-    Look(WatchedPlaces),
-    /// Look again and take away what is new and could start a program. The answer is the
-    /// [`GitFindings`](super::GitFindings).
-    Undo {
-        /// The places of the look.
-        places: WatchedPlaces,
-        /// What the look found.
-        before: Repositories,
-    },
+pub struct WatchRequest {
+    /// What to do.
+    pub step: WatchStep,
+    /// Where to look.
+    pub places: WatchedPlaces,
+    /// What the step before this one saw at the same places, with all that changed since. None to
+    /// look everywhere.
+    pub since: Option<Since>,
 }
 
-/// Takes the one step that `input` asks for in the workspace, and writes the answer on `output`,
-/// both as JSON.
+/// One step of the watch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchStep {
+    /// Look at the repositories. The answer is what is there, as [`Repositories`].
+    Look,
+    /// Look again and take away what is new since the look that found these, and could start a
+    /// program. The answer is the [`GitFindings`](super::GitFindings).
+    Undo(Repositories),
+}
+
+/// What the hidden mode says when a step is done.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Watched<A> {
+    /// The answer of the step.
+    pub answer: A,
+    /// What it saw, for the next one. None when that one has to look everywhere.
+    pub seen: Option<SearchMemory>,
+    /// Every link in the workspace, after a step that looked everywhere. After another one they are
+    /// the same as before it.
+    pub links: Option<Vec<WorkspacePath>>,
+}
+
+/// Takes the one step that `input` asks for in the workspace, and writes what it [`Watched`] on
+/// `output`, both as JSON.
 ///
 /// Fails with the reason when the request can't be read, or the workspace can't be found, and
 /// then nothing was done, or when the answer can't be written.
@@ -38,23 +60,41 @@ pub fn serve_watch(
 ) -> Result<(), String> {
     let request: WatchRequest = serde_json::from_reader(input)
         .map_err(|error| format!("the request cannot be read: {error}"))?;
-    match request {
-        WatchRequest::Look(places) => answer(
-            output,
-            &Repositories::look(workspace, &places).map_err(|error| not_searched(&error))?,
-        ),
-        WatchRequest::Undo { places, before } => {
-            let findings = before.undo_what_is_new(workspace, &places);
-            answer(output, &findings.map_err(|error| not_searched(&error))?)
+    let WatchRequest {
+        places,
+        since,
+        step,
+    } = request;
+    let mut found = search(workspace, &places, since.as_ref())
+        .map_err(|error| format!("the workspace cannot be found: {error}"))?;
+    let (seen, links) = (found.memory.take(), found.links.take());
+    match step {
+        WatchStep::Look => {
+            let answer = Repositories::look(found, &places);
+            send(
+                output,
+                &Watched {
+                    answer,
+                    seen,
+                    links,
+                },
+            )
+        }
+        WatchStep::Undo(before) => {
+            let answer = before.undo_what_is_new(found, workspace, &places);
+            send(
+                output,
+                &Watched {
+                    answer,
+                    seen,
+                    links,
+                },
+            )
         }
     }
 }
 
-fn not_searched(error: &io::Error) -> String {
-    format!("the workspace cannot be found: {error}")
-}
-
-fn answer(output: &mut impl Write, answer: &impl Serialize) -> Result<(), String> {
+fn send(output: &mut impl Write, answer: &impl Serialize) -> Result<(), String> {
     let mut line = serde_json::to_vec(answer).map_err(|error| error.to_string())?;
     line.push(b'\n');
     output

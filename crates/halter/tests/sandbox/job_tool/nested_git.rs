@@ -343,7 +343,7 @@ async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
     let failing = scratch.0.join("failing");
     fs::write(&failing, "").unwrap();
     let instead = format!(
-        "case \"$request\" in '{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac; \
+        "case \"$request\" in '{{\"step\":{{\"undo\"'*) if [ -e '{}' ]; then exit 1; fi;; esac; \
          exec bwrap \"$@\" <<< \"$request\"",
         failing.display()
     );
