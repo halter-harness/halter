@@ -2,7 +2,6 @@
 //! it can show.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use crate::active_path::active_path;
 use crate::attached_files::tag_not_closed_in;
@@ -36,21 +35,20 @@ const ASK_TO_TRY: &str = include_str!("prompt/inspector_work.md");
 const FILES_NOT_SHOWN: &str = "\n\n(You can't open the files that came with this message, and you see \
     none of its pictures. Leave out what only they say.)";
 
-/// The most model calls of one inspection.
-pub const MAX_TURNS: u32 = 20;
-
-/// How long one inspection may take.
-pub const LIMIT: Duration = Duration::from_mins(10);
+/// The most model calls of one inspection when the profile names no `max_turns`, which end an
+/// inspector that goes round in circles. How many it takes to try every point grows with the work,
+/// so no smaller number fits them all.
+const MAX_TURNS: u32 = 400;
 
 /// An inspector on the model of `profile`, which `model` reaches, with Halter's own instructions.
 #[must_use]
 pub fn inspector(profile: Profile, model: SharedModel) -> Helper {
     Helper {
         role: HelperRole::Inspector,
+        max_turns: profile.model.max_turns.unwrap_or(MAX_TURNS),
         profile,
         model,
         instructions: INSTRUCTIONS.to_owned(),
-        max_turns: MAX_TURNS,
     }
 }
 
