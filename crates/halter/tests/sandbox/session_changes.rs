@@ -43,7 +43,14 @@ pub(crate) async fn real_store(scratch: &Scratch, clock: &ManualClock) -> Checkp
     };
     let jobs = StoreJobs::new(StorePlace::Outside(halter().to_owned()), paths);
     let settings = CheckpointSettings::default();
-    let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, clock).await;
+    let store = CheckpointStore::open(
+        jobs,
+        "work-1".to_owned(),
+        "program-1".to_owned(),
+        &settings,
+        clock,
+    )
+    .await;
     store.expect("the store opens")
 }
 

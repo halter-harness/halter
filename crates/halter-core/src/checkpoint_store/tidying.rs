@@ -9,6 +9,7 @@ use std::process::Stdio;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint_store::marker_folder::remove_left_behind;
 use crate::checkpoint_store::object_reader::{ObjectReader, is_object_id};
 use crate::checkpoint_store::pack_joining::{ToJoin, has_new_packs, note_joined};
 use crate::checkpoint_store::serve_job::{StorePaths, locked_git, take_lock};
@@ -227,6 +228,8 @@ fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, 
         note_packing_of_everything(git.store()).map_err(|error| cannot_pack(&error))?;
         delete_references(git, &old)?;
     }
+    remove_left_behind(git.store(), now)
+        .map_err(|error| failure(&format!("removing old markers failed: {error}")))?;
     write_whole(&swept_file, now.as_second().to_string().as_bytes())
         .map_err(|error| failure(&format!("noting the time of the sweep failed: {error}")))?;
     let sessions = old.iter().filter(|it| it.starts_with(SESSION_REFERENCES));

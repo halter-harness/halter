@@ -34,7 +34,7 @@ fn snapshots(scratch: &Scratch) -> Vec<(Option<String>, Option<String>)> {
 }
 
 /// The folder of the one store that the scratch folder's Halter made.
-fn store(scratch: &Scratch) -> PathBuf {
+pub(crate) fn store(scratch: &Scratch) -> PathBuf {
     let stores = fs::read_dir(scratch.path().join("home/.halter/checkpoints"))
         .expect("Halter made its folder of stores");
     let mut stores: Vec<PathBuf> = stores

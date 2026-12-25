@@ -57,6 +57,7 @@ pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> Checkpo
             problem: mask.text(&problem),
         },
         CheckpointFailure::DiskFull
+        | CheckpointFailure::LowDisk { .. }
         | CheckpointFailure::LockBusy
         | CheckpointFailure::TimedOut
         | CheckpointFailure::Stopped

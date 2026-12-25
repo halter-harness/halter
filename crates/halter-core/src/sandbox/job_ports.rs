@@ -591,7 +591,15 @@ mod tests {
                 .contains(&format!("port {taken} can't be used"))
         );
         assert_eq!(names(folder.0.folder.clone()), ["answering"]);
-        check_is_free(free).unwrap();
+        // A process that another test starts just then holds a copy of the listener until its program
+        // runs.
+        let is_free = async {
+            while check_is_free(free).is_err() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let limit = Duration::from_secs(3);
+        tokio::time::timeout(limit, is_free).await.unwrap();
         assert_eq!(
             check_is_free(taken).map_err(|error| error.kind()),
             Err(ErrorKind::AddrInUse)

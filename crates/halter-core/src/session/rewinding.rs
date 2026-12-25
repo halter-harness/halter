@@ -6,6 +6,7 @@ use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::event::{Entry, Line};
 use crate::job_ending::JobEnding;
+use crate::live_copy::SnapshotNeeds;
 use crate::model::ModelClient;
 use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
@@ -16,6 +17,7 @@ use crate::rewind::{
 };
 use crate::rewind_plan::Include;
 use crate::rewind_targets::unfinished_rewind;
+use crate::workspace_path::WorkspacePath;
 
 impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Tells the client what the rewind `to` would do, or why it can't be done.
@@ -77,7 +79,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Tells the client what the session has changed in its workspace, with the snapshot of the
     /// workspace that it takes first.
     pub(super) async fn tell_changes(&mut self) -> Result<(), SessionError> {
-        let now = self.snapshot_now().await?;
+        let now = self.snapshot_now(0).await?;
         let changes = self
             .rewound_session()
             .changes(now, self.clock.now(), &self.clock)
@@ -217,7 +219,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let taken = match to.kind {
             RewindKind::Conversation => None,
-            RewindKind::FilesAndConversation | RewindKind::Files => self.snapshot_now().await?,
+            RewindKind::FilesAndConversation | RewindKind::Files => {
+                self.snapshot_now(to.target).await?
+            }
         };
         Ok(self.prepare_from(to, taken).await)
     }
@@ -240,11 +244,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// A snapshot of the workspace as it is now, or why it failed. None when the session takes no
     /// checkpoints.
+    ///
+    /// What the session changed after the line `target` is in it even when the first copy of the
+    /// workspace has not got there, so that all of it can be taken back.
     pub(super) async fn snapshot_now(
         &mut self,
+        target: u64,
     ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
         self.wait_for_first_snapshot().await?;
-        let taken = self.checkpoints.take(&self.clock).await;
+        let touched = self.rewound_session().touched(target, &self.clock).await;
+        let needs = SnapshotNeeds::of_a_rewind(&touched);
+        let taken = self.checkpoints.take(needs, &self.clock).await;
         Ok(taken.or_else(|| self.checkpoints.ended().map(Err)))
     }
 
@@ -259,12 +269,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             FilesPart::NotAsked => (Receipt::default(), None),
             FilesPart::Untouched(reason) => (untouched_receipt(reason), None),
             FilesPart::Unfinished(reason) => {
-                (unfinished_receipt(reason), self.workspace_after().await?)
+                (unfinished_receipt(reason), self.workspace_after(&[]).await?)
             }
             FilesPart::Planned(files) => {
                 let start = || self.shell.restore(&self.workspace);
                 let restored = restore(&files, start, &self.clock).await;
-                let after = self.workspace_after().await?;
+                let paths = files.plan.restore.iter().map(|it| it.path.clone());
+                let after = self.workspace_after(&paths.collect::<Vec<_>>()).await?;
                 (receipt(files.plan, restored), after)
             }
         };
@@ -288,17 +299,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(())
     }
 
-    /// The snapshot after a rewind, without which the rewind can't be undone. A failed one gets
-    /// its line.
-    async fn workspace_after(&mut self) -> Result<Option<String>, SessionError> {
-        let taken = self.checkpoints.take(&self.clock).await;
+    /// The snapshot after a rewind, without which the rewind can't be undone. What it `put_back` is
+    /// in it even when the copy of the workspace had to start over, as when that was an ignore
+    /// file. A failed one gets its line.
+    async fn workspace_after(
+        &mut self,
+        put_back: &[WorkspacePath],
+    ) -> Result<Option<String>, SessionError> {
+        let needs = SnapshotNeeds::of_a_rewind(put_back);
+        let taken = self.checkpoints.take(needs, &self.clock).await;
         self.or_failed_line(taken).await
     }
 
     /// Waits until the process's first snapshot has ended. A failed one gets its line, if it has
     /// none yet.
     async fn wait_for_first_snapshot(&mut self) -> Result<(), SessionError> {
-        let failure = self.checkpoints.first_failure().await;
+        let failure = self.checkpoints.first_failure(&self.clock).await;
         self.or_failed_line(failure.map(Err)).await?;
         Ok(())
     }

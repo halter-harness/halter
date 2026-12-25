@@ -60,9 +60,15 @@ async fn scripted_store(folder: &Path, workspace: PathBuf, arms: &str) -> Checkp
     };
     let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
     let settings = CheckpointSettings::default();
-    CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &clock())
-        .await
-        .expect("the store opens")
+    CheckpointStore::open(
+        jobs,
+        "work-1".to_owned(),
+        "program-1".to_owned(),
+        &settings,
+        &clock(),
+    )
+    .await
+    .expect("the store opens")
 }
 
 /// The failure of such a store as a record may hold it.

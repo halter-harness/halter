@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
+use std::ops::RangeInclusive;
 use std::path::Path;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,7 @@ use crate::checkpoint_store::fast_import::{Contents, NewSnapshot, OBJECTS_FOR_A_
 use crate::checkpoint_store::file_ledger::FileLedger;
 use crate::checkpoint_store::file_names::FileNames;
 use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::linked_files::LinkedFiles;
 use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{
@@ -46,13 +49,36 @@ pub struct GroupSize {
     pub bytes: u64,
 }
 
+/// How long one group should take. A command waits for the store while a group is copied, and a
+/// person does not notice this long. Shorter ones would spend much of their time on starting git.
+const ONE_GROUP_TAKES: Duration = Duration::from_millis(60);
+
+/// The fewest and the most files that are enough for one group, however fast the disk is.
+const FILES_IN_A_GROUP: RangeInclusive<usize> = 400..=5_000;
+
+/// How many bytes are enough for a group, for each file that would be.
+const BYTES_A_FILE: u64 = 13 * 1024;
+
 impl GroupSize {
-    /// 5,000 files or 64 MiB. Commands wait for the store while a group is copied, so it takes a
-    /// fraction of a second.
-    pub const DEFAULT: GroupSize = GroupSize {
-        files: 5_000,
-        bytes: 64 * 1024 * 1024,
-    };
+    /// The size of the first group, when nobody knows yet how fast this machine is.
+    pub const FIRST: GroupSize = GroupSize::of(1_000);
+
+    const fn of(files: usize) -> GroupSize {
+        GroupSize {
+            files,
+            bytes: files as u64 * BYTES_A_FILE,
+        }
+    }
+
+    /// The size for the next group, when one of this size `took` so long.
+    pub(crate) fn after(self, took: Duration) -> GroupSize {
+        let files = self.files as u128 * ONE_GROUP_TAKES.as_micros() / took.as_micros().max(1);
+        // One slow or fast group says little of the next.
+        let files = files.clamp(self.files as u128 / 4, self.files as u128 * 2);
+        let files = usize::try_from(files).unwrap_or(usize::MAX);
+        let (fewest, most) = FILES_IN_A_GROUP.into_inner();
+        GroupSize::of(files.clamp(fewest, most))
+    }
 }
 
 /// What one more group brought.
@@ -78,6 +104,7 @@ pub struct WorkspaceCopy {
     enough: GroupSize,
     ledger: FileLedger,
     file_names: FileNames,
+    linked_files: LinkedFiles,
 }
 
 impl WorkspaceCopy {
@@ -100,7 +127,13 @@ impl WorkspaceCopy {
             enough,
             ledger: FileLedger::new(store),
             file_names: FileNames::new(store),
+            linked_files: LinkedFiles::new(store),
         }
+    }
+
+    /// Makes the next groups as large as `enough`.
+    pub(crate) fn go_on_with(&mut self, enough: GroupSize) {
+        self.enough = enough;
     }
 
     /// Adds the next group of files. The first one starts at the workspace's top folder. Once the
@@ -141,6 +174,9 @@ impl WorkspaceCopy {
             });
         }
         self.ledger.catch_up().map_err(|error| no_ledger(&error))?;
+        self.linked_files
+            .catch_up()
+            .map_err(|error| no_ledger(&error))?;
         let group = self.next_group(git, note.as_ref(), &mut reader)?;
         if objects_at_most(&[].into(), &group.sorted.store) > OBJECTS_FOR_A_PACK {
             note_packing(store).map_err(|error| cannot_pack(&error))?;
@@ -237,6 +273,7 @@ impl WorkspaceCopy {
                 outside_rules: Some(before.rules.clone()),
             });
             let left_out = [&group.sorted.left_out[..], &stored.left_out].concat();
+            stored.add_linked(&mut self.linked_files, import, now)?;
             self.file_names
                 .add_copied(git.workspace(), stored.seen, &left_out, now)?;
             // The hidden paths are named again by each group.
@@ -400,4 +437,26 @@ fn no_new_copy(error: &io::Error) -> CheckpointFailure {
 
 fn no_ledger(error: &io::Error) -> CheckpointFailure {
     failure(&format!("keeping what files looked like failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_grows_or_shrinks_towards_the_time_it_should_take() {
+        let after = |files, millis| {
+            let next = GroupSize::of(files).after(Duration::from_millis(millis));
+            assert_eq!(next.bytes, next.files as u64 * 13 * 1024);
+            next.files
+        };
+        assert_eq!(after(1_000, 60), 1_000);
+        assert_eq!(after(1_000, 100), 600);
+        assert_eq!(after(1_000, 40), 1_500);
+        // One group moves it only so far.
+        assert_eq!(after(4_000, 8_000), 1_000);
+        assert_eq!(after(1_000, 0), 2_000);
+        assert_eq!(after(4_000, 1), 5_000);
+        assert_eq!(after(600, 8_000), 400);
+    }
 }

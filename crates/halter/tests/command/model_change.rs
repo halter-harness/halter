@@ -3,10 +3,12 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::Command;
 
 use halter_core::event::Entry;
 use serde_json::json;
 
+use crate::checkpoints_on::store;
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
@@ -416,6 +418,40 @@ fn the_last_prompt_is_taken_back_and_tried_again_on_the_picked_model() {
     let messages = again["messages"].to_string();
     assert!(messages.contains("make a file"), "{messages}");
     assert!(!messages.contains("The file is made"), "{messages}");
+}
+
+#[test]
+fn a_changed_model_goes_on_with_the_copy_of_the_workspace_that_the_first_one_began() {
+    let make = |name: &str| tool_call(name, "shell", &json!({"command": format!("echo > {name}")}));
+    let server = ModelServer::start(vec![
+        make("one"),
+        text("The file is made."),
+        make("two"),
+        text("The file is made."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("make a file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    save_another_model(&scratch, true);
+    halter.press("/model example-model-2\r");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
+    halter.press("make another file\r");
+    let ended = || scratch.record().matches("prompt_ended").count();
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
+
+    // Each copy has a name of its own there.
+    let copies = Command::new("git")
+        .arg("--git-dir")
+        .arg(store(&scratch))
+        .args(["for-each-ref", "refs/programs"])
+        .output();
+    let copies = String::from_utf8(copies.unwrap().stdout).unwrap();
+    assert_eq!(copies.lines().count(), 1, "{copies}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

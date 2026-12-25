@@ -19,6 +19,7 @@ const READ: &str = "the store can be read";
 /// does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
+    Linked,
     Names,
     Ledger,
     Contents,
@@ -30,6 +31,7 @@ impl Part {
     fn of(file: &Path) -> Part {
         let starts_with = |start: &str| file.starts_with(start);
         match file.to_str() {
+            Some("linked-files") => Part::Linked,
             Some("file-names") => Part::Names,
             Some("file-ledger") => Part::Ledger,
             _ if starts_with("objects") => Part::Contents,
@@ -41,7 +43,7 @@ impl Part {
 
     /// Whether its file grows in its place, so that a write can stop half way.
     fn can_tear(self) -> bool {
-        matches!(self, Part::Names | Part::Ledger)
+        matches!(self, Part::Linked | Part::Names | Part::Ledger)
     }
 }
 

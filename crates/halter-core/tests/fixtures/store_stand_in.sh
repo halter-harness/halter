@@ -4,6 +4,7 @@
 #
 # Each snapshot adds the text of the workspace's state.txt to `seen`, and is named after its place
 # in there. A file `answers/3` is run in place of the third snapshot's answer. A file
+# `answers/copy` is run in place of the copying of the workspace, which is whole at once. A file
 # `answers/compare` is run in place of the answer that nothing changed between two snapshots. No
 # snapshot leaves anything out, or lacks what nobody had looked at yet, except as a file
 # `answers/note 3` says it of the third one. With a file `no_summary`, the store can't be looked at.
@@ -24,7 +25,15 @@ case $job in
     files=${files%%\"*}
     echo '{"answer":{"Ok":{"files":'"$files"',"left_out":[],"unnamed":0,"bytes":5,"oldest_second":1799582400}}}'
     ;;
-*'"job":"snapshot"'*)
+*'"job":"copy"'*)
+    if [ -f answers/copy ]; then
+        . ./answers/copy
+    else
+        echo '{"progress":{"copied":{"files":1,"read":1,"is_whole":true}}}'
+        echo '{"answer":{"Ok":null}}'
+    fi
+    ;;
+*'"job":"snapshot'*)
     cat ../workspace/state.txt >> seen
     number=$(($(wc -l < seen)))
     if [ -f "answers/$number" ]; then

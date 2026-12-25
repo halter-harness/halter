@@ -31,7 +31,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         call_id: &str,
         question: &str,
     ) -> Result<ControlFlow<bool, String>, SessionError> {
-        let now = match self.checkpoint_before(Some(call_id), &[]).await? {
+        let now = match self.checkpoint_before(Some(call_id), &[], &[]).await? {
             Before::Ready { snapshot, .. } => snapshot.map(Ok),
             Before::Ended(why) => return Ok(ControlFlow::Break(why == EndReason::Cancelled)),
         };

@@ -91,7 +91,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         work: ToInspect,
     ) -> Result<EndReason, SessionError> {
         let work = Arc::new(work);
-        let before = match self.checkpoint_before(None, &[]).await? {
+        let before = match self.checkpoint_before(None, &[], &[]).await? {
             Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return Ok(end),
         };
