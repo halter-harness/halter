@@ -133,7 +133,7 @@ async fn stand_in_for_halter_in_a_pause(root: PathBuf) {
     let paused = within_3_seconds(jobs.pause()).await;
     paused.expect("the job can be paused");
     std::fs::write(place.path("paused"), "paused\n").expect("the test reads the pipe");
-    std::future::pending().await
+    std::future::pending::<()>().await;
 }
 
 /// Runs the test `name` once more in a process of its own, where it stands in for a Halter whose jobs

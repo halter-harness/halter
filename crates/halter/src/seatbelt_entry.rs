@@ -132,7 +132,7 @@ pub(crate) fn listen_for_stop() -> Result<StopSignal, String> {
     };
     let signal = listen(SignalKind::terminate())?;
     // Nothing reads this one. To be caught is enough to outlive it.
-    listen(SignalKind::hangup())?;
+    let _hang_up = listen(SignalKind::hangup())?;
     Ok(StopSignal { runtime, signal })
 }
 
