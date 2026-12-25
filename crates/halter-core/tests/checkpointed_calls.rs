@@ -12,6 +12,8 @@ mod checking;
 mod compacting;
 #[path = "checkpointed_calls/on_a_copy.rs"]
 mod on_a_copy;
+#[path = "fixtures/on_a_thread.rs"]
+mod on_a_thread;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,8 @@ use halter_core::session::{
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
+
+use crate::on_a_thread::on_a_thread;
 
 const SESSION: &str = "example-session";
 
@@ -1348,9 +1352,8 @@ async fn a_cancel_while_a_cut_off_call_is_closed_ends_the_prompt_with_its_result
         if held != "wait" {
             within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
             // The pipe opens once the store reads it.
-            let opened = tokio::task::spawn_blocking(move || {
-                fs::OpenOptions::new().write(true).open(pipe).unwrap()
-            });
+            let opened =
+                on_a_thread(move || fs::OpenOptions::new().write(true).open(pipe).unwrap());
             open_pipe = Some(within_3_seconds(opened).await.unwrap());
         }
         running.cancel().await;
@@ -1389,9 +1392,7 @@ async fn closing_a_cut_off_call_has_ten_seconds_when_the_prompts_time_is_over() 
         let (clock, running) = take_over_with(&scratch, checkpoints, short).await;
         within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
         // The pipe opens once the store reads it.
-        let opened = tokio::task::spawn_blocking(move || {
-            fs::OpenOptions::new().write(true).open(pipe).unwrap()
-        });
+        let opened = on_a_thread(move || fs::OpenOptions::new().write(true).open(pipe).unwrap());
         let open_pipe = within_3_seconds(opened).await.unwrap();
         // The ten seconds for the first snapshot began with the wait for the command's end.
         let left = if stuck == "first" { 7 } else { 10 };

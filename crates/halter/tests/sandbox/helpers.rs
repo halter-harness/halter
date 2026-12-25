@@ -35,6 +35,7 @@ use crate::host_question::{
     SESSION, Scratch, decide_hosts, done, prompt_end, reply, resume_setup, send,
 };
 use crate::job_tool::ports::while_halter_looks;
+use crate::on_a_thread::on_a_thread;
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;
 
@@ -446,7 +447,7 @@ async fn a_hook_that_the_user_switches_on_while_a_helper_runs_sees_its_next_comm
         let mut session = open(setup, script, None).expect("the session opens");
         send(&session, Command::Message("look around".to_owned())).await;
         // It opens once the helper's first command reads from it.
-        let opened = tokio::task::spawn_blocking(|| fs::File::create(pipe));
+        let opened = on_a_thread(|| fs::File::create(pipe));
         let go_on = opened.await.unwrap().unwrap();
 
         let switched = SwitchedHook {

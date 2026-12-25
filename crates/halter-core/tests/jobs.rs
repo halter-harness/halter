@@ -1,5 +1,8 @@
 //! Runs background jobs with a plain shell, with a test clock standing in for time.
 
+#[path = "fixtures/on_a_thread.rs"]
+mod on_a_thread;
+
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
@@ -12,6 +15,8 @@ use halter_core::jobs::{EndedJob, Jobs, MOST_AT_ONCE, job_output_file};
 use halter_core::tool::job_output::JobOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::Shell;
+
+use crate::on_a_thread::on_a_thread;
 
 /// A workspace with a session folder in it, removed when the test ends.
 struct Place {
@@ -275,7 +280,7 @@ async fn dropping_the_jobs_kills_them() {
     let held = place.root.join("held");
     let made = std::process::Command::new("mkfifo").arg(&held).status();
     assert!(made.unwrap().success());
-    let reading = tokio::task::spawn_blocking(move || fs::read_to_string(held).unwrap());
+    let reading = on_a_thread(move || fs::read_to_string(held).unwrap());
     // The test's end of the pipe closes once no process has the other end.
     let output = place.start(
         &mut jobs,

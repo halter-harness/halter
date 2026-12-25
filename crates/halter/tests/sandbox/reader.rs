@@ -17,6 +17,7 @@ use halter_core::file_reader::{Answer, FileReader, READER_MODE, ReadFailure, Rea
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
+use crate::on_a_thread::on_a_thread;
 use crate::support::{Scratch, clock, within_3_seconds, write_program};
 
 const ANSWER: &str = r#"{"reply":"identified","kind":{"kind":"pdf"}}"#;
@@ -122,7 +123,7 @@ async fn nothing_a_reader_left_running_outlives_its_answer() {
         let reader = scripted(&scratch, &script);
         assert_eq!(identify(&reader, b"").await, answer);
         // The pipe ends once nothing holds it any more.
-        let end = tokio::task::spawn_blocking(move || pipe.read_to_end(&mut Vec::new()));
+        let end = on_a_thread(move || pipe.read_to_end(&mut Vec::new()));
         within_3_seconds(end).await.unwrap().unwrap();
         fs::remove_file(left).unwrap();
     }

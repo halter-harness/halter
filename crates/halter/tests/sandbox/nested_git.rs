@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
 use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::on_a_thread::on_a_thread;
 #[cfg(target_os = "linux")]
 use crate::support::{LIMIT, clock, environment, unwatched};
 use crate::support::{run, within_3_seconds};
@@ -252,7 +253,7 @@ async fn what_the_sandbox_keeps_halter_from_taking_away_is_told_as_left() {
     assert!(made.unwrap().success());
     // Somebody outside the sandbox writes there while the command runs.
     let hook = git.join("hooks/pre-push");
-    let planted = tokio::task::spawn_blocking(move || {
+    let planted = on_a_thread(move || {
         fs::read(gate).unwrap();
         fs::write(hook, "planted").unwrap();
     });

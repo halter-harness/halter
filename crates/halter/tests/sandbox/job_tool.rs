@@ -26,6 +26,7 @@ use tokio::sync::Semaphore;
 
 use crate::free_port::port;
 use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::on_a_thread::on_a_thread;
 use crate::support::within_3_seconds;
 
 mod killed;
@@ -587,7 +588,7 @@ async fn a_wait_returns_at_once_when_the_model_has_not_read_a_message() {
     open.line(|entry| matches!(entry, Entry::UserMessage { .. }))
         .await;
     // The write waits until the command reads, and Halter starts the command on this thread.
-    let opened = tokio::task::spawn_blocking(|| fs::write(gate, "go\n"));
+    let opened = on_a_thread(|| fs::write(gate, "go\n"));
     assert_eq!(open.end().await, EndReason::Completed);
     opened.await.unwrap().unwrap();
     open.close().await;

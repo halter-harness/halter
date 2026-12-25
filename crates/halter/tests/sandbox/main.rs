@@ -28,6 +28,8 @@ mod local_server;
 mod macos;
 mod model;
 mod nested_git;
+#[path = "../../../halter-core/tests/fixtures/on_a_thread.rs"]
+mod on_a_thread;
 mod reader;
 mod restore;
 mod rewind_on_a_copy;

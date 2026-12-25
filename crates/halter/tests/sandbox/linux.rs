@@ -17,6 +17,7 @@ use halter_core::tool::shell::{Ending, Shell};
 use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 
+use crate::on_a_thread::on_a_thread;
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
     without_and_with, write_program,
@@ -373,7 +374,7 @@ async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
         async {
             let ran = run(&mut first, "echo > started; read -r _ < second").await;
             let go_on = scratch.path("work/go-on");
-            tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+            on_a_thread(move || fs::write(go_on, "\n"))
                 .await
                 .unwrap()
                 .unwrap();
@@ -381,7 +382,7 @@ async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
         },
         async {
             let started = scratch.path("work/started");
-            tokio::task::spawn_blocking(move || fs::read(started))
+            on_a_thread(move || fs::read(started))
                 .await
                 .unwrap()
                 .unwrap();
@@ -417,13 +418,13 @@ async fn a_command_of_one_session_does_not_open_a_missing_git_folder_to_anothers
     let mut first = sharing(&scratch, &rules);
     let waits = "echo > started; read -r _ < go-on; mkdir -p .git/hooks && echo made";
     let second = async {
-        tokio::task::spawn_blocking(move || fs::read(started))
+        on_a_thread(move || fs::read(started))
             .await
             .unwrap()
             .unwrap();
         remove_left_stand_ins(&scratch.path("halter-home"), &rules.workspace);
         let ran = run(&mut sharing(&scratch, &rules), "echo ran").await;
-        tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+        on_a_thread(move || fs::write(go_on, "\n"))
             .await
             .unwrap()
             .unwrap();
