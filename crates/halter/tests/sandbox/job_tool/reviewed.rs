@@ -13,7 +13,9 @@ use super::pause::setup;
 use super::ports::while_halter_looks;
 use super::{Reply, call};
 use crate::free_port::port;
-use crate::host_question::{Scratch, allowing_reviewer, done, prompt_end, resume_setup, send};
+use crate::host_question::{
+    Scratch, allowing_reviewer, done, end_of, prompt_end, resume_setup, send,
+};
 use crate::support::within_3_seconds;
 
 /// The model's start of a job that serves `port` and that the policy of [`setup`] asks about.
@@ -68,7 +70,7 @@ async fn the_reviewer_that_answers_on_a_resume_is_told_so_too() {
     let policy = setup.policy.clone();
     let model = ScriptedModel::new(vec![deploy(port)]);
     let session = start(setup, "fetch the page".to_owned(), model, None);
-    let ended = within_3_seconds(session.expect("the session starts").finish()).await;
+    let ended = end_of(session.expect("the session starts")).await;
     let waits = matches!(ended, Err(SessionError::WaitingForDecision { .. }));
     assert!(waits, "{ended:?}");
 
@@ -78,8 +80,7 @@ async fn the_reviewer_that_answers_on_a_resume_is_told_so_too() {
     let model = ScriptedModel::new(vec![done()]);
     let session = resume(stopped(&scratch), setup, None, model, Some(reviewer));
     let session = session.expect("the session resumes");
-    let ended = while_halter_looks(&clock, session.finish());
-    let ended = within_3_seconds(ended).await;
+    let ended = while_halter_looks(&clock, end_of(session)).await;
 
     assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
     was_told_of_the_job(&asked, port);

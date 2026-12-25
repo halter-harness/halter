@@ -30,8 +30,8 @@ use serde_json::json;
 use tokio::sync::{Barrier, watch};
 
 use crate::helpers::{Allowing, Reply, hook};
-use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
-use crate::support::within_3_seconds;
+use crate::host_question::{SESSION, Scratch, done, end_of, prompt_end, reply, resume_setup, send};
+use crate::support::while_it_goes_on;
 
 /// The model of every explorer of a test. Asked question number N, it answers "answer N".
 #[derive(Clone)]
@@ -211,7 +211,7 @@ fn results(lines: &[Line]) -> Vec<(ToolStatus, &str)> {
 
 #[tokio::test]
 async fn four_explorers_run_at_once_and_answer_in_the_order_they_were_asked() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         // Number 4 ends first and number 1 last. Number 5 is asked once those have ended.
         let backwards = |number| Some(if number == 5 { 4 } else { 4 - number });
@@ -255,7 +255,7 @@ async fn four_explorers_run_at_once_and_answer_in_the_order_they_were_asked() {
 
 #[tokio::test]
 async fn explorers_that_run_at_once_share_what_the_session_may_still_spend() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let mut setup = scratch.setup(Policy::default());
         setup.limits.max_cost_usd = Some(0.9);
@@ -283,7 +283,7 @@ async fn explorers_that_run_at_once_share_what_the_session_may_still_spend() {
 
 #[tokio::test]
 async fn explorers_that_can_not_start_leave_a_reason_for_each_call() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let setup = scratch.setup(Policy::default());
         // A cap on the cost can't hold for a model whose price is not known.
@@ -324,7 +324,7 @@ async fn explorers_that_can_not_start_leave_a_reason_for_each_call() {
 
 #[tokio::test]
 async fn a_cancel_stops_every_explorer_and_keeps_the_answers_that_came_before_it() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let setup = scratch.setup(Policy::default());
         let only_the_second = |number| (number == 2).then_some(0);
@@ -349,7 +349,7 @@ async fn a_cancel_stops_every_explorer_and_keeps_the_answers_that_came_before_it
 
 #[tokio::test]
 async fn a_hook_switched_on_after_one_explorer_ended_counts_for_the_one_that_still_runs() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let guard = hook(HookTime::BeforeCall, false);
         let setup = SessionSetup {
@@ -402,7 +402,7 @@ fn cut_after(scratch: &Scratch, words: &str) {
 
 #[tokio::test]
 async fn after_a_kill_the_first_explorer_is_told_of_and_the_others_are_asked_again() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let setup = scratch.setup(Policy::default());
         let profile = setup.profile.clone();
@@ -418,7 +418,7 @@ async fn after_a_kill_the_first_explorer_is_told_of_and_the_others_are_asked_aga
         let model = ScriptedModel::new(vec![reply(StopReason::EndTurn, vec![again])]);
         setup.added_tools = vec![explore(profile, model)];
         let session = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
-        let end = session.expect("the session resumes").finish().await;
+        let end = end_of(session.expect("the session resumes")).await;
 
         assert_eq!(end.expect("the prompt runs"), EndReason::Completed);
         let lines = scratch.lines();
@@ -442,7 +442,7 @@ async fn after_a_kill_the_first_explorer_is_told_of_and_the_others_are_asked_aga
 
 #[tokio::test]
 async fn a_cut_off_explorer_that_may_have_changed_files_is_not_called_safe_to_ask_again() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         // Its commands were followed by a hook, which the resumed session no longer has.
         let setup = SessionSetup {
@@ -458,7 +458,7 @@ async fn a_cut_off_explorer_that_may_have_changed_files_is_not_called_safe_to_as
         let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
         setup.added_tools = vec![explore(profile, ScriptedModel::new(vec![]))];
         let session = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
-        let end = session.expect("the session resumes").finish().await;
+        let end = end_of(session.expect("the session resumes")).await;
 
         assert_eq!(end.expect("the prompt runs"), EndReason::Completed);
         let lines = scratch.lines();
@@ -491,7 +491,7 @@ const ONE_BY_ONE: [&str; 8] = [
 
 #[tokio::test]
 async fn a_call_that_a_hook_judges_first_runs_alone() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let mut before = hook(HookTime::BeforeCall, true);
         before.set.tools = vec!["explore".to_owned()];
@@ -508,7 +508,7 @@ async fn a_call_that_a_hook_judges_first_runs_alone() {
 
 #[tokio::test]
 async fn a_call_that_the_user_is_asked_about_runs_alone() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let mut setup = scratch.setup(Policy::default());
         let mut asks_first = explore(setup.profile.clone(), ScriptedModel::new(vec![]));
@@ -523,7 +523,7 @@ async fn a_call_that_the_user_is_asked_about_runs_alone() {
 
 #[tokio::test]
 async fn explorers_on_a_model_that_halter_runs_take_turns() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let mut setup = scratch.setup(Policy::default());
         let model = &mut setup.profile.model;
@@ -539,7 +539,7 @@ async fn explorers_on_a_model_that_halter_runs_take_turns() {
 
 #[tokio::test]
 async fn an_explorer_whose_commands_a_hook_follows_runs_alone() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         // Such a hook may change files.
         let scratch = Scratch::new();
         let setup = SessionSetup {
@@ -597,7 +597,7 @@ impl ModelClient for OneAfterTheOther {
 
 #[tokio::test]
 async fn an_explorer_never_puts_back_what_was_taken_away_after_another_ones_command() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let extra = scratch.0.join("extra");
         let git = extra.join("lib/.git");

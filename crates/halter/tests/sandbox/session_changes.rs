@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::failed_snapshot::{TOKEN, failing_store, hanging_store, hidden_failure};
 use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::store::halter;
-use crate::support::within_3_seconds;
+use crate::support::{while_it_goes_on, within_3_seconds};
 
 /// A store of its own for the workspace of `scratch`.
 pub(crate) async fn real_store(scratch: &Scratch, clock: &ManualClock) -> CheckpointStore {
@@ -76,20 +76,12 @@ fn opened(scratch: &Scratch, checkpoints: CheckpointStore, commands: &[&str]) ->
 
 async fn prompt(session: &mut OpenSessionHandle) {
     send(session, Command::Message("go on".to_owned())).await;
-    loop {
-        // Each event has the time, since a busy machine starts the programs of a whole prompt slowly.
-        let event = within_3_seconds(session.events.recv()).await;
-        if let Event::Recorded(line) = event.expect("the prompt ends before the session")
-            && matches!(line.entry, Entry::PromptEnded { .. })
-        {
-            return;
-        }
-    }
+    while_it_goes_on(prompt_end(&mut session.events)).await;
 }
 
 async fn changes(session: &mut OpenSessionHandle) -> Result<Box<SessionChanges>, FilesUntouched> {
     send(session, Command::ReadChanges).await;
-    within_3_seconds(async {
+    while_it_goes_on(async {
         loop {
             match session.events.recv().await {
                 Some(Event::Changes(changes)) => return changes,
@@ -357,7 +349,7 @@ async fn the_advisor_gets_a_diff_of_the_sessions_changes_without_what_the_projec
         with_an_advisor(&scratch, store, vec![runs(&command), asks(), done()]);
     let words = format!("use {TOKEN}");
     send(&session, Command::Message(words)).await;
-    within_3_seconds(prompt_end(&mut session.events)).await;
+    while_it_goes_on(prompt_end(&mut session.events)).await;
     close(session).await;
 
     let text = read_by(&advisor);
@@ -436,7 +428,7 @@ async fn a_cancel_ends_the_wait_for_what_the_advisor_is_to_read() {
         let store = hanging_store(&scratch.0, scratch.0.join("work"), work).await;
         let (mut session, advisor) = with_an_advisor(&scratch, store, vec![asks(), done()]);
         send(&session, Command::Message("go on".to_owned())).await;
-        within_3_seconds(async {
+        while_it_goes_on(async {
             while let Some(event) = session.events.recv().await {
                 let asks = |entry: &Entry| matches!(entry, Entry::ToolCallStarted { name, .. } if name == ASK_ADVISOR);
                 if matches!(&event, Event::Recorded(line) if asks(&line.entry)) {
@@ -446,7 +438,7 @@ async fn a_cancel_ends_the_wait_for_what_the_advisor_is_to_read() {
         })
         .await;
         send(&session, Command::Cancel).await;
-        let end = within_3_seconds(prompt_end(&mut session.events)).await;
+        let end = while_it_goes_on(prompt_end(&mut session.events)).await;
         close(session).await;
 
         assert_eq!(end, EndReason::Cancelled);

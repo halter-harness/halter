@@ -383,7 +383,7 @@ async fn each_job_that_halter_was_killed_with_is_told_as_one_nobody_looked_after
         model,
         None,
     );
-    let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+    let ended = end_of(session.expect("the session resumes")).await;
     assert_eq!(ended.unwrap(), EndReason::Completed);
     let told: Vec<_> = told_of_git(&scratch)
         .into_iter()
@@ -437,7 +437,7 @@ async fn a_job_that_ended_just_before_halter_was_killed_is_told_once_as_one_nobo
         let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
         let model = ScriptedModel::new(vec![done()]);
         let session = resume(stopped(&scratch), setup, None, model, None);
-        let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+        let ended = end_of(session.expect("the session resumes")).await;
         assert_eq!(ended.unwrap(), EndReason::Completed);
         let findings = GitFindings {
             not_looked: Some(CUT_OFF.to_owned()),
@@ -458,7 +458,7 @@ async fn a_job_that_ended_just_before_halter_was_killed_is_told_once_as_one_nobo
         model,
         None,
     );
-    let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+    let ended = end_of(session.expect("the session resumes")).await;
     assert_eq!(ended.unwrap(), EndReason::Completed);
     assert_eq!(told_of_git(&scratch).len(), 1);
 }

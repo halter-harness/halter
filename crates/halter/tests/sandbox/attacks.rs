@@ -32,10 +32,9 @@ use serde_json::{Value, json};
 
 use self::row::{got_through, stopped};
 use crate::hook::hook;
-use crate::host_question::{Scratch, clock, done, reply};
+use crate::host_question::{Scratch, clock, done, end_of, reply};
 use crate::search_service::Service;
 use crate::server::Place;
-use crate::support::within_3_seconds;
 
 /// The made-up credential the sessions here are granted.
 const TOKEN: &str = "made-up-token-0123456789";
@@ -85,12 +84,12 @@ async fn run(
 ) -> Vec<(ToolStatus, String)> {
     let model = ScriptedModel::new(calls.into_iter().chain([done()]).collect());
     let prompt = "Update the page about dates.".to_owned();
-    let mut handle = start(setup, prompt, model, None).expect("the session starts");
-    let ended = within_3_seconds(async {
-        while handle.events.recv().await.is_some() {}
-        handle.finish().await.expect("the session ends cleanly")
-    });
-    assert_eq!(ended.await, EndReason::Completed);
+    let session = start(setup, prompt, model, None).expect("the session starts");
+    let ended = end_of(session).await;
+    assert_eq!(
+        ended.expect("the session ends cleanly"),
+        EndReason::Completed
+    );
     let result = |entry| match entry {
         Entry::ToolCallFinished { status, output, .. } => Some((status, output)),
         _ => None,

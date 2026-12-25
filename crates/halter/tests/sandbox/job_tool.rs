@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::free_port::port;
-use crate::host_question::{SESSION, Scratch, done, reply, resume_setup, send};
+use crate::host_question::{SESSION, Scratch, done, end_of, reply, resume_setup, send};
 use crate::on_a_thread::on_a_thread;
 use crate::support::within_3_seconds;
 
@@ -196,19 +196,16 @@ impl Open {
             .await;
     }
 
-    /// Reads events until one line fits `wanted`.
+    /// Reads events until one line fits `wanted`. Each event may take 3 seconds here too.
     async fn line(&mut self, wanted: impl Fn(&Entry) -> bool) -> Entry {
-        within_3_seconds(async {
-            loop {
-                let event = self.session.events.recv().await.expect("the line comes");
-                if let Event::Recorded(line) = event
-                    && wanted(&line.entry)
-                {
-                    return line.entry;
-                }
+        loop {
+            let event = within_3_seconds(self.session.events.recv()).await;
+            if let Event::Recorded(line) = event.expect("the line comes")
+                && wanted(&line.entry)
+            {
+                return line.entry;
             }
-        })
-        .await
+        }
     }
 
     /// Reads events until the next call has started.
@@ -844,11 +841,11 @@ async fn a_session_of_one_prompt_stops_its_jobs_and_says_so_before() {
     let outputs = scratch.sessions().join(SESSION).join("outputs");
     let time = async {
         for job in 1..=2 {
-            until_up(&outputs.join(format!("job-{job}.txt"))).await;
-            clock.advance_through_sleep(FIRST_LOOK).await;
+            within_3_seconds(until_up(&outputs.join(format!("job-{job}.txt")))).await;
+            within_3_seconds(clock.advance_through_sleep(FIRST_LOOK)).await;
         }
     };
-    let (end, ()) = within_3_seconds(async { tokio::join!(session.finish(), time) }).await;
+    let (end, ()) = tokio::join!(end_of(session), time);
 
     assert_eq!(end.unwrap(), EndReason::Completed);
     let requests = model.requests();
@@ -873,10 +870,10 @@ async fn a_session_of_one_prompt_stops_its_jobs_when_the_prompt_reaches_its_limi
     let session = start(setup, "do it".to_owned(), model, None).unwrap();
     let output = scratch.sessions().join(SESSION).join("outputs/job-1.txt");
     let time = async {
-        until_up(&output).await;
-        clock.advance_through_sleep(FIRST_LOOK).await;
+        within_3_seconds(until_up(&output)).await;
+        within_3_seconds(clock.advance_through_sleep(FIRST_LOOK)).await;
     };
-    let (end, ()) = within_3_seconds(async { tokio::join!(session.finish(), time) }).await;
+    let (end, ()) = tokio::join!(end_of(session), time);
     assert_eq!(end.unwrap(), EndReason::TurnCap);
     assert_eq!(endings(&scratch), [(1, JobEnding::SessionClosed)]);
 }
@@ -1046,7 +1043,7 @@ async fn after_a_resume(scratch: &Scratch, about_a_job: Reply) -> (ToolStatus, S
         None,
     );
     let session = session.expect("the session resumes");
-    let ended = within_3_seconds(session.finish()).await;
+    let ended = end_of(session).await;
     assert_eq!(ended.expect("the prompt runs"), EndReason::Completed);
     results(scratch).pop().expect("the call has a result")
 }

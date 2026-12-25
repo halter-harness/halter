@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::killed::stopped;
 use super::{Open, Reply, call, completed, endings, results, shell, start_job, with_jobs};
-use crate::host_question::{Scratch, done, resume_setup, send};
+use crate::host_question::{Scratch, done, end_of, resume_setup, send};
 use crate::support::within_3_seconds;
 
 #[cfg(target_os = "linux")]
@@ -398,7 +398,7 @@ async fn a_question_that_waits_for_a_later_process_comes_after_what_jobs_write_a
     };
     let model = ScriptedModel::new(vec![done()]);
     let session = resume(stopped(&scratch), setup, None, model, None);
-    let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
+    let ended = end_of(session.expect("the session resumes")).await;
 
     // The user saw the file as the job left it, so their yes holds.
     assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);

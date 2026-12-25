@@ -32,12 +32,12 @@ use serde_json::{Value, json};
 use crate::failed_snapshot::TOKEN;
 use crate::free_port::port;
 use crate::host_question::{
-    SESSION, Scratch, decide_hosts, done, prompt_end, reply, resume_setup, send,
+    SESSION, Scratch, decide_hosts, done, end_of, prompt_end, reply, resume_setup, send,
 };
 use crate::job_tool::ports::while_halter_looks;
 use crate::on_a_thread::on_a_thread;
 use crate::server::NOT_WRITTEN;
-use crate::support::within_3_seconds;
+use crate::support::while_it_goes_on;
 
 pub(crate) type Reply = Result<ModelReply, ModelFailure>;
 
@@ -145,7 +145,7 @@ fn helper_results(scratch: &Scratch) -> Vec<CallResult> {
 
 #[tokio::test]
 async fn a_helper_writes_the_workspace_and_no_part_of_git_s_folder() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let work = scratch.0.join("work");
         let made = Program::new("git").args(["init", "-q"]).arg(&work).status();
@@ -187,7 +187,7 @@ fn cannot_write(scratch: &Scratch) -> bool {
 
 #[tokio::test]
 async fn an_explorer_can_change_nothing_in_the_workspace() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let work = scratch.0.join("work");
         fs::write(work.join("notes.txt"), "as it was").unwrap();
@@ -211,7 +211,7 @@ async fn an_explorer_can_change_nothing_in_the_workspace() {
 
 #[tokio::test]
 async fn no_command_gets_the_key_of_a_helpers_model_that_the_policy_passes_on() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         // Cargo sets this one for each test.
         let key = "CARGO_PKG_VERSION";
         let policy = Policy {
@@ -244,7 +244,7 @@ async fn no_command_gets_the_key_of_a_helpers_model_that_the_policy_passes_on() 
 
 #[tokio::test]
 async fn a_helper_gets_none_of_the_sessions_credentials() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let mut setup = scratch.setup(Policy::default());
         let granted = setup.os_sandbox.take().unwrap().granting(
@@ -282,7 +282,7 @@ async fn a_helper_gets_none_of_the_sessions_credentials() {
 
 #[tokio::test]
 async fn a_helper_asks_nobody_about_a_host_and_its_line_names_it() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let setup = with_helper(
@@ -311,7 +311,7 @@ async fn a_helper_asks_nobody_about_a_host_and_its_line_names_it() {
 
 #[tokio::test]
 async fn a_host_the_person_allowed_is_the_helpers_too_and_stays_the_sessions_after_it() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let fetch = fetch(port());
         let setup = with_helper(
@@ -339,7 +339,7 @@ async fn a_host_the_person_allowed_is_the_helpers_too_and_stays_the_sessions_aft
 
 #[tokio::test]
 async fn a_helper_reads_its_own_long_outputs_and_not_the_sessions() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let session = scratch.sessions().join(SESSION);
         let numbers = "seq 1 50000";
@@ -414,7 +414,7 @@ pub(crate) fn hook(when: HookTime, is_on: bool) -> Hook {
 
 #[tokio::test]
 async fn an_explorer_may_change_files_through_a_hook_after_its_commands() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let setup = SessionSetup {
             hooks: vec![hook(HookTime::AfterCall, true)],
@@ -430,7 +430,7 @@ async fn an_explorer_may_change_files_through_a_hook_after_its_commands() {
 
 #[tokio::test]
 async fn a_hook_that_the_user_switches_on_while_a_helper_runs_sees_its_next_command() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let pipe = scratch.0.join("work/go-on");
         let made = Program::new("mkfifo").arg(&pipe).status();
@@ -483,7 +483,7 @@ async fn a_hook_that_the_user_switches_on_while_a_helper_runs_sees_its_next_comm
 
 #[tokio::test]
 async fn the_users_hooks_see_a_helpers_commands() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let hook = hook(HookTime::BeforeCall, true);
         let setup = SessionSetup {
@@ -505,7 +505,7 @@ async fn the_users_hooks_see_a_helpers_commands() {
 
 #[tokio::test]
 async fn a_helper_that_was_cut_off_during_a_command_is_told_as_one_nobody_looked_after() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let helper = vec![runs("h1", "true"), done()];
         let setup = with_helper(scratch.setup(Policy::default()), helper);
@@ -525,7 +525,7 @@ async fn a_helper_that_was_cut_off_during_a_command_is_told_as_one_nobody_looked
         let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
         let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
         let resumed = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
-        resumed.unwrap().finish().await.unwrap();
+        end_of(resumed.unwrap()).await.unwrap();
 
         let told: Vec<_> = scratch
             .lines()
@@ -543,7 +543,7 @@ async fn a_helper_that_was_cut_off_during_a_command_is_told_as_one_nobody_looked
 
 #[tokio::test]
 async fn what_a_helper_plants_in_a_nested_repository_is_told_in_the_session_too() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         // The sandbox maps root to another user, who must still be able to use the folder.
         let open = fs::Permissions::from_mode(0o777);
@@ -588,7 +588,7 @@ while True:
 /// A server can do for a helper what the helper itself may not, such as change a file.
 #[tokio::test]
 async fn a_helper_does_not_reach_the_port_of_a_job() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         fs::write(scratch.0.join("work/serve.py"), SERVER).unwrap();
