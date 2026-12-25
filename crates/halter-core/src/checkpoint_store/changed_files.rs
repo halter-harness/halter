@@ -637,6 +637,19 @@ mod tests {
     use crate::checkpoint_store::snapshot_note::FileModes;
 
     #[test]
+    fn a_snapshot_gives_git_each_file_and_every_folder_above_a_change() {
+        let path = |path: &str| WorkspacePath::new(path).unwrap();
+        let files = ["a/b/one", "a/b/two"].map(|file| ToStore {
+            path: path(file),
+            mode: None,
+            bytes: 1,
+        });
+        // The files, `a`, `a/b`, `c`, the workspace's own folder and the snapshot.
+        assert_eq!(objects_at_most(&[path("c/gone")].into(), &files), 7);
+        assert_eq!(objects_at_most(&[path("a/b/gone")].into(), &[]), 4);
+    }
+
+    #[test]
     fn a_hidden_path_is_found_under_the_name_it_is_listed_with() {
         let work = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")

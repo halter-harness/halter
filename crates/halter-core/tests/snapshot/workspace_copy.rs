@@ -231,6 +231,35 @@ fn contents_that_are_damaged_in_the_store_are_read_and_stored_again() {
 }
 
 #[test]
+fn a_damaged_object_that_cannot_be_removed_fails_the_copy() {
+    let project = Project::new();
+    project.write("a", "one");
+    project.copy_all("one", LATER);
+    let id = project.read(&["rev-parse", &format!("{}:a", project.copied("one"))]);
+    let id = String::from_utf8(id).unwrap();
+    let object = project
+        .store()
+        .join("objects")
+        .join(&id[..2])
+        .join(&id[2..40]);
+    // Removing a file fails where a folder has its name.
+    fs::remove_file(&object).unwrap();
+    fs::create_dir(&object).unwrap();
+    let size = GroupSize {
+        files: 10,
+        bytes: 1_000,
+    };
+    let mut copy = project.copy("two", size);
+    let failure = copy.add_group(&project.on_work(), LATER).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("removing a damaged object failed"),
+        "{failure}"
+    );
+}
+
+#[test]
 fn ignored_files_count_towards_a_group_too() {
     let project = Project::new();
     project.write(".gitignore", "*.log\n");

@@ -1,6 +1,5 @@
 //! The places of a workspace that a snapshot knows nothing of, since nobody had looked there yet.
 
-use std::collections::BTreeSet;
 use std::iter;
 
 use serde::{Deserialize, Serialize};
@@ -89,22 +88,42 @@ pub(crate) fn lies_at_or_in<'a>(
     path: &WorkspacePath,
     places: &'a [WorkspacePath],
 ) -> Option<&'a WorkspacePath> {
-    iter::successors(Some(path.clone()), WorkspacePath::folder)
-        .find_map(|path| places.binary_search(&path).ok().map(|at| &places[at]))
+    if places.is_empty() {
+        return None;
+    }
+    let path = path.as_bytes();
+    let slashes = (0..path.len()).rev().filter(|&at| path[at] == b'/');
+    // This is asked about each of many thousand places, so no path is copied for it.
+    iter::once(path.len()).chain(slashes).find_map(|end| {
+        let found = places.binary_search_by(|place| place.as_bytes().cmp(&path[..end]));
+        found.ok().map(|at| &places[at])
+    })
 }
 
 /// Those of `paths` that lie in no other one, sorted.
 fn outermost<'a>(paths: impl IntoIterator<Item = &'a WorkspacePath>) -> Vec<WorkspacePath> {
-    let all: BTreeSet<&WorkspacePath> = paths.into_iter().collect();
+    let mut all: Vec<&WorkspacePath> = paths.into_iter().collect();
+    // It takes hardly any time when they are sorted already, as most are.
+    all.sort();
+    all.dedup();
     let mut outermost: Vec<WorkspacePath> = Vec::new();
     for path in all {
+        // Many thousand can be side by side in one folder, and then the one before tells enough.
+        let is_beside_last = outermost.last().is_some_and(|last| are_beside(last, path));
         // What sorts between a folder and a path in it can be a name of its own, such as `a-b`
         // between `a` and `a/b`.
-        if lies_at_or_in(path, &outermost).is_none() {
+        if is_beside_last || lies_at_or_in(path, &outermost).is_none() {
             outermost.push(path.clone());
         }
     }
     outermost
+}
+
+/// Whether both paths lie in the same folder.
+fn are_beside(one: &WorkspacePath, other: &WorkspacePath) -> bool {
+    let folder = |path: &WorkspacePath| path.as_bytes().iter().rposition(|&byte| byte == b'/');
+    let ends = folder(one);
+    ends == folder(other) && ends.is_none_or(|end| one.as_bytes()[..end] == other.as_bytes()[..end])
 }
 
 #[cfg(test)]
@@ -137,6 +156,9 @@ mod tests {
         assert_eq!(found, not_known(&["a", "a-b"], &["a/x"]));
         assert_eq!(found.places(), paths(&["a", "a-b"]));
         assert_eq!(found.known(), paths(&["a/x"]));
+        // Two folders with names of the same length are still two.
+        let found = not_known(&["a", "a-b/x", "a/c/y"], &[]);
+        assert_eq!(found.places(), paths(&["a", "a-b/x"]));
     }
 
     #[test]
