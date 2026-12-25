@@ -211,6 +211,10 @@ impl Open {
                 eprintln!("{line}");
             }
         }
+        // Without names of hosts or ports, which it would ask the network for.
+        let ours: Vec<String> = ours.iter().map(u32::to_string).collect();
+        let files = ["-nP", "-p", &ours.join(",")];
+        eprintln!("{}", run("/usr/sbin/lsof", &files));
         panic!("{what}");
     }
 
