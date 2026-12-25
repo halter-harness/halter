@@ -226,7 +226,10 @@ impl Open {
     /// a prompt can start many programs, and a slow Mac takes longer for all of them.
     async fn end(&mut self) -> EndReason {
         loop {
-            let event = within_3_seconds(self.session.events.recv()).await;
+            let limit = Duration::from_secs(3);
+            let Ok(event) = tokio::time::timeout(limit, self.session.events.recv()).await else {
+                self.tell("the prompt hangs after the start");
+            };
             let event = event.expect("the prompt ends before the session");
             if let Event::Recorded(line) = event
                 && let Entry::PromptEnded { end, .. } = line.entry
