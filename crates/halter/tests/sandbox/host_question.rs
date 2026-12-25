@@ -3,8 +3,7 @@
 //! allows again only what the person allowed.
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision, Question};
@@ -43,6 +42,7 @@ use serde_json::json;
 use tokio::sync::mpsc::Receiver;
 
 use crate::free_port::port;
+use crate::new_folder::new_folder;
 use crate::support::{while_it_goes_on, within_3_seconds};
 
 pub(crate) const SESSION: &str = "example-host-question";
@@ -60,15 +60,12 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new() -> Scratch {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "halter-host-question-test-{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        );
         // The sandbox shows the session's temporary folder at /tmp, so a scratch folder under
         // the real /tmp would mean something else inside it.
-        let root = PathBuf::from("/var/tmp").join(name);
+        let root = new_folder("halter-host-question-test", |name| {
+            Path::new("/var/tmp").join(name)
+        });
+        let root = root.expect("the temporary folder is writable");
         for folder in ["work", "home", "halter/sessions"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }

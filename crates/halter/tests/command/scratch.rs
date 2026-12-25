@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +13,7 @@ use halter_core::record::Record;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+use crate::new_folder::new_folder;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::scratch_folder::scratch_folder;
 
@@ -39,30 +39,19 @@ pub(crate) const KEY: &str = "example-key-not-real";
 
 pub(crate) struct Scratch(PathBuf);
 
-/// Makes the scratch folder `name` in memory-backed `/dev/shm` where it can, else in the
+/// The start of each scratch folder's name.
+const NAME: &str = "halter-command-test";
+
+/// Makes a scratch folder in memory-backed `/dev/shm` where it can, else in the
 /// temporary folder.
 ///
 /// Halter syncs every record line and every edit to disk, and a slow shared disk can make those
 /// syncs alone take seconds. A sync to memory returns at once, so the tests time Halter rather
 /// than the disk.
-fn make_scratch_folder(name: &str) -> PathBuf {
-    let in_memory = Path::new("/dev/shm").join(name);
-    if fs::create_dir_all(&in_memory).is_ok() {
-        return in_memory;
-    }
-    let on_disk = std::env::temp_dir().join(name);
-    fs::create_dir_all(&on_disk).unwrap();
-    on_disk
-}
-
-/// A name no other scratch folder has.
-fn scratch_name() -> String {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "halter-command-test-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed)
-    )
+fn make_scratch_folder() -> PathBuf {
+    new_folder(NAME, |name| Path::new("/dev/shm").join(name))
+        .or_else(|_| new_folder(NAME, |name| std::env::temp_dir().join(name)))
+        .unwrap()
 }
 
 impl Scratch {
@@ -70,7 +59,7 @@ impl Scratch {
     /// program that lies in `/dev/shm` or under the real `/tmp`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn on_disk(base_url: &str) -> Scratch {
-        Scratch::filled(&scratch_folder(&scratch_name()), base_url)
+        Scratch::filled(&new_folder(NAME, scratch_folder).unwrap(), base_url)
     }
 
     /// As [`Scratch::with_checkpoints`], but the user's policy switches checkpoints off. A run
@@ -85,7 +74,7 @@ impl Scratch {
 
     /// Makes the folder, with a profile that points at `base_url`.
     pub(crate) fn with_checkpoints(base_url: &str) -> Scratch {
-        Scratch::filled(&make_scratch_folder(&scratch_name()), base_url)
+        Scratch::filled(&make_scratch_folder(), base_url)
     }
 
     /// Fills the new folder `path`.

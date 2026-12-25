@@ -46,6 +46,8 @@ mod model_change;
 mod model_server;
 mod models;
 mod named_files;
+#[path = "../sandbox/new_folder.rs"]
+mod new_folder;
 mod notes;
 mod only_local;
 mod recall_answers;
