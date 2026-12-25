@@ -30,6 +30,7 @@ mod local_server;
 mod macos;
 mod model;
 mod nested_git;
+mod new_folder;
 #[path = "../../../halter-core/tests/fixtures/on_a_thread.rs"]
 mod on_a_thread;
 mod reader;

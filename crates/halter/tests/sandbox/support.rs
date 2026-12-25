@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use tokio::time::{Instant, sleep};
 
+use crate::new_folder::new_folder;
 use crate::scratch_folder::scratch_folder;
 
 pub(crate) const LIMIT_DURATION: Duration = Duration::from_secs(120);
@@ -56,29 +57,22 @@ pub(crate) fn program_without_modes(scratch: &Scratch) -> PathBuf {
     program
 }
 
-/// A name no other scratch folder has.
-fn scratch_name() -> String {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "halter-sandbox-test-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
 impl Scratch {
     pub(crate) fn new() -> Scratch {
-        Scratch::at(scratch_folder(&scratch_name()))
+        Scratch::at(scratch_folder)
     }
 
     /// One with a short path wherever Halter is built. A socket's path has little more than 100
     /// bytes, and a socket in Halter's home folder needs some of them.
     #[cfg(target_os = "linux")]
     pub(crate) fn for_a_socket() -> Scratch {
-        Scratch::at(Path::new("/var/tmp").join(scratch_name()))
+        Scratch::at(|name| Path::new("/var/tmp").join(name))
     }
 
-    fn at(root: PathBuf) -> Scratch {
+    /// One where `place` puts its name.
+    fn at(place: fn(&str) -> PathBuf) -> Scratch {
+        let root = new_folder("halter-sandbox-test", place);
+        let root = root.expect("the temporary folder is writable");
         for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }
