@@ -63,6 +63,17 @@ def test_one_in_ten_go_on_since_the_resume_runs_them_again(tmp_path: Path):
     assert not earlier.exists()
 
 
+@pytest.mark.parametrize(("broken", "second"), [(1, 0), (2, STOP)])
+def test_in_a_small_job_one_broken_trial_goes_on_and_two_stop_it(
+    tmp_path: Path, broken: int, second: int
+):
+    job = write_job(tmp_path, trials(broken, "pull", **NO_SANDBOX), planned=8)
+    current, earlier = running(tmp_path, job), tmp_path / "watch-problem"
+
+    assert watch(current, earlier) == 0
+    assert watch(current, earlier) == second
+
+
 def test_a_job_that_fails_every_graded_try_is_left_to_run(tmp_path: Path):
     job = write_job(tmp_path, trials(20, "fail", rewards={"reward": 0}), planned=40)
     current, earlier = running(tmp_path, job), tmp_path / "watch-problem"
