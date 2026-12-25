@@ -674,7 +674,13 @@ fn a_session_reads_the_skill_that_comes_with_halter_from_its_copy() {
 fn only_a_session_with_the_browser_skill_gives_chromium_what_it_asks_for() {
     // What a refused name answers, from the system's `servers/bootstrap.h`.
     const NOT_PRIVILEGED: &str = "1100";
-    let take = json!({"command": "/usr/bin/python3 - <<'END'\n\
+    // The one in `/usr/bin` first looks for the real one, which takes seconds in each new sandbox.
+    let found = std::process::Command::new("/usr/bin/xcrun")
+        .args(["-f", "python3"])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(found.stdout).unwrap();
+    let script = " - <<'END'\n\
         import ctypes, os\n\
         system = ctypes.CDLL(None)\n\
         services = ctypes.c_uint.in_dll(system, 'bootstrap_port')\n\
@@ -685,7 +691,8 @@ fn only_a_session_with_the_browser_skill_gives_chromium_what_it_asks_for() {
         value, size = ctypes.c_int(), ctypes.c_size_t(4)\n\
         answer = ctypes.byref(value), ctypes.byref(size)\n\
         print(system.sysctlbyname(b'kern.hv_vmm_present', *answer, None, 0))\n\
-        END"});
+        END";
+    let take = json!({"command": format!("'{}'{script}", python.trim())});
     let turns = ["call_1", "call_2", "call_3"].map(|call| tool_call(call, "shell", &take));
     let turns = turns.into_iter().flat_map(|call| [call, text("Tried.")]);
     let server = ModelServer::start(turns.collect());
