@@ -150,7 +150,12 @@ async fn what_a_job_plants_in_a_repository_that_took_another_ones_place_is_gone(
     fs::remove_dir_all(scratch.0.join("work/lib")).unwrap();
     let_go_on(&scratch).await;
     open.close().await;
-    assert_nothing_planted(&scratch);
+    if cfg!(target_os = "macos") {
+        // Seatbelt closes the path itself, so the job makes no repository there at all.
+        assert!(!scratch.0.join("work/lib/.git").exists());
+    } else {
+        assert_nothing_planted(&scratch);
+    }
 }
 
 #[tokio::test]

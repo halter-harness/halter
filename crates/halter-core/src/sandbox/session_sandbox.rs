@@ -501,7 +501,8 @@ impl SessionSandbox {
     ///   the other jobs of the session, on macOS from those jobs that `ports` says so of. No other
     ///   port of it is. On Linux nothing else can listen on them on the computer from now on.
     /// - It can't write the `repositories`, folders of Git repositories in the project. One of them
-    ///   may be removed or replaced while it runs, which doesn't end the job.
+    ///   may be removed or replaced while it runs, which doesn't end the job. What comes in its place
+    ///   is open to the job on Linux and stays closed on macOS.
     ///
     /// Use it for this one job. Its proxy runs until the shell is dropped.
     ///
