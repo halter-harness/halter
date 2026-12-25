@@ -271,14 +271,14 @@ impl Running {
     fn end(mut self) -> impl Future<Output = Ended> {
         let waited_at = Location::caller();
         async move {
-            let end = within(PATIENCE, waited_at, async {
-                while let Some(event) = self.handle.events.recv().await {
-                    self.events.push(event);
-                }
-                self.handle.finish().await
-            })
-            .await
-            .expect("the session ends without an error");
+            // Each event has the time to itself, since a slow machine takes long for a session that
+            // starts many programs.
+            while let Some(event) = within(PATIENCE, waited_at, self.handle.events.recv()).await {
+                self.events.push(event);
+            }
+            let end = within(PATIENCE, waited_at, self.handle.finish())
+                .await
+                .expect("the session ends without an error");
             let lines = self
                 .events
                 .iter()
