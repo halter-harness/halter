@@ -1,6 +1,7 @@
 //! Writes contents and one snapshot into the store through a single `git fast-import`.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
@@ -28,6 +29,10 @@ pub(crate) enum Contents {
 /// How many answers are asked for before the first is read. Git stops reading when nobody takes its
 /// answers, and a pipe holds a few hundred of them.
 const ASKED_AT_ONCE: usize = 200;
+
+/// How many files of one folder have the folder moved while they are put into it. Git finds a file's
+/// folder three times for a move and once for each file without one.
+const FILES_FOR_A_MOVE: usize = 8;
 
 /// How git tells a stored file's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +75,8 @@ pub(crate) struct NewSnapshot<'a> {
     pub(crate) large_folders: &'a [LargeFolder],
     /// The files put in after that.
     pub(crate) files: &'a [StoredFile],
+    /// A name that nothing in the top folder has, neither before nor after.
+    pub(crate) free_name: &'a str,
     pub(crate) message: &'a str,
     pub(crate) taken: Timestamp,
 }
@@ -216,16 +223,15 @@ impl FastImport {
             }
             match path {
                 Some(path) => self.path(path)?,
-                None => self.orders.write_all(b"\"\"\n")?,
+                None => self.orders.write_all(b"\"\"")?,
             }
+            self.orders.write_all(b"\n")?;
         }
-        for file in snapshot.files.iter().filter(|file| is_left(&&file.path)) {
-            let mode = file.stored_as.mode();
-            match &file.contents {
-                Contents::Given(number) => write!(self.orders, "M {mode} :{number} ")?,
-                Contents::Stored(id) => write!(self.orders, "M {mode} {id} ")?,
+        let files: Vec<_> = snapshot.files.iter().collect();
+        for files in files.chunk_by(|one, next| one.path.folder() == next.path.folder()) {
+            if is_left(&&files[0].path) {
+                self.put_into_folder(files, snapshot.free_name)?;
             }
-            self.path(&file.path)?;
         }
         // The empty line ends the snapshot, so that git can tell its ids.
         write!(self.orders, "\nls :{number} \"\"\nget-mark :{number}\n")?;
@@ -239,6 +245,51 @@ impl FastImport {
         })
     }
 
+    /// Puts `files`, which are all in one folder, into the snapshot being written.
+    ///
+    /// For each file git goes through the names beside its folder, and through those beside each
+    /// folder above it, which takes long where one of them holds thousands of folders. So a folder
+    /// that gets many files stands in the top folder under `free_name` until it has them, unless it
+    /// is in the top folder anyway.
+    fn put_into_folder(&mut self, files: &[&StoredFile], free_name: &str) -> io::Result<()> {
+        let folder = files[0].path.folder();
+        let is_moved =
+            |folder: &WorkspacePath| files.len() >= FILES_FOR_A_MOVE && folder.folder().is_some();
+        let Some(folder) = folder.filter(is_moved) else {
+            return files.iter().try_for_each(|file| self.file(file, None));
+        };
+        let away = WorkspacePath::below(None, OsStr::new(free_name));
+        // Git moves only what is there, and with its first file the folder is.
+        self.file(files[0], None)?;
+        self.rename(&folder, &away)?;
+        for file in &files[1..] {
+            self.file(file, Some(&away))?;
+        }
+        self.rename(&away, &folder)
+    }
+
+    /// Puts `file` into the snapshot being written, in its own folder or in the one given.
+    fn file(&mut self, file: &StoredFile, folder: Option<&WorkspacePath>) -> io::Result<()> {
+        let mode = file.stored_as.mode();
+        match &file.contents {
+            Contents::Given(number) => write!(self.orders, "M {mode} :{number} ")?,
+            Contents::Stored(id) => write!(self.orders, "M {mode} {id} ")?,
+        }
+        match folder {
+            Some(folder) => self.path(&folder.join(file.path.name()))?,
+            None => self.path(&file.path)?,
+        }
+        self.orders.write_all(b"\n")
+    }
+
+    fn rename(&mut self, from: &WorkspacePath, to: &WorkspacePath) -> io::Result<()> {
+        self.orders.write_all(b"R ")?;
+        self.path(from)?;
+        self.orders.write_all(b" ")?;
+        self.path(to)?;
+        self.orders.write_all(b"\n")
+    }
+
     /// Has `reference` name the snapshot `id` once more, in place of the one just written.
     pub(crate) fn go_back(&mut self, reference: &str, id: &str) -> io::Result<()> {
         write!(self.orders, "reset {reference}\nfrom {id}\n\n")
@@ -250,7 +301,7 @@ impl FastImport {
         self.orders.write_all(b"\n")
     }
 
-    /// Writes `path` in quotes and ends the line. Git reads any other byte as it is.
+    /// Writes `path` in quotes. Git reads any other byte as it is.
     fn path(&mut self, path: &WorkspacePath) -> io::Result<()> {
         self.orders.write_all(b"\"")?;
         for &byte in path.as_bytes() {
@@ -260,7 +311,7 @@ impl FastImport {
                 _ => self.orders.write_all(&[byte])?,
             }
         }
-        self.orders.write_all(b"\"\n")
+        self.orders.write_all(b"\"")
     }
 
     fn answer(&mut self) -> io::Result<String> {

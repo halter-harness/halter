@@ -162,7 +162,7 @@ pub fn take_snapshot_of_changes(
     if objects_at_most(&roots, &sorted.store) > OBJECTS_FOR_A_PACK {
         note_packing(store).map_err(|error| cannot_pack(&error))?;
     }
-    let files = sorted.store.len();
+    let (files, limit) = (sorted.store.len(), coverage.limits.file_bytes);
     let is_long = next_batch(&sorted.store) < files;
     let mut report = |stored| {
         if is_long {
@@ -170,7 +170,6 @@ pub fn take_snapshot_of_changes(
         }
     };
     import(git.store_git(), |import| {
-        let limit = coverage.limits.file_bytes;
         let new = store_files(import, git, &sorted.store, limit, None, &mut report)?;
         new.add_linked(&mut linked_files, import, now)?;
         let left_out = [sorted.left_out, new.left_out].concat();
@@ -191,6 +190,7 @@ pub fn take_snapshot_of_changes(
             removed: &roots,
             large_folders: &large_folders,
             files: &new.files,
+            free_name: &stored.free_name(&new.files)?,
             message: &message,
             taken: now,
         })?;

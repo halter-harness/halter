@@ -1,7 +1,7 @@
 //! Tests of the copy of a workspace that is made group by group.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
@@ -471,6 +471,80 @@ fn a_damaged_list_of_read_files_costs_only_time() {
         assert_eq!(project.held(&project.copied(&program)), project.on_disk());
         assert_eq!(project.copy_all(&format!("then-{number}"), LATER), 0);
     }
+}
+
+/// Makes the store's list of read files as long as the one of a large workspace.
+pub(crate) fn make_long(project: &Project) {
+    let list = File::options()
+        .write(true)
+        .open(project.store().join("file-ledger"));
+    let list = list.expect("a copy was made");
+    list.set_len(5 * 1024 * 1024).expect("the disk has room");
+}
+
+#[test]
+fn a_copy_begins_before_it_reads_a_long_list_of_read_files() {
+    let project = Project::new();
+    project.write("top", "1");
+    for number in 0..150 {
+        project.write(format!("a/{number}"), "2");
+    }
+    project.write("a/deep/inside", "3");
+    project.copy_all("one", LATER);
+    make_long(&project);
+    let first_two = |program: &str, files: usize| {
+        let enough = GroupSize {
+            files,
+            bytes: u64::MAX,
+        };
+        let mut copy = project.copy(program, enough);
+        let mut add = || {
+            let group = copy.add_group(&project.on_work(), LATER).unwrap();
+            (group.files, group.read, group.is_whole)
+        };
+        [add(), add()]
+    };
+
+    assert_eq!(first_two("two", 100), [(151, 151, false), (1, 0, true)]);
+    assert_eq!(project.held(&project.copied("two")), project.on_disk());
+    // Files that are too many to be read again wait for the list.
+    assert_eq!(first_two("three", 20), [(151, 0, false), (1, 0, true)]);
+
+    // The file that was copied first is known under its name too.
+    project.link("top", "a/other");
+    project.write("a/other", "new");
+    let id = project.on_copy_of(
+        "two",
+        &ToSnapshot {
+            changed: [path("a/other")].into(),
+            ..ToSnapshot::default()
+        },
+    );
+    assert_eq!(project.held(&id.unwrap().unwrap()), project.on_disk());
+}
+
+#[test]
+fn a_copy_that_starts_over_keeps_what_another_program_noted_as_read() {
+    let project = Project::new();
+    for name in ["top", "a/one", "a/two", "b/deep/three"] {
+        project.write(name, name);
+    }
+    let mut copy = project.copy("one", FEW);
+    let mut add = || copy.add_group(&project.on_work(), LATER).unwrap();
+    assert!(!add().is_whole);
+    assert_eq!(project.copy_all("two", LATER), 1);
+    make_long(&project);
+    project.write("new", "new");
+    fs::remove_file(project.store().join("refs/programs/one")).unwrap();
+    let mut read = 0;
+    loop {
+        let group = add();
+        read += group.read;
+        if group.is_whole {
+            break;
+        }
+    }
+    assert_eq!(read, 1);
 }
 
 #[test]

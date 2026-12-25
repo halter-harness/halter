@@ -835,6 +835,25 @@ fn many_changes_in_one_folder_are_stored_with_those_around_it() {
 }
 
 #[test]
+fn folders_that_get_some_files_keep_those_around_them() {
+    let project = Project::new();
+    let folders = ["a", "a/b", "a/b/c", "x", "xx", "new/\"quoted\"\n\\", ".x"];
+    for name in ["a/b/old", "a/b/c/old", "a/old", "x/old", "xx/x/old", "xxx"] {
+        project.write(name, name);
+    }
+    let first = project.snapshot();
+    let mut told = Vec::new();
+    for folder in folders {
+        for number in 0..20 {
+            let name = format!("{folder}/{number}");
+            project.write(&name, &name);
+            told.push(name);
+        }
+    }
+    project.assert_holds_after(&first, &told);
+}
+
+#[test]
 fn what_is_gone_between_two_folders_with_many_changes_stays_gone() {
     let project = Project::new();
     project.write("a/b/gone", "1");
