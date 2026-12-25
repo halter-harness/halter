@@ -164,12 +164,54 @@ impl Open {
         for _ in 0..lasting {
             self.started += 1;
             let file = self.output_file(self.started);
-            within_3_seconds(async {
-                until_up(&file).await;
-                self.clock.advance_through_sleep(FIRST_LOOK).await;
-            })
-            .await;
+            let limit = Duration::from_secs(3);
+            if tokio::time::timeout(limit, until_up(&file)).await.is_err() {
+                self.tell("the job did not print `up`");
+            }
+            let look = self.clock.advance_through_sleep(FIRST_LOOK);
+            if tokio::time::timeout(limit, look).await.is_err() {
+                self.tell("the start did not wait for its first look");
+            }
         }
+    }
+
+    /// Fails with the record, the files and what the processes of this test program do.
+    fn tell(&self, what: &str) -> ! {
+        let session = self
+            .outputs
+            .parent()
+            .expect("it lies in the session's folder");
+        for folder in [session, &self.outputs] {
+            for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let text = fs::read_to_string(file.path()).unwrap_or_default();
+                eprintln!("== {}\n{text}", file.path().display());
+            }
+        }
+        let run = |program: &str, arguments: &[&str]| {
+            let ran = std::process::Command::new(program).args(arguments).output();
+            ran.map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        let all = run("ps", &["-axo", "pid=,ppid=,pgid=,stat=,etime=,command="]);
+        let mut ours = vec![std::process::id()];
+        let number = |line: &str, at| line.split_whitespace().nth(at)?.parse::<u32>().ok();
+        // A child can come before its parent in the list.
+        for _ in 0..5 {
+            for line in all.lines() {
+                if let (Some(pid), Some(parent)) = (number(line, 0), number(line, 1))
+                    && ours.contains(&parent)
+                    && !ours.contains(&pid)
+                {
+                    ours.push(pid);
+                }
+            }
+        }
+        for line in all.lines() {
+            if number(line, 0).is_some_and(|pid| ours.contains(&pid)) {
+                eprintln!("{line}");
+            }
+        }
+        panic!("{what}");
     }
 
     fn output_file(&self, job: u32) -> PathBuf {
