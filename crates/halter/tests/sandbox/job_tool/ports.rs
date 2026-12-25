@@ -3,6 +3,9 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 
+#[cfg(target_os = "macos")]
+use tokio::task::JoinSet;
+
 use super::*;
 
 #[cfg(target_os = "linux")]
@@ -88,17 +91,17 @@ fn says_that_it_answers(result: &str, port: u16) -> bool {
 /// whenever it waits for the next look.
 #[cfg(target_os = "macos")]
 pub(crate) async fn while_halter_looks<T>(clock: &ManualClock, done: impl Future<Output = T>) -> T {
-    let looks = async {
+    let clock = clock.clone();
+    // On a task of its own, so that a look alone doesn't count as something new for the test.
+    let mut looks: JoinSet<()> = JoinSet::new();
+    looks.spawn(async move {
         loop {
             clock
                 .advance_through_sleep(Duration::from_millis(200))
                 .await;
         }
-    };
-    tokio::select! {
-        done = done => done,
-        () = looks => unreachable!("it looks on"),
-    }
+    });
+    done.await
 }
 
 /// Waits for `done`. On Linux a job's server is heard of without a look.
@@ -457,7 +460,7 @@ async fn the_check_of_the_user_reaches_the_port_of_a_job() {
         None,
     );
     let session = session.expect("the session starts");
-    let ended = within_3_seconds(while_halter_looks(&clock, session.finish())).await;
+    let ended = while_halter_looks(&clock, end_of(session)).await;
 
     assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
     let lines = scratch.lines().into_iter();

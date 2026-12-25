@@ -28,7 +28,7 @@ use tokio::sync::mpsc::Receiver;
 use crate::failed_snapshot::{TOKEN, failing_store, hidden_failure};
 use crate::host_question::{Scratch, allowing_reviewer, done, prompt_end, reply, send};
 use crate::store::halter;
-use crate::support::{within_3_seconds, write_program};
+use crate::support::{while_it_goes_on, within_3_seconds, write_program};
 
 #[tokio::test]
 async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_review_and_the_result()
@@ -63,7 +63,7 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_revi
     let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, vec![call]), done()]);
     let (reviewer, reviewer_model) = allowing_reviewer(&scratch);
 
-    let ended = within_3_seconds(async {
+    let ended = while_it_goes_on(async {
         let mut session = open(setup, model, Some(reviewer)).expect("the session opens");
         send(&session, Command::Message("fetch the page".to_owned())).await;
         let ended = prompt_end(&mut session.events).await;
@@ -117,7 +117,7 @@ async fn a_credential_is_hidden_in_what_the_client_hears_of_the_store() {
         .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
     setup.checkpoints = CheckpointSetup::On(Box::new(store));
 
-    let told = within_3_seconds(async {
+    let told = while_it_goes_on(async {
         let mut session = open(setup, ScriptedModel::new(Vec::new()), None).expect("it opens");
         let told = loop {
             match session.events.recv().await {
@@ -181,7 +181,7 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
 
     let mut session = open(setup, model, None).expect("the session opens");
     send(&session, Command::Message("copy the file".to_owned())).await;
-    within_3_seconds(prompt_end(&mut session.events)).await;
+    while_it_goes_on(prompt_end(&mut session.events)).await;
     let to = RewindTo {
         target: 0,
         kind: RewindKind::Files,
@@ -189,11 +189,11 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
     };
     send(&session, Command::PreviewRewind(to)).await;
     send(&session, Command::ReadDifferences(to)).await;
-    let told = within_3_seconds(differences_told(&mut session.events)).await;
+    let told = while_it_goes_on(differences_told(&mut session.events)).await;
     fs::write(broken, "").expect("the scratch folder is writable");
     send(&session, Command::ReadDifferences(to)).await;
     assert_eq!(
-        within_3_seconds(differences_told(&mut session.events)).await,
+        while_it_goes_on(differences_told(&mut session.events)).await,
         Err(hidden_failure())
     );
     send(&session, Command::Close).await;

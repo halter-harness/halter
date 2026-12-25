@@ -33,7 +33,8 @@ use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{
-    Command, Event, OpenSessionHandle, SessionSetup, open, recorded_allowed_hosts,
+    Command, Event, OpenSessionHandle, SessionError, SessionHandle, SessionSetup, open,
+    recorded_allowed_hosts,
 };
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
@@ -42,7 +43,7 @@ use serde_json::json;
 use tokio::sync::mpsc::Receiver;
 
 use crate::free_port::port;
-use crate::support::within_3_seconds;
+use crate::support::{while_it_goes_on, within_3_seconds};
 
 pub(crate) const SESSION: &str = "example-host-question";
 
@@ -273,6 +274,13 @@ pub(crate) async fn prompt_end(events: &mut Receiver<Event>) -> EndReason {
     panic!("the session ended before the prompt did");
 }
 
+/// How a session of one prompt ended. Each event may take 3 seconds, since a slow machine takes long
+/// for all the programs of a prompt.
+pub(crate) async fn end_of(mut session: SessionHandle) -> Result<EndReason, SessionError> {
+    while within_3_seconds(session.events.recv()).await.is_some() {}
+    within_3_seconds(session.finish()).await
+}
+
 pub(crate) async fn send(session: &OpenSessionHandle, command: Command) {
     session
         .commands
@@ -342,7 +350,7 @@ async fn fetch_answering(scratch: &Scratch, port: u16, calls: &[&str], answer: D
 
 #[tokio::test]
 async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_command() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
 
@@ -386,7 +394,7 @@ async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_comma
 
 #[tokio::test]
 async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_command() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let host = format!("localhost:{port}");
@@ -438,7 +446,7 @@ async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_com
 
 #[tokio::test]
 async fn a_host_taken_back_is_asked_about_again_and_no_resume_allows_it() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let host = format!("localhost:{port}");
@@ -480,7 +488,7 @@ async fn a_host_taken_back_is_asked_about_again_and_no_resume_allows_it() {
 
 #[tokio::test]
 async fn a_host_taken_back_while_a_rewind_runs_stays_taken_back() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let again = Command::Message("fetch it again".to_owned());
         rewind_after_a_host_was_taken_back(|taken_back| [taken_back, again.clone()]).await;
         rewind_after_a_host_was_taken_back(|taken_back| [again.clone(), taken_back]).await;
@@ -555,7 +563,7 @@ fn host_changes(lines: &[Line]) -> Vec<(&'static str, Vec<String>)> {
 
 #[tokio::test]
 async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let changed = |host: &str| {
@@ -596,7 +604,7 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
 
 #[tokio::test]
 async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
 
         fetch_answering(&scratch, port(), &["call_1", "call_2"], Decision::Refused).await;
@@ -619,7 +627,7 @@ async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
 
 #[tokio::test]
 async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_goes_on() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
         let mut setup = scratch.setup(Policy::default());
@@ -642,7 +650,7 @@ async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_go
 
 #[tokio::test]
 async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
         let mut session =
@@ -664,7 +672,7 @@ async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
 
 #[tokio::test]
 async fn the_prompts_time_does_not_run_while_the_question_is_open() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let mut setup = scratch.setup(Policy::default());
@@ -734,7 +742,7 @@ async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option
     )
     .expect("the session resumes");
     assert_eq!(
-        session.finish().await.expect("the prompt runs"),
+        end_of(session).await.expect("the prompt runs"),
         EndReason::Completed
     );
     results(&scratch.lines())
@@ -745,7 +753,7 @@ async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option
 
 #[tokio::test]
 async fn a_resume_allows_again_what_the_person_allowed() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         fetch_answering(&scratch, port, &["call_1"], Decision::Allowed).await;
@@ -759,7 +767,7 @@ async fn a_resume_allows_again_what_the_person_allowed() {
 
 #[tokio::test]
 async fn a_host_question_left_open_is_closed_with_its_call_and_the_record_still_opens() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let record = scratch.sessions().join(SESSION).join("record.jsonl");
         let call = |id: &str, command: String| Block::ToolCall {
@@ -817,7 +825,7 @@ async fn a_host_question_left_open_is_closed_with_its_call_and_the_record_still_
 
 #[tokio::test]
 async fn a_session_opened_again_asks_about_a_new_host_and_not_about_an_allowed_one() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let session = open(
@@ -856,7 +864,7 @@ async fn a_session_opened_again_asks_about_a_new_host_and_not_about_an_allowed_o
 
 #[tokio::test]
 async fn a_resume_keeps_refusing_what_the_person_refused() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         fetch_answering(&scratch, port, &["call_1"], Decision::Refused).await;
@@ -870,7 +878,7 @@ async fn a_resume_keeps_refusing_what_the_person_refused() {
 
 #[tokio::test]
 async fn a_refuse_rule_added_before_a_resume_wins_over_what_the_person_allowed() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         fetch_answering(&scratch, port, &["call_1"], Decision::Allowed).await;
@@ -950,7 +958,7 @@ pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Deci
 
 #[tokio::test]
 async fn a_reviewer_is_told_a_host_the_person_allowed() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let model = ScriptedModel::new(vec![fetch("call_1", port), gated("call_2"), done()]);
@@ -974,7 +982,7 @@ async fn a_reviewer_is_told_a_host_the_person_allowed() {
 
 #[tokio::test]
 async fn a_host_allowed_in_what_a_rewind_leaves_is_asked_about_again() {
-    within_3_seconds(async {
+    while_it_goes_on(async {
         let scratch = Scratch::new();
         let port = port();
         let model = ScriptedModel::new(vec![

@@ -17,7 +17,7 @@ use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use serde_json::json;
 
 use crate::host_question::{Scratch, clock, done, prompt_end, reply, send};
-use crate::support::{within_3_seconds, write_program};
+use crate::support::{while_it_goes_on, write_program};
 
 pub(crate) const TOKEN: &str = "made-up-token-0123456789";
 
@@ -107,7 +107,7 @@ async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
     };
     let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, vec![call]), done()]);
 
-    let ended = within_3_seconds(async {
+    let ended = while_it_goes_on(async {
         let mut session = open(setup, model, None).unwrap();
         send(&session, Command::Message("First prompt.".to_owned())).await;
         let ended = prompt_end(&mut session.events).await;

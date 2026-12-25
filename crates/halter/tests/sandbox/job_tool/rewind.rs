@@ -23,7 +23,7 @@ use super::{LASTING, Open, Reply, endings, exited, shell, start_job, stop, told,
 use crate::failed_snapshot::{failing_store, failures};
 use crate::host_question::{Scratch, clock, done, send};
 use crate::store::halter;
-use crate::support::{within_3_seconds, write_program};
+use crate::support::{while_it_goes_on, within_3_seconds, write_program};
 
 /// A job that changes the file `log.txt`, prints `up` and runs until it is stopped.
 pub(super) const CHANGES_A_FILE: &str = "echo job > log.txt; echo up; exec sleep 1000";
@@ -90,7 +90,7 @@ fn read(scratch: &Scratch, name: &str) -> Option<String> {
 /// What the rewind `to` would do.
 async fn previewed(open: &mut Open, to: RewindTo) -> Receipt {
     send(&open.session, Command::PreviewRewind(to)).await;
-    within_3_seconds(async {
+    while_it_goes_on(async {
         loop {
             match open.session.events.recv().await.expect("the answer comes") {
                 Event::RewindPreview { receipt, .. } => return *receipt,
@@ -117,7 +117,7 @@ async fn rewound(open: &mut Open, to: RewindTo) -> Receipt {
 /// Asks for the rewind `to` and returns why it is refused.
 async fn refused(open: &mut Open, to: RewindTo) -> RewindRefused {
     send(&open.session, Command::Rewind(to)).await;
-    within_3_seconds(async {
+    while_it_goes_on(async {
         loop {
             let event = open.session.events.recv().await.expect("the answer comes");
             if let Event::RewindRefused { why, .. } = event {
@@ -467,7 +467,7 @@ async fn the_diff_page_keeps_what_changed_beside_a_job_apart() {
     let mut open = opened(&scratch, replies).await;
     assert_eq!(open.prompt(1).await, EndReason::Completed);
     send(&open.session, Command::ReadChanges).await;
-    let changes = within_3_seconds(async {
+    let changes = while_it_goes_on(async {
         loop {
             let event = open.session.events.recv().await.expect("the answer comes");
             if let Event::Changes(changes) = event {

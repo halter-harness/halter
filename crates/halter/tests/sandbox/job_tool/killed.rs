@@ -12,6 +12,7 @@ use halter_core::rewind_plan::Include;
 use super::rewind::{CHANGES_A_FILE, checkpoints_by, with_checkpoints};
 use super::*;
 use crate::store::halter;
+use crate::support::while_it_goes_on;
 
 /// How long after a resume what an earlier process left running is gone for certain.
 const GONE: Duration = Duration::from_secs(3);
@@ -76,7 +77,7 @@ async fn carry_on(
     let prompt = prompt.map(str::to_owned);
     let session = resume(stopped(scratch), setup, prompt, model.clone(), None);
     let session = session.expect("the session resumes");
-    let ended = within_3_seconds(session.finish()).await;
+    let ended = end_of(session).await;
     assert_eq!(ended.expect("the prompt runs"), EndReason::Completed);
     model.requests()
 }
@@ -151,7 +152,7 @@ async fn a_session_opened_again_tells_of_a_lost_job_before_the_user_says_anythin
     let mut session = reopen(stopped(&scratch), setup, ScriptedModel::new(vec![]), None)
         .expect("the session opens");
     let mut lines = Vec::new();
-    within_3_seconds(async {
+    while_it_goes_on(async {
         while lines.len() < 3 {
             if let Event::Recorded(line) = session.events.recv().await.expect("the line comes") {
                 lines.push(line.entry);

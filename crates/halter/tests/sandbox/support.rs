@@ -3,10 +3,13 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::future::{Future, pending};
+use std::future::{Future, pending, poll_fn};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
@@ -19,6 +22,7 @@ use halter_core::sandbox::startup_check::{LoopbackPorts, StartupCheckError, chec
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
+use tokio::time::{Instant, sleep};
 
 use crate::scratch_folder::scratch_folder;
 
@@ -198,6 +202,49 @@ pub(crate) async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
         .expect("the command should finish within 3 seconds")
 }
 
+/// Fails the test when nothing comes for `work` in 3 seconds. A slow machine takes longer than that
+/// for a whole session, whose commands start many programs.
+///
+/// It can't end work that looks again and again. That needs [`within_3_seconds`].
+pub(crate) async fn while_it_goes_on<T>(work: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(3);
+    let mut work = pin!(work);
+    let mut limit_passes = pin!(sleep(limit));
+    let test = poll_fn(|context| Poll::Ready(context.waker().clone())).await;
+    let news = Arc::new(News {
+        // The work has to begin.
+        has_come: AtomicBool::new(true),
+        test,
+    });
+    let waker = Waker::from(Arc::clone(&news));
+    poll_fn(|context| {
+        // Both can be there at once after something held the test's only thread, and then the news
+        // counts.
+        if news.has_come.swap(false, Ordering::Relaxed) {
+            if let Poll::Ready(done) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+                return Poll::Ready(done);
+            }
+            limit_passes.as_mut().reset(Instant::now() + limit);
+        }
+        let passed = limit_passes.as_mut().poll(context);
+        passed.map(|()| panic!("nothing happened for 3 seconds"))
+    })
+    .await
+}
+
+/// Whether something has come that some work waits for.
+struct News {
+    has_come: AtomicBool,
+    test: Waker,
+}
+
+impl Wake for News {
+    fn wake(self: Arc<Self>) {
+        self.has_come.store(true, Ordering::Relaxed);
+        self.test.wake_by_ref();
+    }
+}
+
 pub(crate) async fn run(shell: &mut Shell, command: &str) -> ShellRun {
     within_3_seconds(shell.run(command, 1, LIMIT, &clock(), pending(), unwatched())).await
 }
@@ -290,4 +337,42 @@ pub(crate) async fn run_letting_time_pass(
     tokio::time::timeout(bound, async { tokio::join!(run, pass_time).0 })
         .await
         .expect("the command should have been stopped")
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_with_something_new_every_2_seconds_may_take_long() {
+    let work = async {
+        for _ in 0..3 {
+            sleep(Duration::from_secs(2)).await;
+        }
+        "done"
+    };
+    assert_eq!(while_it_goes_on(work).await, "done");
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "nothing happened for 3 seconds")]
+async fn work_that_stands_still_fails_its_test() {
+    let work = async {
+        sleep(Duration::from_secs(2)).await;
+        pending::<()>().await;
+    };
+    while_it_goes_on(work).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn news_that_comes_as_the_time_is_up_counts() {
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        // The clock moves and the news is sent before the test gets its turn.
+        let sends = async { sender.send("first").expect("the test waits for it") };
+        tokio::join!(tokio::time::advance(Duration::from_secs(4)), sends);
+        sleep(Duration::from_secs(2)).await;
+        sender.send("second").expect("the test waits for it");
+    });
+    let work = async { [receiver.recv().await, receiver.recv().await] };
+    assert_eq!(
+        while_it_goes_on(work).await,
+        [Some("first"), Some("second")]
+    );
 }

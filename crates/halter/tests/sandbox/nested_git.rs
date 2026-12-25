@@ -30,11 +30,11 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
-use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::host_question::{SESSION, Scratch, done, end_of, prompt_end, reply, resume_setup, send};
 use crate::on_a_thread::on_a_thread;
 #[cfg(target_os = "linux")]
 use crate::support::{LIMIT, clock, environment, unwatched};
-use crate::support::{run, within_3_seconds};
+use crate::support::{run, while_it_goes_on, within_3_seconds};
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 #[cfg(target_os = "linux")]
@@ -82,7 +82,7 @@ async fn called_with(
     let model = ScriptedModel::new(vec![call(tool, input), done()]);
     let mut session = open(setup, model, None).expect("the session opens");
     send(&session, Command::Message("go on".to_owned())).await;
-    let ended = within_3_seconds(prompt_end(&mut session.events)).await;
+    let ended = while_it_goes_on(prompt_end(&mut session.events)).await;
     assert_eq!(ended, EndReason::Completed);
     send(&session, Command::Close).await;
     session.finish().await.expect("the session ends cleanly");
@@ -358,7 +358,7 @@ async fn a_check_that_halter_was_killed_with_is_told_once_as_one_nobody_looked_a
     let input = json!({"path": "new.txt", "old_text": "", "new_text": "x\n"});
     let model = ScriptedModel::new(vec![call("edit", input), done()]);
     let session = start(setup, "go on".to_owned(), model, None).unwrap();
-    let ended = within_3_seconds(session.finish()).await;
+    let ended = end_of(session).await;
     assert_eq!(ended.unwrap(), EndReason::Completed);
     resumed_before(&scratch, "check_finished").await;
     let not_looked = |scratch: &Scratch| {
