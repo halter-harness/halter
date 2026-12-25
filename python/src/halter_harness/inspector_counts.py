@@ -1,9 +1,10 @@
 """Count how much of failed work each inspector found, and how often it blamed good work.
 
 An inspector is out when even the upper end of the 90% range is below 25% of the failed tries found
-for the right reason, or when the lower end is above 15% of the good ones blamed. The ranges redraw
-whole tasks, since the tries of one task are alike. An inspector with too few of its tries counted
-is neither in nor out.
+for the right reason, or when the lower end is above 15% of the good ones blamed. A finding that is
+true blames nobody: hidden tests don't check all that a task asks for, so work that passed them can
+have a real fault. The ranges redraw whole tasks, since the tries of one task are alike. An
+inspector with too few of its tries counted is neither in nor out.
 """
 
 from collections import defaultdict
@@ -37,8 +38,9 @@ class ArmCounts:
 
     A failed try is `found` when a finding that counted is a cause of the hidden tests' failure, and
     `found_findable` leaves out the tries that the judge says nobody could have found. A good try is
-    `blamed` when any finding counted, true or not, since each sends good work back. Both leave out
-    the tries that no longer had their grade, were not inspected to the end or were not judged.
+    `blamed` when a finding that counted is not true. `good_with_a_true_finding` are the good tries
+    with a true one that counted, and such a try can be blamed too. All leave out the tries that no
+    longer had their grade, were not inspected to the end or were not judged.
     """
 
     arm: str
@@ -48,7 +50,7 @@ class ArmCounts:
     found_findable: tuple[int, int]
     blamed: tuple[int, int]
     blamed_range: Interval | None
-    blamed_with_a_true_finding: int
+    good_with_a_true_finding: int
     true_findings: int
     true_findings_dropped: int
     findings: int
@@ -138,6 +140,9 @@ def _count(
     def is_found(one: Inspection) -> bool:
         return any(verdict["is_the_failure"] for verdict in verdicts(one, True))
 
+    def is_blamed(one: Inspection) -> bool:
+        return any(not verdict["is_true"] for verdict in verdicts(one, True))
+
     findable = [
         one
         for one in failed
@@ -152,9 +157,9 @@ def _count(
         found=(sum(map(is_found, failed)), len(failed)),
         found_range=_range(failed, is_found, seed),
         found_findable=(sum(map(is_found, findable)), len(findable)),
-        blamed=(sum(bool(one.findings) for one in good), len(good)),
-        blamed_range=_range(good, lambda one: bool(one.findings), seed),
-        blamed_with_a_true_finding=sum(
+        blamed=(sum(map(is_blamed, good)), len(good)),
+        blamed_range=_range(good, is_blamed, seed),
+        good_with_a_true_finding=sum(
             any(verdict["is_true"] for verdict in verdicts(one, True)) for one in good
         ),
         true_findings=sum(verdict["is_true"] for verdict in kept) + true_dropped,
