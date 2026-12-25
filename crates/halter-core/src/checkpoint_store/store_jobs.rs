@@ -16,6 +16,7 @@ use crate::checkpoint_store::serve_job::{
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
+use crate::checkpoint_store::store_lock::StoreLock;
 use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoint_store::tidying::Tidied;
@@ -106,6 +107,14 @@ impl StoreJobs {
     /// What the jobs work with.
     pub(crate) fn paths(&self) -> &StorePaths {
         &self.paths
+    }
+
+    /// Notes that a command will wait for a snapshot in a moment, so that a copy of the workspace
+    /// leaves the store alone until then. A copy that hears nothing only keeps the command waiting
+    /// for the group of files that it is at, so a failure is no reason to stop.
+    pub(crate) fn expect_a_command(&self, clock: &impl Clock) {
+        // Nothing depends on the note, as said above.
+        let _ = StoreLock::note_a_command(&self.paths.store, clock.now());
     }
 
     /// These jobs, with the `hidden` paths of the workspace left out of every snapshot.

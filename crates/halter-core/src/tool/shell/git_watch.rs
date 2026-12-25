@@ -70,12 +70,23 @@ pub(crate) struct SharedLook {
 #[derive(Debug, Default)]
 struct LastSearch {
     seen: Option<SearchMemory>,
+    /// Whether it ended well and still saw nothing to go on from. The next one will not either as
+    /// long as the places are the same, so nobody has to listen for it.
+    is_no_use: bool,
     /// Every link in the workspace, sorted.
     links: Vec<WorkspacePath>,
     /// Hears of every change since that search began.
     reader: Option<WatchReader>,
     /// The folders with many names that need not be read again while they are as they were.
     known: Vec<KnownFolder>,
+}
+
+impl LastSearch {
+    /// Keeps what a search that ended well has `seen` for the next one.
+    fn leave(&mut self, seen: Option<SearchMemory>) {
+        self.is_no_use = seen.is_none();
+        self.seen = seen;
+    }
 }
 
 /// Whether one of `links`, which are sorted, was at `path` or below it.
@@ -108,10 +119,18 @@ pub(super) struct GitWatch {
 impl GitWatch {
     /// The watch over the workspace, when the last search found it worth to ask and it can tell of
     /// every change from now on. The first call for a large workspace starts it, and it takes a
-    /// while to get there.
-    async fn reliable(&self, last: Option<&SearchMemory>) -> Option<&WorkspaceWatch> {
-        last.filter(|seen| seen.folders >= WORTH_ASKING || seen.names >= NAMES_WORTH_ASKING)?;
-        let watch = self.watch.as_ref()?.started().ok()?;
+    /// while to get there. While no search has said how large the workspace is, only one that runs
+    /// already will do.
+    async fn reliable(&self, last: &LastSearch) -> Option<&WorkspaceWatch> {
+        let is_worth_it =
+            |seen: &SearchMemory| seen.folders >= WORTH_ASKING || seen.names >= NAMES_WORTH_ASKING;
+        let watch = self.watch.as_ref()?;
+        let watch = match &last.seen {
+            None if last.is_no_use => return None,
+            None => watch.if_started()?,
+            Some(seen) if is_worth_it(seen) => watch.started().ok()?,
+            Some(_) => return None,
+        };
         tokio::select! {
             biased;
             watching = watch.is_watching() => watching.ok()?,
@@ -125,7 +144,7 @@ impl GitWatch {
     async fn prepare_search(&self, clock: &impl Clock) -> Prepared<'_> {
         let mut place = self.look.last.lock().await;
         let mut last = mem::take(&mut *place);
-        let watch = self.reliable(last.seen.as_ref()).await;
+        let watch = self.reliable(&last).await;
         let since = match watch {
             Some(watch) => since_last(watch, &mut last, clock).await,
             None => None,
@@ -385,7 +404,7 @@ impl Shell {
         };
         let ran: Result<Watched<A>, String> = self.run_git_watch(&request, over).await?;
         Ok(ran.map(|watched| {
-            last.seen = watched.seen;
+            last.leave(watched.seen);
             last.known = watched.known;
             if let Some(mut links) = watched.links {
                 links.sort();
@@ -513,13 +532,13 @@ mod tests {
         /// What the next search goes on from, and whether somebody hears of what changes after it.
         /// The search then leaves that it saw `folders` with nothing in them.
         async fn search(&self, folders: usize) -> (Option<Vec<WorkspacePath>>, bool) {
-            self.search_that_leaves(seen(folders, 0)).await
+            self.search_that_leaves(Some(seen(folders, 0))).await
         }
 
         /// As [`Watched::search`], with what the search leaves.
         async fn search_that_leaves(
             &self,
-            seen: SearchMemory,
+            seen: Option<SearchMemory>,
         ) -> (Option<Vec<WorkspacePath>>, bool) {
             let Prepared {
                 mut place,
@@ -527,7 +546,7 @@ mod tests {
                 since,
             } = self.watch.prepare_search(&self.clock).await;
             let hears = last.reader.is_some();
-            last.seen = Some(seen);
+            last.leave(seen);
             last.links = vec![path("a/link"), path("link")];
             *place = last;
             (since.map(|since| since.changed), hears)
@@ -557,23 +576,21 @@ mod tests {
         fs::write(watched.scratch.join("work/early"), "").unwrap();
         // This search looks everywhere, since nobody heard of what changed before.
         assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
-        watched.search(WORTH_ASKING).await;
         fs::write(watched.scratch.join("work/file"), "").unwrap();
         let (since, hears) = watched.search(WORTH_ASKING).await;
         assert!(since.unwrap().contains(&path("file")));
         assert!(hears);
-        // One that failed or was ended leaves nothing.
+        // One that failed or was ended leaves nothing, but the next one begins to listen again.
         drop(watched.watch.prepare_search(&watched.clock).await);
-        assert_eq!(watched.search(WORTH_ASKING).await, (None, false));
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
+        assert!(watched.search(WORTH_ASKING).await.0.is_some());
     }
 
     #[tokio::test]
     async fn a_search_looks_everywhere_when_a_link_is_gone() {
         let watched = Watched::new("links");
         watched.workspace_watch().is_watching().await.unwrap();
-        for expected in [(None, false), (None, true)] {
-            assert_eq!(watched.search(WORTH_ASKING).await, expected);
-        }
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
         let folder = watched.scratch.join("work/a");
         fs::create_dir(&folder).unwrap();
         assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
@@ -593,7 +610,7 @@ mod tests {
         let both = vec![known("/work/files"), known("/work/.git/objects/00")];
         let watched = Watched::new("known");
         watched.workspace_watch().is_watching().await.unwrap();
-        for expected in [&both[..], &both, &both[1..]] {
+        for expected in [&both[..], &both[1..]] {
             watched.watch.look.last.lock().await.known = both.clone();
             let mut prepared = watched.watch.prepare_search(&watched.clock).await;
             assert_eq!(prepared.last.known, expected);
@@ -617,21 +634,39 @@ mod tests {
     async fn nothing_is_watched_in_a_small_workspace() {
         let watched = Watched::new("small");
         for _ in 0..3 {
-            let left = seen(WORTH_ASKING - 1, NAMES_WORTH_ASKING - 1);
+            let left = Some(seen(WORTH_ASKING - 1, NAMES_WORTH_ASKING - 1));
             assert_eq!(watched.search_that_leaves(left).await, (None, false));
         }
         assert!(!watched.scratch.join("beside").exists());
+        // Nobody asks one that runs for something else either, once the size is known.
+        let watched = Watched::new("small-watched");
+        watched.workspace_watch().is_watching().await.unwrap();
+        for hears in [true, false, false] {
+            assert_eq!(watched.search(WORTH_ASKING - 1).await, (None, hears));
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_listens_for_a_search_that_cannot_go_on_from_the_last_one() {
+        let watched = Watched::new("no-use");
+        watched.workspace_watch().is_watching().await.unwrap();
+        for hears in [true, false, false] {
+            assert_eq!(watched.search_that_leaves(None).await, (None, hears));
+        }
+        // It can again once one leaves something.
+        for hears in [false, true] {
+            assert_eq!(watched.search(WORTH_ASKING).await, (None, hears));
+        }
+        assert!(watched.search(WORTH_ASKING).await.0.is_some());
     }
 
     #[tokio::test]
     async fn a_workspace_with_many_files_in_one_folder_is_watched() {
         let watched = Watched::new("files");
         watched.workspace_watch().is_watching().await.unwrap();
-        let left = || seen(1, NAMES_WORTH_ASKING);
+        let left = || Some(seen(1, NAMES_WORTH_ASKING));
         let first = watched.search_that_leaves(left()).await;
-        assert_eq!(first, (None, false));
-        let second = watched.search_that_leaves(left()).await;
-        assert_eq!(second, (None, true));
+        assert_eq!(first, (None, true));
         let (since, _) = watched.search_that_leaves(left()).await;
         assert!(since.is_some());
     }
@@ -640,9 +675,7 @@ mod tests {
     async fn a_search_looks_everywhere_once_the_watch_has_ended() {
         let watched = Watched::new("ended");
         watched.workspace_watch().is_watching().await.unwrap();
-        for expected in [(None, false), (None, true)] {
-            assert_eq!(watched.search(WORTH_ASKING).await, expected);
-        }
+        assert_eq!(watched.search(WORTH_ASKING).await, (None, true));
         let moved = watched.scratch.join("moved");
         fs::rename(watched.scratch.join("work"), moved).unwrap();
         assert!(!matches!(watched.search(WORTH_ASKING).await, (Some(_), _)));
@@ -658,6 +691,7 @@ mod tests {
         watch.is_watching().await.unwrap();
         let mut last = LastSearch {
             seen: Some(seen(1, 1)),
+            is_no_use: false,
             links: Vec::new(),
             reader: Some(watch.reader()),
             known: Vec::new(),
