@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nix::sys::statfs::{Statfs, statfs};
+use nix::sys::statfs::{Statfs, fstatfs};
 use serde::{Deserialize, Serialize};
 
-use super::folders::{Entry, is_git_name};
+use super::folders::{Entry, Listed, is_git_name, looks_like_git_folder};
 
 /// The fewest names for which a folder is remembered. A smaller one is read about as fast as it is
 /// asked whether it changed.
@@ -47,14 +47,16 @@ struct Stamp {
 impl Stamp {
     /// None when there is no folder at `path`, or it can't be looked at.
     fn of(path: &Path) -> Option<Stamp> {
-        let about = fs::symlink_metadata(path)
-            .ok()
-            .filter(fs::Metadata::is_dir)?;
-        Some(Stamp {
+        let about = fs::symlink_metadata(path).ok()?;
+        about.is_dir().then(|| Stamp::in_metadata(&about))
+    }
+
+    fn in_metadata(about: &Metadata) -> Stamp {
+        Stamp {
             disk: about.dev(),
             inode: about.ino(),
             changed: (about.ctime(), about.ctime_nsec()),
-        })
+        }
     }
 
     /// Whether every change after `now` gives the folder another stamp.
@@ -68,26 +70,37 @@ impl Stamp {
 }
 
 impl KnownFolder {
-    /// The folder at `path`, in which `entries` were found after `now`. None when it is not worth
-    /// it, when it holds something that a search looks for, or when it could change without a sign.
+    /// The folder that was `listed` at `path` after `now`. None when it is not worth it, when it
+    /// holds something that a search looks for, or when it could change without a sign.
     ///
-    /// Call it after the names were read. What changed since then has a time after `now`.
-    pub(super) fn of(path: &Path, entries: &[Entry], now: SystemTime) -> Option<KnownFolder> {
+    /// Everything it says is of the folder whose names were read, also when another one is at the
+    /// path by now. That other one has another inode, so it is read when it is still there.
+    pub(super) fn of(path: &Path, listed: &Listed, now: SystemTime) -> Option<KnownFolder> {
+        let names = &listed.names;
         let is_plain = |entry: &Entry| !entry.kind.is_symlink() && !is_git_name(&entry.name);
-        if entries.len() < WORTH_KNOWING || !entries.iter().all(is_plain) {
+        if names.len() < WORTH_KNOWING
+            || !names.iter().all(is_plain)
+            || looks_like_git_folder(names)
+        {
             return None;
         }
-        let stamp = Stamp::of(path).filter(|stamp| stamp.is_settled(now))?;
-        if !keeps_times(&statfs(path).ok()?) {
+        let folder = listed.folder.fd().ok()?;
+        if !keeps_times(&fstatfs(folder).ok()?) {
             return None;
         }
-        let folders = entries.iter().filter(|entry| entry.kind.is_dir());
+        let folder = File::from(folder.try_clone_to_owned().ok()?);
+        // A name that came or went after they were read gave the folder a time after `now`.
+        let stamp = Stamp::in_metadata(&folder.metadata().ok()?);
+        if !stamp.is_settled(now) {
+            return None;
+        }
+        let folders = names.iter().filter(|entry| entry.kind.is_dir());
         let folders = folders.map(|entry| entry.name.to_str().map(str::to_owned));
         Some(KnownFolder {
             path: path.to_str()?.to_owned(),
             stamp,
             folders: folders.collect::<Option<_>>()?,
-            names: entries.len(),
+            names: names.len(),
         })
     }
 
@@ -134,14 +147,16 @@ impl KnownFolders {
 #[cfg(target_os = "linux")]
 fn keeps_times(disk: &Statfs) -> bool {
     use nix::sys::statfs::{
-        BTRFS_SUPER_MAGIC, EXT4_SUPER_MAGIC, OVERLAYFS_SUPER_MAGIC, TMPFS_MAGIC, XFS_SUPER_MAGIC,
+        BTRFS_SUPER_MAGIC, EXT4_SUPER_MAGIC, FsType, OVERLAYFS_SUPER_MAGIC, TMPFS_MAGIC,
     };
+    // The library does not name it in a build with musl.
+    const XFS: FsType = FsType(0x5846_5342);
     [
         BTRFS_SUPER_MAGIC,
         EXT4_SUPER_MAGIC,
         OVERLAYFS_SUPER_MAGIC,
         TMPFS_MAGIC,
-        XFS_SUPER_MAGIC,
+        XFS,
     ]
     .contains(&disk.filesystem_type())
 }
@@ -155,7 +170,112 @@ fn keeps_times(disk: &Statfs) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use nix::sys::statfs::statfs;
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    use super::super::folders::list;
     use super::*;
+
+    /// A folder for one test, removed when it ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let folder = format!("known-folders-{name}-{}", std::process::id());
+            let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/tmp")
+                .join(folder);
+            fs::create_dir_all(&scratch).expect("the build's folder is writable");
+            Scratch(scratch.canonicalize().expect("it was just made"))
+        }
+
+        /// Makes `folder` with so many files in it that it is worth to know.
+        fn fill(&self, folder: &str) -> PathBuf {
+            let folder = self.0.join(folder);
+            fs::create_dir_all(&folder).expect("the build's folder is writable");
+            for file in 0..WORTH_KNOWING {
+                fs::write(folder.join(file.to_string()), "").expect("it is writable");
+            }
+            folder
+        }
+
+        /// The disk's clock moves in steps of some milliseconds. Returns once it has.
+        fn let_the_clock_move(&self) {
+            let file = self.0.join("clock");
+            let time = || {
+                fs::write(&file, "").expect("it is writable");
+                let about = fs::metadata(&file).expect("it is there");
+                (about.ctime(), about.ctime_nsec())
+            };
+            let before = time();
+            while time() == before {}
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // What stays behind lies in the build's own temporary folder.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn exchange(one: &Path, other: &Path) {
+        renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE).expect("the disk can do it");
+    }
+
+    #[test]
+    fn a_folder_that_took_the_place_of_the_one_that_was_read_is_not_taken_for_it() {
+        let scratch = Scratch::new("exchange");
+        let (read, other) = (scratch.fill("p/x"), scratch.fill("q/x"));
+        fs::create_dir(other.join(".git")).unwrap();
+        let listed = list(&read).unwrap();
+        // Their own times stay, since only the folders around them change.
+        exchange(&scratch.0.join("p"), &scratch.0.join("q"));
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        let known = KnownFolder::of(&read, &listed, later).unwrap();
+        let known = KnownFolders::new(vec![known]);
+        assert_eq!(known.unchanged(&read), None);
+        exchange(&scratch.0.join("p"), &scratch.0.join("q"));
+        assert!(known.unchanged(&read).is_some());
+    }
+
+    #[test]
+    fn every_new_gone_or_changed_name_gives_a_folder_another_stamp() {
+        let scratch = Scratch::new("stamps");
+        let folder = scratch.fill("folder");
+        let at = |name: &str| folder.join(name);
+        let outside = scratch.0.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let changes: [(&str, &dyn Fn()); 9] = [
+            ("a new file", &|| fs::write(at("new"), "").unwrap()),
+            ("a new folder", &|| fs::create_dir(at("a")).unwrap()),
+            ("another name", &|| fs::rename(at("a"), at("b")).unwrap()),
+            ("another case", &|| fs::rename(at("b"), at("B")).unwrap()),
+            ("a link", &|| {
+                std::os::unix::fs::symlink("0", at("link")).unwrap();
+            }),
+            ("a file and a folder that trade places", &|| {
+                exchange(&at("new"), &at("B"));
+            }),
+            ("a file and a folder outside that trade places", &|| {
+                exchange(&at("0"), &outside);
+            }),
+            ("one moved out", &|| {
+                fs::rename(at("new"), scratch.0.join("moved")).unwrap();
+            }),
+            ("one moved in over another", &|| {
+                fs::rename(scratch.0.join("clock"), at("1")).unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let before = Stamp::of(&folder).unwrap();
+            scratch.let_the_clock_move();
+            change();
+            assert_ne!(Stamp::of(&folder), Some(before), "{what}");
+        }
+    }
 
     #[test]
     fn only_a_disk_that_keeps_times_is_trusted() {

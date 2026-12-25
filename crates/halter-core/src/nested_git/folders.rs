@@ -7,13 +7,16 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, FileType, Metadata, Permissions};
+use std::fs::{self, Metadata, Permissions};
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
 use std::time::SystemTime;
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, statat};
 
 use super::WatchedPlaces;
 use super::known_folders::{KnownFolder, KnownFolders};
@@ -284,11 +287,17 @@ impl Seen {
             self.known.push(known.clone());
             return;
         }
-        let mut listed = list(folder);
-        if is_closed_to_its_owner(&listed) {
+        let listed = list(folder);
+        let listed = if is_closed_to_its_owner(&listed) {
             self.is_unsure = true;
-            listed = names_in(folder);
-        }
+            names_in(folder)
+        } else {
+            listed.map(|listed| {
+                let known = KnownFolder::of(folder, &listed, looked_for.now);
+                self.known.extend(known);
+                listed.names
+            })
+        };
         let names = match listed {
             Ok(names) => names,
             // It is gone, so it holds nothing.
@@ -303,9 +312,6 @@ impl Seen {
         let is_git = looks_like_git_folder(&names);
         if is_git {
             self.git_folders.push(folder.to_owned());
-        } else {
-            let known = KnownFolder::of(folder, &names, looked_for.now);
-            self.known.extend(known);
         }
         for entry in names {
             let path = folder.join(&entry.name);
@@ -386,7 +392,7 @@ pub(crate) struct Entry {
 
 /// Whether Git could take a folder that holds `names` for a repository's own. It asks for more of
 /// what is in them, and a command can add that later.
-fn looks_like_git_folder(names: &[Entry]) -> bool {
+pub(super) fn looks_like_git_folder(names: &[Entry]) -> bool {
     let holds = |name: &str, is_right: fn(&FileType) -> bool| {
         let mut entries = names.iter();
         entries.any(|entry| entry.name == name && is_right(&entry.kind))
@@ -412,36 +418,60 @@ pub(crate) fn names_in(folder: &Path) -> io::Result<Vec<Entry>> {
     let listed = list(folder);
     // Git can enter a folder that nobody may list.
     if !is_closed_to_its_owner(&listed) {
-        return listed;
+        return Ok(listed?.names);
     }
     let mode = fs::symlink_metadata(folder)?.permissions().mode();
     fs::set_permissions(folder, Permissions::from_mode(mode | 0o700))?;
-    let names = list(folder);
+    let listed = list(folder);
     fs::set_permissions(folder, Permissions::from_mode(mode))?;
-    names
+    Ok(listed?.names)
 }
 
-fn is_closed_to_its_owner(listed: &io::Result<Vec<Entry>>) -> bool {
+fn is_closed_to_its_owner(listed: &io::Result<Listed>) -> bool {
     let error = listed.as_ref().err();
     error.is_some_and(|error| error.kind() == ErrorKind::PermissionDenied)
 }
 
-fn list(folder: &Path) -> io::Result<Vec<Entry>> {
+/// A folder with what is in it.
+pub(super) struct Listed {
+    pub(super) names: Vec<Entry>,
+    /// The folder itself. Another one can be at its path by now.
+    pub(super) folder: Dir,
+}
+
+pub(super) fn list(folder: &Path) -> io::Result<Listed> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut folder = Dir::new(open(folder, flags, Mode::empty())?)?;
     let mut names = Vec::new();
-    for entry in fs::read_dir(folder)? {
+    while let Some(entry) = folder.read() {
         let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            // Not every disk says it with the name.
+            FileType::Unknown => kind_in(&folder, name)?,
+            kind => kind,
+        };
         names.push(Entry {
-            kind: entry.file_type()?,
-            name: entry.file_name(),
+            name: name.to_owned(),
+            kind,
         });
     }
-    add_names_of_git(folder, &mut names);
-    Ok(names)
+    add_names_of_git(&folder, &mut names);
+    Ok(Listed { names, folder })
+}
+
+/// What `name` is in `folder`, without following a link.
+fn kind_in(folder: &Dir, name: &OsStr) -> io::Result<FileType> {
+    let about = statat(folder.fd()?, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(FileType::from_raw_mode(about.st_mode))
 }
 
 /// Adds to `names` the ones of Git that the disk finds in `folder` under another spelling. A Mac's
 /// disk takes capitals for small letters, and some letters for others, as `ſ` for `s`.
-fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
+fn add_names_of_git(folder: &Dir, names: &mut Vec<Entry>) {
     let has_other_letters = names.iter().any(|entry| !entry.name.is_ascii());
     for name in [GIT_FOLDER, HEAD, OBJECTS, REFS, COMMON_FOLDER_FILE] {
         let is_near = |entry: &Entry| entry.name.eq_ignore_ascii_case(name);
@@ -450,10 +480,10 @@ fn add_names_of_git(folder: &Path, names: &mut Vec<Entry>) {
         {
             continue;
         }
-        if let Ok(metadata) = fs::symlink_metadata(folder.join(name)) {
+        if let Ok(kind) = kind_in(folder, name.as_ref()) {
             names.push(Entry {
                 name: name.into(),
-                kind: metadata.file_type(),
+                kind,
             });
         }
     }
