@@ -13,8 +13,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
+use std::time::SystemTime;
 
 use super::WatchedPlaces;
+use super::known_folders::{KnownFolder, KnownFolders};
 use super::leads::{end_of, is_link_to_a_file, passes_the_reader, way_of};
 use super::search_memory::{SearchMemory, Since};
 use super::settings::{SETTINGS_FILES, can_name_a_folder};
@@ -62,6 +64,8 @@ pub(crate) struct Search {
     pub(crate) memory: Option<SearchMemory>,
     /// Every link in the workspace, after a search that looked everywhere.
     pub(crate) links: Option<Vec<WorkspacePath>>,
+    /// The folders that the next search need not read again while they are as they are.
+    pub(crate) known: Vec<KnownFolder>,
 }
 
 /// Searches the workspace, which is the current folder, and the other places of `places`. The
@@ -74,10 +78,14 @@ pub(crate) struct Search {
 ///
 /// After an earlier search, `since` has what changed since then. Then this one looks only there,
 /// and still finds all that a whole search would. It is a whole one when it can't be sure of that.
+/// Either kind reads none of the `known` folders again that are as they were. `now` is the time when
+/// it begins.
 pub(crate) fn search(
     workspace: &Path,
     places: &WatchedPlaces,
     since: Option<&Since>,
+    known: Vec<KnownFolder>,
+    now: SystemTime,
 ) -> io::Result<Search> {
     let workspace = workspace.canonicalize()?;
     let mut first = places.also_searched.clone();
@@ -101,6 +109,8 @@ pub(crate) fn search(
         workspace: &workspace,
         closed: places.closed.iter().cloned().collect(),
         later: &later,
+        known: KnownFolders::new(known),
+        now,
     };
     let again = since.and_then(|since| since.look_again(&workspace, &looked_for));
     let is_whole = again.is_none();
@@ -163,6 +173,7 @@ pub(crate) fn search(
         unlisted: seen.unlisted,
         memory,
         links,
+        known: seen.known,
     })
 }
 
@@ -178,6 +189,10 @@ pub(super) struct LookedFor<'a> {
     pub(super) closed: BTreeSet<PathBuf>,
     /// The folders that are searched only when something leads there.
     later: &'a [PathBuf],
+    /// The folders that need not be read while they are as they were.
+    known: KnownFolders,
+    /// When the search began.
+    now: SystemTime,
 }
 
 /// What was seen in some folders.
@@ -199,6 +214,8 @@ pub(super) struct Seen {
     pub(super) looked_in: usize,
     /// How many files and folders were in those.
     pub(super) names: usize,
+    /// Those of the folders that the next search need not read again.
+    known: Vec<KnownFolder>,
     /// The folders in them that are to be looked in next.
     pub(super) folders: Vec<PathBuf>,
 }
@@ -253,11 +270,20 @@ impl Seen {
         self.is_unsure |= other.is_unsure;
         self.looked_in += other.looked_in;
         self.names += other.names;
+        self.known.extend(other.known);
         self.folders.extend(other.folders);
     }
 
     pub(super) fn look_in(&mut self, folder: &Path, looked_for: &LookedFor<'_>) {
         self.looked_in += 1;
+        if let Some(known) = looked_for.known.unchanged(folder) {
+            self.names += known.names();
+            let inside = known.folders();
+            self.folders
+                .extend(inside.filter(|path| !looked_for.closed.contains(path)));
+            self.known.push(known.clone());
+            return;
+        }
         let mut listed = list(folder);
         if is_closed_to_its_owner(&listed) {
             self.is_unsure = true;
@@ -277,6 +303,9 @@ impl Seen {
         let is_git = looks_like_git_folder(&names);
         if is_git {
             self.git_folders.push(folder.to_owned());
+        } else {
+            let known = KnownFolder::of(folder, &names, looked_for.now);
+            self.known.extend(known);
         }
         for entry in names {
             let path = folder.join(&entry.name);

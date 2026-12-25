@@ -432,10 +432,16 @@ pub(crate) fn with_a_watch_that(scratch: &Scratch, instead: &str) -> SessionSetu
 /// never ends.
 #[cfg(target_os = "linux")]
 fn with_a_look_that(scratch: &crate::support::Scratch, look: &str) -> Shell {
+    let look = format!("'{{\"step\":\"look\"'*) {look};; *) exec sleep 60;;");
+    with_a_watch_mode(scratch, &format!("case \"$request\" in {look} esac"))
+}
+
+/// A shell in bubblewrap whose git watch mode is what `mode` does in bash with the `request`.
+#[cfg(target_os = "linux")]
+fn with_a_watch_mode(scratch: &crate::support::Scratch, mode: &str) -> Shell {
     let program = scratch.path("bwrap");
     let script = format!(
-        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n\
-         case \"$request\" in '{{\"step\":\"look\"'*) {look};; *) exec sleep 60;; esac;;\n\
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request\n{mode};;\n\
          *) exec bwrap \"$@\";; esac\n"
     );
     fs::write(&program, script).expect("the scratch folder is writable");
@@ -471,11 +477,33 @@ async fn a_command_does_not_run_when_the_repositories_cannot_be_looked_at() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_look_is_told_which_folders_the_last_one_knew() {
+    let scratch = crate::support::Scratch::new();
+    let known = "\"known\":[{\"path\":\"/made/up\",\"stamp\":{\"disk\":1,\"inode\":2,\
+         \"changed\":[3,4]},\"folders\":[\"a\"],\"names\":100}]";
+    let log = scratch.path("requests");
+    let mode = format!(
+        "echo \"$request\" >> '{}'; case \"$request\" in \
+         '{{\"step\":\"look\"'*) echo '{{\"answer\":{{\"found\":[],\"own_links\":[],\"leads\":[],\
+         \"unlisted\":[]}},{known}}}';; *) echo '{{\"answer\":{{}},{known}}}';; esac",
+        log.display()
+    );
+    let mut shell = with_a_watch_mode(&scratch, &mode);
+    for _ in 0..2 {
+        assert!(run(&mut shell, "true").await.git.is_empty());
+    }
+    let log = fs::read_to_string(log).unwrap();
+    let told: Vec<bool> = log.lines().map(|request| request.contains(known)).collect();
+    assert_eq!(told, [false, true, true, true], "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
     let scratch = crate::support::Scratch::new();
     let mut shell = with_a_look_that(
         &scratch,
-        "echo '{\"answer\":{\"found\":[],\"own_links\":[],\"leads\":[],\"unlisted\":[]}}'",
+        "echo '{\"answer\":{\"found\":[],\"own_links\":[],\"leads\":[],\"unlisted\":[]},\"known\":[]}'",
     );
     let clock = clock();
     let command = "echo > ran; until test -e go; do :; done";
