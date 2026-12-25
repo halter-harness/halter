@@ -6,6 +6,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2",
     "certifi>=2024",
     "harbor>=0.29",
     "jsonschema[format-nongpl]>=4.23",
@@ -22,6 +23,8 @@ halter-failed-tries = "halter_harness.failed_tries:main"
 halter-failure-mix = "halter_harness.failure_mix:main"
 halter-file-questions = "halter_harness.file_questions:main"
 halter-gate-counts = "halter_harness.gate_counts:main"
+halter-inspected-tries = "halter_harness.inspected_tries:main"
+halter-inspector-results = "halter_harness.inspector_results:main"
 halter-job-choices = "halter_harness.job_choices:main"
 halter-judge-passes = "halter_harness.judged_passes:main"
 halter-graded-twice = "halter_harness.graded_twice:main"
