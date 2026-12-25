@@ -1,17 +1,17 @@
 //! Collects what the system tells of a workspace until somebody asks for it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 
 use crate::workspace_path::WorkspacePath;
 use crate::workspace_watch::{Changes, WatchFailure};
 
-/// How many changes are kept until somebody asks for them. They take about 80 MB.
+/// How many changes are kept until a reader asks for them. They take about 80 MB for each reader.
 const MOST_CHANGES: usize = 1_000_000;
 
 /// What was told and not asked for yet. The thread that hears the system writes it.
@@ -34,33 +34,104 @@ pub(super) struct Progress {
 
 #[derive(Default)]
 struct Told {
+    /// For whoever has no reader of their own.
+    unread: Unread,
+    /// For each [`WatchReader`], by its number.
+    for_readers: HashMap<u64, Unread>,
+    /// The number of the newest reader.
+    last_reader: u64,
+    not_watched: BTreeSet<WorkspacePath>,
+    ran_out: bool,
+}
+
+/// What somebody has not asked for yet.
+#[derive(Default)]
+struct Unread {
     changed: BTreeSet<WorkspacePath>,
     permissions: BTreeSet<WorkspacePath>,
     lost_track: bool,
     /// Whether there were too many changes to name, so that no more are kept.
     is_full: bool,
-    not_watched: BTreeSet<WorkspacePath>,
-    ran_out: bool,
+}
+
+impl Unread {
+    fn changed(&mut self, path: WorkspacePath) {
+        if self.is_full {
+            return;
+        }
+        self.changed.insert(path);
+        if self.changed.len() > MOST_CHANGES {
+            self.changed.clear();
+            self.is_full = true;
+            self.lost_track = true;
+        }
+    }
+}
+
+impl From<Unread> for Changes {
+    fn from(unread: Unread) -> Changes {
+        Changes {
+            changed: unread.changed.into_iter().collect(),
+            permissions: unread.permissions.into_iter().collect(),
+            lost_track: unread.lost_track,
+        }
+    }
+}
+
+/// Somebody who asks a [`WorkspaceWatch`](super::WorkspaceWatch) what changed and has a list of
+/// their own there, so that what others were told does not matter. Dropping it ends the list.
+pub struct WatchReader {
+    number: u64,
+    reports: Arc<Reports>,
+}
+
+impl WatchReader {
+    /// One that is told of what `reports` hear from here on.
+    pub(super) fn new(reports: &Arc<Reports>) -> WatchReader {
+        let mut told = reports.told();
+        told.last_reader += 1;
+        let number = told.last_reader;
+        told.for_readers.insert(number, Unread::default());
+        WatchReader {
+            number,
+            reports: reports.clone(),
+        }
+    }
+
+    /// What was told since the last call.
+    pub(super) fn take(&self) -> Changes {
+        let mut told = self.reports.told();
+        let unread = told.for_readers.insert(self.number, Unread::default());
+        drop(told);
+        unread
+            .expect("the list is there for as long as its reader")
+            .into()
+    }
+}
+
+impl Drop for WatchReader {
+    fn drop(&mut self) {
+        self.reports.told().for_readers.remove(&self.number);
+    }
 }
 
 impl Reports {
     /// Something was made, changed or removed at `path`.
     pub(super) fn changed(&self, path: WorkspacePath) {
         let mut told = self.told();
-        if told.is_full {
-            return;
+        for unread in told.for_readers.values_mut() {
+            unread.changed(path.clone());
         }
-        told.changed.insert(path);
-        if told.changed.len() > MOST_CHANGES {
-            told.changed.clear();
-            told.is_full = true;
-            told.lost_track = true;
-        }
+        told.unread.changed(path);
     }
 
     /// The permissions of the folder at `path` changed, and nothing else.
     pub(super) fn permissions(&self, path: WorkspacePath) {
-        self.told().permissions.insert(path);
+        let mut told = self.told();
+        for unread in told.for_readers.values_mut() {
+            unread.permissions.insert(path.clone());
+        }
+        told.unread.permissions.insert(path);
     }
 
     /// The system dropped some of what it had to tell, so anything can have changed, and
@@ -71,7 +142,12 @@ impl Reports {
         // track was lost, and would not be told of what changed since.
         let last_marker = newest_marker(markers);
         watch_again();
-        self.told().lost_track = true;
+        let mut told = self.told();
+        told.unread.lost_track = true;
+        for unread in told.for_readers.values_mut() {
+            unread.lost_track = true;
+        }
+        drop(told);
         self.markers_up_to(last_marker);
     }
 
@@ -123,19 +199,10 @@ impl Reports {
         there.failure.clone().map_or(Ok(()), Err)
     }
 
-    /// What was told since the last call.
+    /// What was told since the last call, whatever the readers have asked for.
     pub(super) fn take(&self) -> Changes {
-        let mut told = self.told();
-        let changed = std::mem::take(&mut told.changed);
-        let permissions = std::mem::take(&mut told.permissions);
-        let lost_track = std::mem::take(&mut told.lost_track);
-        told.is_full = false;
-        drop(told);
-        Changes {
-            changed: changed.into_iter().collect(),
-            permissions: permissions.into_iter().collect(),
-            lost_track,
-        }
+        let unread = std::mem::take(&mut self.told().unread);
+        unread.into()
     }
 
     pub(super) fn not_watched(&self) -> Vec<WorkspacePath> {
@@ -175,7 +242,7 @@ mod tests {
         for number in 0..MOST_CHANGES {
             reports.changed(path(number));
         }
-        assert_eq!(reports.told().changed.len(), MOST_CHANGES);
+        assert_eq!(reports.told().unread.changed.len(), MOST_CHANGES);
         for number in 0..10 {
             reports.changed(path(MOST_CHANGES + number));
         }
@@ -187,6 +254,18 @@ mod tests {
         assert_eq!(reports.take(), expected);
         reports.changed(path(1));
         assert_eq!(reports.take().changed, [path(1)]);
+    }
+
+    #[test]
+    fn a_reader_hears_that_track_was_lost_and_nothing_is_kept_for_one_that_is_gone() {
+        let reports = Arc::new(Reports::default());
+        let (reader, gone) = (WatchReader::new(&reports), WatchReader::new(&reports));
+        drop(gone);
+        reports.lost_track(Path::new("/nowhere"), || {});
+        assert_eq!(reports.told().for_readers.len(), 1);
+        assert!(reports.take().lost_track);
+        assert!(reader.take().lost_track);
+        assert!(!reader.take().lost_track);
     }
 
     #[test]

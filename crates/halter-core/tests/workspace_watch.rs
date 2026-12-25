@@ -113,6 +113,32 @@ async fn assert_told(watch: &WorkspaceWatch, changed: &[&str]) {
 }
 
 #[tokio::test]
+async fn each_reader_is_told_of_every_change_whatever_others_were_told() {
+    let workspace = Workspace::new();
+    workspace.make_folder("folder");
+    let watch = workspace.watch().await;
+    let reader = watch.reader();
+    let read = async |reader| {
+        let changes = watch.changes_for(reader, &SystemClock).await;
+        changes.expect("the watch goes on").changed
+    };
+    workspace.write("folder/one", "1");
+    assert_told(&watch, &["folder/one"]).await;
+    let late = watch.reader();
+    workspace.write("two", "2");
+
+    assert_eq!(read(&reader).await, paths(&["folder/one", "two"]));
+    assert_eq!(read(&reader).await, []);
+    assert_eq!(read(&late).await, paths(&["two"]));
+    assert_told(&watch, &["two"]).await;
+
+    workspace.set_mode("folder", 0o700);
+    let changes = watch.changes_for(&reader, &SystemClock).await;
+    let permissions = changes.expect("the watch goes on").permissions;
+    assert_eq!(permissions, paths(&["folder"]));
+}
+
+#[tokio::test]
 async fn each_kind_of_change_to_a_file_is_told_once() {
     let workspace = Workspace::new();
     workspace.make_folder("src/deep");
