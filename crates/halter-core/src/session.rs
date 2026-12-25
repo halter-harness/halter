@@ -72,7 +72,7 @@ use crate::job_ending::JobEnding;
 use crate::job_input::ports_of_a_start;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
-use crate::live_copy::SnapshotNeeds;
+use crate::live_copy::{CopyState, SnapshotNeeds};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
@@ -234,6 +234,13 @@ pub enum Event {
     /// How far a snapshot with many files to store is, such as a project's first one. A call
     /// waits for it. When the client falls behind, some of these are dropped.
     CheckpointProgress(SnapshotProgress),
+    /// How far the copy of the workspace is that is made in the background. Snapshots cover what
+    /// it holds.
+    ///
+    /// Only a session that stays open sends it, and only where the system tells what changes in
+    /// the workspace: at its start, and a few times a second while the copy goes on. None once the
+    /// system tells that no more, since each snapshot is of the whole workspace then.
+    WorkspaceCopy(Option<CopyState>),
     /// What the project's checkpoint store holds as the last snapshot left it, or why that one
     /// could not be taken. None when the snapshot was taken and the store can't be looked at.
     ///

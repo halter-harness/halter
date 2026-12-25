@@ -161,6 +161,7 @@ fn update_store(
         left_out,
         unnamed: no_room.len() as u64,
         not_known: NotKnown::default(),
+        not_watched: 0,
         changed_unknown: NotKnown::default(),
         modes,
         repository: repository_state(git.workspace()),

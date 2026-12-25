@@ -5,7 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
+use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, watch};
 
 use crate::checkpoint_store::changed_files::ToSnapshot;
@@ -16,6 +18,9 @@ use crate::checkpoint_store::sorting::SnapshotLimits;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::{CheckpointFailure, KEPT_FREE};
 use crate::clock::Clock;
+use crate::grant::Mask;
+use crate::rewind::masked_failure;
+use crate::session::Event;
 use crate::workspace_path::WorkspacePath;
 use crate::workspace_watch::{Changes, WatchFailure, WorkspaceWatch};
 
@@ -40,6 +45,17 @@ pub enum CopyStage {
     Failed(CheckpointFailure),
 }
 
+/// How far the copy is, for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyState {
+    /// What it does now.
+    pub stage: CopyStage,
+    /// How many files it holds.
+    pub files: u64,
+    /// How many folders the system should let each user watch, when that is what is missing.
+    pub watches_to_allow: Option<u64>,
+}
+
 /// How far the copy is, and what of it can be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Progress {
@@ -48,12 +64,15 @@ struct Progress {
     has_begun: bool,
     /// How many files it holds.
     files: u64,
+    /// How many folders the system should let each user watch, as the last snapshot found.
+    watches_to_allow: Option<u64>,
 }
 
 const NOT_BEGUN: Progress = Progress {
     stage: CopyStage::Starting,
     has_begun: false,
     files: 0,
+    watches_to_allow: None,
 };
 
 /// What a snapshot is for, as far as it changes how it is taken.
@@ -83,6 +102,9 @@ impl<'a> SnapshotNeeds<'a> {
         }
     }
 }
+
+/// The shortest time between two states of the copy that the user is told of.
+const BETWEEN_STATES: Duration = Duration::from_millis(250);
 
 /// Why there is no snapshot on the copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +218,39 @@ impl LiveCopy {
         }
     }
 
+    /// Tells `client` how far the copy is, now and whenever that changes, but not more often than a
+    /// person can read. Credentials that `mask` knows are hidden in it. Once nobody can tell any
+    /// more what changes in the workspace, it says that there is no copy and returns. It returns at
+    /// once when nobody ever could, and when the client has gone.
+    pub(crate) async fn tell(&self, client: &Sender<Event>, clock: &impl Clock, mask: &Mask) {
+        let Ok(watch) = self.watch() else {
+            return;
+        };
+        if watch.is_watching().await.is_err() {
+            return;
+        }
+        let mut progress = self.shared.progress.subscribe();
+        progress.mark_changed();
+        loop {
+            tokio::select! {
+                biased;
+                () = watch.has_ended() => break,
+                changed = progress.changed() => changed.expect("the sender lives as long as this"),
+            }
+            let state = progress.borrow_and_update().state(mask);
+            if client
+                .send(Event::WorkspaceCopy(Some(state)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            clock.sleep(BETWEEN_STATES).await;
+        }
+        // It fails when the client has gone.
+        let _ = client.send(Event::WorkspaceCopy(None)).await;
+    }
+
     /// Waits until the copy holds the whole workspace, or returns why it stopped before. One that
     /// had stopped or waited for room is asked to go on first, since the reason can be gone.
     /// Somebody has to call [`LiveCopy::keep`] meanwhile.
@@ -257,6 +312,7 @@ impl LiveCopy {
             self.has_begun().await?;
             let mut not_taken = self.shared.not_taken.lock().await;
             not_taken.add(watch.changes(clock).await?);
+            self.look_at_the_limit(watch.watches_to_allow());
             let paths = ToSnapshot {
                 changed: not_taken.changed.iter().cloned().collect(),
                 permissions: not_taken.permissions.iter().cloned().collect(),
@@ -306,12 +362,38 @@ impl LiveCopy {
         watch.as_ref().map(|(watch, _)| watch)
     }
 
+    /// Notes how many folders the system should let each user watch, if that is what is missing. A command can make more folders
+    /// than it lets this one watch at any time.
+    fn look_at_the_limit(&self, watches_to_allow: Option<u64>) {
+        self.shared.progress.send_if_modified(|progress| {
+            let is_new = progress.watches_to_allow != watches_to_allow;
+            progress.watches_to_allow = watches_to_allow;
+            is_new
+        });
+    }
+
     fn now(&self, change: impl FnOnce(&mut Progress)) {
         self.shared.progress.send_modify(change);
     }
 }
 
 impl Progress {
+    /// What the user is told of it, without the credentials that `mask` knows.
+    fn state(&self, mask: &Mask) -> CopyState {
+        let stage = match &self.stage {
+            CopyStage::Failed(failure) => CopyStage::Failed(masked_failure(failure.clone(), mask)),
+            CopyStage::Starting
+            | CopyStage::Copying
+            | CopyStage::LowDisk { .. }
+            | CopyStage::Whole => self.stage.clone(),
+        };
+        CopyState {
+            stage,
+            files: self.files,
+            watches_to_allow: self.watches_to_allow,
+        }
+    }
+
     fn go_on(&mut self, copied: CopyProgress) {
         self.stage = match copied {
             CopyProgress::LowDisk { free } => CopyStage::LowDisk { free },
@@ -350,5 +432,71 @@ impl From<WatchFailure> for NoSnapshot {
         match why {
             WatchFailure::NothingReported | WatchFailure::Failed { .. } => NoSnapshot::NotWatched,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use jiff::Timestamp;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::checkpoint_store::serve_job::StorePaths;
+    use crate::checkpoint_store::store_jobs::StorePlace;
+    use crate::clock::ManualClock;
+    use crate::grant::mask_for;
+
+    #[tokio::test]
+    async fn a_client_hears_why_the_copy_stopped_and_what_helps_and_no_credential() {
+        let folder = format!("halter-live-copy-{}", std::process::id());
+        let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
+        for part in ["work", "store"] {
+            fs::create_dir_all(folder.join(part)).unwrap();
+        }
+        let paths = StorePaths {
+            git: "/no/git".into(),
+            store: folder.join("store"),
+            workspace: folder.join("work"),
+        };
+        let jobs = StoreJobs::new(StorePlace::Outside("/no/halter".into()), paths);
+        let copy = LiveCopy::new(jobs, "run-1".to_owned(), SnapshotLimits::DEFAULT);
+        copy.now(|progress| progress.stage = CopyStage::Whole);
+        let value = ("CI_TOKEN".into(), "tok-123456789".into());
+        let mask = mask_for(&["CI_TOKEN".to_owned()], &[value]);
+        let (client, mut events) = mpsc::channel(1);
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let state = |stage, watches_to_allow| CopyState {
+            stage,
+            files: 0,
+            watches_to_allow,
+        };
+        let failed = |name: &str| {
+            CopyStage::Failed(CheckpointFailure::GitFailed {
+                problem: format!("{name}/a cannot be read"),
+            })
+        };
+        let hear = async {
+            let mut next = async || match events.recv().await {
+                Some(Event::WorkspaceCopy(state)) => state,
+                other => panic!("the client heard {other:?}"),
+            };
+            assert_eq!(next().await, Some(state(CopyStage::Whole, None)));
+            // A snapshot found it while the copy stayed whole.
+            copy.look_at_the_limit(Some(9));
+            clock.advance_through_sleep(BETWEEN_STATES).await;
+            assert_eq!(next().await, Some(state(CopyStage::Whole, Some(9))));
+            copy.look_at_the_limit(None);
+            copy.now(|progress| progress.stage = failed("tok-123456789"));
+            clock.advance_through_sleep(BETWEEN_STATES).await;
+            assert_eq!(next().await, Some(state(failed("[CI_TOKEN]"), None)));
+        };
+        tokio::select! {
+            () = hear => {}
+            () = copy.tell(&client, &clock, &mask) => panic!("the copy is told of no more"),
+        }
+        drop(copy);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

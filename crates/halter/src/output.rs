@@ -108,6 +108,7 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
                 | Event::ModelProgress(_)
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
+                | Event::WorkspaceCopy(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)

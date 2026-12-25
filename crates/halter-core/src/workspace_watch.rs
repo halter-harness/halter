@@ -126,6 +126,13 @@ impl WorkspaceWatch {
         self.reports.until(|progress| progress.is_watching).await
     }
 
+    /// Returns once the watch has ended, after which every call fails. A failure that can pass, such
+    /// as [`WatchFailure::NothingReported`], does not end it.
+    pub(crate) async fn has_ended(&self) {
+        let ended = self.reports.until(|_| false).await;
+        ended.expect_err("only the end of the watch ends the wait");
+    }
+
     /// What changed since the last call, or since the start. Every change that was finished before
     /// this call is among it.
     ///
@@ -192,6 +199,15 @@ impl WorkspaceWatch {
     pub fn not_watched(&self) -> Vec<WorkspacePath> {
         self.reports.not_watched()
     }
+
+    /// How many folders the system should let each user watch, when some folder is not watched
+    /// because it lets this one watch no more. It is meant for the setting
+    /// `fs.inotify.max_user_watches`, since only Linux has such a limit.
+    pub fn watches_to_allow(&self) -> Option<u64> {
+        self.reports
+            .ran_out()
+            .then(|| twice_the_limit(fs::read_to_string(WATCH_LIMIT).ok().as_deref()))
+    }
 }
 
 /// What tells one folder from every other that is there at the same time.
@@ -236,8 +252,58 @@ impl Drop for Marker {
     }
 }
 
+/// The file in which Linux tells how many folders each user can watch.
+const WATCH_LIMIT: &str = "/proc/sys/fs/inotify/max_user_watches";
+
+/// The most that Linux allows by itself, on a computer with much memory.
+const HIGHEST_DEFAULT: u64 = 1_048_576;
+
+/// Twice the `limit` that the system has, but not less than the highest one that Linux picks.
+fn twice_the_limit(limit: Option<&str>) -> u64 {
+    let limit = limit.and_then(|limit| limit.trim().parse::<u64>().ok());
+    limit.map_or(HIGHEST_DEFAULT, |limit| {
+        limit.saturating_mul(2).max(HIGHEST_DEFAULT)
+    })
+}
+
 fn cannot_watch(error: &io::Error) -> WatchFailure {
     WatchFailure::Failed {
         problem: format!("the workspace cannot be watched: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn the_limit_to_ask_for_is_higher_than_the_one_there_is() {
+        assert_eq!(twice_the_limit(Some("8192\n")), 1_048_576);
+        assert_eq!(twice_the_limit(Some("1048576\n")), 2_097_152);
+        assert_eq!(twice_the_limit(None), 1_048_576);
+    }
+
+    #[tokio::test]
+    async fn more_watches_are_asked_for_only_once_the_system_let_no_more_through() {
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("watches-to-allow-{}", std::process::id()));
+        let [workspace, markers] = ["work", "markers"].map(|name| scratch.join(name));
+        for folder in [&workspace, &markers] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let workspace = workspace.canonicalize().unwrap();
+        let markers = markers.canonicalize().unwrap();
+        let watch = WorkspaceWatch::start(&workspace, &markers).unwrap();
+        watch.is_watching().await.unwrap();
+        assert_eq!(watch.watches_to_allow(), None);
+        let folders = BTreeSet::from([WorkspacePath::new("a").unwrap()]);
+        watch.reports.cannot_watch(folders.clone(), false);
+        assert_eq!(watch.watches_to_allow(), None);
+        watch.reports.cannot_watch(folders, true);
+        assert!(watch.watches_to_allow() >= Some(1_048_576));
+        fs::remove_dir_all(&scratch).unwrap();
     }
 }

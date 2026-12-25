@@ -23,7 +23,7 @@ case $job in
     [ -f no_summary ] && exit 1
     files=${job##*snapshot }
     files=${files%%\"*}
-    echo '{"answer":{"Ok":{"files":'"$files"',"left_out":[],"unnamed":0,"bytes":5,"oldest_second":1799582400}}}'
+    echo '{"answer":{"Ok":{"files":'"$files"',"left_out":[],"unnamed":0,"not_watched":0,"bytes":5,"oldest_second":1799582400}}}'
     ;;
 *'"job":"copy"'*)
     if [ -f answers/copy ]; then

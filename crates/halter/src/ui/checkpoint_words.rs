@@ -4,6 +4,7 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::{CheckpointFailure, CheckpointsOff};
+use halter_core::live_copy::{CopyStage, CopyState};
 use jiff::Timestamp;
 
 use crate::meter_line::grouped;
@@ -25,6 +26,8 @@ pub(crate) struct Checkpoints<'a> {
     pub(crate) off: Option<&'a CheckpointsOff>,
     /// How far a snapshot that is still storing files is.
     pub(crate) storing: Option<SnapshotProgress>,
+    /// How far the copy of the workspace is, or none where the session makes none.
+    pub(crate) copy: Option<&'a CopyState>,
     /// What the store holds after the last snapshot the session told of, or why that one could
     /// not be taken. None before the session has said either, and when it could not look.
     pub(crate) store: &'a Result<Option<Box<StoreSummary>>, CheckpointFailure>,
@@ -47,16 +50,21 @@ impl Checkpoints<'_> {
                 ),
             );
         }
+        if let Some(told) = self.copying() {
+            return told;
+        }
         match self.store {
             Ok(None) => ("On", WHAT_THEY_DO.to_owned()),
             Err(failure) => {
                 let why = shown(&failure.to_string());
                 match failure {
-                    CheckpointFailure::OverLimit { .. } => (
+                    // With a copy, a later snapshot can succeed on it, whatever the size is.
+                    CheckpointFailure::OverLimit { .. } if self.copy.is_none() => (
                         "Off",
                         format!("Halter can't save your files, because {why}. {NO_FILES_BACK}"),
                     ),
-                    CheckpointFailure::DiskFull
+                    CheckpointFailure::OverLimit { .. }
+                    | CheckpointFailure::DiskFull
                     | CheckpointFailure::LowDisk { .. }
                     | CheckpointFailure::LockBusy
                     | CheckpointFailure::TimedOut
@@ -71,12 +79,24 @@ impl Checkpoints<'_> {
                     ),
                 }
             }
-            Ok(Some(store)) => ("On", format!("{WHAT_THEY_DO}{}", left_out_words(store))),
+            Ok(Some(store)) => (
+                "On",
+                format!(
+                    "{WHAT_THEY_DO}{}{}",
+                    left_out_words(store),
+                    not_watched_words(store.not_watched)
+                ),
+            ),
         }
     }
 
     /// The paragraphs of /status.
     pub(crate) fn paragraphs(self, now: Timestamp) -> Vec<String> {
+        if self.off.is_none()
+            && let Some((value, why)) = self.copying()
+        {
+            return vec![format!("Checkpoints: {}. {why}", value.to_lowercase())];
+        }
         let store = match (self.off, self.store) {
             (None, Ok(Some(store))) => store,
             (None, Ok(None)) => return vec!["Checkpoints are on.".to_owned()],
@@ -104,8 +124,86 @@ impl Checkpoints<'_> {
             };
             told.push(format!("They don't cover {}{more}.", named.join(", ")));
         }
+        let watches_to_allow = self.copy.and_then(|copy| copy.watches_to_allow);
+        told.extend(how_to_watch_more(store.not_watched, watches_to_allow));
         told
     }
+
+    /// A word or two on a copy of the workspace that is not whole, and what that means for the user.
+    /// None when what is known of the last snapshot tells it.
+    fn copying(self) -> Option<(&'static str, String)> {
+        let copy = self.copy?;
+        let files = counted_files(copy.files);
+        match (&copy.stage, self.store) {
+            (CopyStage::LowDisk { free }, _) => {
+                let why = CheckpointFailure::LowDisk { free: *free };
+                Some((
+                    "Paused",
+                    format!(
+                        "{files} saved so far. Saving stopped, because {why}. Until there is more \
+                         room, /rewind can't undo new changes."
+                    ),
+                ))
+            }
+            // The copy goes on, so there is room again.
+            (
+                CopyStage::Starting | CopyStage::Copying,
+                Ok(_) | Err(CheckpointFailure::LowDisk { .. }),
+            ) => Some((
+                "Saving your files",
+                format!("{files} saved so far. Commands don't wait for the rest. {NOT_SAVED_YET}"),
+            )),
+            (CopyStage::Failed(failure), Ok(_)) => {
+                let why = shown(&failure.to_string());
+                Some((
+                    "Not finished",
+                    format!(
+                        "{files} saved so far. Saving stopped, because {why}. It goes on with the \
+                         next command or edit. {NOT_SAVED_YET}"
+                    ),
+                ))
+            }
+            (CopyStage::Starting | CopyStage::Copying | CopyStage::Failed(_), Err(_))
+            | (CopyStage::Whole, _) => None,
+        }
+    }
+}
+
+/// What a file that no checkpoint holds yet means for the user.
+const NOT_SAVED_YET: &str = "/rewind can't undo changes to a file that isn't saved yet.";
+
+/// A sentence on the folders that the system can't watch, with a space before it. Nothing when there
+/// are none.
+fn not_watched_words(folders: u64) -> String {
+    match folders {
+        0 => String::new(),
+        1 => " It can't undo changes in 1 folder, which /status explains.".to_owned(),
+        more => format!(
+            " It can't undo changes in {} folders, which /status explains.",
+            grouped(more)
+        ),
+    }
+}
+
+/// Why the system can't watch some folders, and what the user can do about it when it is the limit
+/// on how many it watches.
+fn how_to_watch_more(folders: u64, watches_to_allow: Option<u64>) -> Option<String> {
+    let folders = match folders {
+        0 => return None,
+        1 => "1 folder".to_owned(),
+        more => format!("{} folders", grouped(more)),
+    };
+    Some(match watches_to_allow {
+        Some(limit) => format!(
+            "They don't cover {folders} either, because Linux lets you watch no more. To raise \
+             that limit, run this command and start Halter again: \
+             sudo sysctl fs.inotify.max_user_watches={limit}"
+        ),
+        None => format!(
+            "They don't cover {folders} either, because their disk doesn't report \
+             changes."
+        ),
+    })
 }
 
 /// What checkpoints are for.
@@ -215,6 +313,7 @@ mod tests {
     const KNOWN: Checkpoints = Checkpoints {
         off: None,
         storing: None,
+        copy: None,
         store: &Ok(None),
     };
 
@@ -230,6 +329,7 @@ mod tests {
             files: 12_412,
             left_out,
             unnamed,
+            not_watched: 0,
             bytes: 84 << 20,
             oldest_second: Some((NOW - SignedDuration::from_hours(73)).as_second()),
         }
@@ -293,6 +393,141 @@ mod tests {
         assert_eq!(
             undone(long(60), 0),
             " It can't undo changes in 1 path, which /status names."
+        );
+    }
+
+    fn copy(stage: CopyStage) -> CopyState {
+        CopyState {
+            stage,
+            files: 41_000,
+            watches_to_allow: None,
+        }
+    }
+
+    /// The words of both places on a copy at this `stage` after a snapshot that `store` tells of.
+    /// Both say the same.
+    fn while_copying(
+        stage: CopyStage,
+        store: Result<StoreSummary, CheckpointFailure>,
+    ) -> (&'static str, String) {
+        let (copy, store) = (copy(stage), store.map(|store| Some(Box::new(store))));
+        let checkpoints = Checkpoints {
+            copy: Some(&copy),
+            store: &store,
+            ..KNOWN
+        };
+        let (value, about) = checkpoints.row();
+        let paragraphs = checkpoints.paragraphs(NOW);
+        assert!(paragraphs[0].ends_with(&about), "{paragraphs:?}");
+        (value, about)
+    }
+
+    #[test]
+    fn a_copy_tells_how_far_it_is_and_what_that_means_until_it_is_whole() {
+        let known = || Ok(store(Vec::new(), 0));
+        let low = || CheckpointFailure::LowDisk { free: 3 << 29 };
+        let saving = "41,000 files saved so far. Commands don't wait for the rest. /rewind can't \
+                      undo changes to a file that isn't saved yet.";
+        for stage in [CopyStage::Starting, CopyStage::Copying] {
+            // The room that was missing at the last snapshot is there again when the copy goes on.
+            for store in [known(), Err(low())] {
+                let told = while_copying(stage.clone(), store);
+                assert_eq!(told, ("Saving your files", saving.to_owned()));
+            }
+        }
+        let paused = "41,000 files saved so far. Saving stopped, because the disk has only 1.5 GB \
+                      left, and Halter leaves 2 GB free. Until there is more room, /rewind can't \
+                      undo new changes.";
+        for store in [known(), Err(low())] {
+            let told = while_copying(CopyStage::LowDisk { free: 3 << 29 }, store);
+            assert_eq!(told, ("Paused", paused.to_owned()));
+        }
+        let failed = "41,000 files saved so far. Saving stopped, because another session kept the \
+                      store busy. It goes on with the next command or edit. /rewind can't undo \
+                      changes to a file that isn't saved yet.";
+        let told = while_copying(CopyStage::Failed(CheckpointFailure::LockBusy), known());
+        assert_eq!(told, ("Not finished", failed.to_owned()));
+        let whole = copy(CopyStage::Whole);
+        let store = &known().map(|store| Some(Box::new(store)));
+        let checkpoints = Checkpoints {
+            copy: Some(&whole),
+            store,
+            ..KNOWN
+        };
+        assert_eq!(checkpoints.row(), ("On", WHAT_THEY_DO.to_owned()));
+    }
+
+    #[test]
+    fn a_snapshot_that_failed_is_told_also_while_the_copy_goes_on() {
+        let busy = CheckpointFailure::LockBusy;
+        let too_large = CheckpointFailure::OverLimit {
+            files: 400_000,
+            bytes: 1,
+        };
+        for stage in [
+            CopyStage::Starting,
+            CopyStage::Copying,
+            CopyStage::Failed(busy.clone()),
+            CopyStage::Whole,
+        ] {
+            for failure in [&busy, &too_large] {
+                let (value, about) = while_copying(stage.clone(), Err(failure.clone()));
+                assert_eq!(value, "Not working");
+                assert!(about.contains(&failure.to_string()), "{about}");
+                assert!(
+                    about.ends_with("/rewind can't undo new changes."),
+                    "{about}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folders_that_the_system_cannot_watch_are_counted_and_status_says_what_helps() {
+        let told = |not_watched, watches_to_allow| {
+            let copy = CopyState {
+                watches_to_allow,
+                ..copy(CopyStage::Whole)
+            };
+            let store = StoreSummary {
+                not_watched,
+                ..store(Vec::new(), 0)
+            };
+            let store = &Ok(Some(Box::new(store)));
+            let checkpoints = Checkpoints {
+                copy: Some(&copy),
+                store,
+                ..KNOWN
+            };
+            let (_, about) = checkpoints.row();
+            let about = about.strip_prefix(WHAT_THEY_DO).unwrap().to_owned();
+            (about, checkpoints.paragraphs(NOW)[1..].to_vec())
+        };
+        assert_eq!(told(0, None), (String::new(), Vec::new()));
+        let (about, paragraphs) = told(1_200, Some(2_097_152));
+        assert_eq!(
+            about,
+            " It can't undo changes in 1,200 folders, which /status explains."
+        );
+        assert_eq!(
+            paragraphs,
+            [
+                "They don't cover 1,200 folders either, because Linux lets you watch no more. To \
+                 raise that limit, run this command and start Halter again: sudo sysctl \
+                 fs.inotify.max_user_watches=2097152"
+            ]
+        );
+        let (about, paragraphs) = told(1, None);
+        assert_eq!(
+            about,
+            " It can't undo changes in 1 folder, which /status explains."
+        );
+        assert_eq!(
+            paragraphs,
+            [
+                "They don't cover 1 folder either, because their disk doesn't report \
+              changes."
+            ]
         );
     }
 

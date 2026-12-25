@@ -213,6 +213,7 @@ mod tests {
             left_out,
             unnamed,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,

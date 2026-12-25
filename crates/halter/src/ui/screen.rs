@@ -107,6 +107,7 @@ pub(crate) struct Facts {
 fn checkpoints<'a>(state: &'a State, facts: &'a Facts) -> Checkpoints<'a> {
     Checkpoints {
         off: facts.in_force.checkpoints_off.as_ref(),
+        copy: state.copy.as_ref(),
         storing: state.storing,
         store: &state.store,
     }
@@ -2067,6 +2068,7 @@ pub(crate) mod tests {
                 reason: LeftOutReason::IgnoredFolder,
             }],
             unnamed: 0,
+            not_watched: 0,
             bytes: 7 << 20,
             oldest_second: Some(
                 (at("00:00.000") - jiff::SignedDuration::from_hours(50)).as_second(),

@@ -289,6 +289,7 @@ impl Running {
                     | Event::ToolOutput { .. }
                     | Event::CheckpointProgress(_)
                     | Event::CheckpointStore(_)
+                    | Event::WorkspaceCopy(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindDifferences { .. }
                     | Event::Changes(_)
@@ -2705,6 +2706,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             | Event::ModelProgress(_)
             | Event::CheckpointProgress(_)
             | Event::CheckpointStore(_)
+            | Event::WorkspaceCopy(_)
             | Event::RewindPreview { .. }
             | Event::RewindDifferences { .. }
             | Event::Changes(_)
@@ -2740,6 +2742,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                 | Event::ModelProgress(_)
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
+                | Event::WorkspaceCopy(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)

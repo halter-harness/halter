@@ -116,9 +116,7 @@ pub fn take_snapshot_of_changes(
         return Ok(None);
     };
     let mut note = base.note()?;
-    let never_told = could_be_held(git, &paths.never_told, &note);
-    let places = note.not_known.places().iter().chain(&never_told);
-    note.not_known = NotKnown::new(places, note.not_known.known());
+    let never_told = leave_unwatched(git, &paths.never_told, &mut note);
     let mut stored = StoredTree::new(&mut reader, &base.tree);
     let (mut file_names, mut linked_files) = (FileNames::new(store), LinkedFiles::new(store));
     let names = (&mut file_names, &mut linked_files);
@@ -205,6 +203,20 @@ pub fn take_snapshot_of_changes(
         }
         Ok(Some(written.id))
     })
+}
+
+/// Adds to what a snapshot with this `note` does not know those of the paths `never_told` at which it
+/// could hold something, and returns them.
+fn leave_unwatched(
+    git: &WorkspaceGit,
+    never_told: &[WorkspacePath],
+    note: &mut SnapshotNote,
+) -> Vec<WorkspacePath> {
+    let never_told = could_be_held(git, never_told, note);
+    let places = note.not_known.places().iter().chain(&never_told);
+    note.not_known = NotKnown::new(places, note.not_known.known());
+    note.not_watched = NotKnown::new(&never_told, &[]).places().len() as u64;
+    never_told
 }
 
 /// Those of the paths `never_told` at which a snapshot with this `note` could hold something. What
@@ -610,6 +622,7 @@ pub(crate) fn changed_note(
         left_out,
         unnamed: new + note.unnamed.max(maybe_counted),
         not_known: note.not_known,
+        not_watched: note.not_watched,
         // It is about the snapshot that the note comes from.
         changed_unknown: NotKnown::default(),
         modes,
@@ -676,6 +689,7 @@ mod tests {
             left_out: left_out.into(),
             unnamed: 0,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
@@ -707,6 +721,7 @@ mod tests {
             left_out: Vec::new(),
             unnamed: 0,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
