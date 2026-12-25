@@ -88,6 +88,11 @@ impl Scratch {
 
     /// The session's sandbox, under `policy`.
     fn sandbox(&self, policy: &Policy) -> SessionSandbox {
+        self.sandbox_of(program(), policy)
+    }
+
+    /// The session's sandbox, which `program` makes.
+    pub(crate) fn sandbox_of(&self, program: SandboxProgram, policy: &Policy) -> SessionSandbox {
         let halter_home = self.0.join("halter");
         let temp = halter_home.join("temp").join(SESSION);
         let cache = halter_home.join("cache/work");
@@ -106,7 +111,7 @@ impl Scratch {
             halter_home,
         };
         SessionSandbox::new(
-            program(),
+            program,
             &paths,
             policy,
             &[],

@@ -283,6 +283,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let outcome = HelperOutcome::Ended {
             end: run.end.clone(),
         };
+        let call_id = call_of_helper(&self.log.lines, number);
+        self.tell_of_git(call_id.as_deref(), &run.lines).await?;
         self.write_helper_ended(number, outcome, reckoning(&run.lines))
             .await?;
         Ok((number, run, asked_to_stop))
@@ -425,8 +427,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         for number in helpers_without_an_end(&self.log.lines) {
             let folder = self.log.record.folder().join(HELPERS_FOLDER);
             let reckoning = left_by(&folder, number);
+            // One whose record can't be read has nothing to say.
+            let lines = read_lines(&folder, &number.to_string()).unwrap_or_default();
+            let call_id = call_of_helper(&self.log.lines, number);
+            self.tell_of_git(call_id.as_deref(), &lines).await?;
+            if was_running_a_call(&lines) {
+                self.write_nobody_looked(call_id.as_deref()).await?;
+            }
             self.write_helper_ended(number, HelperOutcome::CutOff, reckoning)
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes again what `lines`, those of a helper that the call `call_id` asked, say about Git
+    /// repositories. The user reads the session and not the helper's record.
+    async fn tell_of_git(
+        &mut self,
+        call_id: Option<&str>,
+        lines: &[Line],
+    ) -> Result<(), SessionError> {
+        for line in lines {
+            if let Entry::GitChecked { findings, .. } = &line.entry {
+                self.write(Entry::GitChecked {
+                    call_id: call_id.map(str::to_owned),
+                    findings: findings.clone(),
+                })
+                .await?;
+            }
         }
         Ok(())
     }
@@ -568,6 +596,26 @@ fn left_by(folder: &Path, number: u32) -> Reckoning {
     }
 }
 
+/// Whether the record `lines` of a helper ends during one of its calls.
+fn was_running_a_call(lines: &[Line]) -> bool {
+    let last = lines.iter().rev().find_map(|line| match line.entry {
+        Entry::ToolCallStarted { .. } => Some(true),
+        Entry::ToolCallFinished { .. } => Some(false),
+        _ => None,
+    });
+    last == Some(true)
+}
+
+/// The call that asked the helper number `number`, if one did.
+fn call_of_helper(lines: &[Line], number: u32) -> Option<String> {
+    lines.iter().find_map(|line| match &line.entry {
+        Entry::HelperStarted {
+            helper, call_id, ..
+        } if *helper == number => call_id.clone(),
+        _ => None,
+    })
+}
+
 /// The number for the session's next helper. A rewind gives none back.
 fn next_number(lines: &[Line]) -> u32 {
     let numbers = lines.iter().filter_map(|line| match line.entry {
@@ -618,4 +666,46 @@ fn helper_boundary(lines: &[Line], sandbox: Option<&SessionSandbox>) -> Option<B
         sandbox.describe(&mut boundary);
     }
     Some(boundary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made_up_lines() -> Vec<Line> {
+        include_str!("../../tests/fixtures/helper_record.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the made-up record is valid"))
+            .collect()
+    }
+
+    #[test]
+    fn a_helper_belongs_to_the_call_that_asked_it() {
+        let lines = made_up_lines();
+        assert_eq!(call_of_helper(&lines, 1).as_deref(), Some("call_1"));
+        assert_eq!(call_of_helper(&lines, 4).as_deref(), Some("call_4"));
+        assert_eq!(call_of_helper(&lines, 2), None);
+    }
+
+    #[test]
+    fn a_record_that_ends_during_a_call_is_told_from_one_that_ends_between_two() {
+        let lines = made_up_lines();
+        let is_running = |type_of_last: fn(&Entry) -> bool| {
+            let last = lines.iter().rposition(|line| type_of_last(&line.entry));
+            was_running_a_call(&lines[..=last.expect("the record holds one")])
+        };
+        assert!(is_running(|entry| matches!(
+            entry,
+            Entry::ToolCallStarted { .. }
+        )));
+        assert!(is_running(|entry| matches!(
+            entry,
+            Entry::SessionResumed { .. }
+        )));
+        assert!(!is_running(|entry| matches!(
+            entry,
+            Entry::ToolCallFinished { .. }
+        )));
+        assert!(!was_running_a_call(&lines[..4]));
+    }
 }
