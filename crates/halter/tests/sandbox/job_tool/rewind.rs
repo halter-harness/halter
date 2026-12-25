@@ -2,7 +2,8 @@
 //! the jobs, of the files and of what the model knows.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::serve_job::StorePaths;
@@ -257,6 +258,77 @@ async fn a_rewind_of_the_conversation_alone_stops_the_jobs_and_tells_the_model()
     );
     assert_eq!(endings(&scratch), [(1, JobEnding::Rewound)]);
     assert_eq!(read(&scratch, "log.txt").as_deref(), Some("job\n"));
+}
+
+/// What a store says of a copy that is whole at once, and never again after that.
+const WHOLE_ONCE: &str = r#"
+is_whole=true
+[ -f again ] && is_whole=false
+touch again
+echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":'$is_whole'}}}'
+$is_whole || exec sleep 100
+echo '{"answer":{"Ok":null}}'"#;
+
+/// A session with jobs whose fourth snapshot comes to nothing in time and whose fifth finds the copy
+/// gone for that, so that it waits for the next copy, which is never whole.
+async fn losing_track(scratch: &Scratch, replies: Vec<Reply>) -> Open {
+    let stand_in = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../halter-core/tests/fixtures/store_stand_in.sh");
+    let answers = scratch.0.join("store/answers");
+    fs::create_dir_all(&answers).expect("the scratch folder is writable");
+    // It counts its snapshots by the lines it reads here.
+    fs::create_dir(scratch.0.join("workspace")).expect("the scratch folder is writable");
+    fs::write(scratch.0.join("workspace/state.txt"), "start\n")
+        .expect("the scratch folder is writable");
+    fs::write(answers.join("copy"), WHOLE_ONCE).expect("the scratch folder is writable");
+    let timed_out = r#"echo '{"answer":{"Err":{"kind":"timed_out"}}}'"#;
+    fs::write(answers.join("4"), timed_out).expect("the scratch folder is writable");
+    fs::write(answers.join("5"), r#"echo '{"answer":{"Ok":null}}'"#)
+        .expect("the scratch folder is writable");
+    Open::with(with_checkpoints_by(scratch, stand_in).await, replies)
+}
+
+/// How long the snapshot after a job waits for the copy.
+const SHORT_WAIT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn the_end_of_a_job_does_not_wait_long_for_its_snapshot() {
+    let scratch = Scratch::new();
+    let replies = vec![start_job(LASTING), shell("true"), stop(1), done(), done()];
+    let mut open = losing_track(&scratch, replies).await;
+    let clock = open.clock.clone();
+    open.ask("do it").await;
+    open.let_start(1).await;
+
+    let (end, ()) = tokio::join!(
+        open.end(),
+        while_it_goes_on(clock.advance_through_sleep(SHORT_WAIT))
+    );
+
+    assert_eq!(end, EndReason::Completed);
+    open.close().await;
+    assert_eq!(endings(&scratch), [(1, JobEnding::StoppedByModel)]);
+}
+
+#[tokio::test]
+async fn a_rewind_does_not_wait_long_for_the_snapshot_after_its_jobs() {
+    let scratch = Scratch::new();
+    let replies = vec![start_job(LASTING), shell("true"), done(), done()];
+    let mut open = losing_track(&scratch, replies).await;
+    let clock = open.clock.clone();
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+
+    let to = RewindTo {
+        kind: RewindKind::Conversation,
+        ..ALL
+    };
+    let (did, ()) = tokio::join!(
+        rewound(&mut open, to),
+        while_it_goes_on(clock.advance_through_sleep(SHORT_WAIT))
+    );
+
+    assert_eq!(did.stopped_jobs, [stopped(1, LASTING)]);
+    open.close().await;
 }
 
 #[tokio::test]

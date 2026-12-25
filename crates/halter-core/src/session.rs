@@ -125,6 +125,14 @@ use crate::workspace_path::WorkspacePath;
 /// command that ran out of time is one a user may well want undone.
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(10);
 
+/// What the snapshot after the last jobs of a process needs, and how long it can take.
+fn last_snapshot() -> (SnapshotNeeds<'static>, Duration) {
+    (
+        SnapshotNeeds::of_a_call(&[], SNAPSHOT_GRACE),
+        SNAPSHOT_GRACE,
+    )
+}
+
 /// How many events wait for a slow client before the loop waits for it.
 const EVENT_BUFFER: usize = 64;
 
@@ -1442,31 +1450,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         ended: Result<T, SessionError>,
     ) -> Result<T, SessionError> {
-        let limit = ended.is_ok().then_some(SNAPSHOT_GRACE);
-        let stopped = self.stop_all_jobs(JobEnding::SessionClosed, limit).await;
+        let snapshot = ended.is_ok().then(last_snapshot);
+        let stopped = self.stop_all_jobs(JobEnding::SessionClosed, snapshot).await;
         ended.and_then(|value| stopped.map(|_| value))
     }
 
     /// Stops every job, to count as ended as `ending`, and writes how each one ended. One snapshot
-    /// is taken after all of them, unless it is not ready in `limit` or there is no limit. Returns
-    /// it, or why it failed, which gets its line. It is none when nothing ran or none was taken.
+    /// is taken after all of them for what `snapshot` says it needs, unless that is none or it is not
+    /// ready in the time given there. Returns it, or why it failed, which gets its line. It is none when nothing ran or none was taken.
     async fn stop_all_jobs(
         &mut self,
         ending: JobEnding,
-        limit: Option<Duration>,
+        snapshot: Option<(SnapshotNeeds<'_>, Duration)>,
     ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
         let ended = self.inbox.jobs.stop_all(ending).await;
         self.undo_of_jobs_in_git().await?;
         let any_ran = ended.iter().any(|ended| ended.ran.is_some());
-        let taken = match limit.filter(|_| any_ran) {
+        let taken = match snapshot.filter(|_| any_ran) {
             None => None,
-            Some(limit) => {
-                let taking = in_time(
-                    self.checkpoints
-                        .take(SnapshotNeeds::of_a_call(&[]), &self.clock),
-                    limit,
-                    &self.clock,
-                );
+            Some((needs, limit)) => {
+                let taking = self.checkpoints.take(needs, &self.clock);
+                let taking = in_time(taking, limit, &self.clock);
                 if let Some(taken) = taking.await {
                     taken
                 } else {
@@ -3291,7 +3295,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } = self;
         let taking = async {
             let taken = checkpoints
-                .take(SnapshotNeeds::of_a_call(wanted), &*clock)
+                .take(SnapshotNeeds::of_a_call(wanted, left), &*clock)
                 .await;
             let not_known = match &taken {
                 Some(Ok(snapshot)) if !losses.is_empty() => {
@@ -3318,16 +3322,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(Before::Ready { snapshot, lost })
     }
 
-    /// Takes the snapshot just after the call `call_id` ended, or a run of the user's check when it
-    /// is none, whatever ended it, so a rewind
-    /// can undo a call that was stopped too. Only one more cancel stops it, or the end of the
-    /// prompt's time and of [`SNAPSHOT_GRACE`]. A failure gets its line.
-    async fn checkpoint_after(&mut self, call_id: Option<&str>) -> Result<After, SessionError> {
-        // A cancel that came while the call ran is not meant for its snapshot. It stays for the
-        // next step.
-        self.write_arrived().await?;
-        let cancelled_before = self.inbox.take_cancel();
-        let left = self.limits.time_left(self.prompt_time());
+    /// Takes a snapshot that `needs` this, or returns none when a cancel came first. In that is none
+    /// when it was not ready in `limit`.
+    async fn snapshot_until_cancelled(
+        &mut self,
+        needs: SnapshotNeeds<'_>,
+        limit: Duration,
+    ) -> Result<Option<Option<Option<Result<String, CheckpointFailure>>>>, SessionError> {
         let Session {
             checkpoints,
             clock,
@@ -3336,16 +3337,40 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt,
             ..
         } = self;
-        let taking = in_time(
-            checkpoints.take(SnapshotNeeds::of_a_call(&[]), &*clock),
-            left.max(SNAPSHOT_GRACE),
-            &*clock,
-        );
-        let ended = unless_cancelled(taking, inbox, log, &*clock, *prompt).await?;
+        let taking = in_time(checkpoints.take(needs, &*clock), limit, &*clock);
+        unless_cancelled(taking, inbox, log, &*clock, *prompt).await
+    }
+
+    /// Takes the snapshot just after the call `call_id` ended, or a run of the user's check when it
+    /// is none, whatever ended it, so a rewind
+    /// can undo a call that was stopped too. One more cancel ends its wait for the copy of the
+    /// workspace, or stops it when it does not wait. So does the later end of the prompt's time and of
+    /// [`SNAPSHOT_GRACE`]. A failure gets its line.
+    async fn checkpoint_after(&mut self, call_id: Option<&str>) -> Result<After, SessionError> {
+        // A cancel that came while the call ran is not meant for its snapshot. It stays for the
+        // next step.
+        self.write_arrived().await?;
+        let cancelled_before = self.inbox.take_cancel();
+        let left = self.limits.time_left(self.prompt_time());
+        let limit = left.max(SNAPSHOT_GRACE);
+        let needs = SnapshotNeeds::of_a_call(&[], limit);
+        let mut ended = self.snapshot_until_cancelled(needs, limit).await?;
+        let stopped = ended.is_none();
+        let snapshots = self.checkpoints.snapshots();
+        if stopped && snapshots.is_some_and(|it| it.wait_for_the_copy(&self.clock)) {
+            // The cancel ends only the wait, since a snapshot on a part of the copy is better than
+            // none.
+            let hurried = SnapshotNeeds {
+                patience: Duration::ZERO,
+                ..needs
+            };
+            ended = self
+                .snapshot_until_cancelled(hurried, SNAPSHOT_GRACE)
+                .await?;
+        }
         if cancelled_before {
             self.inbox.cancel_waiting = true;
         }
-        let stopped = ended.is_none();
         let taken = match ended {
             None => Some(Err(CheckpointFailure::Stopped)),
             Some(None) => {

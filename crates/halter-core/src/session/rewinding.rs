@@ -120,7 +120,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut prepared = self.prepare_rewind(to).await?;
         if prepared.is_ok()
             && let Some(taken) = self
-                .stop_all_jobs(JobEnding::Rewound, Some(LONG_SNAPSHOT_LIMIT))
+                .stop_all_jobs(
+                    JobEnding::Rewound,
+                    Some((SnapshotNeeds::of_a_rewind(&[]), LONG_SNAPSHOT_LIMIT)),
+                )
                 .await?
         {
             prepared = self.prepare_from(to, Some(taken)).await;

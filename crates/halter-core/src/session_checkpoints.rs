@@ -508,13 +508,20 @@ impl Snapshots {
         needs: SnapshotNeeds<'_>,
         clock: &impl Clock,
     ) -> Option<Result<String, CheckpointFailure>> {
-        let _turn = self.turn.lock().await;
-        if self.known().ended.is_some() {
-            return None;
-        }
+        let patient_until = clock.awake().saturating_add(needs.patience);
         let store = &self.store;
-        let taken = store.snapshot(&self.session, needs, clock, &self.events);
-        let taken = taken.await;
+        let (taken, _turn) = loop {
+            // Others can have their turn meanwhile.
+            store.copy.is_whole_again(patient_until, clock).await;
+            let turn = self.turn.lock().await;
+            if self.known().ended.is_some() {
+                return None;
+            }
+            let taken = store.snapshot(&self.session, needs, patient_until, clock, &self.events);
+            if let Some(taken) = taken.await {
+                break (taken, turn);
+            }
+        };
         match &taken {
             Ok(snapshot) => {
                 {
@@ -532,6 +539,11 @@ impl Snapshots {
             }
         }
         Some(taken)
+    }
+
+    /// Whether a snapshot waits for a copy that was whole to be so again.
+    pub(crate) fn wait_for_the_copy(&self, clock: &impl Clock) -> bool {
+        self.store.copy.is_awaited(clock)
     }
 
     /// The setup of another session that takes its snapshots into the same store.
@@ -608,46 +620,60 @@ impl CheckpointStore {
         clock: &impl Clock,
         events: &Sender<Event>,
     ) -> Result<String, CheckpointFailure> {
-        if self.copy.is_watched().await {
-            self.copy.is_whole().await?;
+        let needs = SnapshotNeeds::of_a_call(&[], Duration::MAX);
+        loop {
+            if self.copy.is_watched().await {
+                self.copy.is_whole().await?;
+            }
+            let patient_until = clock.awake().saturating_add(needs.patience);
+            let taken = self.snapshot(session, needs, patient_until, clock, events);
+            if let Some(taken) = taken.await {
+                return taken;
+            }
         }
-        self.snapshot(session, SnapshotNeeds::of_a_call(&[]), clock, events)
-            .await
     }
 
     /// Takes a snapshot on the copy, or one of the whole workspace when nobody can tell what
-    /// changes in it.
+    /// changes in it. Returns none when the copy starts over and there is time to wait for it, as
+    /// [`NoSnapshot::StartsOver`] says.
     async fn snapshot(
         &self,
         session: &str,
         needs: SnapshotNeeds<'_>,
+        patient_until: Duration,
         clock: &impl Clock,
         events: &Sender<Event>,
-    ) -> Result<String, CheckpointFailure> {
+    ) -> Option<Result<String, CheckpointFailure>> {
         let mut progress = |done: SnapshotProgress| {
             // A client that is behind misses this number and hears the next one.
             let _ = events.try_send(Event::CheckpointProgress(done));
         };
         let taken = self
             .copy
-            .snapshot(session, needs, clock, &mut progress)
+            .snapshot(session, needs, patient_until, clock, &mut progress)
             .await;
         match taken {
-            Ok(snapshot) => return Ok(snapshot),
-            Err(NoSnapshot::Failed(failure)) => return Err(failure),
+            Ok(snapshot) => return Some(Ok(snapshot)),
+            Err(NoSnapshot::Failed(failure)) => return Some(Err(failure)),
+            Err(NoSnapshot::StartsOver) => return None,
             Err(NoSnapshot::NotWatched) => {}
         }
-        self.jobs
-            .snapshot(session, &self.limits, clock, &mut progress)
-            .await
+        let taken = self
+            .jobs
+            .snapshot(session, &self.limits, clock, &mut progress);
+        Some(taken.await)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::*;
     use crate::checkpoint_store::serve_job::StorePaths;
     use crate::checkpoint_store::store_jobs::StorePlace;
+    use crate::clock::ManualClock;
 
     /// The jobs of a store for `workspace` that is never asked for anything.
     fn jobs(workspace: &str) -> StoreJobs {
@@ -670,16 +696,20 @@ mod tests {
         }
     }
 
-    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
-    fn checkpoints(newest: &str) -> SessionCheckpoints {
-        let snapshots = Snapshots {
-            store: store(jobs("/no/workspace"), SnapshotLimits::DEFAULT),
+    fn snapshots(jobs: StoreJobs) -> Snapshots {
+        Snapshots {
+            store: store(jobs, SnapshotLimits::DEFAULT),
             session: "s1".to_owned(),
             turn: Arc::default(),
             known: Arc::default(),
             told: watch::channel(None).0,
             events: mpsc::channel(1).0,
-        };
+        }
+    }
+
+    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
+    fn checkpoints(newest: &str) -> SessionCheckpoints {
+        let snapshots = snapshots(jobs("/no/workspace"));
         snapshots.known().newest = Some(newest.to_owned());
         SessionCheckpoints {
             snapshots: Some(snapshots),
@@ -704,6 +734,64 @@ mod tests {
             ..limits
         };
         assert!(!shares(jobs("/no/workspace"), smaller));
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_that_waits_for_the_whole_copy_lets_others_have_their_turn() {
+        let name = format!("halter-turns-{}", std::process::id());
+        let scratch = std::env::temp_dir().join(name);
+        // A killed run with the same process id leaves one behind.
+        let _ = fs::remove_dir_all(&scratch);
+        let answers = scratch.join("store/answers");
+        fs::create_dir_all(&answers).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        fs::create_dir(scratch.join("workspace")).unwrap();
+        fs::write(scratch.join("workspace/state.txt"), "start\n").unwrap();
+        // The first copy is whole at once, and the next one never.
+        let copy = r#"
+            is_whole=true
+            [ -f again ] && is_whole=false
+            touch again
+            echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":'$is_whole'}}}'
+            $is_whole || exec sleep 100
+            echo '{"answer":{"Ok":null}}'"#;
+        fs::write(answers.join("copy"), copy).unwrap();
+        let timed_out = r#"echo '{"answer":{"Err":{"kind":"timed_out"}}}'"#;
+        fs::write(answers.join("1"), timed_out).unwrap();
+        fs::write(answers.join("2"), r#"echo '{"answer":{"Ok":null}}'"#).unwrap();
+        let stand_in =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store_stand_in.sh");
+        let paths = StorePaths {
+            git: "/no/git".into(),
+            store: scratch.join("store"),
+            workspace: scratch.join("workspace"),
+        };
+        let snapshots = snapshots(StoreJobs::new(StorePlace::Outside(stand_in), paths));
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let take = |limit| snapshots.take(SnapshotNeeds::of_a_call(&[], limit), &clock);
+        let minute = Duration::from_mins(1);
+
+        let work = async {
+            assert_eq!(
+                take(Duration::MAX).await,
+                Some(Err(CheckpointFailure::TimedOut))
+            );
+            let hurried = async {
+                clock.sleep_begins(minute).await;
+                let half = Duration::from_secs(10);
+                let (taken, ()) = tokio::join!(take(half * 2), clock.advance_through_sleep(half));
+                assert_eq!(taken, Some(Ok("snapshot 3".to_owned())));
+                clock.advance(half * 5);
+            };
+            let (patient, ()) = tokio::join!(take(Duration::MAX), hurried);
+            assert_eq!(patient, Some(Ok("snapshot 4".to_owned())));
+        };
+        let within_3_seconds = tokio::time::timeout(Duration::from_secs(3), work);
+        tokio::select! {
+            ended = within_3_seconds => ended.unwrap(),
+            _ = snapshots.store.keep_the_copy() => unreachable!("it never returns"),
+        }
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

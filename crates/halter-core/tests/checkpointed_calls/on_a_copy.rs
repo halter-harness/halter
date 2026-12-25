@@ -7,25 +7,31 @@ use halter_core::checkpoints::{CheckpointFailure, KEPT_FREE};
 use halter_core::clock::{Clock as _, ManualClock};
 use halter_core::event::{EndReason, Entry};
 use halter_core::live_copy::{CopyStage, CopyState};
+use halter_core::model::StopReason;
 use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::receipt::RewindKind;
 use halter_core::resume::rewind;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind_plan::Include;
-use halter_core::session::{Event, OpenSessionHandle};
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, Event, OpenSessionHandle};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
-    DONE, Running, Scratch, clock, edit, finished, no_checkpoint, said, shell, started, stopped,
-    within_3_seconds,
+    DONE, Running, Scratch, clock, close, edit, finished, model, no_checkpoint, open, reply, said,
+    send, shell, start, started, stopped, within_3_seconds,
 };
 
 /// What a copy says after its first group, when more are to come.
 const BEGUN: &str =
     r#"echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":false}}}'"#;
+
+/// What a copy says that is whole at once.
+const WHOLE: &str = r#"echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":true}}}'
+echo '{"answer":{"Ok":null}}'"#;
 
 /// What a copy says that waits for room on the disk.
 const LOW_DISK: &str = r#"echo '{"progress":{"low_disk":{"free":5}}}'"#;
@@ -37,6 +43,29 @@ impl Scratch {
     /// Runs `script` in place of the answer to the job that copies the workspace.
     fn copying(&self, script: &str) {
         fs::write(self.path("store/answers/copy"), script).unwrap();
+    }
+
+    /// Has so many copies be whole at once, and each later one never.
+    fn whole_at_most(&self, times: u32) {
+        self.copying(&format!(
+            "echo >> copies\nif [ $(wc -l < copies) -gt {times} ]; then {BEGUN}; exec sleep 100; fi\n\
+             {WHOLE}"
+        ));
+    }
+
+    /// Has the workspace differ by `changed` between the second snapshot and a later one, and by
+    /// nothing between any others.
+    fn changes_from_the_second(&self, changed: &Value) {
+        let answer = format!(
+            r#"answers=
+            for number in $(printf '%s' "$job" | grep -o '"before":"snapshot [0-9]*' | grep -o '[0-9]*$'); do
+                changes=
+                [ "$number" = 2 ] && changes='{changed}'
+                answers="$answers${{answers:+,}}{{\"changes\":[$changes]}}"
+            done
+            echo "{{\"answer\":{{\"Ok\":[$answers]}}}}""#
+        );
+        fs::write(self.path("store/answers/compare"), answer).unwrap();
     }
 
     /// The store that a program with these `settings` opens.
@@ -263,6 +292,290 @@ async fn a_snapshot_that_took_too_long_has_the_copy_made_again() {
     assert_eq!(scratch.jobs_of("copy").len(), 2);
 }
 
+/// Starts a prompt whose third snapshot takes too long, so that nobody can tell all that changed,
+/// and whose fourth one finds the copy gone for that.
+async fn start_losing_track(scratch: &Scratch, clock: &ManualClock) -> Running {
+    scratch.fail(3, &CheckpointFailure::TimedOut);
+    scratch.answer(4, NO_COPY);
+    let script = vec![vec![shell("call_1", "true"), shell("call_2", "true")]];
+    scratch.start(clock, script).await
+}
+
+#[tokio::test]
+async fn a_snapshot_that_lost_track_waits_a_while_for_the_whole_copy() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(1);
+    let clock = clock();
+    let running = start_losing_track(&scratch, &clock).await;
+    let limit = Duration::from_mins(1);
+
+    let (ended, ()) = tokio::join!(end_while_copying(running, &clock), async {
+        within_3_seconds(clock.sleep_begins(limit)).await;
+        assert_eq!(scratch.looked_at("lost_track").len(), 4);
+        clock.advance(limit);
+    });
+
+    assert_eq!(
+        said(&ended).last(),
+        Some(&finished("call_2", DONE, Some(6)))
+    );
+}
+
+#[tokio::test]
+async fn the_wait_for_the_whole_copy_leaves_time_for_the_snapshot_and_goes_on_in_the_next_one() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(1);
+    scratch.fail(3, &CheckpointFailure::TimedOut);
+    scratch.answer(4, NO_COPY);
+    let clock = clock();
+    let policy = Policy::default();
+    let checkpoints = scratch.store(&policy.checkpoints).await;
+    let mut setup = scratch.setup(&clock, policy, checkpoints, WhenAsked::Refuse);
+    setup.limits.max_seconds = 44;
+    let script = vec![vec![shell("call_1", "true"), shell("call_2", "true")]];
+    let handle = start(setup, "change the state".to_owned(), model(script), None).unwrap();
+    let running = Running {
+        handle,
+        lines: Vec::new(),
+    };
+
+    // Each waits for half of the prompt's time that is left.
+    let ((end, lines), ()) = tokio::join!(running.end(), async {
+        for left in [44, 22] {
+            // The machine sleeps for an hour, which counts for neither wait.
+            clock.advance_asleep(Duration::from_hours(1));
+            let wait = clock.advance_through_sleep(Duration::from_secs(left / 2));
+            within_3_seconds(wait).await;
+        }
+    });
+
+    assert_eq!(end, EndReason::Completed);
+    let expected = [
+        started("call_2", Some(5)),
+        finished("call_2", DONE, Some(6)),
+    ];
+    assert_eq!(said(&lines)[3..], expected);
+}
+
+#[tokio::test]
+async fn a_wait_for_the_whole_copy_outlasts_new_ignore_rules() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(2);
+    scratch.answer(5, NO_COPY);
+    let clock = clock();
+    let running = start_losing_track(&scratch, &clock).await;
+    let limit = Duration::from_mins(1);
+
+    let (lines, ()) = tokio::join!(end_while_copying(running, &clock), async {
+        within_3_seconds(async {
+            while scratch.looked_at("lost_track").len() < 5 {
+                tokio::task::yield_now().await;
+            }
+            clock.sleep_begins(limit).await;
+        })
+        .await;
+        clock.advance(limit);
+    });
+
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_2", DONE, Some(7)))
+    );
+}
+
+#[tokio::test]
+async fn no_snapshot_waits_for_the_whole_copy_once_one_went_on_top_of_it() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(2);
+    // The one before the second call is on the whole copy, and the one after it finds new rules.
+    scratch.answer(6, NO_COPY);
+    let clock = clock();
+    let running = start_losing_track(&scratch, &clock).await;
+
+    let (end, lines) = running.end().await;
+
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_2", DONE, Some(7)))
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_that_waits_for_the_whole_copy_fails_at_once_on_a_nearly_full_disk() {
+    let scratch = Scratch::watched();
+    scratch.copying(&format!(
+        "if [ -f again ]; then {LOW_DISK}; exec sleep 100; fi\ntouch again\n{WHOLE}"
+    ));
+    let clock = clock();
+    let running = start_losing_track(&scratch, &clock).await;
+
+    let (end, lines) = running.end().await;
+
+    assert_eq!(end, EndReason::Completed);
+    let low = CheckpointFailure::LowDisk { free: 5 };
+    let expected = [
+        no_checkpoint(Some("call_2"), low.clone()),
+        started("call_2", None),
+        no_checkpoint(Some("call_2"), low),
+        finished("call_2", DONE, None),
+    ];
+    assert_eq!(said(&lines)[3..], expected);
+}
+
+#[tokio::test]
+async fn a_cancel_ends_only_the_wait_for_the_whole_copy() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(1);
+    scratch.fail(2, &CheckpointFailure::TimedOut);
+    scratch.answer(3, NO_COPY);
+    let clock = clock();
+    let script = vec![vec![shell("call_1", "true")]];
+    let running = scratch.start(&clock, script).await;
+    let commands = running.handle.commands.clone();
+
+    let ((end, lines), ()) = tokio::join!(running.end(), async {
+        within_3_seconds(clock.sleep_begins(Duration::from_mins(1))).await;
+        commands.send(Command::Cancel).await.unwrap();
+        // The session goes on while somebody can still send it commands.
+        drop(commands);
+    });
+
+    assert_eq!(end, EndReason::Cancelled);
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_1", DONE, Some(4)))
+    );
+}
+
+#[tokio::test]
+async fn the_first_snapshot_waits_for_the_whole_copy_again_however_long_the_first_one_took() {
+    let scratch = Scratch::watched();
+    let gate = scratch.path("gate");
+    let wait = format!("until [ -e {} ]; do :; done", gate.display());
+    scratch.copying(&format!(
+        "{BEGUN}\nif [ -f again ]; then exec sleep 100; fi\ntouch again\n{wait}\n{WHOLE}"
+    ));
+    scratch.fail(2, &CheckpointFailure::TimedOut);
+    scratch.answer(3, NO_COPY);
+    let clock = clock();
+    let policy = Policy::default();
+    let checkpoints = scratch.store(&policy.checkpoints).await;
+    let setup = scratch.setup(&clock, policy, checkpoints, WhenAsked::Refuse);
+    let call = |id| shell(id, "true");
+    let end = reply(StopReason::EndTurn, Vec::new());
+    let replies = [vec![call("call_1")], vec![call("call_2"), call("call_3")]];
+    let [first, second] = replies.map(|calls| reply(StopReason::ToolUse, calls));
+    let replies = vec![first, end, second];
+    let mut session = open(setup, ScriptedModel::new(replies), None).unwrap();
+    send(&session, "run it").await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_millis(500))).await;
+    loop {
+        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        if matches!(event, Event::Recorded(line) if matches!(line.entry, Entry::PromptEnded { .. }))
+        {
+            break;
+        }
+    }
+
+    clock.advance(Duration::from_mins(2));
+    fs::write(gate, "").unwrap();
+    let starts_over = async {
+        while scratch.jobs_of("copy").len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    within_3_seconds(starts_over).await;
+    // A command waits beside it, but no longer than a minute. So the next ones are the commands'.
+    send(&session, "run it").await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_mins(1))).await;
+    let mut lines = Vec::new();
+    while said(&lines).len() < 4 {
+        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        if let Event::Recorded(line) = event {
+            lines.push(line);
+        }
+    }
+    let expected = [
+        started("call_2", Some(4)),
+        finished("call_2", DONE, Some(5)),
+        started("call_3", Some(6)),
+        finished("call_3", DONE, Some(7)),
+    ];
+    assert_eq!(said(&lines), expected);
+    close(session).await;
+}
+
+#[tokio::test]
+async fn a_rewind_does_not_wait_long_for_the_whole_copy() {
+    let scratch = Scratch::watched();
+    let script = vec![vec![shell("call_1", "true")]];
+    scratch.start(&clock(), script).await.end().await;
+    let earlier = u32::try_from(scratch.looked_at("wanted").len()).unwrap();
+    scratch.whole_at_most(1);
+    let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
+    scratch.changes_from_the_second(
+        &json!({"path": "state.txt", "before": file("a"), "after": file("b")}),
+    );
+    scratch.fail(earlier + 1, &CheckpointFailure::TimedOut);
+    scratch.answer(earlier + 2, NO_COPY);
+
+    let (stopped, setup) = stopped(&scratch, None).await;
+    let clock = setup.clock.clone();
+    let to = RewindTo {
+        target: 0,
+        kind: RewindKind::FilesAndConversation,
+        include: Include::default(),
+    };
+    let mut rewinding = Box::pin(rewind(stopped, setup, to));
+    // Each step has the time to itself, since a slow machine takes long to start all the programs.
+    for _the_snapshot in ["before", "after"] {
+        tokio::select! {
+            rewound = &mut rewinding => panic!("it does not wait: {rewound:?}"),
+            () = within_3_seconds(clock.advance_through_sleep(Duration::from_secs(5))) => {}
+        }
+    }
+    let rewound = within_3_seconds(rewinding).await;
+
+    assert!(matches!(
+        rewound.unwrap().unwrap().entry,
+        Entry::Rewound { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_snapshot_does_not_wait_for_a_copy_that_was_not_whole_before() {
+    let scratch = Scratch::watched();
+    // It says so again and again, since it goes on while the snapshot finds it gone.
+    scratch.copying(&BEGUN.replacen("echo", "exec yes", 1));
+    let clock = clock();
+    let running = start_losing_track(&scratch, &clock).await;
+
+    let lines = end_while_copying(running, &clock).await;
+
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_2", DONE, Some(5)))
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_does_not_wait_for_the_whole_copy_after_new_ignore_rules() {
+    let scratch = Scratch::watched();
+    scratch.whole_at_most(1);
+    scratch.answer(3, NO_COPY);
+    let clock = clock();
+    let script = vec![vec![shell("call_1", "true")]];
+    let running = scratch.start(&clock, script).await;
+
+    let lines = end_while_copying(running, &clock).await;
+
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_1", DONE, Some(4)))
+    );
+}
+
 #[tokio::test]
 async fn a_nearly_full_disk_is_said_and_holds_no_command_up() {
     let scratch = Scratch::watched();
@@ -375,17 +688,7 @@ async fn a_rewind_looks_at_what_the_session_changed_before_the_copy_gets_there()
     );
     let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
     let changed = json!({"path": "state.txt", "before": file("a"), "after": file("b")});
-    // What changed after the call's second snapshot is nothing.
-    let answer = format!(
-        r#"answers=
-        for number in $(printf '%s' "$job" | grep -o '"before":"snapshot [0-9]*' | grep -o '[0-9]*$'); do
-            changes=
-            [ "$number" = 2 ] && changes='{changed}'
-            answers="$answers${{answers:+,}}{{\"changes\":[$changes]}}"
-        done
-        echo "{{\"answer\":{{\"Ok\":[$answers]}}}}""#
-    );
-    fs::write(scratch.path("store/answers/compare"), answer).unwrap();
+    scratch.changes_from_the_second(&changed);
     let earlier = scratch.looked_at("wanted").len();
 
     let (stopped, setup) = stopped(&scratch, None).await;
