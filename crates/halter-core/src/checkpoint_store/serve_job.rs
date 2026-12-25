@@ -39,7 +39,8 @@ use crate::workspace_path::WorkspacePath;
 const BETWEEN_GROUPS: Duration = Duration::from_millis(40);
 
 /// How soon after one command the next one often comes. A copy leaves the store alone for so long
-/// after each, since commands that come one right after another would each wait for a group of it.
+/// after each, since commands that come one right after another would each wait for a group of it. It
+/// does so after it has begun too, since the first command often waits for just that.
 const COMMANDS_FOLLOW: Duration = Duration::from_millis(300);
 
 /// The longest pause for that between two groups, so that a copy goes on also while commands never
@@ -364,8 +365,8 @@ async fn snapshot(
 const PACKS_TO_JOIN: usize = 100;
 
 /// Copies the workspace to its end, while `free_bytes` says that the store's disk has room. The
-/// first group is as large as `enough`, and the next ones as large as is quick on this machine. The
-/// packs that they leave are joined each time there are `packs_to_join`.
+/// first group is at most as large as `enough`, and the next ones as large as is quick on this
+/// machine. The packs that they leave are joined each time there are `packs_to_join`.
 async fn copy(
     paths: &StorePaths,
     clock: &impl Clock,
@@ -376,6 +377,7 @@ async fn copy(
     output: &mut impl Write,
 ) -> Result<(), CheckpointFailure> {
     let mut packs = 0;
+    let mut had_begun = false;
     let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, enough);
     loop {
         let free = free_on_disk(paths, &free_bytes)?;
@@ -401,6 +403,7 @@ async fn copy(
         match progress {
             CopyProgress::Copied(group) if group.is_whole => return Ok(()),
             CopyProgress::Copied(group) => {
+                copy.read_ledger()?;
                 packs += usize::from(group.read > 0);
                 if packs >= packs_to_join {
                     packs = 0;
@@ -408,8 +411,15 @@ async fn copy(
                     let room = free.saturating_sub(KEPT_FREE);
                     let _ = join_small_packs(paths, room, clock).await;
                 }
+                let begins = group.has_begun && !had_begun;
+                had_begun = group.has_begun;
+                let shortest = if begins {
+                    COMMANDS_FOLLOW
+                } else {
+                    BETWEEN_GROUPS
+                };
                 let mut waited = Duration::ZERO;
-                while waited < BETWEEN_GROUPS || waited < LONGEST_PAUSE && is_busy(paths, clock) {
+                while waited < shortest || waited < LONGEST_PAUSE && is_busy(paths, clock) {
                     clock.sleep(BETWEEN_GROUPS).await;
                     waited += BETWEEN_GROUPS;
                 }
@@ -576,6 +586,9 @@ mod tests {
             let () = clock.sleep_begins(BETWEEN_GROUPS).await;
             fs::write(&half, "half").unwrap();
             clock.advance(BETWEEN_GROUPS);
+            for _ in 1..8 {
+                clock.advance_through_sleep(BETWEEN_GROUPS).await;
+            }
             clock.advance_through_sleep(UNTIL_THE_NEXT_LOOK).await;
             assert!(is_free());
         };
@@ -607,7 +620,7 @@ mod tests {
     }
 
     /// Enough groups that no packs are joined, and enough free bytes on the disk.
-    const PLENTY: (usize, u64) = (PACKS_TO_JOIN, 2 * KEPT_FREE);
+    const PLENTY: (GroupSize, usize, u64) = (ONE_FILE, PACKS_TO_JOIN, 2 * KEPT_FREE);
 
     /// Runs the copy of `program` to its end with that many packs to join and free bytes.
     /// `at_pause` runs in each pause that it makes. Returns how many those were.
@@ -615,7 +628,7 @@ mod tests {
         paths: &StorePaths,
         clock: &ManualClock,
         program: &str,
-        (packs_to_join, free): (usize, u64),
+        (enough, packs_to_join, free): (GroupSize, usize, u64),
         at_pause: impl Fn(u32),
     ) -> u32 {
         let mut output = Vec::new();
@@ -625,7 +638,7 @@ mod tests {
             paths,
             clock,
             whose,
-            ONE_FILE,
+            enough,
             free,
             packs_to_join,
             &mut output,
@@ -655,13 +668,65 @@ mod tests {
             let lock = StoreLock::try_take(&paths.store).unwrap().unwrap();
             lock.note_a_command(clock.now()).unwrap();
         };
+        // As many as are enough for the second group, so that there is a third one.
+        for number in 0..400 {
+            fs::write(paths.workspace.join(format!("a/more/{number}")), "").unwrap();
+        }
+        fs::create_dir(paths.workspace.join("a/more/last")).unwrap();
+        fs::write(paths.workspace.join("a/more/last/0"), "").unwrap();
+        let begins = 8;
+        assert_eq!(BETWEEN_GROUPS * begins, Duration::from_millis(320));
         let quiet = copy_with_pauses(&paths, &clock, "quiet", PLENTY, |_| ());
-        assert_eq!(quiet.await, 1);
-        let first = |pause| (pause == 1).then(command).unwrap_or_default();
-        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, first);
-        assert_eq!(BETWEEN_GROUPS * after_one.await, Duration::from_millis(320));
+        assert_eq!(quiet.await, begins + 1);
+        let later = |pause| (pause == begins + 1).then(command).unwrap_or_default();
+        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, later);
+        assert_eq!(after_one.await, begins + 8);
         let busy = copy_with_pauses(&paths, &clock, "busy", PLENTY, |_| command());
-        assert_eq!(BETWEEN_GROUPS * busy.await, LONGEST_PAUSE);
+        assert_eq!(BETWEEN_GROUPS * busy.await, 2 * LONGEST_PAUSE);
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_copy_makes_no_room_for_commands_before_it_has_begun() {
+        let paths = project("copy-parts");
+        for name in ["1", "2", "3"] {
+            fs::write(paths.workspace.join(name), "").unwrap();
+        }
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let pauses = copy_with_pauses(&paths, &clock, "one", PLENTY, |_| ());
+        // Two parts of the top folder's files come before the one group, which holds everything.
+        assert_eq!(pauses.await, 2);
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_long_list_of_read_files_is_read_between_two_groups() {
+        let paths = project("copy-ledger");
+        for number in 0..150 {
+            fs::write(paths.workspace.join(format!("b/{number}")), "").unwrap();
+        }
+        fs::create_dir(paths.workspace.join("b/deep")).unwrap();
+        fs::write(paths.workspace.join("b/deep/0"), "").unwrap();
+        let hundred = GroupSize {
+            files: 100,
+            bytes: 1_000,
+        };
+        let plenty = (hundred, PLENTY.1, PLENTY.2);
+        // Long after the files were made, so that the list has them.
+        let clock = ManualClock::new("2100-01-01T00:00:00Z".parse().unwrap());
+        copy_with_pauses(&paths, &clock, "one", plenty, |_| ()).await;
+        let place = paths.store.join("file-ledger");
+        let list = fs::File::options().write(true).open(&place).unwrap();
+        list.set_len(5 * 1024 * 1024).unwrap();
+        let empty = vec![0; 5 * 1024 * 1024];
+        let empty_it = |pause| {
+            if pause == 1 {
+                fs::write(&place, &empty).unwrap();
+            }
+        };
+        copy_with_pauses(&paths, &clock, "two", plenty, empty_it).await;
+        // A copy that had not read the list by then would read the files, and add them to it.
+        assert!(fs::read(&place).unwrap() == empty);
         fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }
 
@@ -690,7 +755,14 @@ mod tests {
                 let file = paths.workspace.join(folder).join(number.to_string());
                 fs::write(file, format!("{folder} {number}")).unwrap();
             }
-            copy_with_pauses(&paths, &clock, folder, (packs_to_join, free), |_| ()).await;
+            copy_with_pauses(
+                &paths,
+                &clock,
+                folder,
+                (ONE_FILE, packs_to_join, free),
+                |_| (),
+            )
+            .await;
             assert_eq!(packs(), left, "{folder}");
         }
 

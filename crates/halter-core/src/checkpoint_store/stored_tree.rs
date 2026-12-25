@@ -3,9 +3,11 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::checkpoint_store::fast_import::StoredFile;
 use crate::checkpoint_store::letter_case::{is_one_name, listed_name, names_in};
 use crate::checkpoint_store::names_alike::loose_part;
 use crate::checkpoint_store::object_reader::ObjectReader;
@@ -132,6 +134,16 @@ impl<'a, 'store> StoredTree<'a, 'store> {
             }
         }
         Ok(&self.folder(&folder)?.entries)
+    }
+
+    /// A name that nothing in the top folder has, also once `files` are put in.
+    pub(crate) fn free_name(&mut self, files: &[StoredFile]) -> io::Result<String> {
+        let stored = self.names_in(None);
+        let stored = stored.map_err(|failure| io::Error::other(failure.to_string()))?;
+        let stored = stored.iter().map(|entry| entry.name.len());
+        let new = files.iter().filter_map(|file| file.path.parts().next());
+        let longest = stored.chain(new.map(OsStr::len)).max();
+        Ok("x".repeat(longest.unwrap_or(0) + 1))
     }
 
     /// The names the snapshot may hold under which the disk of `workspace`, which ignores letter
@@ -266,6 +278,7 @@ mod tests {
                 removed: &[].into(),
                 large_folders: &[],
                 files: &files,
+                free_name: "free",
                 message: "",
                 taken: Timestamp::UNIX_EPOCH,
             })

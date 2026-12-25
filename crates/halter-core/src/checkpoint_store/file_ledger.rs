@@ -78,7 +78,7 @@ impl FileLook {
 ///
 /// The file only grows by whole blocks, each with its checksum. What a killed Halter left half
 /// written at its end is written over, and those files are read once more. The caller holds the
-/// store's lock for every call.
+/// store's lock for every call that says nothing else.
 pub(crate) struct FileLedger {
     place: PathBuf,
     /// The file as far as it has been read. Another Halter can put a new one in its place.
@@ -113,7 +113,22 @@ impl FileLedger {
         }
     }
 
-    /// Reads what has been added since the last call.
+    /// Whether [`FileLedger::catch_up`] has read it. Nothing can be added before.
+    pub(crate) fn is_read(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// How many bytes its file has, whether they are read or not.
+    pub(crate) fn bytes(&self) -> io::Result<u64> {
+        match fs::metadata(&self.place) {
+            Ok(file) => Ok(file.len()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads what has been added since the last call. This one may be called without the store's
+    /// lock: a block that someone is still writing is left for the next call.
     pub(crate) fn catch_up(&mut self) -> io::Result<()> {
         let there = match fs::metadata(&self.place) {
             Ok(there) => Some((there.dev(), there.ino())),

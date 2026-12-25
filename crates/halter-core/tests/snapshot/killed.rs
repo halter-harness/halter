@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use halter_core::checkpoint_store::changed_files::ToSnapshot;
 use halter_core::checkpoint_store::workspace_copy::GroupSize;
 
-use crate::workspace_copy::{FEW, LATER};
+use crate::workspace_copy::{FEW, LATER, make_long};
 use crate::{Project, path};
 
 /// What each file of a store holds, by its place in it.
@@ -187,6 +187,26 @@ fn a_copy_that_was_killed_in_a_part_of_a_folder_misses_nothing_later() {
         }
         let whole = states.last().expect("a part writes to the store");
         project.put_store_back(whole);
+    }
+}
+
+#[test]
+fn a_copy_killed_before_it_read_the_list_of_read_files_misses_nothing_later() {
+    let project = project();
+    project.copy_all("zero", LATER);
+    let ledger = project.store().join("file-ledger");
+    let short = fs::read(&ledger).unwrap();
+    make_long(&project);
+    let mut copy = project.copy("one", ALL);
+    let states = project.states_during(|| {
+        let group = copy.add_group(&project.on_work(), LATER).unwrap();
+        assert_eq!((group.files, group.read), (5, 5));
+    });
+    assert!(states.len() > 3, "{}", states.len());
+    for (at, mut state) in states.into_iter().enumerate() {
+        // The next copy is made at once, which a long one would keep it from.
+        state.insert("file-ledger".into(), short.clone());
+        project.assert_copy_goes_on_from(&state, at);
     }
 }
 

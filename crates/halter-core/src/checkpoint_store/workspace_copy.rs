@@ -51,12 +51,16 @@ pub struct GroupSize {
     pub bytes: u64,
 }
 
-/// How long one group should take. A command waits for the store while a group is copied, and a
-/// person does not notice this long. Shorter ones would spend much of their time on starting git.
-const ONE_GROUP_TAKES: Duration = Duration::from_millis(60);
+/// How long one group should take. A command that comes meanwhile waits for its end. But each group
+/// starts git and writes the lists of the folders above its files again, which takes 0.1 s with a
+/// million files, so shorter groups would spend most of their time on that.
+const ONE_GROUP_TAKES: Duration = Duration::from_millis(250);
 
 /// The fewest and the most files that are enough for one group, however fast the disk is.
 const FILES_IN_A_GROUP: RangeInclusive<usize> = 400..=5_000;
+
+/// How many bytes a ledger has at most that is read before the copy begins. That takes some 25 ms.
+const QUICKLY_READ: u64 = 4 * 1024 * 1024;
 
 /// How many bytes are enough for a group, for each file that would be.
 const BYTES_A_FILE: u64 = 13 * 1024;
@@ -67,6 +71,13 @@ impl GroupSize {
 
     /// The size of a first group with only the files that lie in the workspace's top folder.
     const TOP_FOLDER: GroupSize = GroupSize::of(0);
+
+    /// The size of a first group that is read without the ledger. Below a top folder with few files
+    /// of its own it holds a few folders too, so a change in these can be undone from the start.
+    const WITHOUT_LEDGER: GroupSize = GroupSize {
+        files: 100,
+        ..GroupSize::FIRST
+    };
 
     const fn of(files: usize) -> GroupSize {
         GroupSize {
@@ -105,7 +116,8 @@ pub struct CopiedGroup {
 /// It is a snapshot like a session's, whose note names the folders that nobody has looked at yet.
 /// It starts with none of the workspace in each program, since any file can have changed while
 /// none ran. What an earlier one stored is not read again while the file looks the same, also when
-/// that one was killed.
+/// that one was killed. Only the few files of the first group can be, so that the copy begins soon
+/// when a long list of read files would keep it waiting. When those are many or large, it waits.
 pub struct WorkspaceCopy {
     program: String,
     coverage: Coverage,
@@ -153,6 +165,13 @@ impl WorkspaceCopy {
         }
     }
 
+    /// Reads what the ledger has by now. The next group does so too, but for a million files it
+    /// takes half a second. The caller needs no lock on the store for this, so that a snapshot can
+    /// be taken meanwhile: a part that someone is still writing is left for the next group.
+    pub(crate) fn read_ledger(&mut self) -> Result<(), CheckpointFailure> {
+        self.ledger.catch_up().map_err(|error| no_ledger(&error))
+    }
+
     /// Makes the next groups as large as `enough`.
     pub(crate) fn go_on_with(&mut self, enough: GroupSize) {
         self.enough = enough;
@@ -164,6 +183,9 @@ impl WorkspaceCopy {
     /// When a folder has many more files than are enough, some calls only store contents of them, and
     /// the one after those adds the group. It looks at every file of it again, so what changed
     /// meanwhile is right.
+    ///
+    /// When it takes long to read what earlier copies left, the first group is small and reads its
+    /// files again, unless they are too many for that.
     ///
     /// When the ignore rules outside the workspace have changed since the first group, the copy
     /// starts over with this one.
@@ -200,31 +222,12 @@ impl WorkspaceCopy {
                 ..CopiedGroup::default()
             });
         }
-        self.ledger.catch_up().map_err(|error| no_ledger(&error))?;
         self.linked_files
             .catch_up()
             .map_err(|error| no_ledger(&error))?;
-        let on = (last.as_ref().map(|last| last.id.clone()), rules.clone());
-        if self.ahead.listed_for.as_ref() != Some(&on) {
-            // They may be ignored by now.
-            self.ahead.left.clear();
-        }
-        let mut group = None;
-        if self.ahead.left.is_empty() {
-            let mut next = self.next_group(git, note.as_ref(), self.enough, &mut reader)?;
-            let mut unread = self.unread(git, &next)?;
-            if last.is_none() && self.are_far_too_many(&unread) {
-                // A copy that holds only the top folder's own files can begin much sooner.
-                next = self.next_group(git, None, GroupSize::TOP_FOLDER, &mut reader)?;
-                unread = self.unread(git, &next)?;
-            }
-            if self.are_far_too_many(&unread) {
-                self.ahead.left = unread;
-                self.ahead.listed_for = Some(on);
-            } else {
-                group = Some(next);
-            }
-        }
+        let last_id = last.as_ref().map(|last| last.id.clone());
+        let on = (last_id, rules.clone());
+        let group = self.group_to_store(git, on, note.as_ref(), &mut reader)?;
         let Some(group) = group else {
             return Ok(CopiedGroup {
                 read: self.store_ahead(git, now)?,
@@ -260,6 +263,7 @@ impl WorkspaceCopy {
         self.ahead = Ahead::default();
         let is_whole = group.not_known.is_empty();
         if is_whole {
+            self.read_ledger()?;
             self.file_names
                 .drop_spare(git.workspace(), &self.ledger)
                 .map_err(|error| no_ledger(&error))?;
@@ -270,6 +274,46 @@ impl WorkspaceCopy {
             has_begun: true,
             is_whole,
         })
+    }
+
+    /// The next group on top of the copy, whose id and rules `on` has, and whose note is `note`. None
+    /// when some of its files are to be stored ahead of it, which are left in `ahead` then.
+    fn group_to_store(
+        &mut self,
+        git: &WorkspaceGit,
+        on: (Option<String>, String),
+        note: Option<&SnapshotNote>,
+        reader: &mut ObjectReader<'_>,
+    ) -> Result<Option<Group>, CheckpointFailure> {
+        let is_first = on.0.is_none();
+        let bytes = self.ledger.bytes().map_err(|error| no_ledger(&error))?;
+        if is_first && !self.ledger.is_read() && bytes > QUICKLY_READ {
+            let next = self.next_group(git, None, GroupSize::WITHOUT_LEDGER, reader)?;
+            if !self.are_far_too_many(&self.unread(git, &next)?) {
+                return Ok(Some(next));
+            }
+        }
+        self.read_ledger()?;
+        if self.ahead.listed_for.as_ref() != Some(&on) {
+            // They may be ignored by now.
+            self.ahead.left.clear();
+        }
+        if !self.ahead.left.is_empty() {
+            return Ok(None);
+        }
+        let mut next = self.next_group(git, note, self.enough, reader)?;
+        let mut unread = self.unread(git, &next)?;
+        if is_first && self.are_far_too_many(&unread) {
+            // A copy that holds only the top folder's own files can begin much sooner.
+            next = self.next_group(git, None, GroupSize::TOP_FOLDER, reader)?;
+            unread = self.unread(git, &next)?;
+        }
+        if self.are_far_too_many(&unread) {
+            self.ahead.left = unread;
+            self.ahead.listed_for = Some(on);
+            return Ok(None);
+        }
+        Ok(Some(next))
     }
 
     /// The files of `group` to store ahead of it: those that the ledger does not know as they look
@@ -339,8 +383,15 @@ impl WorkspaceCopy {
         now: Timestamp,
     ) -> io::Result<()> {
         stored.add_linked(&mut self.linked_files, import, now)?;
+        let seen = stored.seen.clone();
+        if !self.ledger.is_read() {
+            // Nothing can be added to the ledger yet, so it misses all of them.
+            return self
+                .file_names
+                .add(git.workspace(), Vec::new(), seen, left_out);
+        }
         self.file_names
-            .add_copied(git.workspace(), stored.seen.clone(), left_out, now)?;
+            .add_copied(git.workspace(), seen, left_out, now)?;
         let contents = stored.read.iter();
         let contents = contents.map(|(at, _)| stored.files[*at].contents.clone());
         let ids = import.ids_of(&contents.collect::<Vec<_>>())?;
@@ -432,6 +483,7 @@ impl WorkspaceCopy {
                 removed: &removed,
                 large_folders: &large_folders,
                 files: &stored.files,
+                free_name: &tree.free_name(&stored.files)?,
                 message: &serde_json::to_string(&note)?,
                 taken: now,
             })?;
@@ -577,9 +629,9 @@ mod tests {
             assert_eq!(next.bytes, next.files as u64 * 13 * 1024);
             next.files
         };
-        assert_eq!(after(1_000, 60), 1_000);
-        assert_eq!(after(1_000, 100), 600);
-        assert_eq!(after(1_000, 40), 1_500);
+        assert_eq!(after(1_000, 250), 1_000);
+        assert_eq!(after(1_000, 500), 500);
+        assert_eq!(after(1_000, 200), 1_250);
         // One group moves it only so far.
         assert_eq!(after(4_000, 8_000), 1_000);
         assert_eq!(after(1_000, 0), 2_000);
