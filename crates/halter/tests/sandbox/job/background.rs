@@ -185,37 +185,10 @@ fn a_paused_job_does_not_run_again_when_halter_is_killed() {
     let written = || std::fs::metadata(place.path("work/woken")).unwrap().len();
     let before = written();
 
-    let show = |when: &str| {
-        let list = Command::new("ps")
-            .args(["-axo", "pid,ppid,pgid,stat,etime,command"])
-            .output()
-            .unwrap();
-        println!("== {when} size {}", written());
-        for line in String::from_utf8_lossy(&list.stdout).lines() {
-            if ["perl", "watchdog", "seatbelt", "sandbox-exec"]
-                .iter()
-                .any(|n| line.contains(n))
-            {
-                println!("{}", line.chars().take(170).collect::<String>());
-            }
-        }
-    };
-    show("before");
     halter.0.kill().unwrap();
-    let began = std::time::Instant::now();
-    let mut gone = None;
-    while began.elapsed() < Duration::from_secs(12) {
-        match lines.recv_timeout(Duration::from_millis(400)) {
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                gone = Some(began.elapsed());
-                break;
-            }
-            _ => show(&format!("{:?}", began.elapsed())),
-        }
-    }
-    show("after");
-    println!("gone after {gone:?}, wrote {} more", written() - before);
-    panic!("shown");
+
+    nothing_holds_it(&lines);
+    assert_eq!(written(), before);
 }
 
 #[tokio::test]
