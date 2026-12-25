@@ -262,7 +262,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                     biased;
                     // It fails only when `Jobs` is gone, and this task with it.
                     _ = stopping_all.wait_for(|stopping| *stopping) => None,
-                    taken = snapshots.take(SnapshotNeeds::of_a_call(&[]), &clock) => taken,
+                    taken = snapshots.take(SnapshotNeeds::of_a_job(), &clock) => taken,
                 },
                 Some(_) | None => None,
             };

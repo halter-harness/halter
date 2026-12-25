@@ -14,8 +14,8 @@ use super::session_jobs::{
     OthersPorts, Starts, an_end_is_unseen, next_job_number, recorded_job, was_told_of_running_jobs,
 };
 use super::{
-    Arrival, GatedCommand, MayStart, SNAPSHOT_GRACE, Session, SessionError, Shown, finished,
-    millis, unless_cancelled,
+    Arrival, GatedCommand, MayStart, Session, SessionError, Shown, finished, last_snapshot, millis,
+    unless_cancelled,
 };
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
@@ -576,7 +576,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             WhenAsked::Wait if self.script_files(command).await.is_err() => {}
             WhenAsked::Wait => {
                 let ending = JobEnding::SessionClosed;
-                self.stop_all_jobs(ending, Some(SNAPSHOT_GRACE)).await?;
+                self.stop_all_jobs(ending, Some(last_snapshot())).await?;
             }
             WhenAsked::Allow | WhenAsked::Refuse => {}
         }
