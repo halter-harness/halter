@@ -23,8 +23,20 @@ use crate::shared_watch::SharedWatch;
 use crate::workspace_path::WorkspacePath;
 use crate::workspace_watch::{Changes, WatchFailure, WorkspaceWatch};
 
-/// How often a snapshot starts over because the ignore rules changed under it.
+/// How often a snapshot starts over because the ignore rules changed under it, or because the system
+/// dropped reports of changes.
 const TRIES: usize = 5;
+
+/// How long snapshots wait at most for a copy that was whole to be so again, after the system
+/// dropped reports of changes.
+///
+/// It drops them when a command changes tens of thousands of files at once. The copy then looks at
+/// everything, which takes seconds. A snapshot on a part of it could only name the files that the
+/// command made, and a rewind would not remove them.
+const WHOLE_AGAIN_LIMIT: Duration = Duration::from_mins(1);
+
+/// How long one waits for that while a person or the model looks on and can't stop the wait.
+const SHORT_WAIT: Duration = Duration::from_secs(5);
 
 /// How far the copy is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +77,9 @@ struct Progress {
     files: u64,
     /// How many folders the system should let each user watch, as the last snapshot found.
     watches_to_allow: Option<u64>,
+    /// Until when snapshots wait for it to be whole, by [`Clock::awake`]. It is there from when the
+    /// system dropped reports of changes to a whole one until a snapshot is on a whole one again.
+    whole_by: Option<Duration>,
 }
 
 const NOT_BEGUN: Progress = Progress {
@@ -72,6 +87,7 @@ const NOT_BEGUN: Progress = Progress {
     has_begun: false,
     files: 0,
     watches_to_allow: None,
+    whole_by: None,
 };
 
 /// What a snapshot is for, as far as it changes how it is taken.
@@ -81,14 +97,27 @@ pub(crate) struct SnapshotNeeds<'a> {
     pub(crate) wanted: &'a [WorkspacePath],
     /// How many bytes the disk has to have free.
     pub(crate) least_free: u64,
+    /// How long it can wait for a copy that was whole to be so again.
+    pub(crate) patience: Duration,
 }
 
 impl<'a> SnapshotNeeds<'a> {
-    /// Those of one around a command or an edit.
-    pub(crate) fn of_a_call(wanted: &'a [WorkspacePath]) -> SnapshotNeeds<'a> {
+    /// Those of one around a command or an edit, which the caller gives up on after `limit`.
+    pub(crate) fn of_a_call(wanted: &'a [WorkspacePath], limit: Duration) -> SnapshotNeeds<'a> {
         SnapshotNeeds {
             wanted,
             least_free: KEPT_FREE,
+            // The other half is for the snapshot, since one on a part of the copy is better than none.
+            patience: WHOLE_AGAIN_LIMIT.min(limit / 2),
+        }
+    }
+
+    /// Those of one after a background job, whose end is told only once it is taken.
+    pub(crate) fn of_a_job() -> SnapshotNeeds<'static> {
+        SnapshotNeeds {
+            wanted: &[],
+            least_free: KEPT_FREE,
+            patience: SHORT_WAIT,
         }
     }
 
@@ -98,6 +127,7 @@ impl<'a> SnapshotNeeds<'a> {
         SnapshotNeeds {
             wanted,
             least_free: 0,
+            patience: SHORT_WAIT,
         }
     }
 }
@@ -110,6 +140,9 @@ const BETWEEN_STATES: Duration = Duration::from_millis(250);
 pub(crate) enum NoSnapshot {
     /// Nobody can tell what changed in the workspace, now or ever, so the copy cannot be relied on.
     NotWatched,
+    /// The copy was whole and starts over, since the system dropped reports of changes. After
+    /// [`LiveCopy::is_whole_again`] the next try can hold all of them.
+    StartsOver,
     /// It failed. The next one can succeed.
     Failed(CheckpointFailure),
 }
@@ -299,10 +332,14 @@ impl LiveCopy {
     /// `progress` hears how far it is when thousands of files changed. When it fails or its future
     /// is dropped, the next one holds what this one would have. After one that took too long, that
     /// is once the copy holds the many files that changed.
+    ///
+    /// Until `patient_until`, by [`Clock::awake`], it leaves the wait for a copy that starts over to
+    /// the caller, so that nobody else has to wait for it.
     pub(crate) async fn snapshot(
         &self,
         session: &str,
         needs: SnapshotNeeds<'_>,
+        patient_until: Duration,
         clock: &impl Clock,
         progress: &mut (impl FnMut(SnapshotProgress) + Send),
     ) -> Result<String, NoSnapshot> {
@@ -339,16 +376,48 @@ impl LiveCopy {
             let taken = taken?;
             let Some(id) = taken else {
                 // The copy looks at everything again.
-                *not_taken = NotTaken::default();
-                self.now(|progress| *progress = NOT_BEGUN);
+                let lost_track = std::mem::take(&mut *not_taken).lost_track;
+                self.now(|progress| progress.start_over(lost_track, clock.awake()));
+                if self.time_to_be_whole(patient_until, clock).is_some() {
+                    return Err(NoSnapshot::StartsOver);
+                }
                 continue;
             };
             not_taken.changed.clear();
             not_taken.permissions.clear();
             not_taken.since.insert(session.to_owned(), BTreeSet::new());
+            self.shared.progress.send_if_modified(Progress::is_used);
             return Ok(id);
         }
-        Err(failure("the rules on what to ignore kept changing").into())
+        Err(failure("the copy of the workspace kept starting over").into())
+    }
+
+    /// Waits until a copy that was whole before the system dropped reports of changes is so again.
+    /// It does not wait once the copy stops, after `patient_until` by [`Clock::awake`], or more than
+    /// a minute after the copy started over. Somebody has to call [`LiveCopy::keep`] meanwhile.
+    pub(crate) async fn is_whole_again(&self, patient_until: Duration, clock: &impl Clock) {
+        let Some(left) = self.time_to_be_whole(patient_until, clock) else {
+            return;
+        };
+        tokio::select! {
+            biased;
+            // Why it stopped is for the snapshot to tell, if it can't go on top of it either.
+            _ = self.until(|progress| progress.stage == CopyStage::Whole) => (),
+            () = clock.sleep(left) => (),
+        }
+    }
+
+    /// Whether a patient snapshot waits in [`LiveCopy::is_whole_again`] now.
+    pub(crate) fn is_awaited(&self, clock: &impl Clock) -> bool {
+        self.shared.progress.borrow().stage != CopyStage::Whole
+            && self.time_to_be_whole(Duration::MAX, clock).is_some()
+    }
+
+    /// How long a snapshot with patience until `patient_until` waits for the copy to be whole again.
+    fn time_to_be_whole(&self, patient_until: Duration, clock: &impl Clock) -> Option<Duration> {
+        let whole_by = self.shared.progress.borrow().whole_by?;
+        let left = whole_by.min(patient_until).saturating_sub(clock.awake());
+        (!left.is_zero()).then_some(left)
     }
 
     /// The watch that it goes by, for others who want to know what changes in the workspace.
@@ -390,6 +459,28 @@ impl Progress {
             files: self.files,
             watches_to_allow: self.watches_to_allow,
         }
+    }
+
+    /// Has the copy start over, `now` by [`Clock::awake`]. Whether the system `lost_track` of changes
+    /// says why.
+    fn start_over(&mut self, lost_track: bool, now: Duration) {
+        let whole_by = if lost_track && self.stage == CopyStage::Whole {
+            Some(now + WHOLE_AGAIN_LIMIT)
+        } else {
+            self.whole_by
+        };
+        *self = Progress {
+            whole_by,
+            ..NOT_BEGUN
+        };
+    }
+
+    /// Notes that a snapshot went on top of it. Nobody has to hear of that, so it returns false.
+    fn is_used(&mut self) -> bool {
+        if self.stage == CopyStage::Whole {
+            self.whole_by = None;
+        }
+        false
     }
 
     fn go_on(&mut self, copied: CopyProgress) {
