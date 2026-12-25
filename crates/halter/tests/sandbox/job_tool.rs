@@ -164,11 +164,11 @@ impl Open {
         for _ in 0..lasting {
             self.started += 1;
             let file = self.output_file(self.started);
-            within_3_seconds(async {
+            let start = async {
                 until_up(&file).await;
                 self.clock.advance_through_sleep(FIRST_LOOK).await;
-            })
-            .await;
+            };
+            in_time_or_tell(start, "a job's start", &self.outputs).await;
         }
     }
 
@@ -180,7 +180,8 @@ impl Open {
     /// a prompt can start many programs, and a slow Mac takes longer for all of them.
     async fn end(&mut self) -> EndReason {
         loop {
-            let event = within_3_seconds(self.session.events.recv()).await;
+            let next = self.session.events.recv();
+            let event = in_time_or_tell(next, "the prompt's next event", &self.outputs).await;
             let event = event.expect("the prompt ends before the session");
             if let Event::Recorded(line) = event
                 && let Entry::PromptEnded { end, .. } = line.entry
@@ -220,6 +221,25 @@ impl Open {
             .await
             .expect("the session closes");
     }
+}
+
+/// Fails the test when `work` takes more than 3 seconds, as [`within_3_seconds`] does. Says that it
+/// waited for `what` and how far the session got whose jobs print to files in `outputs`.
+async fn in_time_or_tell<T>(work: impl Future<Output = T>, what: &str, outputs: &Path) -> T {
+    let Ok(done) = tokio::time::timeout(Duration::from_secs(3), work).await else {
+        let record = fs::read_to_string(outputs.with_file_name("record.jsonl"));
+        // The first line holds the whole profile and says nothing of how far it got.
+        let lines: Vec<_> = record
+            .iter()
+            .flat_map(|text| text.lines().skip(1))
+            .collect();
+        let first_job = fs::read_to_string(outputs.join("job-1.txt"));
+        panic!(
+            "{what} takes more than 3 seconds. Job 1 printed {first_job:?}. The record:\n{}",
+            lines.join("\n")
+        );
+    };
+    done
 }
 
 fn with_jobs(setup: SessionSetup<ManualClock>) -> SessionSetup<ManualClock> {
