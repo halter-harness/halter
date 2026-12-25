@@ -449,10 +449,8 @@ pub(super) fn list(folder: &Path) -> io::Result<Listed> {
         if name == "." || name == ".." {
             continue;
         }
-        let kind = match entry.file_type() {
-            // Not every disk says it with the name.
-            FileType::Unknown => kind_in(&folder, name)?,
-            kind => kind,
+        let Some(kind) = kind_of(&folder, name, entry.file_type())? else {
+            continue;
         };
         names.push(Entry {
             name: name.to_owned(),
@@ -461,6 +459,20 @@ pub(super) fn list(folder: &Path) -> io::Result<Listed> {
     }
     add_names_of_git(&folder, &mut names);
     Ok(Listed { names, folder })
+}
+
+/// What `name` is in `folder`, when the disk `told` this with the name. None when it is gone by now,
+/// so that the other names in the folder still count.
+fn kind_of(folder: &Dir, name: &OsStr, told: FileType) -> io::Result<Option<FileType>> {
+    // Not every disk says it with the name.
+    if told != FileType::Unknown {
+        return Ok(Some(told));
+    }
+    match kind_in(folder, name) {
+        Ok(kind) => Ok(Some(kind)),
+        Err(error) if is_absence(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// What `name` is in `folder`, without following a link.
@@ -486,5 +498,21 @@ fn add_names_of_git(folder: &Dir, names: &mut Vec<Entry>) {
                 kind,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_gone_does_not_end_the_list_on_a_disk_that_tells_no_kinds() {
+        let folder = list(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap().folder;
+        let kind = |name: &str, told| kind_of(&folder, name.as_ref(), told).unwrap();
+        assert_eq!(kind("gone", FileType::Unknown), None);
+        assert_eq!(kind("src", FileType::Unknown), Some(FileType::Directory));
+        assert_eq!(kind("src", FileType::Symlink), Some(FileType::Symlink));
+        let too_long = "n".repeat(300);
+        assert!(kind_of(&folder, too_long.as_ref(), FileType::Unknown).is_err());
     }
 }
