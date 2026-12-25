@@ -23,7 +23,8 @@ use crate::{
 };
 
 /// What a copy says after its first group, when more are to come.
-const BEGUN: &str = r#"echo '{"progress":{"copied":{"files":1,"read":1,"is_whole":false}}}'"#;
+const BEGUN: &str =
+    r#"echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":false}}}'"#;
 
 /// What a copy says that waits for room on the disk.
 const LOW_DISK: &str = r#"echo '{"progress":{"low_disk":{"free":5}}}'"#;

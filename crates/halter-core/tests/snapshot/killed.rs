@@ -6,12 +6,19 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::checkpoint_store::changed_files::ToSnapshot;
+use halter_core::checkpoint_store::workspace_copy::GroupSize;
 
 use crate::workspace_copy::{FEW, LATER};
 use crate::{Project, path};
 
 /// What each file of a store holds, by its place in it.
 type StoreFiles = BTreeMap<PathBuf, Vec<u8>>;
+
+/// Enough for the whole project.
+const ALL: GroupSize = GroupSize {
+    files: 100,
+    bytes: 10_000,
+};
 
 const READ: &str = "the store can be read";
 
@@ -122,7 +129,10 @@ impl Project {
     fn assert_copy_goes_on_from(&self, state: &StoreFiles, at: usize) {
         self.put_store_back(state);
         self.write("a/file", format!("changed while none ran, before {at}"));
-        self.copy_all("next", LATER);
+        // One group for all of them, since each takes a few starts of git.
+        let mut copy = self.copy("next", ALL);
+        let group = copy.add_group(&self.on_work(), LATER);
+        assert!(group.expect("the group is copied").is_whole);
         assert_eq!(self.held(&self.copied("next")), self.on_disk(), "{at}");
     }
 }
@@ -153,6 +163,30 @@ fn a_first_copy_that_was_killed_at_any_write_misses_nothing_later() {
     assert!(states.len() > 10, "{}", states.len());
     for (at, state) in states.iter().enumerate() {
         project.assert_copy_goes_on_from(state, at);
+    }
+}
+
+#[test]
+fn a_copy_that_was_killed_in_a_part_of_a_folder_misses_nothing_later() {
+    let project = Project::new();
+    for name in ["a/file", "many/1", "many/2", "many/3", "many/4"] {
+        project.write(name, name);
+    }
+    fs::hard_link(project.work.join("many/1"), project.work.join("many/5"))
+        .expect("the disk has links");
+    let mut copy = project.copy("one", FEW);
+    let mut add = || copy.add_group(&project.on_work(), LATER).unwrap();
+    assert!(!add().is_whole);
+    for part in ["first", "second"] {
+        let states = project.states_during(|| {
+            let group = add();
+            assert_eq!((group.files, group.read), (0, 2), "{part}");
+        });
+        for (at, state) in states.iter().enumerate() {
+            project.assert_copy_goes_on_from(state, at);
+        }
+        let whole = states.last().expect("a part writes to the store");
+        project.put_store_back(whole);
     }
 }
 

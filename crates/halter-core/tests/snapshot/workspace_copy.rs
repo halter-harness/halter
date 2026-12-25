@@ -166,9 +166,10 @@ fn a_later_program_reads_only_what_changed_since() {
     symlink("0", project.work.join("link")).unwrap();
     // The first program is stopped part way.
     let mut copy = project.copy("one", FEW);
-    let first = copy.add_group(&project.on_work(), LATER).unwrap();
-    assert!(!first.is_whole && first.read > 0, "{first:?}");
-    assert_eq!(project.copy_all("two", LATER), 15 - first.read);
+    let groups = [(), ()].map(|()| copy.add_group(&project.on_work(), LATER).unwrap());
+    let read = groups[0].read + groups[1].read;
+    assert!(!groups[1].is_whole && read > 0, "{groups:?}");
+    assert_eq!(project.copy_all("two", LATER), 15 - read);
     assert_eq!(project.held(&project.copied("two")), project.on_disk());
     project.write("3/deep/1", "changed");
     assert_eq!(project.copy_all("three", LATER), 1);
@@ -178,6 +179,7 @@ fn a_later_program_reads_only_what_changed_since() {
         .copy("three", FEW)
         .add_group(&project.on_work(), LATER);
     let nothing = CopiedGroup {
+        has_begun: true,
         files: 0,
         read: 0,
         is_whole: true,
@@ -216,16 +218,26 @@ fn lost_contents_of_many_files_in_one_folder_are_read_again() {
     for number in 0..MANY {
         project.write(format!("{number}"), format!("{number}"));
     }
-    assert_eq!(project.copy_all("one", LATER), MANY);
+    let all = GroupSize {
+        files: MANY,
+        bytes: u64::MAX,
+    };
+    let copy_all = |program: &str| {
+        let mut copy = project.copy(program, all);
+        let group = copy.add_group(&project.on_work(), LATER).unwrap();
+        assert!(group.is_whole);
+        group.read
+    };
+    assert_eq!(copy_all("one"), MANY);
     fs::remove_file(project.store().join("refs/programs/one")).unwrap();
     let packs = project.store().join("objects/pack");
     fs::remove_dir_all(&packs).unwrap();
     fs::create_dir(&packs).unwrap();
-    assert_eq!(project.copy_all("two", LATER), MANY);
+    assert_eq!(copy_all("two"), MANY);
     let id = project.copied("two");
     assert_eq!(project.held(&id), project.on_disk());
     // Known contents are not read again.
-    assert_eq!(project.copy_all("three", LATER), 0);
+    assert_eq!(copy_all("three"), 0);
     assert_eq!(project.held(&project.copied("three")), project.on_disk());
 }
 
@@ -319,6 +331,23 @@ fn a_group_of_many_files_has_the_store_packed_and_one_of_a_few_does_not() {
 }
 
 #[test]
+fn a_part_of_a_folder_with_many_files_has_the_store_packed() {
+    let project = Project::new();
+    for number in 0..203 {
+        project.write(format!("many/{number}"), "x");
+    }
+    let part = GroupSize {
+        files: 101,
+        bytes: 1_000,
+    };
+    let mut copy = project.copy("one", part);
+    let is_to_pack = || project.store().join("to-pack").exists();
+    let mut add = || copy.add_group(&project.on_work(), LATER).unwrap().read;
+    assert_eq!((add(), is_to_pack()), (0, false));
+    assert_eq!((add(), is_to_pack()), (101, true));
+}
+
+#[test]
 fn many_files_in_the_top_folder_are_copied_with_the_folders_in_it() {
     let project = Project::new();
     for number in 0..MANY {
@@ -334,6 +363,94 @@ fn many_files_in_the_top_folder_are_copied_with_the_folders_in_it() {
     let id = project.copied("one");
     assert_eq!(project.held(&id), project.on_disk());
     assert_eq!(project.objects_with_a_file(), 1);
+}
+
+/// A project with a file at the top and more files in a folder than are enough for a few groups.
+fn project_with_a_large_folder() -> Project {
+    let project = Project::new();
+    project.write("top", "1");
+    for name in ["a", "b", "c", "d", "e"] {
+        project.write(format!("many/{name}"), name);
+    }
+    project
+}
+
+#[test]
+fn a_folder_with_too_many_files_for_one_group_is_read_in_parts() {
+    let project = project_with_a_large_folder();
+    symlink("a", project.work.join("many/link")).unwrap();
+    let mut copy = project.copy("one", FEW);
+    let mut add = || {
+        let group = copy.add_group(&project.on_work(), LATER).unwrap();
+        assert!(group.has_begun);
+        (group.files, group.read, group.is_whole)
+    };
+    assert_eq!(add(), (1, 1, false));
+    let parts = [(0, 2, false), (0, 2, false), (0, 1, false)];
+    assert_eq!([add(), add(), add()], parts);
+
+    // The copy never knew the folder, so nobody tells it of these.
+    project.write("many/a", "changed");
+    project.write("many/new", "new");
+    fs::remove_file(project.work.join("many/b")).unwrap();
+    assert_eq!(add(), (6, 2, true));
+    project.assert_holds_what_is_on_disk(&project.copied("one"));
+}
+
+#[test]
+fn many_files_that_come_while_a_folder_is_read_are_read_in_parts_too() {
+    let project = project_with_a_large_folder();
+    let mut copy = project.copy("one", FEW);
+    let mut add = || {
+        let group = copy.add_group(&project.on_work(), LATER).unwrap();
+        (group.files, group.read)
+    };
+    let _ = [add(), add(), add(), add()];
+    for name in ["f", "g", "h", "i", "j"] {
+        project.write(format!("many/{name}"), name);
+    }
+    // Each is read ahead only once, or a folder that always changes would never be copied.
+    project.write("many/a", "changed");
+    assert_eq!(
+        [add(), add(), add(), add()],
+        [(0, 2), (0, 2), (0, 1), (10, 1)]
+    );
+    project.assert_holds_what_is_on_disk(&project.copied("one"));
+}
+
+#[test]
+fn a_folder_that_is_ignored_from_now_on_is_read_no_further() {
+    let project = project_with_a_large_folder();
+    let mut copy = project.copy("one", FEW);
+    let mut add = || copy.add_group(&project.on_work(), LATER).unwrap();
+    assert_eq!([add().read, add().read], [1, 2]);
+    project.write(".gitignore", "many/\n");
+    assert_eq!(project.try_on_copy(&[".gitignore"]), Ok(None));
+    let group = add();
+    assert_eq!((group.files, group.read, group.is_whole), (2, 1, true));
+}
+
+#[test]
+fn a_copy_begins_only_when_the_top_folders_files_are_in_it() {
+    let project = Project::new();
+    for name in ["a", "b", "c"] {
+        project.write(name, "12345");
+    }
+    let small = GroupSize {
+        files: 100,
+        bytes: 5,
+    };
+    let mut copy = project.copy("one", small);
+    let mut add = || {
+        let group = copy.add_group(&project.on_work(), LATER).unwrap();
+        (group.files, group.read, group.has_begun)
+    };
+    // One file is a part of its own, however large it is.
+    let part = (0, 1, false);
+    assert_eq!(
+        [add(), add(), add(), add()],
+        [part, part, part, (3, 0, true)]
+    );
 }
 
 #[test]
@@ -928,7 +1045,10 @@ fn a_name_told_of_in_a_folder_not_looked_at_yet_is_known_when_it_is_gone() {
     project.write("folder/file", "1");
     project.write("folder/more", "1");
     // The copy knows the top folder only.
-    let one_file = GroupSize { files: 1, bytes: 1 };
+    let one_file = GroupSize {
+        files: 1,
+        bytes: 100,
+    };
     let mut copy = project.copy("one", one_file);
     let group = copy.add_group(&project.on_work(), LATER).unwrap();
     assert!(!group.is_whole);
@@ -948,7 +1068,11 @@ fn a_group_that_finds_a_new_file_under_a_name_forgets_no_earlier_one() {
     project.write("folder/more", "1");
     project.link("a", "folder/other");
     project.copy_all("zero", LATER);
-    let mut copy = project.copy("one", GroupSize { files: 1, bytes: 1 });
+    let one_file = GroupSize {
+        files: 1,
+        bytes: 100,
+    };
+    let mut copy = project.copy("one", one_file);
     let group = copy.add_group(&project.on_work(), LATER).unwrap();
     assert!(!group.is_whole);
 

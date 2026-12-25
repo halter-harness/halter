@@ -29,7 +29,7 @@ case $job in
     if [ -f answers/copy ]; then
         . ./answers/copy
     else
-        echo '{"progress":{"copied":{"files":1,"read":1,"is_whole":true}}}'
+        echo '{"progress":{"copied":{"files":1,"read":1,"has_begun":true,"is_whole":true}}}'
         echo '{"answer":{"Ok":null}}'
     fi
     ;;
