@@ -2,6 +2,7 @@
 
 use halter_core::added_tool::AddedTool;
 use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::explorer::EXPLORE;
 use halter_core::extensions::{OfferedServer, OfferedTool};
 use halter_core::model::{Block, ModelRequest};
 use halter_core::more_tools::MoreTools;
@@ -131,6 +132,54 @@ async fn a_tool_that_is_given_twice_over_is_told_of_once_and_refused_when_it_is_
     assert!(answered[0].1.contains("is not set up now"), "{answered:?}");
     assert_eq!(answered[1].0, ToolStatus::Rejected);
     assert!(answered[1].1.contains("page"), "{answered:?}");
+}
+
+/// The tool that asks an explorer, as far as the prompt goes.
+fn explore_tool() -> ToolSpec {
+    ToolSpec {
+        name: EXPLORE.to_owned(),
+        ..issue_tool(&StandIn::answering([])).spec
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_starts_with_an_explorer_is_told_of_others_only_when_it_has_them() {
+    let explorer = AddedTool {
+        spec: explore_tool(),
+        ..issue_tool(&StandIn::answering([]))
+    };
+    for (others, told) in [(vec![], 0), (vec![issue_tool(&StandIn::answering([]))], 1)] {
+        let scratch = Scratch::new();
+        let tools = [vec![explorer.clone()], others].concat();
+
+        let (_, model) = run(scratch.setup(tools), vec![]).await;
+
+        let system = &model.requests()[0].system;
+        assert!(system.contains("You have three tools."), "{system}");
+        assert_eq!(system.matches(MORE).count(), told);
+    }
+}
+
+#[tokio::test]
+async fn an_explorer_given_to_a_session_is_named_in_its_prompt_whatever_was_given_before() {
+    for order in [[explore_tool(), page_tool()], [page_tool(), explore_tool()]] {
+        let scratch = Scratch::new();
+        run(scratch.setup(Vec::new()), vec![]).await;
+        for spec in order {
+            let more = MoreTools {
+                specs: vec![spec],
+                ..MoreTools::default()
+            };
+            scratch.stopped().offer(more, clock().now()).unwrap();
+        }
+
+        let (_, request) = again(&scratch, Vec::new(), vec![]).await;
+
+        let named = "does.\n`explore` asks a helper to search and read the code, and returns its \
+            answer.\n";
+        assert!(request.system.ends_with(named), "{}", request.system);
+        assert_eq!(request.system.matches(MORE).count(), 1);
+    }
 }
 
 #[tokio::test]

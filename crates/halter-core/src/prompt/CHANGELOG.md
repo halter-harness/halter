@@ -14,8 +14,9 @@ live check measured.
 
 ## 2026-12-26, the explorer named, system prompt version 1
 
-The prompt of a session that has an explorer names it beside the shell and the edit tool. The tool's
-spec says when it is welcome and gives two examples, since no session asked an explorer in
+The prompt of a session that starts with an explorer names it beside the shell and the edit tool, and
+says that there are more tools only when there are others. A session that is given an explorer later
+has the same line about it at the end of its prompt. The tool's spec says when it is welcome and gives two examples, since no session asked an explorer in
 2026-12-26-twenty-questions-with-an-explorer. The other texts are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |

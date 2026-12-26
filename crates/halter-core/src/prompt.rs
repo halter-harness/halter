@@ -18,8 +18,9 @@ const THREE_TOOLS: &str = "You have three tools.";
 /// The end of what the base text says of the tools.
 const LAST_TOOL: &str = "or creates a new file.\n";
 
-/// What follows it in a session that has an explorer.
-const EXPLORE_TEXT: &str = include_str!("prompt/explore.md");
+/// What follows it in a session that has an explorer. A session that is given one after its start
+/// has it at the end of its prompt.
+pub(crate) const EXPLORE_TEXT: &str = include_str!("prompt/explore.md");
 
 /// The paragraph the prompt gains in the `os` setting, which says what the sandbox stops and
 /// what to do when it does. The `outside` setting adds nothing, so its prompt stays the same
