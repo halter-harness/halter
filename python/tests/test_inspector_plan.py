@@ -266,14 +266,15 @@ def test_a_file_of_arms_that_is_no_toml_is_named(experiment: Path) -> None:
         read_inspector_plan(experiment)
 
 
+@pytest.mark.parametrize(("there", "missing"), [(CHOOSE, READ), (READ, CHOOSE)])
 def test_a_half_with_no_try_is_refused(
-    experiment: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    experiment: Path, tmp_path: Path, there: str, missing: str
 ) -> None:
-    only = json.dumps([asdict(one) for one in TRIES if one.half == CHOOSE])
+    only = json.dumps([asdict(one) for one in TRIES if one.half == there])
     (tmp_path / "inspected-tries" / TRIES_FILE).write_text(only)
     listed = hashlib.sha256(only.encode()).hexdigest()
     write_arms(experiment, FIRST, READER, listed=listed)
-    with pytest.raises(BadInspectorPlan, match="no try is in the half read"):
+    with pytest.raises(BadInspectorPlan, match=f"no try is in the half {missing}"):
         read_inspector_plan(experiment)
 
 
