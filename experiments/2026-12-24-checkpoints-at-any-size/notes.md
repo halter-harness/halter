@@ -4,7 +4,7 @@
 
 Run once on each machine with the build of `main` at 6e5dfecd8b61baa0c1b00f76d5b08d3b182e1bed.
 
-**Every change ended as the plan allows, in all 8 sessions on Linux and in the 7 that ran on the Mac. Several times are over their bounds.** The causes are below, each with its fix, and then the tables of both machines with the fixes. **In a second run on the Mac, a rewind did not take back the 100,000 files written at once,** since macOS dropped reports of them. That has a fix too, which no counted run has met yet.
+**Every change ended as the plan allows, in all 8 sessions on Linux and in the 7 that ran on the Mac. Several times are over their bounds.** The causes are below, each with its fix, and then the tables of both machines with the fixes. **In a second run on the Mac, a rewind did not take back the 100,000 files written at once,** since macOS dropped reports of them. That has a fix too, which no counted run is known to have tried.
 
 | | Linux | Mac |
 |---|---|---|
@@ -126,7 +126,7 @@ Files in the copy at the end of each run in the early session: 993, 29, 996, 996
 
 ### Linux with the later fixes
 
-Run once more on the same Linux machine on 25 December 2026 with the longer pause, the one list of the mounted disks, and the wait for the whole copy. The code is the one of `main` at 23ff965257144ee4c3ff8a1e0dcb16ef3fcc64b9. The sha256 of the binary is 5dbbdb201476048e87e0e6a08ae1db91a24a5db85224a2f35fd1547e563854de. Seven sessions ran in one go and then the disk was full. The last one, early at 1,000,000 files, ran once there was room again. Every change ended as the plan allows in all 8 sessions, and 100,000 files written at once were all removed again. No report was dropped, so this run says nothing about the wait for the whole copy. In a trial apart from it, with the kernel's queue of reports cut to 60 to make it drop some, a rewind took back all 100,000. The build before could take no snapshot after that command.
+Run once more on the same Linux machine on 25 December 2026 with the longer pause, the one list of the mounted disks, and the wait for the whole copy. The code is the one of `main` at 23ff965257144ee4c3ff8a1e0dcb16ef3fcc64b9. The sha256 of the binary is 5dbbdb201476048e87e0e6a08ae1db91a24a5db85224a2f35fd1547e563854de. Seven sessions ran in one go and then the disk was full. The last one, early at 1,000,000 files, ran once there was room again. Every change ended as the plan allows in all 8 sessions, and 100,000 files written at once were all removed again. The script could not tell whether reports were dropped, since a snapshot now waits until the copy is whole again. So this run says nothing about that wait. In a trial apart from it, with the kernel's queue of reports cut to 60 to make it drop some, a rewind took back all 100,000. The build before could take no snapshot after that command.
 
 | | Bound | 1,000 files | 100,000 files | 150,000 files | 1,000,000 files |
 |---|---|---|---|---|---|
@@ -145,4 +145,22 @@ Files in the copy at the end of each run in the early session: 27, 993, 29, 996,
 - **The first command after a resume** took up to 1.00 s in the run before and takes 0.70 s at most now. The script resumes within a second after its last command, and the copy leaves the store alone for that second. So the command no longer waits for a group of files, and instead waits the whole 0.5 s that a first command gives the copy. At 1,000 files that is 0.53 s instead of 0.26 s. A session resumed later than that finds a copy at work and can still wait for a group, as in the run before. This run did not measure that.
 - **At 1,000 files the first copy takes 1.3 s** instead of 0.6 s, since the file that locks a new store counts as a command that has just run. In the early session, whose commands follow one another without a break, 22 of the 32 changes were made before the copy was complete, where it was 1. 4 of them are named as not restored for that reason, the same 4 as at the larger sizes.
 
-The Mac has not run these three changes.
+### The Mac with the later fixes
+
+Run once more on the same Mac on 25 December 2026, with the build of `main` at 8beab368024306287d49a2acdd6221228e89d8b5 and without the 1,000,000 files, to see what the later fixes do there. The sha256 of the binary is 08f21d5c917ad1fd8a532e99f70168635f440de45e9cd6b4959ff10432ac8d5f. All 6 sessions ended as the plan allows, in 21 minutes, and 100,000 files written at once were all removed. macOS dropped no report of them: the store shows that the snapshot after the command began at once and that no copy started over. So the wait for the whole copy was not tried here either. The snapshot took 15.7 s to store the 100,000 files. All programs together used 4 of the 18 processors.
+
+| | Bound | 1,000 files | 100,000 files | 150,000 files |
+|---|---|---|---|---|
+| First command | 1 (early) | 0.26 / 0.63 | 0.27 / 0.66 | 0.29 / 0.64 |
+| Longest first command after a resume | 1 (early) | 0.62 / 0.62 | 0.63 / 0.69 | 0.64 / 0.69 |
+| Wait before a call, median | 0.3 (whole) | 0.125 / 0.123 | 0.130 / 0.135 | 0.133 / 0.137 |
+| Wait before a call, 95th percentile | 0.9 (whole) | 0.180 / 0.238 | 0.321 / 0.461 | 0.373 / 0.516 |
+| Wait after a call, median | 0.3 (whole) | 0.251 / 0.248 | **0.342** / 0.345 | **0.347** / 0.347 |
+| Wait after a call, 95th percentile | 0.9 (whole) | 0.307 / 0.334 | 0.607 / 0.573 | 0.597 / 0.563 |
+| First copy | 900 at 1,000,000 | 1.4 | 21.5 | 32.8 |
+| Rewind | none | 1.86 / 1.88 | 2.60 / 2.72 | 2.91 / 3.04 |
+
+- **The median wait after a call** was 0.47 s and is 0.34 to 0.35 s, 0.04 to 0.05 s over its bound. It is now about what it was without a copy going on in the run before. Why it is 0.1 s longer than at 1,000 files was not traced.
+- **The slowest waits.** The longest wait after a call fell from 1.2 s to 0.73 s in the whole sessions. The 95th percentiles rose and are within their bounds. The likely reason is the copy, which goes on after a second also while commands never stop, so that some of them meet one of its steps. It was not traced.
+- **The copy gets less far in a short run,** since it leaves the store alone for longer. Files in it at the end of each run in the early session: 993, 29, 996, 28, 996 at 1,000 files; 2,295, 6,293, 29, 12,696, 28, 17,496 at 100,000; 2,295, 6,293, 29, 12,696, 28, 19,096 at 150,000. After the whole session the store takes 1.4 MiB, 142 MiB and 188 MiB, and after the early one 1.3 MiB, 22 MiB and 24 MiB.
+- **The first copy at 150,000 files** took 32.8 s instead of 17.5 s. No command runs during it. It was not traced.

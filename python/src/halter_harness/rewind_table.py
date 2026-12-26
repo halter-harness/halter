@@ -57,8 +57,9 @@ class Row:
 class ManyFiles:
     """What a rewind did about the files that one command wrote at once: how many it removed,
     named as not removed and missed. One that the receipt only counts is missed. `lost_track` says
-    whether the system dropped reports of them, so that Halter no longer knew the whole workspace
-    after the command."""
+    whether the snapshot after the command holds only a part of the workspace, since the system
+    dropped reports of them. Where it is false, reports can have been dropped too: a snapshot waits
+    a while until Halter knows the whole workspace again."""
 
     removed: int
     named: int
@@ -324,8 +325,11 @@ def _many_files_cell(result: SizeResult) -> str:
     many = result.many_files
     if many is None:
         return result.many_files_failure or ""
-    reports = "reports dropped" if many.lost_track else "no report dropped"
-    return f"{many.removed:,} removed, {many.named:,} named, {many.missed:,} missed, {reports}"
+    held = "a part of the" if many.lost_track else "the whole"
+    return (
+        f"{many.removed:,} removed, {many.named:,} named, {many.missed:,} missed, "
+        f"snapshot of {held} workspace"
+    )
 
 
 # The table's rows of what was measured, each with what it says about one session.
