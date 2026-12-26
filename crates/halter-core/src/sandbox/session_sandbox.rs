@@ -1071,6 +1071,25 @@ mod tests {
         assert!(!shown.contains("/made/up/value"), "{shown}");
     }
 
+    #[test]
+    fn the_prompt_is_told_of_the_grants_and_of_a_workspace_that_stays_as_it_is() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let current = Vec::new();
+        let access = WorkspaceAccess::ReadOnly;
+        let sandbox =
+            SessionSandbox::new(program, &paths(), &Policy::default(), &[], current, access);
+        let value = [("CI_TOKEN".into(), "made-up".into())];
+        let sandbox = sandbox
+            .unwrap()
+            .granting(&["CI_TOKEN".to_owned()], value, &BTreeMap::new(), &[])
+            .unwrap();
+        let facts = sandbox.prompt_facts();
+        assert_eq!(facts.granted, ["CI_TOKEN"]);
+        assert_eq!(facts.workspace_access, WorkspaceAccess::ReadOnly);
+    }
+
     #[tokio::test]
     async fn the_proxy_for_commands_lets_a_public_host_through_and_a_refused_one_not() {
         let policy = Policy {
