@@ -74,6 +74,13 @@ write("prompt_started", 1, text=asked)
 if has_explorer and not os.getcwd().endswith("one-with-explorer-1/work"):
     write("helper_started", helper=1)
     write("helper_ended", helper=1, reason=does.get("explorer_ends", "completed"))
+if does.get("asks_about_a_host"):
+    write("tool_call_started", call_id="1")
+    write("approval_requested", call_id="1", question={{"kind": "hosts", "hosts": ["x.example"]}})
+    # Halter takes no key for a question that it has just shown.
+    while os.read(0, 1) != b"n": pass
+    while os.read(0, 1) != b"n": pass
+    write("approval_decided", call_id="1", decision="refused")
 length = does["reads"][way]
 write("tool_call_finished", output="x" * length)
 right = "4" if number == 1 else "b; a"
@@ -253,6 +260,15 @@ def test_the_right_answers_are_counted_for_each_question(
     assert bench.step("run") == 0
 
     assert counted(bench, capsys)["without"]["right_by_question"] == {"one": 0, "two": 2}
+
+
+def test_a_question_about_a_host_is_refused_and_the_session_goes_on(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.does(asks_about_a_host=True)
+    assert bench.step("run") == 0
+
+    assert counted(bench, capsys)["with-explorer"]["right"] == 4
 
 
 def test_an_explorer_that_did_not_end_by_itself_is_counted(

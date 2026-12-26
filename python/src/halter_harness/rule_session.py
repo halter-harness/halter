@@ -27,6 +27,8 @@ _PROMPT_SECONDS = 1800
 _START_SECONDS = 60
 # What Halter writes once it reads the keys, since it asks for pasted text to be marked.
 _READS_KEYS = b"\x1b[?2004h"
+# Says no to a question of Halter's.
+_NO = b"n"
 # Empties the box and quits.
 _QUIT = b"\x03\x04"
 
@@ -97,6 +99,10 @@ class Screen:
         os.write(self._keys, b"\x1b[200~" + text.encode() + b"\x1b[201~")
         os.write(self._keys, b"\r")
 
+    def say_no(self) -> None:
+        """Refuse what Halter asks about."""
+        os.write(self._keys, _NO)
+
     def close(self) -> None:
         """Quit Halter, or kill it when it does not, and wait for it."""
         try:
@@ -119,6 +125,9 @@ def play(
 ) -> None:
     """Play `prompts` in a copy of `repository` at `folder/work`, with Halter's home beside it.
 
+    A question of Halter's, such as whether a command may reach a host, gets a no, since nobody is
+    there to answer it and Halter waits for an answer without end.
+
     `folder/files.json` holds the texts of the kept files before the first prompt and after each
     one. Raises SessionLost when a prompt ends as anything but completed or takes too long, or when
     Halter stops. Halter has ended when this returns or raises.
@@ -129,12 +138,23 @@ def play(
     kept = [_texts(workspace)]
     screen = Screen(command, workspace, {**env, "HALTER_HOME": str(home)}, folder / "screen.log")
 
+    seen_open: str | None = None
+
+    def refuse_what_is_asked() -> None:
+        nonlocal seen_open
+        asked = _open_question(lines_so_far(home))
+        # The record holds a question before the screen shows it, so the answer waits for one look.
+        if asked is not None and asked == seen_open:
+            screen.say_no()
+        seen_open = asked
+
     def wait_for(what: str, is_there: Callable[[], bool], most: float = _PROMPT_SECONDS) -> None:
         for _ in range(int(most / _LOOK_AGAIN_SECONDS)):
             if is_there():
                 return
             if screen.process.poll() is not None:
                 raise SessionLost(f"halter ended with {screen.process.returncode}: no {what}")
+            refuse_what_is_asked()
             pause(_LOOK_AGAIN_SECONDS)
         raise SessionLost(f"no {what} after {most:.0f} s")
 
@@ -171,6 +191,13 @@ def lines_so_far(home: Path) -> list[dict[str, Any]]:
 def ends(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The lines that end a prompt."""
     return [line for line in lines if line["type"] == "prompt_ended"]
+
+
+def _open_question(lines: list[dict[str, Any]]) -> str | None:
+    """The id of the call that Halter asks about and has no answer for yet, if any."""
+    asked = [line["call_id"] for line in lines if line["type"] == "approval_requested"]
+    answers = sum(line["type"] == "approval_decided" for line in lines)
+    return asked[-1] if len(asked) > answers else None
 
 
 def _count(home: Path, kind: str) -> int:
