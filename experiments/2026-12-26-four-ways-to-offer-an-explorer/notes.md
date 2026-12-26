@@ -13,13 +13,15 @@ No version reaches the marks, on 26 Dec 2026, so none is chosen and the explorer
 | with-a-reminder | 36 | 36 | 7 | 2 | 1,972,942 | $0.56 |
 | told-to-ask | 34 | 36 | 20 | 18 | 215,306 | $0.86 |
 
-**By the plan's rule an explorer doesn't pay for such questions**, also for those who ask for one. told-to-ask read 215,306 characters, far below the 1,390,996 allowed, but has 34 right where 36 are needed.
+**Whether an explorer helps those who ask for one stays open.** told-to-ask read 215,306 characters, far below the 1,390,996 allowed. By the plan's answers it has the 36 right that the rule asks for, so the rule says yes. One of those answers is wrong. With the right one it has 34, two fewer than the 36 of the sessions without an explorer in the experiment before, and two sessions are too few to tell.
 
 ## A wrong answer in the plan
 
 26 Dec 2026, after the run: the answer to restic-11 is wrong. It lists `tag` among the commands that take an exclusive lock when run with no options. restic 0.20.0 then says "nothing to do!" and ends before it opens the repository, which a run of the program showed. The right list has no `tag`.
 
-The first column above counts with the right list, and the second with the plan's. The three sessions that left `tag` out are right, and the seven that named it are wrong. No version passes either way. What changes is the rule about told-to-ask: by the plan's answers it has 36 right, and an explorer would help those who ask for one.
+The first column above counts with the right list, and the second with the plan's. The three sessions that left `tag` out are right, and the seven that named it are wrong. No version passes either way, since each asked too seldom on the large questions.
+
+The mark of 36 was set beside uncorrected scores: 38 of 38 for the sessions without an explorer, which is 36 with the right list. So the mark allowed two more misses than those sessions had, and beside the corrected scores it allows none. That is why the corrected column can't settle the rule about told-to-ask.
 
 ## What was learned
 
