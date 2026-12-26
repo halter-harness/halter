@@ -1,0 +1,100 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether other instructions let an inspector find more of failed work"
+hypothesis = """
+In 2026-12-24-what-inspectors-find deepseek-flash found the fault of 9 of the 38 failed tries that
+the task and the work alone can show. In 20 of the other 29 it stopped after an easy try of the
+right point, in 4 it thought of the harder try and didn't run it, and in 5 it saw the fault and
+didn't report it. This asks whether other instructions change that.
+
+Four instructions are tried. `expects-faults.md` is the baseline. It is built on what Anthropic has
+published about agents that check work: expect faults and don't argue them away, run the real thing
+from end to end, probe edge cases, let each point hold or fail, and report everything with how sure
+and how bad it is. Each of the others is that text with one part added. `tries-harder-ways.md` lists
+harder ways to try a point, `asks-how-it-could-break.md` has the inspector name two ways each point
+could break before it runs a command, and `settles-every-doubt.md` has it run a command for every
+suspicion.
+
+deepseek-flash inspects 62 finished tries with each: the 38 failed ones of the first half of the
+tasks whose fault can be found, by the judge of that experiment, and the first two passed ones of
+each of its tasks, 24 in all. Everything else is as it was there: the build of Halter, the profile,
+the grading of the rebuilt work and the judge with its question.
+
+A finding that begins with NOT SURE is a doubt. A doubt that is a cause of the hidden tests' failure
+finds the failed try as a sure finding does, and the notes say how many were found by doubts alone.
+A doubt that isn't true blames nobody, and the share of doubts that are true is counted.
+
+What the old instructions did on the same 62 tries, from that experiment's answers: 9 of 38 found, 3
+of 24 good tries blamed, and a true finding in 19 of 24.
+
+Instructions pass when all of these hold:
+
+- They find 15 or more of the 38.
+- They blame 3 or fewer of the 24 good tries.
+- They have a true finding in 18 or more of the 24 good tries. Such faults are worth finding.
+- Half or more of their doubts are true, when they had any.
+
+Of those that pass, the ones with the largest share of failed work found, less the share of good work
+blamed, go on to one confirmation on the other half of the tasks, which has a plan of its own. When
+none pass, wording alone is not enough, and what changes next is how the inspector works.
+
+Where tries were left out of the counts, a mark is the same share of what was counted, rounded
+against the instructions.
+
+What this can't say: the 38 failures come from 11 tasks and each is inspected once by each arm, so a
+lead of two or three is no evidence that one addition is better than another. The three additions
+were written by someone who had read how these same failures were missed, so they may do worse on
+other tasks. The confirmation is there for that.
+
+Expected: the baseline finds 10 to 16 of the 38, and the best of the others 13 to 20.
+"""
+stop_rule = """
+An inspection stops at 400 turns, $5 or the 90 minutes that its task allows, which are there to end a
+loop. One that runs into the 90 minutes was broken off and is left out of the counts. The judge stops
+at $20. Nothing else stops the batch at its cap: a person checks the spend, and the prepaid balance of
+each key is the hard stop.
+
+Instructions are read only when 9 in 10 of their 62 tries were rebuilt with their old grade, inspected
+and judged. When some aren't, their missing tries are run again before anything is decided on them.
+"""
+cost_cap_usd = 70.0
+
+[[counts]]
+count = "Failed tries found for the right reason, out of the 38, and how many by doubts alone"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "Whether other instructions find enough more to go on to the confirmation"
+
+[[counts]]
+count = "Passed tries blamed for a fault that isn't real, and passed tries with a real one"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "Whether finding more costs more false alarms"
+
+[[counts]]
+count = "Doubts, how many of them are true, and what an inspection costs"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "Whether a doubt is worth showing to a user"
+
+[[inputs]]
+name = "tries"
+source = "62 of the tries of experiments/2026-12-24-what-inspectors-find, numbered anew within each task with the failed ones first. Kept out of the repo, since they hold model output"
+pin = "inspector.toml holds the sha256 of the list. The archive's is 77995beebe38dda02b4f6f140bef0d712713d98100f64749852e98535d269d71"
+
+[[inputs]]
+name = "instructions"
+source = "The four Markdown files in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every inspection's record holds the commit of its build"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder. The host names no dated release"
+pin = "Every reply in a record holds the backend id that the host gave, which was 73542ed2c8053d571c85d712aa4ac397 in the experiment before. The notes say whether it is another one now"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with python/src/halter_harness/finding_judge.md, by: halter-inspector-results"
+pin = "Each answer is kept with the sha256 of its question, and uploaded with the job"

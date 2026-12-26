@@ -240,7 +240,7 @@ def test_the_command_prints_what_follows_a_half(
         ([{**FIRST, "instructions": "gone.md"}, READER], {}, "gone.md"),
         ([{**FIRST, "profile": "gone.toml"}, READER], {}, "gone.toml"),
         ([{"name": "first"}, READER], {}, "is missing"),
-        ([FIRST, SECOND], {}, "no arm works on the half read"),
+        ([], {}, "names no arm"),
         ([READER], {}, "no arm works on the half choose"),
         ([{**FIRST, "instructions": "chosen"}, READER], {}, "first: the half choose chooses"),
     ],
@@ -275,6 +275,22 @@ def test_a_half_with_no_try_is_refused(
     write_arms(experiment, FIRST, READER, listed=listed)
     with pytest.raises(BadInspectorPlan, match="no try is in the half read"):
         read_inspector_plan(experiment)
+
+
+@pytest.mark.parametrize(
+    ("arms", "half"), [([FIRST, SECOND], CHOOSE), ([{**READER, "instructions": "first.md"}], READ)]
+)
+def test_a_half_with_no_arm_is_left_alone(
+    experiment: Path, tmp_path: Path, arms: list[dict[str, Any]], half: str
+) -> None:
+    """It needs no try either."""
+    only = json.dumps([asdict(one) for one in TRIES if one.half == half])
+    (tmp_path / "inspected-tries" / TRIES_FILE).write_text(only)
+    write_arms(experiment, *arms, listed=hashlib.sha256(only.encode()).hexdigest())
+    written = laid_out(experiment)
+    assert all(f"-{half}-" in job.path.name for job in written)
+    graded = [job.grade for job in written if job.grade is not None]
+    assert graded == [["halter-inspector-results", str(experiment), "--half", half]]
 
 
 def test_a_missing_build_is_named(experiment: Path, tmp_path: Path) -> None:

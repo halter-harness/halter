@@ -92,8 +92,9 @@ def profiles_of(experiment: Path) -> list[tuple[str, Path]]:
 def read_inspector_plan(experiment: Path) -> InspectorPlan:
     """The arms of the experiment's folder, and the tries that lie in the repository's folder.
 
-    Raises BadInspectorPlan when the tries are not the ones the file names, a half has no arm or no
-    try, or an arm names no half or a file that is not there.
+    Raises BadInspectorPlan when the tries are not the ones the file names, no arm is named, the
+    half of an arm has no try, or an arm names no half or a file that is not there. One of the
+    halves may have no arm, and then it is left alone.
     """
     written = read_arms(experiment)
     tries_folder = experiment.parent.parent / TRIES_FOLDER
@@ -105,7 +106,7 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
             commit=written["commit"],
             trial_cost_cap_usd=written["trial_cost_cap_usd"],
             judge=JudgeSettings(**written["judge"]),
-            arms=tuple(_arm(arm, experiment) for arm in written["arm"]),
+            arms=tuple(_arm(arm, experiment) for arm in written.get("arm", [])),
             tries=tuple(read_tries(tries_folder)),
             tries_folder=tries_folder,
             kept_folder=tries_folder / f"judged-{experiment.name}",
@@ -121,11 +122,19 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
         for arm in plan.arms
         if arm.half not in (CHOOSE, READ)
     ]
-    for half in (CHOOSE, READ):
-        if not plan.of_half(half):
-            problems.append(f"no arm works on the half {half}")
-        if not any(one.half == half for one in plan.tries):
-            problems.append(f"no try is in the half {half}")
+    if not plan.arms:
+        problems.append(f"{ARMS_FILE} names no arm")
+    problems += [
+        f"no try is in the half {half}"
+        for half in (CHOOSE, READ)
+        if plan.of_half(half) and not any(one.half == half for one in plan.tries)
+    ]
+    if not plan.of_half(CHOOSE):
+        problems += [
+            f"{arm.name}: no arm works on the half {CHOOSE}, so no instructions are chosen for it"
+            for arm in plan.of_half(READ)
+            if arm.instructions is None
+        ]
     problems += [
         f"{arm.name}: the half {CHOOSE} chooses the instructions, so it can't wait for them"
         for arm in plan.of_half(CHOOSE)
