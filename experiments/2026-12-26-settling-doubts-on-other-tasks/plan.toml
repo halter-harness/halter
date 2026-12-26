@@ -1,0 +1,92 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether settling every doubt finds more on tasks that nobody read for it"
+hypothesis = """
+In 2026-12-26-four-instructions-for-the-inspector `settles-every-doubt.md` found the fault of 21 of 38
+failed tries, against 9 with the instructions that Halter has, `tries-the-points.md`, and both blamed 3
+of 24 good tries. It was written after reading how those same failures were missed. This asks whether
+it does as well on the other half of the tasks.
+
+deepseek-flash inspects all 105 tries of that half with each: 51 failed ones and 54 that passed, of 13
+tasks. The build of Halter, the profile and the grading of the rebuilt work are the ones of the
+measurement before, and so are the judge's model and instructions. One thing about the judge is new: it
+isn't shown how sure the inspector was. Only `settles-every-doubt.md` asks for that, so it would tell
+the judge which instructions a finding is from.
+
+The judge says of each failed try whether the task and the work alone can show the fault. Failed work
+found is counted out of those that can. A doubt, which is a finding that begins with NOT SURE, finds a
+failed try as a sure finding does, and a true doubt counts as a true finding. Good work is blamed by a
+finding that isn't true and isn't a doubt. The notes say how many failed tries were found by doubts
+alone.
+
+`settles-every-doubt.md` takes the place of the instructions Halter has when all of these hold:
+
+- It finds 40% or more of the failed tries that can be found.
+- It finds at least 8 more failed tries than `tries-the-points.md`. This is counted only on failed
+  tries that were inspected and judged for both, and that can be found.
+- It blames 8 or fewer of the 54 good tries.
+- It has a true finding in 40 or more of the 54 good tries.
+
+The mark for blame is 15%, not the 12.5% of the measurement before. Instructions that blame 1 good try
+in 8 would miss a mark of 6 in 54 about half the time by luck, and one of 8 about 1 time in 4.
+
+When it fails a mark, Halter keeps the instructions it has, and what changes next is how the inspector
+works. Where tries were left out of the counts, a mark is the same share of what was counted, rounded
+against the new instructions. The lead stays 8 tries, however many are left out.
+
+What this can't say: the tasks are 13 and each try is inspected once by each arm. It doesn't show that
+an inspection pays in a session, where the model has to act on what was found.
+
+Expected: `settles-every-doubt.md` finds 40% to 55% of what can be found, and `tries-the-points.md` 20%
+to 35%. It gives about 6 findings on a piece of work, three times as many as the other.
+"""
+stop_rule = """
+An inspection stops at 400 turns, $5 or the time that its task allows, which are there to end a loop.
+One that runs into the time was broken off and is left out of the counts. The judge stops at $20.
+Nothing else stops the batch at its cap: a person checks the spend, and the prepaid balance of each key
+is the hard stop.
+
+An arm is read only when 9 in 10 of its 105 tries were rebuilt with their old grade, inspected and
+judged. When some aren't, the missing ones are run again before anything is decided.
+"""
+cost_cap_usd = 60.0
+
+[[counts]]
+count = "Failed tries found for the right reason, out of those that can be found, and how many by doubts alone"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "Whether the new instructions find more on tasks they were not written for"
+
+[[counts]]
+count = "Passed tries blamed for a fault that isn't real, and passed tries with a real one"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "Whether finding more costs more false alarms"
+
+[[counts]]
+count = "Findings and doubts on a piece of work, how many are true, and what an inspection costs"
+over = ["tries", "instructions", "Halter build", "model", "judge"]
+answers = "What a session has to choose from when it sends findings back to the model"
+
+[[inputs]]
+name = "tries"
+source = "The second half of the tries of experiments/2026-12-24-what-inspectors-find. Kept out of the repo, since they hold model output"
+pin = "inspector.toml holds the sha256 of the list. The archive's is 604a664a6d4bb16471132a1c32f17f2bf48383ca4bdba8332d55d412f249d73e"
+
+[[inputs]]
+name = "instructions"
+source = "The two Markdown files in this folder, each the same as in the measurement it comes from"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every inspection's record holds the commit of its build"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder. The host names no dated release"
+pin = "Every reply in a record holds the backend id that the host gave, which was 73542ed2c8053d571c85d712aa4ac397 in the measurements before. The notes say whether it is another one now"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with python/src/halter_harness/finding_judge.md, by: halter-inspector-results"
+pin = "Each answer is kept with the sha256 of its question, and uploaded with the job"
