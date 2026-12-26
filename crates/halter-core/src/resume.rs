@@ -17,6 +17,7 @@ use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
 use crate::compaction::can_shorten;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
+use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
@@ -28,7 +29,7 @@ use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelReques
 use crate::more_tools::{MoreTools, manifest_now, system_prompt_now};
 use crate::person_at::PersonAt;
 use crate::policy::Policy;
-use crate::prompt::ADDED_TOOLS_TEXT;
+use crate::prompt::{ADDED_TOOLS_TEXT, EXPLORE_TEXT};
 use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
@@ -129,8 +130,15 @@ impl StoppedSession {
     /// The caller gives none that the session has already. What runs them comes with the setup that
     /// opens the session again.
     pub fn offer(&mut self, more: MoreTools, now: Timestamp) -> Result<(), SessionError> {
-        let says_so = system_prompt_now(&self.manifest, self.lines()).ends_with(ADDED_TOOLS_TEXT);
-        let prompt_end = (!says_so).then(|| ADDED_TOOLS_TEXT.to_owned());
+        let prompt = system_prompt_now(&self.manifest, self.lines());
+        let mut end = String::new();
+        if !prompt.contains(ADDED_TOOLS_TEXT) {
+            end.push_str(ADDED_TOOLS_TEXT);
+        }
+        if more.specs.iter().any(|spec| spec.name == EXPLORE) {
+            end.push_str(EXPLORE_TEXT);
+        }
+        let prompt_end = (!end.is_empty()).then_some(end);
         self.manifest.add(&more);
         let change = SessionChange {
             more_tools: Some(Box::new(MoreTools { prompt_end, ..more })),

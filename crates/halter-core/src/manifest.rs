@@ -102,8 +102,11 @@ pub struct PromptFacts {
     pub granted: Vec<String>,
     /// Whether commands and edits may change the workspace.
     pub workspace_access: WorkspaceAccess,
-    /// Whether the session has tools beyond the shell, the edit tool and the job tool.
+    /// Whether the session has tools beyond the shell, the edit tool, the job tool and the one that
+    /// asks an explorer.
     pub has_added_tools: bool,
+    /// Whether the session has the tool that asks an explorer.
+    pub has_explorer: bool,
     /// Whether the session has the job tool.
     pub has_job_tool: bool,
 }
