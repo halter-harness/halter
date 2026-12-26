@@ -27,6 +27,8 @@ CHOOSE, READ = "choose", "read"
 TRIES_FILE = "tries.json"
 RECORD_FILE = "record.jsonl"
 CHANGES_FILE = "changes.patch"
+# What inspectors reported of a try before, where someone put it there for a check.
+REPORTS_FILE = "reports.json"
 # Where DeepSWE leaves the work of a try, inside its trial's folder.
 _PATCH = Path("artifacts/logs/artifacts/model.patch")
 _MINI_SWE = "mini-swe-agent"

@@ -35,7 +35,7 @@ from halter_harness.batch_inputs import (
     reference_key_variable,
 )
 from halter_harness.decision import Split
-from halter_harness.inspector_plan import BadInspectorPlan, has_arms, profiles_of
+from halter_harness.inspector_plan import BadInspectorPlan, has_arms, profiles_of, read_arms
 from halter_harness.secret_search import Unreadable, settings_by_name
 
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
@@ -126,11 +126,12 @@ def key_hosts(experiment: Path) -> list[KeyHost]:
     if plan.get("kind") == "measurement" and has_arms(experiment):
         try:
             hosts = [_halter_host(profile, name) for name, profile in profiles_of(experiment)]
+            has_judge = "judge" in read_arms(experiment)
         except BadInspectorPlan as error:
             raise Refused(str(error)) from None
         judge_url = _models_url(ANTHROPIC_BASE_URL, "v1/models")
-        judge = KeyHost(JUDGE_KEY, judge_url, anthropic=True)
-        return [*(host for host in hosts if host is not None), judge]
+        judge = [KeyHost(JUDGE_KEY, judge_url, anthropic=True)] if has_judge else []
+        return [*(host for host in hosts if host is not None), *judge]
     arms = ARMS_OF_KIND.get(str(plan.get("kind")))
     if arms is None:
         return []

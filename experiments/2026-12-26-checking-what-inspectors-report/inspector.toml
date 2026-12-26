@@ -1,0 +1,23 @@
+# One inspector with a fresh start checks what two others reported on each try. An arm works on one
+# half of the tasks, so the two arms here are the same inspector.
+# The Halter of the measurements that the reports come from.
+commit = "1985faded68d2b226f4ca40634efb865720bd5e5"
+tries_sha256 = "c67855c2ed05321d14e7b9ca244e9653719b983ac05bfd1335c0867954d4b614"
+# Far above the dearest inspection of deepseek-flash so far, which cost $0.35.
+trial_cost_cap_usd = 5.0
+
+# There is no judge: what is true was judged when the reports were made.
+
+[[arm]]
+name = "knocks-down-reports-first-half"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "knocks-down-reports.md"
+checks_reports = true
+
+[[arm]]
+name = "knocks-down-reports-other-half"
+half = "read"
+profile = "deepseek-flash.toml"
+instructions = "knocks-down-reports.md"
+checks_reports = true

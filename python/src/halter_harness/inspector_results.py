@@ -35,11 +35,14 @@ _UPLOADED = "analysis.md"
 
 def results(experiment: Path, half: str, judge: Judge | None = None) -> dict[str, Any]:
     """Judge what is left to judge of `half`, count it, and choose the instructions after the
-    first half. Raises NotRead when the half has no job that ran, and JudgeStopped without a key."""
+    first half. Raises NotRead when the half has no job that ran or the plan names no judge, and
+    JudgeStopped without a key."""
     plan = read_inspector_plan(experiment)
     jobs = sorted((experiment.parent.parent / "jobs").glob(f"{experiment.name}-{half}-*"))
     if not jobs:
         raise NotRead(f"{experiment.name} has no job of the half {half}")
+    if plan.judge is None:
+        raise NotRead(f"{experiment.name} names no judge for its findings")
     inspections = read_inspections(jobs, plan.tries)
     plan.kept_folder.mkdir(exist_ok=True)
     answers = plan.kept_folder / f"answers-{half}.jsonl"
