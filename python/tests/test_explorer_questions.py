@@ -91,7 +91,8 @@ write("assistant_message", blocks=[{{"type": "text", "text": says}}, thought])
 reason = does.get("ends", {{}}).get(way, "completed")
 if reason != "killed":
     write("prompt_ended", 4, reason=reason, session_totals={{"cost_usd": 0.25}})
-while reason != "killed" and os.read(0, 1) != b"\\x04": pass
+while reason != "killed" and (key := os.read(0, 1)) != b"\\x04":
+    if key != b"\\x03": write("stray_key")
 """
 QUESTIONS = """
 tries = 2
@@ -232,6 +233,9 @@ def test_every_question_is_asked_both_ways_and_with_no_files(
     assert asked[1] == "This is about a made-up project. What is the first limit?"
     assert "ANSWER: and holds a number." in asked[2]
     assert not list(bench.out.glob("sessions/*/work"))
+    records = [path.read_text() for path in bench.out.glob("sessions/*/halter/sessions/*/*.jsonl")]
+    assert len(records) == 8
+    assert not [record for record in records if "stray_key" in record]
 
 
 @pytest.mark.parametrize(
