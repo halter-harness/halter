@@ -34,6 +34,7 @@ These hold for every batch, and the steps below follow them.
 3. The model key's balance covers the batch's expected spend, from its plans' notes. Write the
    balance and the expected spend down: no code stops a batch at its plans' `cost_cap_usd`, which
    is priced at peak rates, so step 9 is the check, and an empty balance is the hard stop.
+   For a Claude key, its workspace's monthly spending limit has to leave room for the spend too.
 
 ## Setting up
 
