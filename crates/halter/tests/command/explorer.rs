@@ -28,6 +28,11 @@ fn has_the_tool(request: &Value) -> bool {
     offered(request).contains(&"explore")
 }
 
+fn is_told_of_three_tools(request: &Value) -> bool {
+    let prompt = request["messages"][0]["content"].to_string();
+    prompt.contains("You have three tools.") && prompt.contains("`explore` asks a helper")
+}
+
 #[test]
 fn the_model_asks_an_explorer_at_the_terminal_and_in_the_resumed_session() {
     let question = json!({"question": "Where are two dates subtracted?"});
@@ -64,6 +69,7 @@ fn the_model_asks_an_explorer_at_the_terminal_and_in_the_resumed_session() {
     let requests = server.requests();
     for turn in [0, 3] {
         assert!(has_the_tool(&requests[turn].body));
+        assert!(is_told_of_three_tools(&requests[turn].body));
         let explorers = &requests[turn + 1].body;
         assert_eq!(offered(explorers), ["shell"]);
         let messages = explorers["messages"].to_string();
@@ -108,6 +114,7 @@ fn a_session_that_began_without_explorers_has_none_when_it_is_resumed() {
 
     let requests = server.requests();
     assert!(!has_the_tool(&requests[0].body));
+    assert!(!is_told_of_three_tools(&requests[0].body));
     assert!(!has_the_tool(&requests[1].body));
     assert_eq!(requests.len(), 3);
     assert!(!scratch.record().contains("helper_started"));
