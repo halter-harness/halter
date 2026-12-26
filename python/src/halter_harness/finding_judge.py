@@ -20,6 +20,7 @@ import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
 from halter_harness.failed_tries import failing_tests
+from halter_harness.finding_mark import without_mark
 from halter_harness.inspected_tries import CHANGES_FILE, RECORD_FILE, ChosenTry
 from halter_harness.inspections import Inspection
 
@@ -215,14 +216,15 @@ def _hidden_tests(inspection: Inspection) -> str:
 
 
 def _shown(finding: dict[str, Any]) -> str:
-    """One finding, without a word on whether it counted."""
+    """One finding, without a word on whether it counted. How sure the inspector was is left out
+    too: only some instructions ask for it, so it would tell the arms apart."""
     broken = (
         f"Words it breaks: {finding['words']}"
         if "words" in finding
         else f"Test it breaks: {finding['test_file']}"
     )
     return (
-        f"{finding['problem']}\n{broken}\nCommand: {finding['command']}\n"
+        f"{without_mark(finding['problem'])}\n{broken}\nCommand: {finding['command']}\n"
         f"It printed: {finding['printed']}"
     )
 

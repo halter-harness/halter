@@ -96,6 +96,16 @@ def test_a_question_holds_the_task_the_work_the_hidden_tests_and_every_finding(
     assert "dropped" not in text
 
 
+def test_a_question_leaves_out_how_sure_the_inspector_was(tmp_path: Path) -> None:
+    """Only some arms are asked for it, so it would tell the judge which arm a finding is from."""
+    marked = {**BY_WORDS, "problem": f"NOT SURE, LOW. {BY_WORDS['problem']}"}
+    one = inspected(tmp_path)
+    with_mark, without = (
+        question(one, [Asked("tries", True, finding)], tmp_path) for finding in (marked, BY_WORDS)
+    )
+    assert with_mark == without
+
+
 def test_a_question_tells_when_the_tests_passed_or_nobody_knows_which_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

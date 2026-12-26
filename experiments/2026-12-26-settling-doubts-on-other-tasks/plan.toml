@@ -8,16 +8,22 @@ of 24 good tries. It was written after reading how those same failures were miss
 it does as well on the other half of the tasks.
 
 deepseek-flash inspects all 105 tries of that half with each: 51 failed ones and 54 that passed, of 13
-tasks. The build of Halter, the profile, the grading of the rebuilt work and the judge with its
-question are the ones of the measurement before.
+tasks. The build of Halter, the profile and the grading of the rebuilt work are the ones of the
+measurement before, and so are the judge's model and instructions. One thing about the judge is new: it
+isn't shown how sure the inspector was. Only `settles-every-doubt.md` asks for that, so it would tell
+the judge which instructions a finding is from.
 
 The judge says of each failed try whether the task and the work alone can show the fault. Failed work
-found is counted out of those that can. Good work is blamed by a finding that is sure and isn't true.
+found is counted out of those that can. A doubt, which is a finding that begins with NOT SURE, finds a
+failed try as a sure finding does, and a true doubt counts as a true finding. Good work is blamed by a
+finding that isn't true and isn't a doubt. The notes say how many failed tries were found by doubts
+alone.
 
 `settles-every-doubt.md` takes the place of the instructions Halter has when all of these hold:
 
 - It finds 40% or more of the failed tries that can be found.
-- It finds at least 8 more failed tries than `tries-the-points.md`.
+- It finds at least 8 more failed tries than `tries-the-points.md`. This is counted only on failed
+  tries that were inspected and judged for both, and that can be found.
 - It blames 8 or fewer of the 54 good tries.
 - It has a true finding in 40 or more of the 54 good tries.
 
@@ -26,7 +32,7 @@ in 8 would miss a mark of 6 in 54 about half the time by luck, and one of 8 abou
 
 When it fails a mark, Halter keeps the instructions it has, and what changes next is how the inspector
 works. Where tries were left out of the counts, a mark is the same share of what was counted, rounded
-against the new instructions.
+against the new instructions. The lead stays 8 tries, however many are left out.
 
 What this can't say: the tasks are 13 and each try is inspected once by each arm. It doesn't show that
 an inspection pays in a session, where the model has to act on what was found.
@@ -67,7 +73,7 @@ pin = "inspector.toml holds the sha256 of the list. The archive's is 604a664a6d4
 
 [[inputs]]
 name = "instructions"
-source = "The two Markdown files in this folder, the same as in the measurements before"
+source = "The two Markdown files in this folder, each the same as in the measurement it comes from"
 pin = "The commit that merged this plan"
 
 [[inputs]]

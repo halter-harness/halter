@@ -8,12 +8,12 @@ many of those are true is counted on its own. The ranges redraw whole tasks, sin
 task are alike. An inspector with too few of its tries counted is neither in nor out.
 """
 
-import re
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from halter_harness.finding_mark import is_sure
 from halter_harness.inspected_tries import ChosenTry
 from halter_harness.inspections import Inspection
 from halter_harness.interval import Interval
@@ -26,10 +26,6 @@ DROPPED_ONE_IN = 10
 # An arm is read only when this share of the tries it was to inspect can be counted, and arms are
 # compared only when this share of their common tries can be counted for all of them.
 LEAST_COUNTED = 0.9
-# How the problem of a finding begins when the instructions have the inspector mark its doubts and
-# it had one: NOT SURE, with or without how bad it is before that. A finding without a mark is a
-# sure one.
-_NOT_SURE = re.compile(r"\W*(?:(?:HIGH|MEDIUM|LOW)\W+)?NOT[\W_]+SURE\b", re.IGNORECASE)
 _DRAWS = 10_000
 _LEVEL_PERCENT = 90
 
@@ -142,7 +138,7 @@ def _count(
             return []
         of_number = {verdict["number"]: verdict for verdict in answer["judged"]["findings"]}
         return [
-            {**of_number[number], "is_sure": _is_sure(asked["finding"])}
+            {**of_number[number], "is_sure": is_sure(asked["finding"]["problem"])}
             for number, asked in enumerate(answer["asked"], start=1)
             if asked["arm"] == arm and asked["counted"] == was_counted
         ]
@@ -185,11 +181,6 @@ def _count(
         not_judged=len(no_answer),
         cost_usd=sum(one.cost_usd or 0.0 for one in inspections),
     )
-
-
-def _is_sure(finding: dict[str, Any]) -> bool:
-    """Whether the inspector left its finding unmarked or marked it as a sure one."""
-    return _NOT_SURE.match(finding["problem"]) is None
 
 
 def balances(
