@@ -4,6 +4,7 @@ The session's record says when a prompt has ended or a call has started, so noth
 is read. What the screen showed is kept beside the record.
 """
 
+import contextlib
 import fcntl
 import json
 import os
@@ -25,8 +26,13 @@ _ROWS_AND_COLUMNS = (40, 120)
 _LOOK_AGAIN_SECONDS = 0.5
 _PROMPT_SECONDS = 1800
 _START_SECONDS = 60
+# A no that Halter didn't take is given again after this many looks. One that came twice would stand
+# in the box in front of the next message.
+_LOOKS_FOR_A_NO = 20
 # What Halter writes once it reads the keys, since it asks for pasted text to be marked.
 _READS_KEYS = b"\x1b[?2004h"
+# Says no to a question of Halter's.
+_NO = b"n"
 # Empties the box and quits.
 _QUIT = b"\x03\x04"
 
@@ -97,6 +103,12 @@ class Screen:
         os.write(self._keys, b"\x1b[200~" + text.encode() + b"\x1b[201~")
         os.write(self._keys, b"\r")
 
+    def say_no(self) -> None:
+        """Refuse what Halter asks about."""
+        # On a Mac this fails once Halter has ended, which the next look finds out.
+        with contextlib.suppress(OSError):
+            os.write(self._keys, _NO)
+
     def close(self) -> None:
         """Quit Halter, or kill it when it does not, and wait for it."""
         try:
@@ -109,6 +121,27 @@ class Screen:
         os.close(self._keys)
 
 
+class Questions:
+    """What Halter asks while a session is played, and when to say no to it."""
+
+    def __init__(self) -> None:
+        self._open: str | None = None
+        self._looks = 0
+
+    def wants_a_no(self, lines: list[dict[str, Any]]) -> bool:
+        """Whether to say no now, given the record at this look.
+
+        The record holds a question before the screen shows it, so the first no comes at the second
+        look at it.
+        """
+        asked = [line["call_id"] for line in lines if line["type"] == "approval_requested"]
+        answers = sum(line["type"] == "approval_decided" for line in lines)
+        newest = asked[-1] if len(asked) > answers else None
+        self._looks = self._looks + 1 if newest == self._open else 0
+        self._open = newest
+        return newest is not None and self._looks % _LOOKS_FOR_A_NO == 1
+
+
 def play(
     command: list[str],
     env: dict[str, str],
@@ -118,6 +151,9 @@ def play(
     pause: Callable[[float], None] = time.sleep,
 ) -> None:
     """Play `prompts` in a copy of `repository` at `folder/work`, with Halter's home beside it.
+
+    A question of Halter's, such as whether a command may reach a host, gets a no, since nobody is
+    there to answer it and Halter waits for an answer without end.
 
     `folder/files.json` holds the texts of the kept files before the first prompt and after each
     one. Raises SessionLost when a prompt ends as anything but completed or takes too long, or when
@@ -129,12 +165,16 @@ def play(
     kept = [_texts(workspace)]
     screen = Screen(command, workspace, {**env, "HALTER_HOME": str(home)}, folder / "screen.log")
 
+    questions = Questions()
+
     def wait_for(what: str, is_there: Callable[[], bool], most: float = _PROMPT_SECONDS) -> None:
         for _ in range(int(most / _LOOK_AGAIN_SECONDS)):
             if is_there():
                 return
             if screen.process.poll() is not None:
                 raise SessionLost(f"halter ended with {screen.process.returncode}: no {what}")
+            if questions.wants_a_no(lines_so_far(home)):
+                screen.say_no()
             pause(_LOOK_AGAIN_SECONDS)
         raise SessionLost(f"no {what} after {most:.0f} s")
 
