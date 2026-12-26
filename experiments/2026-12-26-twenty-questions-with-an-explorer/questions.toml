@@ -1,0 +1,236 @@
+# Twenty questions about five open-source projects, each with the one right answer. It was found in
+# the code and, where the comment says so, by running the program too.
+
+# How often each question is asked each way.
+tries = 2
+
+[[projects]]
+name = "puma"
+about = "Puma 8.2.1, a web server for Ruby"
+url = "https://rubygems.org/downloads/puma-8.2.1.gem"
+sha256 = "cc7dd32aa23331099407b3337600bc6e51612e6f7a0cc7d413f0e1e1fafed7b0"
+inner = "data.tar.gz"
+root = "."
+
+[[projects]]
+name = "celery"
+about = "Celery 5.7.0, a task queue for Python"
+url = "https://files.pythonhosted.org/packages/source/c/celery/celery-5.7.0.tar.gz"
+sha256 = "6a5dfcf6662287204f009a02002b9e66c83d4105e47ebabdc7079108772fc6f0"
+root = "celery-5.7.0"
+example_keys = ["examples/security/ssl/worker.key", "examples/security/ssl/worker.pem"]
+
+[[projects]]
+name = "restic"
+about = "restic 0.20.0, a backup program"
+url = "https://proxy.golang.org/github.com/restic/restic/@v/v0.20.0.zip"
+sha256 = "e1d46d2ef09e1b0957baa61f9ca5e87f1cf0955f603bfd39d1bda6636d2824d6"
+root = "github.com/restic/restic@v0.20.0"
+
+[[projects]]
+name = "cargo"
+about = "Cargo as in the crate cargo 0.102.0, the build tool of Rust"
+url = "https://static.crates.io/crates/cargo/cargo-0.102.0.crate"
+sha256 = "21f6d27bf5320625bc962ad94f23f82fe48b60a9d47dd86b7c147c6093656cce"
+root = "cargo-0.102.0"
+
+[[projects]]
+name = "webpack"
+about = "webpack 5.114.4, a bundler for JavaScript"
+url = "https://registry.npmjs.org/webpack/-/webpack-5.114.4.tgz"
+sha256 = "9154048cee82a8b8e268ed82dda55d5c80271590a07d7e572e2120075eeb088e"
+root = "package"
+
+[[questions]]
+id = "puma-01-body-in-memory"
+kind = "one place"
+project = "puma"
+text = "While Puma still waits for the rest of a request's body, what has come so far is held in memory or in a temporary file. For a body with a Content-Length, what is the largest number of bytes that may still be missing for it to be held in memory, and which file under lib/ makes that choice?"
+form = "the number in digits and then the path of the file"
+values = [["114688"], ["lib/puma/client.rb"]]
+
+[[questions]]
+id = "puma-02-preloaded"
+kind = "follow a setting"
+project = "puma"
+# Also run.
+text = "On Linux with CRuby, is the app preloaded before the workers are forked, with each of these and no other setting? A: the config file says `workers 1`. B: the config file does not mention workers, and the environment has WEB_CONCURRENCY=3. C: the config file says `workers 4` and `prune_bundler`."
+form = "yes or no for A, B and C, in that order"
+values = [["no"], ["yes"], ["no"]]
+
+[[questions]]
+id = "puma-03-environment"
+kind = "every place"
+project = "puma"
+text = "Which environment variables whose name starts with PUMA_ can a user set to change what the Ruby code under lib/ does? Leave out those that Puma sets itself for a process it starts, and those that only the C or Java code or the build reads."
+form = "their full names"
+items = [
+    "PUMA_DEBUG",
+    "PUMA_LOG_CONFIG",
+    "PUMA_SKIP_SYSTEMD",
+    "PUMA_SKIP_SIGUSR2",
+    "PUMA_EXTEND_TIMEOUT_SEC",
+    "PUMA_EXTEND_TIMEOUT_MAX_SEC",
+    "PUMA_FIBER_PER_REQUEST",
+    "PUMA_MIN_THREADS",
+    "PUMA_MAX_THREADS",
+    "PUMA_PERSISTENT_TIMEOUT",
+]
+
+[[questions]]
+id = "puma-04-status-codes"
+kind = "what happens"
+project = "puma"
+# Also run.
+text = "Which status code does the client get from Puma itself in each case? A: a POST whose Transfer-Encoding is `foo`. B: a POST with both `Transfer-Encoding: chunked` and a Content-Length. C: a GET with HTTP/2.0 in its request line. D: a body larger than `http_content_length_limit`. E: the client stops sending in the middle of the body, and the time for it runs out. F: a request with the method FOO, with the default settings. G: the client stops sending in the middle of the headers, and the time for them runs out."
+form = "the seven codes in the order A to G, with the word none where the connection is closed with no response"
+values = [["501"], ["400"], ["505"], ["413"], ["408"], ["501"], ["none"]]
+
+[[questions]]
+id = "celery-05-time-limit"
+kind = "follow a setting"
+project = "celery"
+# Also run, with other limits.
+text = "An app has `task_time_limit = 40` in its config. Its worker is started with `--time-limit 30` and the prefork pool. A task that sets no limit of its own is started with `.delay()` and never ends by itself. After how many seconds is it killed?"
+form = "the number of seconds in digits"
+values = [["40 [seconds]"]]
+
+[[questions]]
+id = "celery-06-settings-without-effect"
+kind = "nothing there"
+project = "celery"
+text = "The documentation lists settings whose names start with azureblockblob_. Which of them have no effect, since no code reads their value?"
+form = "their full names in lower case, or the word none"
+items = [
+    "azureblockblob_retry_initial_backoff_sec",
+    "azureblockblob_retry_increment_base",
+    "azureblockblob_retry_max_attempts",
+]
+
+[[questions]]
+id = "celery-07-expired-results"
+kind = "every place"
+project = "celery"
+text = "Which result backends delete expired results themselves when the task celery.backend_cleanup runs, instead of doing nothing then?"
+form = "the names of their modules or packages in celery/backends, without a path or an ending"
+items = ["arangodb", "database", "filesystem", "mongodb"]
+
+[[questions]]
+id = "celery-08-late-acknowledgement"
+kind = "what happens"
+project = "celery"
+# Also run.
+text = "A task has acks_late=True, the other settings are at their defaults unless said otherwise, the pool is prefork and the result is not stored yet. What becomes of its message in each case? A: the task raises ValueError. B: it passes its hard time limit. C: it passes its hard time limit, and acks_on_timeout is False. D: the process that runs it is killed with SIGKILL from outside Celery. E: the same as D, and reject_on_worker_lost is True."
+form = "for A to E, in that order, the word removed when the message is gone for good or again when the task will run again"
+values = [["removed"], ["removed"], ["again"], ["removed"], ["again"]]
+
+[[questions]]
+id = "restic-09-lock-refresh"
+kind = "one place"
+project = "restic"
+text = "restic refreshes its lock while a command runs. How many minutes may pass since the last successful refresh before the command stops relying on the lock and tries to recover it or ends?"
+form = "the number of minutes, with a decimal point if it needs one"
+values = [["22.5 [minutes]"]]
+
+[[questions]]
+id = "restic-10-retry-lock-variable"
+kind = "nothing there"
+project = "restic"
+text = "Which environment variable has the same effect as the option --retry-lock?"
+form = "its name, or the word none when there is no such variable"
+values = [["none"]]
+
+[[questions]]
+id = "restic-11-exclusive-locks"
+kind = "every place"
+project = "restic"
+text = "Which of these commands take an exclusive lock on the repository when they are run with no options beyond the ones that name the repository and its password: backup, check, copy, forget, key add, key passwd, migrate, prune, recover, repair index, restore, rewrite, stats, tag?"
+form = "those commands, written as in the question"
+items = [
+    "check",
+    "forget",
+    "key passwd",
+    "migrate",
+    "prune",
+    "recover",
+    "repair index",
+    "tag",
+]
+
+[[questions]]
+id = "restic-12-missing-file"
+kind = "what happens"
+project = "restic"
+# Also run.
+text = "A backend answers every request for one file with the error that the file does not exist. With the default feature flags, how many times in all does one Load call of the retrying backend ask for it, first for a repository through rclone and then for one on a REST server?"
+form = "the two numbers in digits, rclone first"
+values = [["5"], ["1"]]
+
+[[questions]]
+id = "cargo-13-changed-file"
+kind = "one place"
+project = "cargo"
+text = "Which function compares the source files of a crate with the last build and returns the first one that has changed since, by its time or its checksum, and in which file is it?"
+form = "the name of the function alone and then the path of the file"
+values = [["find_stale_file"], ["src/compiler/fingerprint/mod.rs"]]
+
+[[questions]]
+id = "cargo-14-age-of-sources"
+kind = "follow a setting"
+project = "cargo"
+text = "A stable release of Cargo is used every day with the network on, and no unstable flag is given. The user's config.toml has a table [cache.global-clean] with max-src-age = \"1 day\". How long does the unpacked source of a registry crate have to go unused before Cargo's automatic cleaning deletes it?"
+form = "a number and a unit, such as 2 weeks"
+values = [["1 month", "one month"]]
+
+[[questions]]
+id = "cargo-15-automatic-cleaning"
+kind = "every place"
+project = "cargo"
+text = "Which of these commands can start the automatic cleaning of the global cache, with the default config and the network on: build, doc, fetch, fix, generate-lockfile, install, metadata, package, run, tree, update, vendor?"
+form = "those commands, written as in the question"
+items = ["build", "doc", "fetch", "fix", "install", "package", "run"]
+
+[[questions]]
+id = "cargo-16-retry-after"
+kind = "what happens"
+project = "cargo"
+# Also run, with Cargo 1.97.
+text = "A registry answers every download of one crate with status 503 and the header Retry-After: 45. With the default config, how many requests does Cargo send for that crate in all, and how many seconds does it wait between them in all?"
+form = "the number of requests and the number of seconds, in digits"
+values = [["4"], ["30 [seconds]"]]
+
+[[questions]]
+id = "webpack-17-asset-in-bundle"
+kind = "one place"
+project = "webpack"
+# Also run.
+text = "A rule has type: \"asset\" and nothing else is set. Is a file of exactly 8096 bytes put into the bundle as a data URL, or written as a file of its own, and which file under lib/ compares its size with the limit?"
+form = "the word bundle or the word file, and then the path of the file that compares"
+values = [["bundle"], ["lib/asset/AssetParser.js"]]
+
+[[questions]]
+id = "webpack-18-old-target"
+kind = "follow a setting"
+project = "webpack"
+# Also run.
+text = "A config has target: [\"web\", \"es5\"], experiments: { outputModule: true } and output: { module: true }, and nothing else about the output. What are the values of output.chunkFormat and output.chunkLoading, and what is the ending of the names of the JavaScript files that webpack writes?"
+form = "the two values and then the ending, such as .txt"
+values = [["array-push"], ["jsonp"], [".mjs"]]
+
+[[questions]]
+id = "webpack-19-cache-on-disk"
+kind = "what happens"
+project = "webpack"
+# Also run. The log line says 5 seconds and a comment 1 month.
+text = "A config has cache: { type: \"filesystem\" } and no other cache setting. The cache folder is empty, the first build of the process has just ended, and the compiler stays open and idle. After how many seconds does webpack start to write the cache to disk, and for how many days is an unused entry kept?"
+form = "the number of seconds and the number of days, in digits"
+values = [["1 [seconds]"], ["60 [days]"]]
+
+[[questions]]
+id = "webpack-20-mode-none"
+kind = "several values"
+project = "webpack"
+# Also run.
+text = "A config has mode: \"none\" and nothing else but an entry. What values does webpack give to optimization.splitChunks.minSize, optimization.splitChunks.maxAsyncRequests, optimization.moduleIds, optimization.sideEffects, performance.hints and cache?"
+form = "the six values in that order, as JavaScript writes them"
+values = [["10000"], ["Infinity"], ["natural"], ["flag"], ["false"], ["false"]]
