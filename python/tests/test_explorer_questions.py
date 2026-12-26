@@ -1,10 +1,9 @@
-"""Tests for asking questions with the explorer and without it, with a stand-in for halter."""
+"""Tests for asking questions in several ways, with a stand-in for halter."""
 
 import hashlib
 import http.client
 import io
 import json
-import shutil
 import sys
 import tarfile
 import urllib.request
@@ -19,15 +18,15 @@ from halter_harness.explorer_questions import (
     NotAsked,
     Project,
     main,
+    read_experiment,
     read_questions,
     unpack,
 )
 from halter_harness.plain_call import CallFailed, NoCost, PlainModel
 
-EXPERIMENT = (
-    Path(__file__).parents[2] / "experiments" / "2026-12-26-twenty-questions-with-an-explorer"
-)
+EXPERIMENTS = Path(__file__).parents[2] / "experiments"
 DOWNLOAD = explorer_questions.download
+COMMITS = {"a": "a" * 40, "b": "b" * 40}
 # Takes one pasted message from its terminal and keeps a record as Halter does. The file `does`
 # beside it says what goes wrong, by the way of asking.
 STAND_IN = """#!{python} -IS
@@ -35,6 +34,10 @@ import json, os, sys, tomllib, tty
 from pathlib import Path
 
 does = json.loads(Path(__file__).with_name("does").read_text())
+commit = Path(__file__).name
+if sys.argv[1:] == ["--version"]:
+    print(f"0.0.1 (commit {{does.get('version', commit)}})")
+    sys.exit()
 experiment = Path(sys.argv[2]).parent
 assert sys.argv[3:] == [
     "--sandbox", "os", "--when-asked", "refuse", "--no-checkpoints",
@@ -45,7 +48,7 @@ home = Path(os.environ["HALTER_HOME"])
 policy = tomllib.loads((home / "policy.toml").read_text())
 out = home.parents[2]
 others = [str(path) for path in sorted(home.parents[1].iterdir()) if path != home.parent]
-assert len(others) >= 7
+assert len(others) >= does["others"]
 assert policy.pop("files")["hidden"] == [
     str(experiment), does["own_home"], str(out / "with-no-files.jsonl"), str(out / "projects"),
     *others,
@@ -69,9 +72,9 @@ def write(kind, second=0, **fields):
         at = f"2026-12-26T07:00:{{second:02}}.000Z"
         lines.write(json.dumps({{"type": kind, "ts": at, **fields}}) + "\\n")
 
-write("session_started", halter={{"commit": does["commit"], "dirty": does["dirty"]}})
+write("session_started", halter={{"commit": does.get("commit", commit), "dirty": does["dirty"]}})
 write("prompt_started", 1, text=asked)
-if has_explorer and not os.getcwd().endswith("one-with-explorer-1/work"):
+if has_explorer and not os.getcwd().endswith("one-a-1/work"):
     write("helper_started", helper=1)
     write("helper_ended", helper=1, reason=does.get("explorer_ends", "completed"))
 if does.get("asks_about_a_host"):
@@ -94,8 +97,23 @@ if reason != "killed":
 while reason != "killed" and (key := os.read(0, 1)) != b"\\x04":
     if key != b"\\x03": write("stray_key")
 """
-QUESTIONS = """
+WAYS = """
+questions = "questions.toml"
 tries = 2
+large = ["one"]
+[[ways]]
+letter = "a"
+name = "with-explorer"
+commit = "{a}"
+has_explorer = true
+{told}
+[[ways]]
+letter = "b"
+name = "without"
+commit = "{b}"
+has_explorer = false
+"""
+QUESTIONS = """
 [[projects]]
 name = "made"
 about = "a made-up project"
@@ -154,28 +172,37 @@ class Bench:
         self.experiment.mkdir()
         digest = hashlib.sha256(self.archive).hexdigest()
         (self.experiment / "questions.toml").write_text(QUESTIONS.format(sha256=digest))
+        self.ways()
         (self.experiment / "plan.toml").write_text("cost_cap_usd = 9.0\n")
         (self.experiment / "deepseek-flash.toml").write_text(
             '[model]\nprovider = "openai-compatible"\nid = "example"\nbase_url = "http://x"\n'
             'api_key_env = "EXAMPLE_API_KEY"\n[price_usd_per_million_tokens]\ninput = 1\noutput = 1'
         )
-        self.halter = folder / "halter"
-        self.halter.write_text(STAND_IN.format(python=sys.executable))
-        self.halter.chmod(0o755)
+        self.builds = folder / "builds"
+        self.builds.mkdir()
+        for commit in COMMITS.values():
+            halter = self.builds / commit
+            halter.write_text(STAND_IN.format(python=sys.executable))
+            halter.chmod(0o755)
         self.downloads = 0
         self.plain: list[str] = []
         self.plain_fails: Exception | None = None
         self.does()
 
+    def ways(self, told: str = "", more: str = "") -> None:
+        """Ask in two ways, the first of them told `told`, with `more` in the file."""
+        line = f"told = {json.dumps(told)}"
+        (self.experiment / "ways.toml").write_text(more + WAYS.format(**COMMITS, told=line))
+
     def does(self, **wrong: object) -> None:
         """What goes wrong from here on."""
         told = {
             "own_home": self.own_home,
-            "commit": "a" * 40,
             "dirty": False,
+            "others": 7,
             "reads": {"with": 49, "without": 100},
         }
-        self.halter.with_name("does").write_text(json.dumps({**told, **wrong}))
+        (self.builds / "does").write_text(json.dumps({**told, **wrong}))
 
     def download(self, project: Project) -> bytes:
         self.downloads += 1
@@ -190,7 +217,7 @@ class Bench:
 
     def step(self, name: str) -> int:
         given = ["--experiment", str(self.experiment), "--out", str(self.out)]
-        return main([name, *given, "--halter", str(self.halter)])
+        return main([name, *given, "--builds", str(self.builds)])
 
 
 @pytest.fixture
@@ -207,18 +234,21 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 
 def counted(bench: Bench, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     capsys.readouterr()
-    assert bench.step("count") == 0
-    return json.loads(capsys.readouterr().out)
+    assert bench.step("confirm") == 0
+    result = json.loads(capsys.readouterr().out)
+    return {**result, **result["ways"]}
 
 
-def test_every_question_is_asked_both_ways_and_with_no_files(
+def test_every_question_is_asked_each_way_and_with_no_files(
     bench: Bench, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    assert bench.step("guess") == 0
+    assert "one with no files: answered" in capsys.readouterr().out
     assert bench.step("run") == 0
     result = counted(bench, capsys)
 
     assert result["passes"]
-    assert result["build"] == "a" * 40
+    assert result["with-explorer"]["commit"] == "a" * 40
     assert result["right_with_no_files"] == ["one"]
     assert result["cost_usd"] == pytest.approx(8 * 0.25 + 2 * 0.01)
     with_it, without = result["with-explorer"], result["without"]
@@ -227,11 +257,13 @@ def test_every_question_is_asked_both_ways_and_with_no_files(
     assert (with_it["read_chars"], without["read_chars"]) == (4 * 49, 4 * 100)
     assert (with_it["explorers"], without["explorers"]) == (3, 0)
     assert with_it["sessions_that_asked_an_explorer"] == 3
+    assert (with_it["asked_on_large"], with_it["asked_on_small"]) == (1, 2)
     assert with_it["explorers_cut_off"] == 0
     assert (with_it["cost_usd"], with_it["seconds"]) == (1.0, 12.0)
     asked = [line for line in bench.plain[0].splitlines() if line]
     assert asked[1] == "This is about a made-up project. What is the first limit?"
-    assert "ANSWER: and holds a number." in asked[2]
+    assert asked[2].endswith("ANSWER: and holds a number.")
+    assert bench.plain[1].endswith("holds names. Put a semicolon between two values.")
     assert not list(bench.out.glob("sessions/*/work"))
     records = [path.read_text() for path in bench.out.glob("sessions/*/halter/sessions/*/*.jsonl")]
     assert len(records) == 8
@@ -291,9 +323,9 @@ def test_a_lost_session_is_kept_and_asked_again(
     bench.does(ends={"with": end})
     assert bench.step("run") == 1
     said = capsys.readouterr().out
-    assert "still missing: one-with-explorer-1, two-with-explorer-1, one-with-explorer-2" in said
-    assert bench.step("count") == 1
-    assert "one-with-explorer-1 is missing" in capsys.readouterr().out
+    assert "still missing: one-a-1, two-a-1, one-a-2" in said
+    assert bench.step("confirm") == 1
+    assert "one-a-1 is missing" in capsys.readouterr().out
     assert bench.step("run") == 1
 
     bench.does()
@@ -301,13 +333,13 @@ def test_a_lost_session_is_kept_and_asked_again(
 
     assert counted(bench, capsys)["with-explorer"]["right"] == 4
     for lost in (1, 2):
-        folder = bench.out / "sessions" / f"one-with-explorer-1-lost-{lost}"
+        folder = bench.out / "sessions" / f"one-a-1-lost-{lost}"
         assert (folder / "screen.log").exists()
-    assert (bench.downloads, len(bench.plain)) == (1, 2)
+    assert bench.downloads == 1
     # A session whose record can't say what it cost counts as the most it could.
     each = 0.5 if end == "killed" else 0.25
     result = counted(bench, capsys)
-    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 8 * each + 0.02)
+    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 8 * each)
 
 
 @pytest.mark.parametrize("end", ["time_cap", "model_error"])
@@ -318,7 +350,7 @@ def test_a_session_with_a_lost_explorer_is_asked_again(
 
     assert bench.step("run") == 1
 
-    missing = "two-with-explorer-1, one-with-explorer-2, two-with-explorer-2"
+    missing = "two-a-1, one-a-2, two-a-2"
     assert f"still missing: {missing}" in capsys.readouterr().out
 
 
@@ -328,11 +360,14 @@ def test_nothing_more_is_asked_once_the_cap_is_reached(
 ) -> None:
     (bench.experiment / "plan.toml").write_text(f"cost_cap_usd = {cap_usd}\n")
 
-    assert bench.step("run") == 1
-
+    assert bench.step("guess") == 1
     assert len(bench.plain) == 1
     said = capsys.readouterr().out
-    assert "still missing: two-with-no-files, one-with-explorer-1" in said
+    assert "two with no files: not asked, the cap is reached" in said
+    assert "still missing: two-with-no-files\n" in said
+
+    assert bench.step("run") == 1
+    assert "still missing: one-a-1, one-b-1" in capsys.readouterr().out
     assert not list(bench.out.glob("sessions/*/halter"))
 
 
@@ -342,11 +377,12 @@ def test_nothing_more_is_asked_once_the_cap_is_reached(
 def test_a_question_with_no_files_that_got_no_reply_is_asked_again(
     bench: Bench, capsys: pytest.CaptureFixture[str], fails: Exception, cost_usd: float
 ) -> None:
+    assert bench.step("run") == 0
     bench.plain_fails = fails
-    assert bench.step("run") == 1
+    assert bench.step("guess") == 1
     assert "still missing: one-with-no-files, two-with-no-files" in capsys.readouterr().out
     bench.plain_fails = None
-    assert bench.step("run") == 0
+    assert bench.step("guess") == 0
 
     result = counted(bench, capsys)
     assert result["right_with_no_files"] == ["one"]
@@ -357,35 +393,103 @@ def test_a_reply_whose_line_was_cut_off_is_asked_for_again(
     bench: Bench, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert bench.step("run") == 0
+    assert bench.step("guess") == 0
     kept = bench.out / "with-no-files.jsonl"
     whole = kept.read_text()
     kept.write_text(whole[:-5])
     assert counted(bench, capsys)["cost_usd"] == pytest.approx(8 * 0.25 + 0.01)
 
-    assert bench.step("run") == 0
+    assert bench.step("guess") == 0
 
     assert kept.read_text() == whole
     assert len(bench.plain) == 3
 
 
-def test_sessions_of_a_build_with_changes_are_not_counted(
-    bench: Bench, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("wrong", [{"dirty": True}, {"commit": "c" * 40}])
+def test_sessions_of_another_build_are_not_counted(
+    bench: Bench, capsys: pytest.CaptureFixture[str], wrong: dict[str, object]
 ) -> None:
-    bench.does(dirty=True)
+    bench.does(**wrong)
     assert bench.step("run") == 0
-    assert bench.step("count") == 1
-    assert "not of one clean build" in capsys.readouterr().out
+    assert bench.step("confirm") == 1
+    assert "one-a-1 is not of a clean build of aaaa" in capsys.readouterr().out
 
 
-def test_sessions_of_two_builds_are_not_counted(
+def test_nothing_runs_with_a_build_that_is_missing_or_not_of_its_commit(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for version in ("c" * 40, "a" * 40 + ", dirty"):
+        bench.does(version=version)
+        assert bench.step("run") == 1
+        assert "is not a clean build of its commit: 0.0.1" in capsys.readouterr().out
+    bench.does()
+    (bench.builds / COMMITS["b"]).unlink()
+    assert bench.step("run") == 1
+    assert "can't be started" in capsys.readouterr().out
+    assert bench.downloads == 0
+
+
+def marks(right: int = 4, large: int = 1, small: int = 2) -> str:
+    return f"marks = {{right = {right}, asked_on_large = {large}, asked_on_small = {small}}}\n"
+
+
+def chosen(bench: Bench, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    capsys.readouterr()
+    assert bench.step("choose") == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_a_way_is_chosen_only_when_it_reaches_every_mark(
     bench: Bench, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert bench.step("run") == 0
-    shutil.rmtree(bench.out / "sessions" / "one-without-1")
-    bench.does(commit="b" * 40)
+    for reached, more in [
+        (["with-explorer"], marks()),
+        ([], marks(right=5)),
+        ([], marks(large=2)),
+        ([], marks(small=1)),
+        # The way with no explorer reaches these too, and reads more.
+        (["with-explorer", "without"], marks(large=0)),
+    ]:
+        bench.ways(more=more)
+        result = chosen(bench, capsys)
+        assert result["reach_the_marks"] == reached
+        assert result["chosen"] == ("with-explorer" if reached else None)
+        assert result["cost_usd"] == pytest.approx(8 * 0.25)
+        assert result["ways"]["without"]["read_chars"] == 400
+
+
+def test_a_way_that_is_told_to_ask_is_never_chosen(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.ways(told="Ask an explorer.", more=marks())
     assert bench.step("run") == 0
-    assert bench.step("count") == 1
-    assert "not of one clean build" in capsys.readouterr().out
+
+    assert chosen(bench, capsys)["chosen"] is None
+    for letter, starts in [("a", " Ask an explorer.\n\n"), ("b", "\n\n")]:
+        [record] = (bench.out / "sessions" / f"one-{letter}-1").glob("halter/sessions/*/*.jsonl")
+        asked = next(
+            line["text"]
+            for line in map(json.loads, record.read_text().splitlines())
+            if line["type"] == "prompt_started"
+        )
+        begins = f"This folder holds the source code. Change nothing in it.{starts}This is about"
+        assert begins in asked
+
+
+def test_nothing_is_chosen_without_marks(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    assert bench.step("choose") == 1
+    assert "names no marks" in capsys.readouterr().out
+
+
+def test_a_question_that_is_left_out_is_not_asked(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.ways(more='leave_out = ["one"]\n')
+    bench.does(others=3)
+    assert bench.step("run") == 0
+
+    assert counted(bench, capsys)["with-explorer"]["right_by_question"] == {"two": 2}
 
 
 def test_a_run_names_the_halter_that_it_needs(
@@ -394,9 +498,9 @@ def test_a_run_names_the_halter_that_it_needs(
     given = ["--experiment", str(bench.experiment), "--out", str(bench.out)]
     with pytest.raises(SystemExit):
         main(["run", *given])
-    assert "run needs --halter" in capsys.readouterr().err
+    assert "run needs --builds" in capsys.readouterr().err
     # Counting needs none, and finds nothing yet.
-    assert main(["count", *given]) == 1
+    assert main(["confirm", *given]) == 1
 
 
 def test_nothing_runs_in_a_repository_or_without_the_key(
@@ -447,7 +551,9 @@ def test_an_archive_that_is_not_the_named_one_is_refused(tmp_path: Path) -> None
 
 
 def test_each_question_takes_its_own_answer_and_no_other() -> None:
-    projects, questions = read_questions(EXPERIMENT)
+    projects, questions = read_questions(
+        EXPERIMENTS / "2026-12-26-twenty-questions-with-an-explorer" / "questions.toml"
+    )
     answers = {
         one.id: "ANSWER: "
         + "; ".join(
@@ -459,3 +565,12 @@ def test_each_question_takes_its_own_answer_and_no_other() -> None:
     assert {one.project for one in questions} == set(projects)
     for one in questions:
         assert [id for id, answer in answers.items() if one.is_right(answer)] == [one.id]
+
+
+def test_the_versions_are_tried_on_questions_that_exist() -> None:
+    tried = read_experiment(EXPERIMENTS / "2026-12-26-four-ways-to-offer-an-explorer")
+    ids = {one.id for one in tried.questions}
+    assert (len(ids), len(tried.ways)) == (19, 5)
+    assert len(tried.large) == 10
+    assert set(tried.large) < ids
+    assert len({way.letter for way in tried.ways}) == 5

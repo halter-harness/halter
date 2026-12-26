@@ -1,0 +1,92 @@
+schema_version = 2
+kind = "measurement"
+title = "Which wording gets a model to ask an explorer when it should"
+hypothesis = """
+In 2026-12-26-twenty-questions-with-an-explorer deepseek-flash had the tool `explore` in 40 sessions
+and never asked it. Halter's prompt said "You have two tools" and didn't name it, the tool's
+description told the model to read a file itself once it knew which one, and nothing said when an
+answer is worth an explorer or what one saves. This asks which change of wording gets it asked.
+
+Four versions are tried. Each holds the one before it and adds one thing.
+
+- named: the prompt lists `explore` as a third tool, and its description says to use it proactively
+  and gives two examples, as Anthropic advises for Claude Code's subagents.
+- with-a-number: do one to three commands yourself, and ask an explorer for more, also after a start
+  that didn't settle it. Qwen Code and Gemini CLI give such a number.
+- with-the-reason: what the model reads stays in the conversation, and what an explorer reads
+  doesn't. Gemini CLI and DeepSeek's own harness say so.
+- with-a-reminder: Halter says it once, when a prompt's results pass 40,000 characters and no explorer
+  was asked. opencode reminds its model of a subagent in a result that was cut off.
+
+A fifth way, told-to-ask, is the first version with a question that tells the model to ask an explorer
+first. It can't be chosen. It shows what an explorer does for the answers and the reading once it is
+used.
+
+Each way gets 19 of that experiment's 20 questions twice, 190 sessions in all, with deepseek-flash at
+Halter's own screen. webpack-20-mode-none is left out, since its answer can be defended in two ways.
+Ten questions count as large: a session read more than 60,000 characters on them on average.
+
+A version reaches the marks when all of these hold:
+
+- 36 or more of its 38 sessions end with the right answer. In that experiment it was 37 with the
+  explorer on offer and 38 without, on these questions.
+- 11 or more of its 20 sessions on the large questions ask an explorer.
+- 4 or fewer of its 18 sessions on the other questions ask one.
+
+Of those that reach them, the one whose main conversations read the fewest characters goes on to a
+second test: against no explorer, on 20 new questions, with a plan of its own. Only that one can switch
+the explorer on by default. When none reaches them the explorer stays off. If told-to-ask then has 36
+or more right and reads less than half of what named reads, an explorer helps those who ask for one,
+and otherwise it doesn't pay for such questions.
+
+Expected: with-the-reason or with-a-reminder is chosen, and told-to-ask reads the least.
+
+The versions were written by someone who had read how these questions were answered, so a version can
+do worse on others. With 38 sessions each, a lead of two or three is no evidence that one version is
+better than the next. Single questions say nothing about long sessions, where an explorer should save
+the most.
+
+A session is lost when Halter was killed, the provider failed, or it or one of its explorers ran
+out of time. It is given again and kept. One that reaches its cap of $0.50, or that ends any other way
+without the right answer, counts as wrong.
+"""
+stop_rule = """
+No session starts once everything asked has cost the cap, the lost sessions too. The four that run
+at once can add $2 at most. Nothing is counted while one of the 190 is missing.
+"""
+cost_cap_usd = 5.0
+
+[[counts]]
+count = "Sessions that ask an explorer, on the large questions and on the others, for each way"
+over = ["questions", "ways", "model", "machine"]
+answers = "Which wording gets an explorer asked when it should be, and not otherwise"
+
+[[counts]]
+count = "Sessions that end with the right answer, for each way"
+over = ["questions", "ways", "model", "machine"]
+answers = "Whether answers stay right when an explorer does the reading"
+
+[[counts]]
+count = "Characters that tools gave the main conversation, cost and time, for each way"
+over = ["questions", "ways", "model", "machine"]
+answers = "What an explorer saves and what it costs"
+
+[[inputs]]
+name = "questions"
+source = "questions.toml of experiments/2026-12-26-twenty-questions-with-an-explorer"
+pin = "sha256 283956859ba2f16fc69526dccc75480bfd1641d318e60bc3387cfeba86423017"
+
+[[inputs]]
+name = "ways"
+source = "ways.toml in this folder. It names the commit of halter-harness/halter that each way runs, on the branches claude/explorer-version-1 to 4"
+pin = "sha256 0c5db902ada85a09bd9a4d215e97f9062a5e51e3a818372094603beb90fde732. Every session's record holds the commit of its build, and one of another build is not counted"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder, at its host's default effort"
+pin = "notes.md records the model id the provider reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac with Apple silicon, in the os sandbox, running: cd python && uv run halter-explorer-questions run --experiment ../experiments/2026-12-26-four-ways-to-offer-an-explorer --out NEW-FOLDER --builds FOLDER-OF-BINARIES, a folder in no Git repository, and then the same with choose"
+pin = "notes.md records the system's version"
