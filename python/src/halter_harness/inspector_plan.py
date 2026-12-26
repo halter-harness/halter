@@ -13,8 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from halter_harness.inspected_tries import CHOOSE, READ, TRIES_FILE, ChosenTry, read_tries
+from halter_harness.inspected_tries import (
+    CHOOSE,
+    READ,
+    TRIES_FILE,
+    ChosenTry,
+    read_tries,
+)
+from halter_harness.inspections import NotRead
 from halter_harness.job_files import HalterArm, RunSettings, inspection_job
+from halter_harness.reports_to_check import read_reports
 
 ARMS_FILE = "inspector.toml"
 # Where the tries are, from the repository's folder. Git ignores it, since they hold real traces.
@@ -31,13 +39,14 @@ class BadInspectorPlan(Exception):
 class InspectorArm:
     """One inspector: its profile and its instructions, both files. With no instructions it gets the
     ones the first half chooses. `most_passed` is how many of each task's passed tries it inspects
-    at most, None for all."""
+    at most, None for all. One that `checks_reports` gets the reports that lie beside each try."""
 
     name: str
     half: str
     profile: Path
     instructions: Path | None
     most_passed: int | None
+    checks_reports: bool
 
 
 @dataclass(frozen=True)
@@ -52,11 +61,12 @@ class JudgeSettings:
 
 @dataclass(frozen=True)
 class InspectorPlan:
-    """The arms, the commit of the Halter they run, the judge and the tries."""
+    """The arms, the commit of the Halter they run, the judge and the tries. There is no judge when
+    nobody is to judge the findings."""
 
     commit: str
     trial_cost_cap_usd: float
-    judge: JudgeSettings
+    judge: JudgeSettings | None
     arms: tuple[InspectorArm, ...]
     tries: tuple[ChosenTry, ...]
     tries_folder: Path
@@ -93,7 +103,8 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
     """The arms of the experiment's folder, and the tries that lie in the repository's folder.
 
     Raises BadInspectorPlan when the tries are not the ones the file names, no arm is named, the
-    half of an arm has no try, or an arm names no half or a file that is not there. One of the
+    half of an arm has no try, an arm names no half or a file that is not there, a try has no
+    reports for an arm that checks them, or an arm waits for a choice that nobody makes. One of the
     halves may have no arm, and then it is left alone.
     """
     written = read_arms(experiment)
@@ -105,7 +116,7 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
         plan = InspectorPlan(
             commit=written["commit"],
             trial_cost_cap_usd=written["trial_cost_cap_usd"],
-            judge=JudgeSettings(**written["judge"]),
+            judge=JudgeSettings(**written["judge"]) if "judge" in written else None,
             arms=tuple(_arm(arm, experiment) for arm in written.get("arm", [])),
             tries=tuple(read_tries(tries_folder)),
             tries_folder=tries_folder,
@@ -135,6 +146,12 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
             for arm in plan.of_half(READ)
             if arm.instructions is None
         ]
+    if plan.judge is None:
+        problems += [
+            f"{arm.name}: without a judge no instructions are chosen for it"
+            for arm in plan.of_half(READ)
+            if arm.instructions is None
+        ]
     problems += [
         f"{arm.name}: the half {CHOOSE} chooses the instructions, so it can't wait for them"
         for arm in plan.of_half(CHOOSE)
@@ -142,6 +159,13 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
     ]
     files = [file for arm in plan.arms for file in (arm.profile, arm.instructions)]
     problems += [f"{file} is not there" for file in files if file and not file.is_file()]
+    checked = {arm.half for arm in plan.arms if arm.checks_reports}
+    for one in plan.tries:
+        if one.half in checked:
+            try:
+                read_reports(one.folder(tries_folder))
+            except NotRead as error:
+                problems.append(str(error))
     if problems:
         raise BadInspectorPlan("\n".join(problems))
     return plan
@@ -155,6 +179,7 @@ def _arm(arm: dict[str, Any], experiment: Path) -> InspectorArm:
         profile=experiment / arm["profile"],
         instructions=None if chosen else experiment / arm["instructions"],
         most_passed=arm.get("most_passed_tries_of_a_task"),
+        checks_reports=arm.get("checks_reports", False),
     )
 
 
@@ -232,6 +257,8 @@ def _agent(
         "arm": arm.name,
         "instructions": str(arm.instructions or plan.of_half(CHOOSE)[0].instructions),
     }
+    if arm.checks_reports:
+        settings["checks_reports"] = True
     if arm.instructions is None:
         # The job is laid out before the first half is judged, and that may fail to choose.
         settings["chosen_instructions"] = str(plan.kept_folder / CHOSEN_FILE)

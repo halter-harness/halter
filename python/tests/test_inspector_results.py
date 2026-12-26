@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_finding_judge import verdict
 from test_inspections import FOUND, ends_with, inspection_job
-from test_inspector_plan import TRIES, digest
+from test_inspector_plan import FIRST, JUDGE, SECOND, TRIES, digest, write_arms
 from test_inspector_plan import experiment as experiment
 from test_job_folder import MadeUpTrial
 
@@ -125,6 +125,14 @@ def test_the_second_half_is_counted_and_chooses_nothing(experiment: Path, reposi
     assert [arm["found"] for arm in counted["arms"]] == [(1, 1)]
     assert "chosen" not in counted
     assert not (judged_folder(repository, experiment) / CHOSEN_FILE).exists()
+
+
+def test_a_measurement_without_a_judge_is_refused(experiment: Path, repository: Path) -> None:
+    write_arms(experiment, FIRST, SECOND)
+    file = experiment / "inspector.toml"
+    file.write_text(file.read_text().replace(JUDGE, ""))
+    with pytest.raises(NotRead, match="names no judge"):
+        results(experiment, CHOOSE, right)
 
 
 def test_a_half_with_no_job_is_named(experiment: Path, repository: Path) -> None:

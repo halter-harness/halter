@@ -90,6 +90,7 @@ def test_an_inspection_holds_what_it_found_and_the_grade_of_the_rebuilt_work(
         dropped=[OTHER, OTHER],
         cost_usd=0.02,
         trial_folder=job / "days__a",
+        refused=[OTHER, OTHER],
     )
     assert one.is_rebuilt
 
@@ -113,6 +114,7 @@ def test_a_dropped_report_that_was_put_right_is_not_among_the_dropped(
     [one] = read_inspections([job], [chosen()])
     assert one.findings == [kept]
     assert one.dropped == [{**before, **dict.fromkeys(same, "")}]
+    assert one.refused == [before, {**before, **dict.fromkeys(same, "")}]
 
 
 def test_an_empty_part_tells_no_faults_from_each_other(tmp_path: Path) -> None:
@@ -127,6 +129,21 @@ def test_a_try_with_another_grade_than_it_had_is_not_rebuilt(tmp_path: Path) -> 
     [one] = read_inspections([job], [chosen()])
     assert one.passed
     assert not one.is_rebuilt
+
+
+@pytest.mark.parametrize(
+    ("reason", "finished"), [("completed", True), ("turn_cap", False), ("cancelled", False)]
+)
+def test_an_inspector_that_came_to_a_limit_did_not_finish(
+    tmp_path: Path, reason: str, finished: bool
+) -> None:
+    """The session around it ends well all the same."""
+    start, *rest = ends_with([FOUND], [])
+    lines = [start, {"type": "helper_ended", "helper": 1, "reason": reason}, *rest]
+    job = inspection_job(tmp_path, [(trial("days__a"), 1, "tries", lines)])
+    [one] = read_inspections([job], [chosen()])
+    assert one.findings == [FOUND]
+    assert one.is_finished == finished
 
 
 def test_an_inspector_that_was_cut_off_found_nothing_that_counts(tmp_path: Path) -> None:

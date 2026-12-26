@@ -3,7 +3,8 @@
 A comparison gets one job per benchmark of its split, with both arms in each, and so does a run
 whose tries are graded twice. A task-check plan gets one job per dataset with Harbor's do-nothing
 and reference-solution agents. A measurement of inspectors gets the jobs of each half of its tasks,
-and after them the command that judges them and chooses the instructions for the other half.
+and after them, when the plan names a judge, the command that judges them and chooses the
+instructions for the other half.
 
 The files go to a folder git ignores, since they follow from the plan and the split and can be
 written again.
@@ -184,8 +185,9 @@ def _write_inspections(experiment: Path, builds: Path | None, out: Path | None) 
     grades = {}
     for half in [half for half in (CHOOSE, READ) if plan.of_half(half)]:
         jobs += inspection_jobs(plan, half, run, halters)
-        judged = ["halter-inspector-results", str(experiment), "--half", half]
-        grades[jobs[-1]["job_name"]] = judged
+        if plan.judge is not None:
+            judged = ["halter-inspector-results", str(experiment), "--half", half]
+            grades[jobs[-1]["job_name"]] = judged
     return _write(jobs, grades, run, out or repository / "job-files" / experiment.name)
 
 

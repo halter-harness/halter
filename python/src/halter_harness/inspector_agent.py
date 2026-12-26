@@ -23,11 +23,14 @@ from halter_harness.harbor_agent import (
 )
 from halter_harness.inspected_tries import CHANGES_FILE, RECORD_FILE, folder_of
 from halter_harness.job_files import INSPECTOR
+from halter_harness.reports_to_check import as_told, ran_before_file, read_reports
 
 RECORD = f"{INSTALL_DIR}/{RECORD_FILE}"
 CHANGES = f"{INSTALL_DIR}/{CHANGES_FILE}"
 FILES_BEFORE = f"{INSTALL_DIR}/files-before.txt"
 INSTRUCTIONS = f"{INSTALL_DIR}/inspector.md"
+# A copy of the project as it was before the work, for one who checks reports.
+BEFORE = f"{INSTALL_DIR}/before"
 
 
 class InspectorAgentOptions(HalterAgentOptions):
@@ -39,6 +42,9 @@ class InspectorAgentOptions(HalterAgentOptions):
     instructions: str = Field(description="A file with the inspector's instructions.")
     chosen_instructions: str | None = Field(
         default=None, description="A file that is used in their place if it is there by then."
+    )
+    checks_reports: bool = Field(
+        default=False, description="Whether it gets the reports that lie beside the try to check."
     )
 
 
@@ -70,10 +76,20 @@ class InspectorAgent(HalterAgent):
         files = [
             (folder / RECORD_FILE, RECORD),
             (folder / CHANGES_FILE, CHANGES),
-            (self._instructions(), INSTRUCTIONS),
         ]
         for source, target in files:
             await environment.upload_file(source, target)
+        told = self._instructions().read_text()
+        if options.checks_reports:
+            reports = read_reports(folder)
+            told = f"{told.rstrip()}\n\n{as_told(reports)}"
+            for number, report in enumerate(reports, start=1):
+                if report.ran_before:
+                    commands = "\n\n".join(report.ran_before) + "\n"
+                    await self.upload_text(environment, commands, ran_before_file(number))
+            await self.exec_as_root(environment, command=copy_command())
+            await self.exec_as_agent(environment, command=trust_command())
+        await self.upload_text(environment, told, INSTRUCTIONS)
         targets = shlex.join([target for _, target in files])
         listed = f"touch {FILES_BEFORE} && chmod 666 {FILES_BEFORE}"
         await self.exec_as_root(environment, command=f"chmod 644 {targets} && {listed}")
@@ -112,6 +128,18 @@ class InspectorAgent(HalterAgent):
         """As for any session, with the arm's name beside it."""
         super().populate_context_post_run(context)
         context.metadata = {**(context.metadata or {}), "arm": self._inspected.arm}
+
+
+def copy_command() -> str:
+    """The shell command that copies the project as it is before the rebuild, with the files that
+    Git ignores, since installed packages are often among them. It keeps the owners."""
+    # The project's folder may be a link, and a copy of that would show the finished work.
+    return f'mkdir {BEFORE} && cp -a "$PWD/." {BEFORE}'
+
+
+def trust_command() -> str:
+    """The shell command that lets Git work in the copy, which may be another user's."""
+    return f"git config --global --add safe.directory {BEFORE}"
 
 
 def rebuild_command() -> str:

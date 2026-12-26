@@ -59,6 +59,13 @@ SECOND = {**FIRST, "name": "second", "instructions": "second.md"}
 READER = {**FIRST, "name": "reader", "half": READ, "instructions": "chosen"}
 
 
+REPORT = {
+    "finding": {"problem": "Late", "words": "in time", "command": "make", "printed": ""},
+    "is_true": True,
+    "is_the_failure": False,
+}
+
+
 def digest(task: str) -> str:
     """The made-up digest of a task."""
     return "sha256:" + hashlib.sha256(task.encode()).hexdigest()
@@ -292,6 +299,49 @@ def test_a_half_with_no_arm_is_left_alone(
     assert all(f"-{half}-" in job.path.name for job in written)
     graded = [job.grade for job in written if job.grade is not None]
     assert graded == [["halter-inspector-results", str(experiment), "--half", half]]
+
+
+def without_a_judge(experiment: Path) -> None:
+    """Take the judge out of the file of the arms."""
+    file = experiment / "inspector.toml"
+    file.write_text(file.read_text().replace(JUDGE, ""))
+
+
+def test_findings_that_nobody_judges_need_no_judges_key_and_nothing_follows_the_jobs(
+    experiment: Path,
+) -> None:
+    write_arms(experiment, FIRST, SECOND, {**READER, "instructions": "first.md"})
+    without_a_judge(experiment)
+    assert [job.grade for job in laid_out(experiment)] == [None, None, None]
+    assert batch_inputs(experiment) == ["key EXAMPLE_API_KEY", f"build {COMMIT}"]
+    assert {one.variable for one in key_hosts(experiment)} == {"EXAMPLE_API_KEY"}
+
+
+def test_an_arm_that_waits_for_a_choice_needs_a_judge(experiment: Path) -> None:
+    """Else the second half would run on instructions that nobody chose."""
+    without_a_judge(experiment)
+    with pytest.raises(BadInspectorPlan, match="reader: without a judge no instructions"):
+        read_inspector_plan(experiment)
+
+
+def test_an_arm_that_checks_says_so_in_its_jobs_and_no_other_does(
+    experiment: Path, tmp_path: Path
+) -> None:
+    write_arms(experiment, {**FIRST, "checks_reports": True}, SECOND, READER)
+    for one in TRIES:
+        if one.half == CHOOSE:
+            folder = one.folder(tmp_path / "inspected-tries")
+            folder.mkdir(parents=True)
+            (folder / "reports.json").write_text(json.dumps([REPORT]))
+    agents = json.loads(laid_out(experiment)[0].path.read_text())["agents"]
+    assert [agent["kwargs"].get("checks_reports") for agent in agents[:2]] == [True, None]
+
+
+def test_a_try_without_reports_is_named_before_anything_is_checked(experiment: Path) -> None:
+    write_arms(experiment, {**FIRST, "checks_reports": True}, READER)
+    with pytest.raises(BadInspectorPlan, match="days/1 holds no reports") as refused:
+        read_inspector_plan(experiment)
+    assert "weeks" not in str(refused.value)
 
 
 def test_a_missing_build_is_named(experiment: Path, tmp_path: Path) -> None:

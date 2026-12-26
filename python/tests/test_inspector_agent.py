@@ -17,13 +17,17 @@ from halter_harness import inspector_agent
 from halter_harness.harbor_agent import BINARY, INSTRUCTION
 from halter_harness.inspected_tries import folder_of
 from halter_harness.inspector_agent import (
+    BEFORE,
     CHANGES,
     FILES_BEFORE,
     INSTRUCTIONS,
     RECORD,
     InspectorAgent,
+    copy_command,
     rebuild_command,
+    trust_command,
 )
+from halter_harness.reports_to_check import ran_before_file
 
 SESSION = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
 
@@ -107,6 +111,49 @@ def test_the_chosen_words_are_used_once_they_are_there(
     asyncio.run(waiting.run("Harbor's words", sandbox, AgentContext()))  # type: ignore[arg-type]
     expected = b"Look twice.\n" if is_chosen else b"Try each point.\n"
     assert sandbox.uploads[INSTRUCTIONS] == expected
+
+
+def test_one_who_checks_gets_the_reports_and_the_project_from_before_the_work(
+    setup_files: dict[str, Path], agent: InspectorAgent, tmp_path: Path
+) -> None:
+    finding = {"problem": "SURE, HIGH. It never ends.", "words": "end", "command": "make"}
+    judged = {"is_true": False, "is_the_failure": False}
+    report = {"finding": {**finding, "printed": "..."}, **judged}
+    by_files = {**report, "ran_before": ["mkdir /tmp/a", "touch /tmp/a/b"]}
+    folder = folder_of(tmp_path / "tries", "calendar-days", 2)
+    (folder / "reports.json").write_text(json.dumps([report, by_files]))
+    checker = make_agent(
+        setup_files,
+        InspectorAgent,
+        tries=str(tmp_path / "tries"),
+        number=2,
+        arm="checks",
+        instructions=str(tmp_path / "words.md"),
+        checks_reports=True,
+    )
+    sandbox = TaskSandbox()
+    asyncio.run(checker.run("Harbor's words", sandbox, AgentContext()))  # type: ignore[arg-type]
+    told = sandbox.uploads[INSTRUCTIONS].decode()
+    assert told.startswith("Try each point.\n\nREPORT 1\nProblem: It never ends.\n")
+    assert sandbox.uploads[ran_before_file(2)] == b"mkdir /tmp/a\n\ntouch /tmp/a/b\n"
+    assert ran_before_file(2) in told
+    assert ran_before_file(1) not in told
+    # What the judge said would give the answer away.
+    assert "true" not in told.lower()
+    commands = [command for command, _, _ in sandbox.commands]
+    [rebuilt] = [place for place, command in enumerate(commands) if "git apply" in command]
+    [copied] = [place for place, command in enumerate(commands) if copy_command() in command]
+    [trusted] = [place for place, command in enumerate(commands) if trust_command() in command]
+    assert copied < rebuilt
+    assert trusted < commands.index(
+        next(one for one in commands if f"{BINARY} inspect --prof" in one)
+    )
+
+
+def test_an_inspector_gets_no_copy_of_the_project(agent: InspectorAgent) -> None:
+    sandbox = TaskSandbox()
+    asyncio.run(agent.run("Harbor's words", sandbox, AgentContext()))  # type: ignore[arg-type]
+    assert not any(BEFORE in command for command, _, _ in sandbox.commands)
 
 
 def test_the_trace_is_the_inspectors_own_and_the_arm_is_told(
@@ -206,6 +253,19 @@ def test_the_rebuild_commits_what_the_try_changed_and_lists_what_was_there(
     assert git(project, "branch", "--show-current") == "the-task\n"
     listed = (tmp_path / "files.txt").read_text().splitlines()
     assert sorted(listed) == ["ignored.txt", "logo.bin", "src/dates.py"]
+
+
+def test_the_copy_is_one_of_its_own_and_holds_what_git_ignores(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inspector_agent, "BEFORE", str(tmp_path / "before"))
+    link = tmp_path / "link"
+    link.symlink_to(project)
+    subprocess.run(["bash", "-c", f"cd {link} && {copy_command()}"], check=True)
+    (project / "src/dates.py").write_text("the work\n")
+    assert "return 0" in (tmp_path / "before/src/dates.py").read_text()
+    assert (tmp_path / "before/ignored.txt").read_text() == "not in git\n"
+    assert git(tmp_path / "before", "rev-list", "--count", "HEAD") == "1\n"
 
 
 def test_changes_that_do_not_fit_fail_the_rebuild(project: Path, tmp_path: Path) -> None:

@@ -33,6 +33,8 @@ class Inspection:
     limit of its own did inspect. `passed` is the grade of the rebuilt work, None when the trial was
     lost or ended before the inspector began, so that nothing was rebuilt. `is_moved` says that the
     project's repository was changed after the rebuild, so the grade may be that of other work.
+    `is_finished` says that the inspector stopped by itself and not at a limit of its own. `refused`
+    are all the reports that did not count when they were made, those put right later too.
     """
 
     tried: ChosenTry
@@ -43,6 +45,8 @@ class Inspection:
     dropped: list[dict[str, Any]] | None
     cost_usd: float | None
     trial_folder: Path
+    is_finished: bool = True
+    refused: list[dict[str, Any]] | None = None
 
     @property
     def is_rebuilt(self) -> bool:
@@ -91,6 +95,7 @@ def _inspection(tried: ChosenTry, arm: str, trial: Trial) -> Inspection:
     session = _session(trial)
     inspected = next((line for line in reversed(session) if line["type"] == "inspected"), None)
     ended = next((line for line in reversed(session) if line["type"] == "prompt_ended"), None)
+    helper = next((line for line in reversed(session) if line["type"] == "helper_ended"), {})
     is_whole = ended is not None and ended["reason"] not in _BROKEN_OFF
     found = inspected if is_whole else None
     return Inspection(
@@ -102,6 +107,8 @@ def _inspection(tried: ChosenTry, arm: str, trial: Trial) -> Inspection:
         dropped=None if found is None else _never_counted(found),
         cost_usd=trial.harbor_cost_usd,
         trial_folder=trial.agent_dir.parent,
+        is_finished=helper.get("reason", "completed") == "completed",
+        refused=None if found is None else found["dropped"],
     )
 
 

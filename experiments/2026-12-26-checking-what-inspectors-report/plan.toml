@@ -1,0 +1,94 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether an inspector with a fresh start can tell true reports from false ones"
+hypothesis = """
+Two inspections of a piece of work find more than one, and they add up their false reports. This asks
+whether one more inspector, which starts afresh and tries to knock each report down, can drop the
+false ones and keep the rest.
+
+The reports were made in 2026-12-26-four-instructions-for-the-inspector and in
+2026-12-26-settling-doubts-on-other-tasks, and a judge that knew the hidden tests' output said there
+which of them are true. No new inspection is needed. On each try the inspector gets the reports of two
+earlier ones: those of `settles-every-doubt.md`, with those of `expects-faults.md` on the first half of
+the tasks and of `tries-the-points.md` on the other half. It sees neither what the judge said nor how
+sure the earlier inspectors were. It also gets a copy of the project from before the work.
+
+164 tries have such a report: 62 of the first half and 102 of the other, 88 failed and 76 that passed.
+They hold 1458 reports: 886 true ones and 76 false ones that the inspector was sure of, and 265 true
+and 231 false doubts. The sure false ones blame 25 of the 76 good tries. The reports hold the failure
+of 29 failed tries.
+
+The check does its job when all of these hold:
+
+- It keeps 90% or more of the 886 true reports that were sure: 798.
+- It leaves 6 or fewer of the 76 good tries blamed by a sure report. That is what the instructions that
+  Halter has blamed on the same tries with one inspector: 3 on each half.
+- It leaves 3 or fewer of the 24 good tries of the first half blamed.
+- It keeps the failure of 26 or more of the 29 failed tries.
+
+The mark on the first half is there because these instructions were written after reading false
+reports of the other half: the 18 sure ones of `settles-every-doubt.md` on work that passed. Six of
+them told of something that the project had done before the work. No false report of the first half was
+read for this.
+
+444 of the reports rest on files that their inspector had made with earlier commands, and those files
+are gone from the new sandbox. The inspector gets those commands in a file. It may still fail to make
+the files again, so the notes say how many of these reports were kept, beside the others.
+
+When all hold, the next step is a test of the whole, two inspectors and the check, on tasks that no
+instructions were written from. When only the marks for blame fail, the check may still be worth
+having for ranking reports, and the notes say what got through. When it loses true reports, it is
+dropped. Where tries are left out of the counts, a mark is the same share of what was counted, rounded
+against the check.
+
+What this can't say: the judge is wrong at times too, so a check that is always right would not reach
+every mark by a wide margin. The two earlier inspections of the pairs differ in their instructions, so
+this is not yet two inspectors of one kind. And it doesn't show that an inspection pays in a session.
+
+Expected: it keeps 85% to 95% of the true sure reports and leaves 5 to 12 of the 76 good tries blamed.
+"""
+stop_rule = """
+A check stops at 400 turns, $5 or the time that its task allows, which are there to end a loop. One
+that comes to any of these is left out of the counts, since it may not have got to every report.
+Nothing stops the batch at its cap: a person checks the spend, and the prepaid balance of the key is
+the hard stop.
+
+The result is read only when 9 in 10 of the 164 tries were rebuilt with their old grade and checked.
+When some weren't, the missing ones are run again before anything is decided.
+"""
+cost_cap_usd = 40.0
+
+[[counts]]
+count = "True and false reports that the check keeps, the sure ones and the doubts apart"
+over = ["tries and reports", "instructions", "Halter build", "model"]
+answers = "Whether the check tells a true report from a false one"
+
+[[counts]]
+count = "Good tries that a kept report blames for a fault that isn't real, with doubts and without"
+over = ["tries and reports", "instructions", "Halter build", "model"]
+answers = "How often a session would send right work back"
+
+[[counts]]
+count = "Failed tries whose failure is still among the kept reports, and what a check costs"
+over = ["tries and reports", "instructions", "Halter build", "model"]
+answers = "Whether the check throws away what the inspectors are there for"
+
+[[inputs]]
+name = "tries and reports"
+source = "The tries of the two experiments above with a report on them, each with its reports and the judge's word on each. Kept out of the repo, since they hold model output"
+pin = "The archive's sha256 is 1a709ef59108fb1ab3d2b6edb7cc4eb9fb5654a74643813cd81667e11ecbd987. inspector.toml holds the one of the list of tries"
+
+[[inputs]]
+name = "instructions"
+source = "knocks-down-reports.md in this folder, with the reports of a try below it"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "Every record holds the commit of its build"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder. The host names no dated release"
+pin = "Every reply in a record holds the backend id that the host gave, which was 73542ed2c8053d571c85d712aa4ac397 in the measurements before. The notes say whether it is another one now"

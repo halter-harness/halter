@@ -21,8 +21,8 @@
 # Each job runs, then gets its one resume, which also runs again the trials a crashed run cut
 # off. A crashed resume's cut-off trials are left for a person, and the watch counts them. The
 # tries of a run graded twice are then graded again by halter-second-grades, and the findings of
-# inspectors are judged by halter-inspector-results after each half of their tasks. Every
-# 10 minutes a watch counts the running job, and when two checks in a row find its setup broken
+# inspectors, when their plan names a judge, are judged by halter-inspector-results after each half
+# of their tasks. Every 10 minutes a watch counts the running job, and when two checks in a row find its setup broken
 # it stops the batch and ends it. A run on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
 # confirm's jobs end, halter-judge-passes reads their passing tries. Its verdicts go to the

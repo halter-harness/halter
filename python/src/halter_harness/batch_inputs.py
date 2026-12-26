@@ -3,13 +3,13 @@
 A comparison, or a run graded twice, needs the key each arm reads, a static Linux build of each
 Halter commit its arms name, and the task folders of each dataset its split file was drawn from. A
 Halter arm reads the key its profile names. A reference harness reads the one Harbor names for its
-model's provider. A measurement of inspectors needs its arms' keys, the judge's and one build. A
-task-check plan needs none of these, since Harbor reads its datasets by name and calls no model. A
-run on the held-out split is a confirm, and a confirm also needs the judge, which reads every
-passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the plan's
-hash like every other draw of a result. Each need is printed as one line for the batch
-script to act on, keys and the judge first, so the script asks for their keys before the builds
-take their minutes:
+model's provider. A measurement of inspectors needs its arms' keys, its judge's if it has one, and
+one build. A task-check plan needs none of these, since Harbor reads its datasets by name and calls
+no model. A run on the held-out split is a confirm, and a confirm also needs the judge, which reads
+every passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the
+plan's hash like every other draw of a result. Each need is printed as one line for the batch script
+to act on, keys and the judge first, so the script asks for their keys before the builds take their
+minutes:
 
     key VARIABLE
     judge SEED
@@ -115,17 +115,19 @@ def batch_inputs(experiment: Path) -> list[str]:
 
 
 def _inspector_inputs(experiment: Path) -> list[str]:
-    """What a measurement of inspectors needs: the arms' keys, the judge's and one build. The judge
-    works between the jobs, so it reads its key where the arms' keys are."""
+    """What a measurement of inspectors needs: the arms' keys, its judge's when it has one and one
+    build. The judge works between the jobs, so it reads its key where the arms' keys are."""
     try:
         profiles = profiles_of(experiment)
-        commit = str(read_arms(experiment).get("commit"))
+        written = read_arms(experiment)
     except BadInspectorPlan as error:
         raise Refused(str(error)) from None
+    commit = str(written.get("commit"))
     if not COMMIT_SHAPE.fullmatch(commit):
         raise Refused(f"{ARMS_FILE}: {commit!r} is not a full commit id")
     keys = [profile_key_variable(profile, name) for name, profile in profiles]
-    keys.append(KEY_VARIABLE)
+    if "judge" in written:
+        keys.append(KEY_VARIABLE)
     return [f"key {key}" for key in dict.fromkeys(keys) if key] + [f"build {commit}"]
 
 
