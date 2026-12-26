@@ -590,6 +590,10 @@ mod tests {
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
             ("Paragraph about added tools", ADDED_TOOLS_TEXT),
             ("Lines about the explorer", EXPLORE_TEXT),
+            (
+                "Reminder of the explorer after a lot of reading",
+                crate::explorer::READ_A_LOT_TEXT,
+            ),
             ("Instructions of an explorer", crate::explorer::INSTRUCTIONS),
             ("Instructions of the advisor", crate::advisor::INSTRUCTIONS),
             (

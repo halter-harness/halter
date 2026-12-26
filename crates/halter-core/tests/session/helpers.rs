@@ -127,6 +127,51 @@ fn assert_costs(found: Option<f64>, replies: f64) {
     assert!((found - replies * REPLY_USD).abs() < 1e-9, "{found}");
 }
 
+/// Runs a session whose calls print 15,000 characters each, with `first` before them, and returns the
+/// numbers of the results that remind it of the explorer.
+async fn reminded_in(first: Vec<Block>, has_explorer: bool) -> Vec<(usize, String)> {
+    let scratch = Scratch::new();
+    let reads = "head -c 15000 /dev/zero | tr '\\0' x";
+    let mut script = Vec::new();
+    if !first.is_empty() {
+        script.push(reply(StopReason::ToolUse, first));
+    }
+    script.extend((0..6).map(|number| runs(&format!("read_{number}"), reads)));
+    script.push(done("all done"));
+    let mut setup = setup(&scratch, limits(), &clock());
+    if has_explorer {
+        setup.added_tools = vec![explore(helper(ScriptedModel::new(vec![done("here")])))];
+    }
+    let handle = start(setup, "read".to_owned(), ScriptedModel::new(script), None).unwrap();
+    let running = Running {
+        handle,
+        events: Vec::new(),
+    };
+    let lines = running.end().await.lines;
+    let results = results_in(&lines);
+    let reminders = results.iter().enumerate().filter_map(|(at, (_, text))| {
+        let said = text.split_once("Halter: you have read ")?.1;
+        Some((at, said.to_owned()))
+    });
+    reminders.collect()
+}
+
+#[tokio::test]
+async fn a_lot_of_reading_brings_one_reminder_of_the_explorer() {
+    let reminders = reminded_in(Vec::new(), true).await;
+    assert_eq!(reminders.len(), 1, "{reminders:?}");
+    let (at, said) = &reminders[0];
+    assert_eq!(*at, 2);
+    assert!(said.starts_with("45,0"), "{said}");
+    assert!(said.ends_with("give the rest to `explore`, with what you know so far."));
+}
+
+#[tokio::test]
+async fn nothing_reminds_a_prompt_that_asked_an_explorer_or_a_session_without_one() {
+    assert_eq!(reminded_in(vec![asks("call_1")], true).await, []);
+    assert_eq!(reminded_in(Vec::new(), false).await, []);
+}
+
 #[tokio::test]
 async fn a_helper_knows_only_its_instructions_and_the_question_and_its_answer_is_the_result() {
     let script = vec![

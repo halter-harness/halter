@@ -61,7 +61,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
-use crate::explorer::EXPLORE;
+use crate::explorer::{EXPLORE, reminder};
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -2916,6 +2916,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             if cancelled {
                 ends = Some(EndReason::Cancelled);
+            }
+        }
+        if self.tool_to_run(EXPLORE, &serde_json::json!({})).is_ok() {
+            let newest = run.output.chars().count();
+            if let Some(text) = reminder(&self.log.lines, self.prompt, newest) {
+                run.output.push_str(&text);
             }
         }
         self.write(Entry::ToolCallFinished {
