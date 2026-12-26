@@ -1,0 +1,73 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether an explorer keeps answers right while the main conversation reads less"
+hypothesis = """
+With [explore] switched on, the model in Halter's terminal UI can hand a question about the code to
+an explorer, a second conversation that searches and reads, and gets only its answer back. It is
+off by default. Twenty questions about five open-source projects (puma, restic, celery, cargo and
+webpack) decide whether it goes on by default there. Each is asked at Halter's own screen twice
+with the explorer and twice without it, 80 sessions in all, each in a new copy of the project, with
+deepseek-flash and with nobody to answer a question. The answers were found by running the
+project's code or by reading it, before any model was asked. A program compares them.
+
+The explorer goes on by default when both of these hold:
+
+- At least as many of its 40 sessions end with the right answer as of the 40 without it.
+- What its main conversations read is less than half of what those without it read. That is the
+  characters all tools gave the main conversation, the explorers' answers included.
+
+Otherwise it stays off. The model chooses by itself whether to ask an explorer, and a session in
+which it didn't counts with the rest.
+
+Expected: both hold, at a somewhat higher cost, since an explorer reads what the main conversation
+would have. Cost, time, how many sessions asked an explorer and what the model answers with no
+files at all are given and decide nothing. The last shows which answers it may know by heart.
+
+An answer that differs in one session of 40 can be chance, so "as many right" shows that the
+explorer does no great harm and not that it helps. Nothing is said about other models, about work
+that changes code or about longer sessions, and no benchmark score is claimed.
+
+A session is lost when Halter was killed, the provider failed, or it or one of its explorers ran
+out of time, since a busy machine can cause that. It is given again and kept. One that reaches its
+cap of $0.50, or that ends any other way without the right answer, counts as wrong.
+"""
+stop_rule = """
+No session starts once everything asked has cost the cap, the lost sessions too. The four that run
+at once can add $2 at most. Nothing is counted while one of the 80 is missing.
+"""
+cost_cap_usd = 8.0
+
+[[counts]]
+count = "Sessions that end with the right answer, with the explorer and without it"
+over = ["questions", "Halter build", "model", "machine"]
+answers = "Whether answers stay right when an explorer does the reading"
+
+[[counts]]
+count = "Characters that tools gave the main conversation, with the explorer and without it"
+over = ["questions", "Halter build", "model", "machine"]
+answers = "Whether the explorer keeps the main conversation small enough to be worth having on"
+
+[[counts]]
+count = "Cost, time and sessions that asked an explorer, each way"
+over = ["questions", "Halter build", "model", "machine"]
+answers = "What the explorer costs, and whether the model uses it"
+
+[[inputs]]
+name = "questions"
+source = "questions.toml in this folder. It names each project's archive on a package registry with its sha256"
+pin = "sha256 of questions.toml 1cc5c66eda1ee1c306af079a7ca806add27325620047a6c9dbb4d1dd9307caf3"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter: the binary and halter-explorer-questions, as of the first commit on main that holds this folder, or a later one that notes.md names"
+pin = "Every session's record holds the commit of its build, and sessions of two builds are not counted"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder, at its host's default effort"
+pin = "notes.md records the model id the provider reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac with Apple silicon, in the os sandbox, running: cd python && uv run halter-explorer-questions run --experiment ../experiments/2026-12-26-twenty-questions-with-an-explorer --out NEW-FOLDER --halter BUILD, a folder in no Git repository, and then the same with count"
+pin = "notes.md records the system's version"
