@@ -231,6 +231,14 @@ def _profile(folder: Path) -> Path:
     return profile
 
 
+def _in_no_repository(out: Path) -> Path:
+    """The full path of `out`. Raises NotAsked when it is in a Git repository."""
+    out = out.resolve()
+    if any((above / ".git").exists() for above in (out, *out.parents)):
+        raise NotAsked(f"{out} is in a Git repository. Give a folder outside of any.")
+    return out
+
+
 def _of_commit(builds: Path, commit: str) -> Path:
     """The binary of `commit` in `builds`. Raises NotAsked when it is of another one or has
     uncommitted changes."""
@@ -252,9 +260,7 @@ def run(builds: Path, folder: Path, out: Path, cap_usd: float) -> list[str]:
     spend passes the cap by the sessions that run at once at most. Raises NotAsked when `out` is in
     a Git repository, the key is not set, a build is missing or an archive is not the right one.
     """
-    out = out.resolve()
-    if any((above / ".git").exists() for above in (out, *out.parents)):
-        raise NotAsked(f"{out} is in a Git repository. Give a folder outside of any.")
+    out = _in_no_repository(out)
     experiment = read_experiment(folder)
     profile = _profile(folder)
     key = tomllib.loads(profile.read_text())["model"]["api_key_env"]
@@ -339,9 +345,10 @@ def _policy(hidden: Sequence[str], has_explorer: bool, workspace: Path, project:
 
 def guess(folder: Path, out: Path, cap_usd: float) -> list[str]:
     """Ask with no files what has no answer yet, and return the names of the questions that still
-    have none. Raises NotAsked when the key is not set."""
-    out.mkdir(parents=True, exist_ok=True)
+    have none. Raises NotAsked when `out` is in a Git repository or the key is not set."""
+    out = _in_no_repository(out)
     experiment, model = read_experiment(folder), model_in(_profile(folder))
+    out.mkdir(parents=True, exist_ok=True)
     path = out / "with-no-files.jsonl"
     if path.exists():
         whole = path.read_bytes()
@@ -505,20 +512,27 @@ def confirm(folder: Path, out: Path) -> dict[str, Any]:
     """The counts of the way with an explorer and the one without, and whether the explorer earns
     its place.
 
-    Raises NotAsked when a session is missing or of another build.
+    Raises NotAsked when a session is missing or of another build, when a question was not asked
+    with no files, or when the ways are not one of each.
     """
     experiment = read_experiment(folder)
+    having = [way.name for way in experiment.ways if way.has_explorer]
+    lacking = [way.name for way in experiment.ways if not way.has_explorer]
+    if len(having) != 1 or len(lacking) != 1:
+        raise NotAsked("ways.toml doesn't name one way with an explorer and one without")
     counted = _count(experiment, out)
-    [with_it] = [counted[way.name] for way in experiment.ways if way.has_explorer]
-    [without] = [counted[way.name] for way in experiment.ways if not way.has_explorer]
+    with_it, without = counted[having[0]], counted[lacking[0]]
     guessed = {line["question"]: line["reply"] for line in _with_no_files(out)}
+    for question in experiment.questions:
+        if guessed.get(question.id) is None:
+            raise NotAsked(f"{question.id} has no answer with no files. Run guess.")
     return {
         "passes": with_it["right"] >= without["right"]
         and with_it["read_chars"] < _MOST_READ * without["read_chars"],
         "right_with_no_files": [
             question.id
             for question in experiment.questions
-            if question.is_right(guessed.get(question.id))
+            if question.is_right(guessed[question.id])
         ],
         "cost_usd": _spent_usd(out),
         "ways": counted,

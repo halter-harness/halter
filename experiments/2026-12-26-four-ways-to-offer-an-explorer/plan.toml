@@ -36,8 +36,9 @@ A version reaches the marks when all of these hold:
 Of those that reach them, the one whose main conversations read the fewest characters goes on to a
 second test: against no explorer, on 20 new questions, with a plan of its own. Only that one can switch
 the explorer on by default. When none reaches them the explorer stays off. If told-to-ask then has 36
-or more right and reads less than half of what named reads, an explorer helps those who ask for one,
-and otherwise it doesn't pay for such questions.
+or more right and its main conversations read fewer than 1,390,996 characters, an explorer helps
+those who ask for one, and otherwise it doesn't pay for such questions. That is half of what the 38
+sessions without an explorer read on these questions in the experiment before.
 
 Expected: with-the-reason or with-a-reminder is chosen, and told-to-ask reads the least.
 

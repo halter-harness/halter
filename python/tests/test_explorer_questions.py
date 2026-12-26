@@ -233,6 +233,7 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 
 
 def counted(bench: Bench, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    assert bench.step("guess") == 0
     capsys.readouterr()
     assert bench.step("confirm") == 0
     result = json.loads(capsys.readouterr().out)
@@ -339,7 +340,7 @@ def test_a_lost_session_is_kept_and_asked_again(
     # A session whose record can't say what it cost counts as the most it could.
     each = 0.5 if end == "killed" else 0.25
     result = counted(bench, capsys)
-    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 8 * each)
+    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 8 * each + 0.02)
 
 
 @pytest.mark.parametrize("end", ["time_cap", "model_error"])
@@ -397,7 +398,9 @@ def test_a_reply_whose_line_was_cut_off_is_asked_for_again(
     kept = bench.out / "with-no-files.jsonl"
     whole = kept.read_text()
     kept.write_text(whole[:-5])
-    assert counted(bench, capsys)["cost_usd"] == pytest.approx(8 * 0.25 + 0.01)
+    capsys.readouterr()
+    assert bench.step("confirm") == 1
+    assert "two has no answer with no files. Run guess." in capsys.readouterr().out
 
     assert bench.step("guess") == 0
 
@@ -482,6 +485,18 @@ def test_nothing_is_chosen_without_marks(bench: Bench, capsys: pytest.CaptureFix
     assert "names no marks" in capsys.readouterr().out
 
 
+def test_only_one_way_with_an_explorer_and_one_without_can_be_compared(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ways = bench.experiment / "ways.toml"
+    for one_kind in ("true", "false"):
+        bench.ways()
+        other = "false" if one_kind == "true" else "true"
+        ways.write_text(ways.read_text().replace(f"explorer = {other}", f"explorer = {one_kind}"))
+        assert bench.step("confirm") == 1
+        assert "doesn't name one way with" in capsys.readouterr().out
+
+
 def test_a_question_that_is_left_out_is_not_asked(
     bench: Bench, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -507,13 +522,16 @@ def test_nothing_runs_in_a_repository_or_without_the_key(
     bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("EXAMPLE_API_KEY")
-    assert bench.step("run") == 1
-    assert "EXAMPLE_API_KEY is not set" in capsys.readouterr().out
+    for step in ("run", "guess"):
+        assert bench.step(step) == 1
+        assert "EXAMPLE_API_KEY is not set" in capsys.readouterr().out
     monkeypatch.setenv("EXAMPLE_API_KEY", "made-up")
     (bench.out.parent / ".git").mkdir()
-    assert bench.step("run") == 1
-    assert "is in a Git repository" in capsys.readouterr().out
-    assert bench.downloads == 0
+    for step in ("run", "guess"):
+        assert bench.step(step) == 1
+        assert "is in a Git repository" in capsys.readouterr().out
+    assert (bench.downloads, bench.plain) == (0, [])
+    assert not bench.out.exists()
 
 
 def test_a_download_that_is_cut_off_is_told_in_one_line(
