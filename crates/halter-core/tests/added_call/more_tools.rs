@@ -127,6 +127,7 @@ async fn a_tool_that_is_given_twice_over_is_told_of_once_and_refused_when_it_is_
 
     assert_eq!(names(&request), ["shell", "edit", ISSUE, "page"]);
     assert_eq!(request.system.matches(MORE).count(), 1);
+    assert!(!request.system.contains("`explore`"));
     let answered = results(&lines);
     assert_eq!(answered[0].0, ToolStatus::RefusedByBoundary);
     assert!(answered[0].1.contains("is not set up now"), "{answered:?}");
