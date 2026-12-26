@@ -408,7 +408,7 @@ def test_a_reply_whose_line_was_cut_off_is_asked_for_again(
     assert len(bench.plain) == 3
 
 
-@pytest.mark.parametrize("wrong", [{"dirty": True}, {"commit": "c" * 40}])
+@pytest.mark.parametrize("wrong", [{"dirty": True}, {"commit": "c" * 40}, {"commit": "0" * 40}])
 def test_sessions_of_another_build_are_not_counted(
     bench: Bench, capsys: pytest.CaptureFixture[str], wrong: dict[str, object]
 ) -> None:
@@ -453,6 +453,8 @@ def test_a_way_is_chosen_only_when_it_reaches_every_mark(
         ([], marks(small=1)),
         # The way with no explorer reaches these too, and reads more.
         (["with-explorer", "without"], marks(large=0)),
+        # More right than the mark asks for is no reason to leave a way out.
+        (["with-explorer"], marks(right=3)),
     ]:
         bench.ways(more=more)
         result = chosen(bench, capsys)
@@ -495,6 +497,24 @@ def test_only_one_way_with_an_explorer_and_one_without_can_be_compared(
         ways.write_text(ways.read_text().replace(f"explorer = {other}", f"explorer = {one_kind}"))
         assert bench.step("confirm") == 1
         assert "doesn't name one way with" in capsys.readouterr().out
+    for one_more in ("true", "false"):
+        bench.ways()
+        third = f'[[ways]]\nletter = "c"\nname = "third"\ncommit = "c"\nhas_explorer = {one_more}\n'
+        ways.write_text(ways.read_text() + third)
+        assert bench.step("confirm") == 1
+        assert "doesn't name one way with" in capsys.readouterr().out
+
+
+def test_each_question_is_asked_as_often_as_the_file_says(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ways = bench.experiment / "ways.toml"
+    ways.write_text(ways.read_text().replace("tries = 2", "tries = 3"))
+    assert bench.step("run") == 0
+
+    result = counted(bench, capsys)["with-explorer"]
+    assert (result["sessions"], result["right_by_question"]) == (6, {"one": 3, "two": 3})
+    assert (result["asked_on_large"], result["asked_on_small"]) == (2, 3)
 
 
 def test_a_question_that_is_left_out_is_not_asked(
@@ -583,6 +603,9 @@ def test_each_question_takes_its_own_answer_and_no_other() -> None:
     assert {one.project for one in questions} == set(projects)
     for one in questions:
         assert [id for id, answer in answers.items() if one.is_right(answer)] == [one.id]
+        # Only an answer with several values needs something between them.
+        has_several = ";" in answers[one.id]
+        assert ("semicolon" in one.asked(projects[one.project], "")) is has_several
 
 
 def test_the_versions_are_tried_on_questions_that_exist() -> None:
