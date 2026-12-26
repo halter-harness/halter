@@ -8,6 +8,7 @@ the same folder goes on where the first stopped. `count` reads the kept sessions
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -72,7 +73,8 @@ class Project:
 @dataclass(frozen=True)
 class Question:
     """One question about a project. `form` says how to write the answer. The answer is right when
-    it is `values`, each with every way it may be written, or `items` in any order."""
+    it is `values`, each with every way it may be written, or `items` in any order. A value such as
+    `40 [seconds]` may leave its unit out."""
 
     id: str
     kind: str
@@ -132,7 +134,7 @@ def download(project: Project) -> bytes:
             project.url, timeout=_DOWNLOAD_SECONDS, context=trusted
         ) as answer:
             return answer.read()
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise NotAsked(f"{project.url}: {error}") from error
 
 
@@ -262,6 +264,9 @@ def _ask_with_no_files(
 ) -> list[str]:
     """Ask what has no answer yet, and return the names of the questions that still have none."""
     path = out / "with-no-files.jsonl"
+    if path.exists():
+        whole = path.read_bytes()
+        path.write_bytes(whole[: whole.rfind(b"\n") + 1])
     done = {line["question"] for line in _with_no_files(out) if line["reply"] is not None}
     missing = []
     for question in questions:
@@ -275,6 +280,9 @@ def _ask_with_no_files(
             except CallFailed as error:
                 print(f"{question.id} with no files: {error}", flush=True)
                 cost = error.cost_usd
+            except NoCost as error:
+                print(f"{question.id} with no files: {error}", flush=True)
+                cost = SESSION_USD
             with path.open("a") as kept:
                 line = {"question": question.id, "reply": reply, "cost_usd": cost}
                 kept.write(json.dumps(line) + "\n")
@@ -285,7 +293,10 @@ def _ask_with_no_files(
 
 def _with_no_files(out: Path) -> list[dict[str, Any]]:
     path = out / "with-no-files.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    # A write that was cut off leaves a last line that doesn't end.
+    return [json.loads(line) for line in path.read_text().split("\n")[:-1]]
 
 
 def _lines(folder: Path) -> list[dict[str, Any]]:
@@ -297,7 +308,7 @@ def _is_whole(folder: Path) -> bool:
     asked."""
     lines = _lines(folder)
     explorers = [line.get("reason") for line in lines if line["type"] == "helper_ended"]
-    return how_it_ended(lines) not in _SAYS_NOTHING and "time_cap" not in explorers
+    return not any(end in _SAYS_NOTHING for end in (how_it_ended(lines), *explorers))
 
 
 def _spent_usd(out: Path, running: Collection[Path] = ()) -> float:

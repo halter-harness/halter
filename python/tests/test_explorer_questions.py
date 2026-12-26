@@ -1,10 +1,12 @@
 """Tests for asking questions with the explorer and without it, with a stand-in for halter."""
 
 import hashlib
+import http.client
 import io
 import json
 import sys
 import tarfile
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,12 @@ from halter_harness.explorer_questions import (
     read_questions,
     unpack,
 )
-from halter_harness.plain_call import CallFailed, PlainModel
+from halter_harness.plain_call import CallFailed, NoCost, PlainModel
 
 EXPERIMENT = (
     Path(__file__).parents[2] / "experiments" / "2026-12-26-twenty-questions-with-an-explorer"
 )
+DOWNLOAD = explorer_questions.download
 # Takes one pasted message from its terminal and keeps a record as Halter does. The file `does`
 # beside it says what goes wrong, by the way of asking.
 STAND_IN = """#!{python} -IS
@@ -150,7 +153,7 @@ class Bench:
         self.halter.chmod(0o755)
         self.downloads = 0
         self.plain: list[str] = []
-        self.plain_fails = False
+        self.plain_fails: Exception | None = None
         self.does()
 
     def does(self, **wrong: object) -> None:
@@ -170,8 +173,8 @@ class Bench:
     def plain_call(self, model: PlainModel, text: str) -> tuple[str, float]:
         """A reply that knows the first question's answer and not the second's."""
         self.plain.append(text)
-        if self.plain_fails:
-            raise CallFailed("made up", 0.01)
+        if self.plain_fails is not None:
+            raise self.plain_fails
         return "ANSWER: 4", 0.01
 
     def step(self, name: str) -> int:
@@ -271,10 +274,11 @@ def test_a_lost_session_is_kept_and_asked_again(
     assert result["cost_usd"] == pytest.approx(8 * 0.25 + 4 * lost + 0.02)
 
 
-def test_a_session_whose_explorer_ran_out_of_time_is_asked_again(
-    bench: Bench, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("end", ["time_cap", "model_error"])
+def test_a_session_with_a_lost_explorer_is_asked_again(
+    bench: Bench, capsys: pytest.CaptureFixture[str], end: str
 ) -> None:
-    bench.does(explorer_ends="time_cap")
+    bench.does(explorer_ends=end)
 
     assert bench.step("run") == 1
 
@@ -295,18 +299,36 @@ def test_nothing_more_is_asked_once_the_cap_is_reached(
     assert not list(bench.out.glob("sessions/*/halter"))
 
 
+@pytest.mark.parametrize(
+    ("fails", "cost_usd"), [(CallFailed("made up", 0.01), 0.01), (NoCost("made up"), 0.5)]
+)
 def test_a_question_with_no_files_that_got_no_reply_is_asked_again(
-    bench: Bench, capsys: pytest.CaptureFixture[str]
+    bench: Bench, capsys: pytest.CaptureFixture[str], fails: Exception, cost_usd: float
 ) -> None:
-    bench.plain_fails = True
+    bench.plain_fails = fails
     assert bench.step("run") == 1
     assert "still missing: one-with-no-files, two-with-no-files" in capsys.readouterr().out
-    bench.plain_fails = False
+    bench.plain_fails = None
     assert bench.step("run") == 0
 
     result = counted(bench, capsys)
     assert result["right_with_no_files"] == ["one"]
-    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 4 * 0.01)
+    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 2 * 0.01 + 2 * cost_usd)
+
+
+def test_a_reply_whose_line_was_cut_off_is_asked_for_again(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.step("run") == 0
+    kept = bench.out / "with-no-files.jsonl"
+    whole = kept.read_text()
+    kept.write_text(whole[:-5])
+    assert counted(bench, capsys)["cost_usd"] == pytest.approx(8 * 0.25 + 0.01)
+
+    assert bench.step("run") == 0
+
+    assert kept.read_text() == whole
+    assert len(bench.plain) == 3
 
 
 def test_sessions_of_a_build_with_changes_are_not_counted(
@@ -329,6 +351,20 @@ def test_nothing_runs_in_a_repository_or_without_the_key(
     assert bench.step("run") == 1
     assert "is in a Git repository" in capsys.readouterr().out
     assert bench.downloads == 0
+
+
+def test_a_download_that_is_cut_off_is_told_in_one_line(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def cut_off(*args: object, **named: object) -> None:
+        raise http.client.IncompleteRead(b"made up")
+
+    monkeypatch.setattr(explorer_questions, "download", DOWNLOAD)
+    monkeypatch.setattr(urllib.request, "urlopen", cut_off)
+
+    assert bench.step("run") == 1
+
+    assert "https://example.com/made.zip: IncompleteRead" in capsys.readouterr().out
 
 
 def test_an_archive_inside_an_archive_is_unpacked(tmp_path: Path) -> None:
@@ -354,7 +390,10 @@ def test_an_archive_that_is_not_the_named_one_is_refused(tmp_path: Path) -> None
 def test_each_question_takes_its_own_answer_and_no_other() -> None:
     projects, questions = read_questions(EXPERIMENT)
     answers = {
-        one.id: "ANSWER: " + "; ".join(one.items or [ways[0] for ways in one.values or []])
+        one.id: "ANSWER: "
+        + "; ".join(
+            one.items or [ways[0].replace("[", "").replace("]", "") for ways in one.values or []]
+        )
         for one in questions
     }
     assert len(answers) == 20

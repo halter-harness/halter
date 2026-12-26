@@ -55,7 +55,7 @@ answers = "What the explorer costs, and whether the model uses it"
 [[inputs]]
 name = "questions"
 source = "questions.toml in this folder. It names each project's archive on a package registry with its sha256"
-pin = "sha256 of questions.toml 1cc5c66eda1ee1c306af079a7ca806add27325620047a6c9dbb4d1dd9307caf3"
+pin = "sha256 of questions.toml 283956859ba2f16fc69526dccc75480bfd1641d318e60bc3387cfeba86423017"
 
 [[inputs]]
 name = "Halter build"

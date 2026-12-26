@@ -93,7 +93,7 @@ project = "celery"
 # Also run, with other limits.
 text = "An app has `task_time_limit = 40` in its config. Its worker is started with `--time-limit 30` and the prefork pool. A task that sets no limit of its own is started with `.delay()` and never ends by itself. After how many seconds is it killed?"
 form = "the number of seconds in digits"
-values = [["40"]]
+values = [["40 [seconds]"]]
 
 [[questions]]
 id = "celery-06-settings-without-effect"
@@ -130,7 +130,7 @@ kind = "one place"
 project = "restic"
 text = "restic refreshes its lock while a command runs. How many minutes may pass since the last successful refresh before the command stops relying on the lock and tries to recover it or ends?"
 form = "the number of minutes, with a decimal point if it needs one"
-values = [["22.5"]]
+values = [["22.5 [minutes]"]]
 
 [[questions]]
 id = "restic-10-retry-lock-variable"
@@ -197,7 +197,7 @@ project = "cargo"
 # Also run, with Cargo 1.97.
 text = "A registry answers every download of one crate with status 503 and the header Retry-After: 45. With the default config, how many requests does Cargo send for that crate in all, and how many seconds does it wait between them in all?"
 form = "the number of requests and the number of seconds, in digits"
-values = [["4"], ["30"]]
+values = [["4"], ["30 [seconds]"]]
 
 [[questions]]
 id = "webpack-17-asset-in-bundle"
@@ -224,7 +224,7 @@ project = "webpack"
 # Also run. The log line says 5 seconds and a comment 1 month.
 text = "A config has cache: { type: \"filesystem\" } and no other cache setting. The cache folder is empty, the first build of the process has just ended, and the compiler stays open and idle. After how many seconds does webpack start to write the cache to disk, and for how many days is an unused entry kept?"
 form = "the number of seconds and the number of days, in digits"
-values = [["1"], ["60"]]
+values = [["1 [seconds]"], ["60 [days]"]]
 
 [[questions]]
 id = "webpack-20-mode-none"
