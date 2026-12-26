@@ -2,7 +2,7 @@
 
 ## Result
 
-deepseek-flash isn't out, and it keeps the instructions that have it try the points. Qwen4-35B-A3B is out. No inspector is built into a session on these numbers yet: deepseek-flash misses too much, and better instructions are to be tried first. On 25 and 26 Dec 2026, 478 of 483 inspections finished. Every try that was inspected got the grade it had before.
+deepseek-flash passes the plan's test on failed work found. Whether it passes the one on good work blamed is open, since that was judged for the first half only. It keeps the instructions that have it try the points. Qwen4-35B-A3B is out. No inspector is built into a session on these numbers yet: deepseek-flash misses too much, and better instructions are to be tried first. On 25 and 26 Dec 2026, 466 of 483 inspections finished. 12 of Claude Opus 5.6 were refused at a spending limit, and the deadline cut off 5. Every try that was inspected got the grade it had before.
 
 The first half was judged as planned:
 
@@ -19,7 +19,7 @@ The second half was not judged. Claude read each finding on failed work beside t
 | Qwen4-35B-A3B | 105 of 105 | 4 to 6 of 51 | 2% to 17%, or 4% to 24% | 8 of 54 | $0.04 |
 | Claude Opus 5.6 | 58 of 75 | not counted | | 18 of 19 | $0.50 |
 
-The upper end for Qwen4-35B-A3B stays below 25% on both counts. For deepseek-flash it stays above on both, so it isn't out. How often its second half blamed good work for a false fault is not known.
+The upper end for Qwen4-35B-A3B stays below 25% on both counts. For deepseek-flash it stays above on both, so failed work found doesn't put it out. The plan's other test, on good work blamed, can't be answered: nobody checked whether the findings on its 38 good tries are true. In the first half the lower end was 4%, and the limit is 15%.
 
 The inspections cost $65.40 and the judge $7.99.
 
@@ -41,3 +41,5 @@ The inspections cost $65.40 and the judge $7.99.
 ## The run
 
 A rented server, ten hours. The builds were made from commit 1985faded68d2b226f4ca40634efb865720bd5e5. The archive of the 204 tries has the sha256 604a664a6d4bb16471132a1c32f17f2bf48383ca4bdba8332d55d412f249d73e. The jobs are on Harbor Hub under the name of this folder.
+
+The hosts named no dated release. Each reply came from the model that was asked for: `deepseek-flash`, which is an alias, with the backend id `73542ed2c8053d571c85d712aa4ac397` on all 8,904 replies, `Qwen/Qwen4-35B-A3B` and `claude-opus-5-6`. The releases weren't looked up on the day, so the plan's pin of the models isn't met for the two open ones.
