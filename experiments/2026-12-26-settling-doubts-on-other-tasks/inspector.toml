@@ -1,0 +1,25 @@
+# The instructions that passed on the first half of the tasks, beside the ones Halter has. Both work
+# on the half that nobody has read for the wording.
+# The Halter that ran the two measurements before, so that only the instructions differ.
+commit = "1985faded68d2b226f4ca40634efb865720bd5e5"
+tries_sha256 = "7e3d4b7c5d4e5a84ba75324e6346bb90d3e0da9238cfad3e53f723d91741ee76"
+# Far above the dearest inspection of deepseek-flash so far, which cost $0.35.
+trial_cost_cap_usd = 5.0
+
+[judge]
+model = "claude-sonnet-5-6"
+input_usd_per_million = 2.0
+output_usd_per_million = 10.0
+cost_cap_usd = 20.0
+
+[[arm]]
+name = "settles-every-doubt"
+half = "read"
+profile = "deepseek-flash.toml"
+instructions = "settles-every-doubt.md"
+
+[[arm]]
+name = "tries-the-points"
+half = "read"
+profile = "deepseek-flash.toml"
+instructions = "tries-the-points.md"
