@@ -9,6 +9,18 @@ use crate::sha256::sha256_hex;
 /// The prompt's text. It names no folder, date or machine, so it is the same for every session.
 const TEXT: &str = include_str!("prompt/system.md");
 
+/// What the base text says of the tools, up to the paragraph after it.
+const TWO_TOOLS: &str = "You have two tools.";
+
+/// What it says in a session that has an explorer.
+const THREE_TOOLS: &str = "You have three tools.";
+
+/// The end of what the base text says of the tools.
+const LAST_TOOL: &str = "or creates a new file.\n";
+
+/// What follows it in a session that has an explorer.
+const EXPLORE_TEXT: &str = include_str!("prompt/explore.md");
+
 /// The paragraph the prompt gains in the `os` setting, which says what the sandbox stops and
 /// what to do when it does. The `outside` setting adds nothing, so its prompt stays the same
 /// byte for byte as before the sandbox existed and earlier measurements still compare.
@@ -103,7 +115,14 @@ pub(crate) fn helper_prompt(
 
 /// The prompt in the `os` setting: the base text and what it says of the sandbox.
 fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
-    format!("{TEXT}{}", sandbox_words(platform, facts))
+    let words = sandbox_words(platform, facts);
+    if facts.has_explorer {
+        let named = TEXT
+            .replace(TWO_TOOLS, THREE_TOOLS)
+            .replace(LAST_TOOL, &format!("{LAST_TOOL}{EXPLORE_TEXT}"));
+        return format!("{named}{words}");
+    }
+    format!("{TEXT}{words}")
 }
 
 /// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a
@@ -570,6 +589,7 @@ mod tests {
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
             ("Paragraph about added tools", ADDED_TOOLS_TEXT),
+            ("Lines about the explorer", EXPLORE_TEXT),
             ("Instructions of an explorer", crate::explorer::INSTRUCTIONS),
             ("Instructions of the advisor", crate::advisor::INSTRUCTIONS),
             (
@@ -866,6 +886,25 @@ mod tests {
         let with = system_prompt(SandboxSetting::Os, &facts);
         assert_eq!(with.text, format!("{}{ADDED_TOOLS_TEXT}", without.text));
         assert_eq!(with.sha256, sha256_hex(with.text.as_bytes()));
+    }
+
+    #[test]
+    fn the_prompt_names_the_explorer_among_the_tools_of_a_session_that_has_it() {
+        let facts = PromptFacts {
+            has_explorer: true,
+            ..PromptFacts::default()
+        };
+        let without = system_prompt(SandboxSetting::Os, &PromptFacts::default()).text;
+        let with = system_prompt(SandboxSetting::Os, &facts).text;
+        assert!(!without.contains("explore"));
+        assert!(with.contains(&format!(
+            "`edit` replaces one exact piece of text in a file, or creates a new file.\n{EXPLORE_TEXT}"
+        )));
+        assert_eq!(
+            with.replace(EXPLORE_TEXT, "")
+                .replace("three tools", "two tools"),
+            without
+        );
     }
 
     #[test]
