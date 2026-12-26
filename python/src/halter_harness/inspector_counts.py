@@ -3,8 +3,9 @@
 An inspector is out when even the upper end of the 90% range is below 25% of the failed tries found
 for the right reason, or when the lower end is above 15% of the good ones blamed. A finding that is
 true blames nobody: hidden tests don't check all that a task asks for, so work that passed them can
-have a real fault. The ranges redraw whole tasks, since the tries of one task are alike. An
-inspector with too few of its tries counted is neither in nor out.
+have a real fault. A finding whose inspector said that it was not sure blames nobody either, and how
+many of those are true is counted on its own. The ranges redraw whole tasks, since the tries of one
+task are alike. An inspector with too few of its tries counted is neither in nor out.
 """
 
 from collections import defaultdict
@@ -24,6 +25,9 @@ DROPPED_ONE_IN = 10
 # An arm is read only when this share of the tries it was to inspect can be counted, and arms are
 # compared only when this share of their common tries can be counted for all of them.
 LEAST_COUNTED = 0.9
+# What the problem of a finding begins with when the instructions have the inspector mark its doubts
+# and it had one. A finding without a mark is a sure one.
+NOT_SURE = "NOT SURE"
 _DRAWS = 10_000
 _LEVEL_PERCENT = 90
 
@@ -38,9 +42,11 @@ class ArmCounts:
 
     A failed try is `found` when a finding that counted is a cause of the hidden tests' failure, and
     `found_findable` leaves out the tries that the judge says nobody could have found. A good try is
-    `blamed` when a finding that counted is not true. `good_with_a_true_finding` are the good tries
-    with a true one that counted, and such a try can be blamed too. All leave out the tries that no
-    longer had their grade, were not inspected to the end or were not judged.
+    `blamed` when a finding that counted is not true and its inspector was sure of it.
+    `good_with_a_true_finding` are the good tries with a true one that counted, and such a try can
+    be blamed too. `unsure_true` are the true ones of the findings that counted and that their
+    inspector was not sure of. All leave out the tries that no longer had their grade, were not
+    inspected to the end or were not judged.
     """
 
     arm: str
@@ -51,6 +57,7 @@ class ArmCounts:
     blamed: tuple[int, int]
     blamed_range: Interval | None
     good_with_a_true_finding: int
+    unsure_true: tuple[int, int]
     true_findings: int
     true_findings_dropped: int
     findings: int
@@ -126,13 +133,14 @@ def _count(
     good = [one for one in counted if one.tried.passed]
 
     def verdicts(one: Inspection, was_counted: bool) -> list[dict[str, Any]]:
-        """What the judge said of this arm's findings in a try."""
+        """What the judge said of this arm's findings in a try, each with whether the inspector was
+        sure of it."""
         answer = judged.get((one.tried.task, one.tried.number))
         if answer is None:
             return []
         of_number = {verdict["number"]: verdict for verdict in answer["judged"]["findings"]}
         return [
-            of_number[number]
+            {**of_number[number], "is_sure": _is_sure(asked["finding"])}
             for number, asked in enumerate(answer["asked"], start=1)
             if asked["arm"] == arm and asked["counted"] == was_counted
         ]
@@ -141,7 +149,7 @@ def _count(
         return any(verdict["is_the_failure"] for verdict in verdicts(one, True))
 
     def is_blamed(one: Inspection) -> bool:
-        return any(not verdict["is_true"] for verdict in verdicts(one, True))
+        return any(verdict["is_sure"] and not verdict["is_true"] for verdict in verdicts(one, True))
 
     findable = [
         one
@@ -150,6 +158,7 @@ def _count(
     ]
     kept = [verdict for one in counted for verdict in verdicts(one, True)]
     dropped = [verdict for one in counted for verdict in verdicts(one, False)]
+    unsure = [verdict for verdict in kept if not verdict["is_sure"]]
     true_dropped = sum(verdict["is_true"] for verdict in dropped)
     return ArmCounts(
         arm=arm,
@@ -162,6 +171,7 @@ def _count(
         good_with_a_true_finding=sum(
             any(verdict["is_true"] for verdict in verdicts(one, True)) for one in good
         ),
+        unsure_true=(sum(verdict["is_true"] for verdict in unsure), len(unsure)),
         true_findings=sum(verdict["is_true"] for verdict in kept) + true_dropped,
         true_findings_dropped=true_dropped,
         findings=len(kept),
@@ -173,6 +183,11 @@ def _count(
         not_judged=len(no_answer),
         cost_usd=sum(one.cost_usd or 0.0 for one in inspections),
     )
+
+
+def _is_sure(finding: dict[str, Any]) -> bool:
+    """Whether the inspector left its finding unmarked or marked it as a sure one."""
+    return not finding["problem"].lstrip("*_` ").upper().startswith(NOT_SURE)
 
 
 def balances(

@@ -1,6 +1,8 @@
 """Check how the inspectors' findings are counted and when an inspector is out."""
 
+from collections.abc import Sequence
 from dataclasses import replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -46,13 +48,17 @@ def answered(
     *,
     number: int = 1,
     could_be_found: bool = True,
+    problems: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The judge's answer to a try. Each finding is its arm, whether it counted, whether it is true
-    and whether it is the failure."""
+    and whether it is the failure. `problems` are the words of the first ones, when they matter."""
     return {
         "task": task,
         "number": number,
-        "asked": [{"arm": arm, "counted": counted} for arm, counted, _, _ in findings],
+        "asked": [
+            {"arm": arm, "counted": counted, "finding": {"problem": problem or "made up"}}
+            for (arm, counted, _, _), problem in zip_longest(findings, problems)
+        ],
         "judged": {
             "findings": [
                 {"number": place, "is_true": is_true, "is_the_failure": is_failure}
@@ -112,6 +118,31 @@ def test_good_work_is_blamed_only_by_a_counted_finding_that_is_not_true() -> Non
     assert counts.blamed_range.estimate == 0.4
     assert counts.good_with_a_true_finding == 2
     assert counts.not_judged == 0
+
+
+def test_a_doubt_that_is_not_true_blames_nobody_and_is_counted_on_its_own() -> None:
+    """A doubt can still find the failure. One that was dropped is in neither count."""
+    doubt, sure, untrue = "NOT SURE, LOW. Made up.", "SURE, HIGH. Made up.", ("tries", True, False)
+    inspections = [
+        inspected("a", passed=True, kept=2, dropped=1),
+        inspected("b", passed=True, kept=2),
+        inspected("c", passed=True, kept=1),
+        inspected("d", passed=False, kept=1),
+    ]
+    answers = [
+        answered(
+            "a",
+            [(*untrue, False), ("tries", True, True, False), ("tries", False, True, False)],
+            problems=[doubt, doubt, doubt],
+        ),
+        answered("b", [(*untrue, False), ("tries", True, True, False)], problems=[sure, sure]),
+        answered("c", [(*untrue, False)], problems=["**Not sure**, low. Made up."]),
+        answered("d", [("tries", True, True, True)], problems=[doubt]),
+    ]
+    counts = count(inspections, answers)
+    assert counts.blamed == (1, 3)
+    assert counts.unsure_true == (2, 4)
+    assert counts.found == (1, 1)
 
 
 def test_a_try_that_can_not_be_counted_is_named_and_left_out() -> None:
