@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import io
 import json
+import shutil
 import sys
 import tarfile
 import urllib.request
@@ -70,14 +71,16 @@ def write(kind, second=0, **fields):
 
 write("session_started", halter={{"commit": does["commit"], "dirty": does["dirty"]}})
 write("prompt_started", 1, text=asked)
-if has_explorer and number == 2:
+if has_explorer and not os.getcwd().endswith("one-with-explorer-1/work"):
     write("helper_started", helper=1)
     write("helper_ended", helper=1, reason=does.get("explorer_ends", "completed"))
 length = does["reads"][way]
 write("tool_call_finished", output="x" * length)
 right = "4" if number == 1 else "b; a"
 says = "ANSWER: " + ("no idea" if does.get("wrong") == [way, number] else right)
-write("assistant_message", blocks=[{{"type": "text", "text": says}}])
+write("assistant_message", blocks=[{{"type": "text", "text": "ANSWER: not yet"}}])
+thought = {{"type": "reasoning", "text": "ANSWER: a thought"}}
+write("assistant_message", blocks=[{{"type": "text", "text": says}}, thought])
 reason = does.get("ends", {{}}).get(way, "completed")
 if reason != "killed":
     write("prompt_ended", 4, reason=reason, session_totals={{"cost_usd": 0.25}})
@@ -214,8 +217,8 @@ def test_every_question_is_asked_both_ways_and_with_no_files(
     assert (with_it["right"], with_it["sessions"]) == (4, 4)
     assert with_it["right_by_question"] == {"one": 2, "two": 2}
     assert (with_it["read_chars"], without["read_chars"]) == (4 * 49, 4 * 100)
-    assert (with_it["explorers"], without["explorers"]) == (2, 0)
-    assert with_it["sessions_that_asked_an_explorer"] == 2
+    assert (with_it["explorers"], without["explorers"]) == (3, 0)
+    assert with_it["sessions_that_asked_an_explorer"] == 3
     assert with_it["explorers_cut_off"] == 0
     assert (with_it["cost_usd"], with_it["seconds"]) == (1.0, 12.0)
     asked = [line for line in bench.plain[0].splitlines() if line]
@@ -228,6 +231,7 @@ def test_every_question_is_asked_both_ways_and_with_no_files(
     ("wrong", "passes"),
     [
         ({"reads": {"with": 50, "without": 100}}, False),
+        ({"reads": {"with": 60, "without": 100}}, False),
         ({"wrong": ["with", 1]}, False),
         ({"wrong": ["without", 1]}, True),
         ({"ends": {"with": "cost_cap"}}, False),
@@ -242,13 +246,22 @@ def test_the_explorer_passes_only_with_as_many_right_and_less_than_half_the_read
     assert counted(bench, capsys)["passes"] is passes
 
 
+def test_the_right_answers_are_counted_for_each_question(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.does(wrong=["without", 1])
+    assert bench.step("run") == 0
+
+    assert counted(bench, capsys)["without"]["right_by_question"] == {"one": 0, "two": 2}
+
+
 def test_an_explorer_that_did_not_end_by_itself_is_counted(
     bench: Bench, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bench.does(explorer_ends="turn_cap")
     assert bench.step("run") == 0
 
-    assert counted(bench, capsys)["with-explorer"]["explorers_cut_off"] == 2
+    assert counted(bench, capsys)["with-explorer"]["explorers_cut_off"] == 3
 
 
 @pytest.mark.parametrize("end", ["time_cap", "cancelled", "killed"])
@@ -261,17 +274,20 @@ def test_a_lost_session_is_kept_and_asked_again(
     assert "still missing: one-with-explorer-1, two-with-explorer-1, one-with-explorer-2" in said
     assert bench.step("count") == 1
     assert "one-with-explorer-1 is missing" in capsys.readouterr().out
+    assert bench.step("run") == 1
 
     bench.does()
     assert bench.step("run") == 0
 
     assert counted(bench, capsys)["with-explorer"]["right"] == 4
-    assert (bench.out / "sessions" / "one-with-explorer-1-lost-1" / "screen.log").exists()
+    for lost in (1, 2):
+        folder = bench.out / "sessions" / f"one-with-explorer-1-lost-{lost}"
+        assert (folder / "screen.log").exists()
     assert (bench.downloads, len(bench.plain)) == (1, 2)
     # A session whose record can't say what it cost counts as the most it could.
-    lost = 0.5 if end == "killed" else 0.25
+    each = 0.5 if end == "killed" else 0.25
     result = counted(bench, capsys)
-    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 4 * lost + 0.02)
+    assert result["cost_usd"] == pytest.approx(8 * 0.25 + 8 * each + 0.02)
 
 
 @pytest.mark.parametrize("end", ["time_cap", "model_error"])
@@ -282,14 +298,15 @@ def test_a_session_with_a_lost_explorer_is_asked_again(
 
     assert bench.step("run") == 1
 
-    said = capsys.readouterr().out
-    assert "still missing: two-with-explorer-1, two-with-explorer-2" in said
+    missing = "two-with-explorer-1, one-with-explorer-2, two-with-explorer-2"
+    assert f"still missing: {missing}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("cap_usd", [0.01, 0.005])
 def test_nothing_more_is_asked_once_the_cap_is_reached(
-    bench: Bench, capsys: pytest.CaptureFixture[str]
+    bench: Bench, capsys: pytest.CaptureFixture[str], cap_usd: float
 ) -> None:
-    (bench.experiment / "plan.toml").write_text("cost_cap_usd = 0.01\n")
+    (bench.experiment / "plan.toml").write_text(f"cost_cap_usd = {cap_usd}\n")
 
     assert bench.step("run") == 1
 
@@ -338,6 +355,28 @@ def test_sessions_of_a_build_with_changes_are_not_counted(
     assert bench.step("run") == 0
     assert bench.step("count") == 1
     assert "not of one clean build" in capsys.readouterr().out
+
+
+def test_sessions_of_two_builds_are_not_counted(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.step("run") == 0
+    shutil.rmtree(bench.out / "sessions" / "one-without-1")
+    bench.does(commit="b" * 40)
+    assert bench.step("run") == 0
+    assert bench.step("count") == 1
+    assert "not of one clean build" in capsys.readouterr().out
+
+
+def test_a_run_names_the_halter_that_it_needs(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    given = ["--experiment", str(bench.experiment), "--out", str(bench.out)]
+    with pytest.raises(SystemExit):
+        main(["run", *given])
+    assert "run needs --halter" in capsys.readouterr().err
+    # Counting needs none, and finds nothing yet.
+    assert main(["count", *given]) == 1
 
 
 def test_nothing_runs_in_a_repository_or_without_the_key(

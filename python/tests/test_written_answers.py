@@ -43,6 +43,7 @@ def test_the_values_are_read_without_what_is_around_them(
         ("src/mod.rs; 22.5", False),
         ("2; src/mod.rs", False),
         ("22.5; other/src/mod.rs", False),
+        ("22.5; tests/mod.rs", False),
         ("22.5 to 30; src/mod.rs", False),
         ("about 22.5; src/mod.rs", False),
     ],
