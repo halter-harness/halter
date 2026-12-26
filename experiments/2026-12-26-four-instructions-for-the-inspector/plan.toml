@@ -22,7 +22,10 @@ the grading of the rebuilt work and the judge with its question.
 
 A finding that begins with NOT SURE is a doubt. A doubt that is a cause of the hidden tests' failure
 finds the failed try as a sure finding does, and the notes say how many were found by doubts alone.
-A doubt that isn't true blames nobody, and the share of doubts that are true is counted.
+A doubt that isn't true blames nobody, and the share of doubts that are true is counted. That share is no
+mark to pass: the judge calls a finding untrue when the words can be read in two ways and the work fits
+one, and just that is a reason the instructions give for a doubt. The notes also say how many findings
+had no mark, and how many inspections ended without a command.
 
 What the old instructions did on the same 62 tries, from that experiment's answers: 9 of 38 found, 3
 of 24 good tries blamed, and a true finding in 19 of 24.
@@ -32,7 +35,6 @@ Instructions pass when all of these hold:
 - They find 15 or more of the 38.
 - They blame 3 or fewer of the 24 good tries.
 - They have a true finding in 18 or more of the 24 good tries. Such faults are worth finding.
-- Half or more of their doubts are true, when they had any.
 
 Of those that pass, the ones with the largest share of failed work found, less the share of good work
 blamed, go on to one confirmation on the other half of the tasks, which has a plan of its own. When

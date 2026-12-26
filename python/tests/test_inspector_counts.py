@@ -145,6 +145,24 @@ def test_a_doubt_that_is_not_true_blames_nobody_and_is_counted_on_its_own() -> N
     assert counts.found == (1, 1)
 
 
+@pytest.mark.parametrize(
+    ("problem", "blames"),
+    [
+        ("NOT SURE, LOW. Made up.", False),
+        ("LOW, NOT SURE. Made up.", False),
+        ('"[NOT SURE, LOW]" Made up.', False),
+        ("**medium** / not_sure: made up.", False),
+        ("SURE, LOW. Made up.", True),
+        ("Made up. It is not sure to end.", True),
+        ("Not surely made up.", True),
+    ],
+)
+def test_a_doubt_is_known_by_how_its_problem_begins(problem: str, blames: bool) -> None:
+    answers = [answered("a", [("tries", True, False, False)], problems=[problem])]
+    counts = count([inspected("a", passed=True, kept=1)], answers)
+    assert counts.blamed == (int(blames), 1)
+
+
 def test_a_try_that_can_not_be_counted_is_named_and_left_out() -> None:
     """One lost, one with another grade, one whose repository moved, one with no answer and one
     whose inspector was cut off."""

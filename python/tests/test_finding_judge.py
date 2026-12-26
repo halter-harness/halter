@@ -298,7 +298,7 @@ def test_the_library_sends_a_question_whose_reply_may_be_long(
     monkeypatch.setenv("ANTHROPIC_API_KEY", "example")
     monkeypatch.setattr(anthropic.Anthropic, "post", post)
     assert claude("example-judge", 2.0, 10.0)("a question").judged == verdict(1)
-    assert sent[0]["max_tokens"] == 32_000
+    assert sent[0]["max_tokens"] == 64_000
     # A host that can't be reached is given up on soon.
     assert sent[0]["timeout"].connect == 5.0
 

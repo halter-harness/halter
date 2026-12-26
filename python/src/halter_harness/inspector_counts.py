@@ -8,6 +8,7 @@ many of those are true is counted on its own. The ranges redraw whole tasks, sin
 task are alike. An inspector with too few of its tries counted is neither in nor out.
 """
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -25,9 +26,10 @@ DROPPED_ONE_IN = 10
 # An arm is read only when this share of the tries it was to inspect can be counted, and arms are
 # compared only when this share of their common tries can be counted for all of them.
 LEAST_COUNTED = 0.9
-# What the problem of a finding begins with when the instructions have the inspector mark its doubts
-# and it had one. A finding without a mark is a sure one.
-NOT_SURE = "NOT SURE"
+# How the problem of a finding begins when the instructions have the inspector mark its doubts and
+# it had one: NOT SURE, with or without how bad it is before that. A finding without a mark is a
+# sure one.
+_NOT_SURE = re.compile(r"\W*(?:(?:HIGH|MEDIUM|LOW)\W+)?NOT[\W_]+SURE\b", re.IGNORECASE)
 _DRAWS = 10_000
 _LEVEL_PERCENT = 90
 
@@ -187,7 +189,7 @@ def _count(
 
 def _is_sure(finding: dict[str, Any]) -> bool:
     """Whether the inspector left its finding unmarked or marked it as a sure one."""
-    return not finding["problem"].lstrip("*_` ").upper().startswith(NOT_SURE)
+    return _NOT_SURE.match(finding["problem"]) is None
 
 
 def balances(
