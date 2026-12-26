@@ -182,7 +182,7 @@ def _write_inspections(experiment: Path, builds: Path | None, out: Path | None) 
     run = RunSettings(experiment.name, jobs_dir=repository / "jobs", tries=1, sandbox="docker")
     jobs = []
     grades = {}
-    for half in (CHOOSE, READ):
+    for half in [half for half in (CHOOSE, READ) if plan.of_half(half)]:
         jobs += inspection_jobs(plan, half, run, halters)
         judged = ["halter-inspector-results", str(experiment), "--half", half]
         grades[jobs[-1]["job_name"]] = judged

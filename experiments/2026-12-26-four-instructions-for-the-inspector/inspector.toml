@@ -1,0 +1,37 @@
+# The four instructions that this measurement tries. Every arm works on the half of the tasks that
+# chooses instructions, and nothing here runs on the other half.
+# The Halter that ran 2026-12-24-what-inspectors-find, so that only the instructions are other ones.
+commit = "1985faded68d2b226f4ca40634efb865720bd5e5"
+tries_sha256 = "291daddece698ea7baa12185932f1284af0df0c0959e28448ec3f8a5437c302b"
+# Far above the dearest inspection of deepseek-flash in that experiment, which cost $0.28.
+trial_cost_cap_usd = 5.0
+
+[judge]
+model = "claude-sonnet-5-6"
+input_usd_per_million = 2.0
+output_usd_per_million = 10.0
+cost_cap_usd = 20.0
+
+[[arm]]
+name = "expects-faults"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "expects-faults.md"
+
+[[arm]]
+name = "tries-harder-ways"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "tries-harder-ways.md"
+
+[[arm]]
+name = "asks-how-it-could-break"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "asks-how-it-could-break.md"
+
+[[arm]]
+name = "settles-every-doubt"
+half = "choose"
+profile = "deepseek-flash.toml"
+instructions = "settles-every-doubt.md"

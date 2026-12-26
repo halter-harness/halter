@@ -28,10 +28,11 @@ KEY_VARIABLE = "ANTHROPIC_API_KEY"
 # As much of the work as the inspector is shown at most.
 _MOST_CHANGED = 160_000
 _MOST_TESTS = 40
-# The reasoning counts too, and a large change with several findings takes more than 16,000.
-_MOST_REPLY_TOKENS = 32_000
+# The reasoning counts too. One answer about six findings took about 30,000, and a question holds
+# the findings of every arm.
+_MOST_REPLY_TOKENS = 64_000
 # Long enough for the longest reply. The library refuses to wait for one that long without a time.
-_REPLY_TIME = anthropic.Timeout(1_200.0, connect=5.0)
+_REPLY_TIME = anthropic.Timeout(2_400.0, connect=5.0)
 # The cost cap is looked at before a question is asked, so what is asked at once can go over it.
 _AT_ONCE = 4
 # What the host says when no question will do better.
