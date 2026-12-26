@@ -25,6 +25,10 @@ The explorer does not pass, on 26 Dec 2026, and stays off by default. All 80 ses
 - webpack-20 without the explorer, both times: `undefined` for `performance.hints`, where the plan's answer is `false`. `performance` itself is `false` there, so `undefined` can be defended. Counted as right, the result would be 39 against 40, and the explorer would fail on answers too.
 - webpack-19 with the explorer, once: 5 seconds, which is the wait before the first save and not the one that was asked for.
 
+## A wrong answer in the plan
+
+26 Dec 2026, after the result: the answer to restic-11 is wrong. With no options `restic tag` ends before it takes a lock, so the right list has no `tag`. All four sessions named it and were counted as right. Corrected, it is 37 of 40 with the explorer and 36 of 40 without, and the explorer still doesn't pass. The table above keeps the plan's answers.
+
 ## What these numbers can't say
 
 - Whether an explorer keeps answers right or the main conversation small. None ran.
