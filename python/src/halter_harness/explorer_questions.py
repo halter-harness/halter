@@ -1,9 +1,11 @@
-"""Ask questions about open-source projects with Halter's explorer and without it.
+"""Ask questions about open-source projects in several ways, with Halter's explorer and without it.
 
-`run` downloads the projects, asks the model each question once with no files at all, and then
+`guess` asks the model each question once with no files at all. `run` downloads the projects and
 plays every question at Halter's own screen a number of times each way, each in a session of its
 own with a new copy of the project. It keeps every session, the lost ones too. A second run with
-the same folder goes on where the first stopped. `count` reads the kept sessions.
+the same folder goes on where the first stopped. `choose` and `confirm` read the kept sessions:
+the one picks the best of several ways to offer the explorer, and the other says whether one way
+beats having no explorer.
 """
 
 import argparse
@@ -14,6 +16,7 @@ import json
 import os
 import shutil
 import ssl
+import subprocess
 import tarfile
 import threading
 import tomllib
@@ -39,8 +42,6 @@ from halter_harness.plain_call import CallFailed, NoCost, NotPlain, model_in, pl
 from halter_harness.rule_session import Prompt, SessionLost, lines_so_far, play
 from halter_harness.written_answers import is_right_as_a_set, is_right_in_order
 
-# The ways to ask, and whether the model has the explorer in each.
-WAYS = {"with-explorer": True, "without": False}
 # The most one session may cost and take. One that costs the most counts as a wrong answer.
 SESSION_USD = 0.5
 _SESSION_SECONDS = 1200
@@ -50,6 +51,7 @@ _SAYS_NOTHING = (*LOST, "time_cap")
 # The explorer pays when the main conversation reads less than this share of what it reads without.
 _MOST_READ = 0.5
 _DOWNLOAD_SECONDS = 120
+_WITH_FILES = "This folder holds the source code. Change nothing in it."
 _WITH_NO_FILES = (
     "You can't see the code. Give the likeliest answer from what you know, even when unsure."
 )
@@ -94,11 +96,51 @@ class Question:
 
     def asked(self, project: Project, how: str) -> str:
         """The question as the model gets it."""
+        has_several = self.items is not None or len(self.values or []) > 1
+        between = " Put a semicolon between two values." if has_several else ""
         return (
             f"{how}\n\nThis is about {project.about}. {self.text}\n\n"
-            f"End with one line that starts with ANSWER: and holds {self.form}. Put a semicolon "
-            "between two values."
+            f"End with one line that starts with ANSWER: and holds {self.form}.{between}"
         )
+
+
+@dataclass(frozen=True)
+class Way:
+    """One way to ask every question.
+
+    `letter` names its sessions, since the model sees the name of the folder it works in. `commit`
+    is the build of Halter, and `told` stands before each question.
+    """
+
+    letter: str
+    name: str
+    commit: str
+    has_explorer: bool
+    told: str = ""
+
+
+@dataclass(frozen=True)
+class Marks:
+    """What a way has to reach to be chosen: its fewest right sessions, the fewest that ask an
+    explorer on the large questions and the most that ask one on the others."""
+
+    right: int
+    asked_on_large: int
+    asked_on_small: int
+
+
+@dataclass(frozen=True)
+class Experiment:
+    """What `ways.toml` and the questions it names hold. `large` are the ids of the questions that
+    take a lot of reading."""
+
+    projects: dict[str, Project]
+    questions: list[Question]
+    questions_file: Path
+    ways: list[Way]
+    tries: int
+    large: tuple[str, ...] = ()
+    marks: Marks | None = None
 
 
 @dataclass(frozen=True)
@@ -117,11 +159,28 @@ class Asked:
     seconds: float
 
 
-def read_questions(experiment: Path) -> tuple[dict[str, Project], list[Question]]:
-    """The projects by name and the questions of an experiment's folder."""
-    held = tomllib.loads((experiment / "questions.toml").read_text())
+def read_questions(path: Path) -> tuple[dict[str, Project], list[Question]]:
+    """The projects by name and the questions of a file of questions."""
+    held = tomllib.loads(path.read_text())
     projects = {one["name"]: Project(**one) for one in held["projects"]}
     return projects, [Question(**one) for one in held["questions"]]
+
+
+def read_experiment(folder: Path) -> Experiment:
+    """What the `ways.toml` in `folder` asks for. A question it leaves out is not asked."""
+    held = tomllib.loads((folder / "ways.toml").read_text())
+    path = (folder / held["questions"]).resolve()
+    projects, questions = read_questions(path)
+    left_out = held.get("leave_out", [])
+    return Experiment(
+        projects=projects,
+        questions=[one for one in questions if one.id not in left_out],
+        questions_file=path,
+        ways=[Way(**one) for one in held["ways"]],
+        tries=held["tries"],
+        large=tuple(held.get("large", ())),
+        marks=Marks(**held["marks"]) if "marks" in held else None,
+    )
 
 
 def download(project: Project) -> bytes:
@@ -163,85 +222,114 @@ def _untar(archive: bytes, into: Path) -> None:
         held.extractall(into, filter="data")
 
 
-def run(halter: Path, experiment: Path, out: Path, tries: int, cap_usd: float) -> list[str]:
-    """Ask every question with no files once and `tries` times each way, and return the names of
-    what is still missing.
-
-    A session is missing when it was lost, or when all that is in `out` had cost `cap_usd`. The
-    spend passes the cap by the sessions that run at once at most. Raises NotAsked when `out` is in
-    a Git repository, the key is not set or an archive is not the right one.
-    """
-    out = out.resolve()
-    if any((folder / ".git").exists() for folder in (out, *out.parents)):
-        raise NotAsked(f"{out} is in a Git repository. Give a folder outside of any.")
-    projects, questions = read_questions(experiment)
-    profile = (experiment / "deepseek-flash.toml").resolve()
+def _profile(folder: Path) -> Path:
+    """The profile of the experiment in `folder`. Raises NotAsked when its key is not set."""
+    profile = (folder / "deepseek-flash.toml").resolve()
     key = tomllib.loads(profile.read_text())["model"]["api_key_env"]
     if key not in os.environ:
         raise NotAsked(f"{key} is not set")
+    return profile
+
+
+def _in_no_repository(out: Path) -> Path:
+    """The full path of `out`. Raises NotAsked when it is in a Git repository."""
+    out = out.resolve()
+    if any((above / ".git").exists() for above in (out, *out.parents)):
+        raise NotAsked(f"{out} is in a Git repository. Give a folder outside of any.")
+    return out
+
+
+def _of_commit(builds: Path, commit: str) -> Path:
+    """The binary of `commit` in `builds`. Raises NotAsked when it is of another one or has
+    uncommitted changes."""
+    binary = builds.resolve() / commit
+    try:
+        asked = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    except OSError as error:
+        raise NotAsked(f"{binary} can't be started: {error}") from error
+    if f"(commit {commit})" not in asked.stdout:
+        raise NotAsked(f"{binary} is not a clean build of its commit: {asked.stdout.strip()}")
+    return binary
+
+
+def run(builds: Path, folder: Path, out: Path, cap_usd: float) -> list[str]:
+    """Ask every question of the experiment in `folder` each way, and return the names of what is
+    still missing. `builds` holds a halter binary for each commit, named after it.
+
+    A session is missing when it was lost, or when all that is in `out` had cost `cap_usd`. The
+    spend passes the cap by the sessions that run at once at most. Raises NotAsked when `out` is in
+    a Git repository, the key is not set, a build is missing or an archive is not the right one.
+    """
+    out = _in_no_repository(out)
+    experiment = read_experiment(folder)
+    profile = _profile(folder)
+    key = tomllib.loads(profile.read_text())["model"]["api_key_env"]
+    halters = {way.letter: _of_commit(builds, way.commit) for way in experiment.ways}
     (out / "projects").mkdir(parents=True, exist_ok=True)
-    for project in projects.values():
+    for project in experiment.projects.values():
         if not (out / "projects" / project.name).exists():
             print(f"downloading {project.name}", flush=True)
             unpack(project, download(project), out / "projects" / project.name)
-    missing = _ask_with_no_files(profile, projects, questions, out, cap_usd)
     env = {name: os.environ[name] for name in ("PATH", "HOME", key) if name in os.environ}
     env["TERM"] = "xterm-256color"
-    command = [str(halter.resolve()), "--profile", str(profile)]
+    command = ["--profile", str(profile)]
     command += ["--sandbox", "os", "--when-asked", "refuse", "--no-checkpoints"]
     command += ["--max-cost-usd", str(SESSION_USD), "--max-seconds", str(_SESSION_SECONDS)]
     # A command finds no answer, neither here nor in another session.
-    away = [str(path) for path in (experiment.resolve(), *git_folder(experiment))]
+    answers = (folder.resolve(), experiment.questions_file.parent, *git_folder(folder))
+    away = list(dict.fromkeys(str(path) for path in answers))
     away += [*hidden_by_this_person(), str(out / "with-no-files.jsonl"), str(out / "projects")]
     sessions = {
-        out / "sessions" / f"{question.id}-{way}-{number}": (question, has_it)
-        for number in range(1, tries + 1)
-        for question in questions
-        for way, has_it in WAYS.items()
+        _folder(out, question, way, number): (question, way)
+        for number in range(1, experiment.tries + 1)
+        for question in experiment.questions
+        for way in experiment.ways
     }
-    for folder in sessions:
-        if folder.exists() and not _is_whole(folder):
-            lost = len(list(folder.parent.glob(f"{folder.name}-lost-*")))
-            folder.rename(folder.with_name(f"{folder.name}-lost-{lost + 1}"))
-        folder.mkdir(parents=True, exist_ok=True)
+    for session in sessions:
+        if session.exists() and not _is_whole(session):
+            lost = len(list(session.parent.glob(f"{session.name}-lost-*")))
+            session.rename(session.with_name(f"{session.name}-lost-{lost + 1}"))
+        session.mkdir(parents=True, exist_ok=True)
     folders = sorted((out / "sessions").iterdir())
     lock = threading.Lock()
     running: set[Path] = set()
 
-    def one(folder: Path) -> str | None:
-        question, has_it = sessions[folder]
-        if _is_whole(folder):
+    def one(session: Path) -> str | None:
+        question, way = sessions[session]
+        if _is_whole(session):
             return None
         with lock:
             if _spent_usd(out, running) >= cap_usd:
-                return folder.name
-            running.add(folder)
-        hidden = [*away, *(str(other) for other in folders if other != folder)]
-        project = projects[question.project]
-        home = folder / "halter"
+                return session.name
+            running.add(session)
+        hidden = [*away, *(str(other) for other in folders if other != session)]
+        project = experiment.projects[question.project]
+        home = session / "halter"
         home.mkdir()
-        (home / "policy.toml").write_text(_policy(hidden, has_it, folder / "work", project))
-        text = question.asked(project, "This folder holds the source code. Change nothing in it.")
+        (home / "policy.toml").write_text(
+            _policy(hidden, way.has_explorer, session / "work", project)
+        )
+        text = question.asked(project, f"{_WITH_FILES} {way.told}".strip())
         lost = ""
         try:
             play(
-                command,
+                [str(halters[way.letter]), *command],
                 env,
                 out / "projects" / project.name,
                 [Prompt(question.id, text, [], None)],
-                folder,
+                session,
             )
         except SessionLost as error:
             # A session that ended at a cap comes here too, and its record says that it counts.
             lost = f" ({error})"
-        shutil.rmtree(folder / "work", ignore_errors=True)
+        shutil.rmtree(session / "work", ignore_errors=True)
         with lock:
-            running.remove(folder)
-        print(f"{folder.name}: {how_it_ended(_lines(folder))}{lost}", flush=True)
-        return None if _is_whole(folder) else folder.name
+            running.remove(session)
+        print(f"{session.name}: {how_it_ended(_lines(session))}{lost}", flush=True)
+        return None if _is_whole(session) else session.name
 
     with ThreadPoolExecutor(_AT_ONCE) as pool:
-        return missing + [name for name in pool.map(one, sessions) if name is not None]
+        return [name for name in pool.map(one, sessions) if name is not None]
 
 
 def _policy(hidden: Sequence[str], has_explorer: bool, workspace: Path, project: Project) -> str:
@@ -255,37 +343,34 @@ def _policy(hidden: Sequence[str], has_explorer: bool, workspace: Path, project:
     )
 
 
-def _ask_with_no_files(
-    profile: Path,
-    projects: dict[str, Project],
-    questions: Sequence[Question],
-    out: Path,
-    cap_usd: float,
-) -> list[str]:
-    """Ask what has no answer yet, and return the names of the questions that still have none."""
+def guess(folder: Path, out: Path, cap_usd: float) -> list[str]:
+    """Ask with no files what has no answer yet, and return the names of the questions that still
+    have none. Raises NotAsked when `out` is in a Git repository or the key is not set."""
+    out = _in_no_repository(out)
+    experiment, model = read_experiment(folder), model_in(_profile(folder))
+    out.mkdir(parents=True, exist_ok=True)
     path = out / "with-no-files.jsonl"
     if path.exists():
         whole = path.read_bytes()
         path.write_bytes(whole[: whole.rfind(b"\n") + 1])
     done = {line["question"] for line in _with_no_files(out) if line["reply"] is not None}
     missing = []
-    for question in questions:
+    for question in experiment.questions:
         if question.id in done:
             continue
-        reply, cost = None, 0.0
+        reply, cost, said = None, 0.0, "not asked, the cap is reached"
         if _spent_usd(out) < cap_usd:
-            text = question.asked(projects[question.project], _WITH_NO_FILES)
+            text = question.asked(experiment.projects[question.project], _WITH_NO_FILES)
             try:
-                reply, cost = plain_call(model_in(profile), text)
+                (reply, cost), said = plain_call(model, text), "answered"
             except CallFailed as error:
-                print(f"{question.id} with no files: {error}", flush=True)
-                cost = error.cost_usd
+                cost, said = error.cost_usd, str(error)
             except NoCost as error:
-                print(f"{question.id} with no files: {error}", flush=True)
-                cost = SESSION_USD
+                cost, said = SESSION_USD, str(error)
             with path.open("a") as kept:
                 line = {"question": question.id, "reply": reply, "cost_usd": cost}
                 kept.write(json.dumps(line) + "\n")
+        print(f"{question.id} with no files: {said}", flush=True)
         if reply is None:
             missing.append(f"{question.id}-with-no-files")
     return missing
@@ -297,6 +382,10 @@ def _with_no_files(out: Path) -> list[dict[str, Any]]:
         return []
     # A write that was cut off leaves a last line that doesn't end.
     return [json.loads(line) for line in path.read_text().split("\n")[:-1]]
+
+
+def _folder(out: Path, question: Question, way: Way, number: int) -> Path:
+    return out / "sessions" / f"{question.id}-{way.letter}-{number}"
 
 
 def _lines(folder: Path) -> list[dict[str, Any]]:
@@ -352,73 +441,124 @@ def read_session(question: Question, lines: Sequence[dict[str, Any]]) -> Asked:
     )
 
 
-def count(experiment: Path, out: Path, tries: int) -> dict[str, Any]:
-    """What each way got right, read, cost and took, and whether the explorer earns its place.
+def _count(experiment: Experiment, out: Path) -> dict[str, dict[str, Any]]:
+    """What each way got right, read, cost and took, by its name.
 
-    Raises NotAsked when a session is missing or the sessions are not all of one clean build.
+    Raises NotAsked when a session is missing or not of a clean build of its way's commit.
     """
-    _, questions = read_questions(experiment)
-    ways: dict[str, Any] = {}
-    builds = set()
-    for way in WAYS:
+    counted: dict[str, dict[str, Any]] = {}
+    for way in experiment.ways:
         asked = []
-        for question in questions:
-            for number in range(1, tries + 1):
-                folder = out / "sessions" / f"{question.id}-{way}-{number}"
+        for question in experiment.questions:
+            for number in range(1, experiment.tries + 1):
+                folder = _folder(out, question, way, number)
                 if not _is_whole(folder):
                     raise NotAsked(f"{folder.name} is missing. Run the same command again.")
                 lines = _lines(folder)
                 build = lines[0]["halter"]
-                builds.add(build["commit"] + ("-dirty" if build["dirty"] else ""))
+                if build["commit"] != way.commit or build["dirty"]:
+                    raise NotAsked(f"{folder.name} is not of a clean build of {way.commit}")
                 asked.append(read_session(question, lines))
-        ways[way] = {
+        asked_one = [one.question in experiment.large for one in asked if one.explorers > 0]
+        counted[way.name] = {
+            "commit": way.commit,
             "right": sum(one.is_right for one in asked),
             "sessions": len(asked),
             "right_by_question": {
                 question.id: sum(one.is_right for one in asked if one.question == question.id)
-                for question in questions
+                for question in experiment.questions
             },
             "read_chars": sum(one.read_chars for one in asked),
-            "sessions_that_asked_an_explorer": sum(one.explorers > 0 for one in asked),
+            "sessions_that_asked_an_explorer": len(asked_one),
+            "asked_on_large": sum(asked_one),
+            "asked_on_small": len(asked_one) - sum(asked_one),
             "explorers": sum(one.explorers for one in asked),
             "explorers_cut_off": sum(one.explorers_cut_off for one in asked),
             "cost_usd": sum(one.cost_usd for one in asked),
             "seconds": sum(one.seconds for one in asked),
             "answers": [vars(one) for one in asked],
         }
-    if len(builds) != 1 or next(iter(builds)).endswith("-dirty"):
-        raise NotAsked(f"the sessions are not of one clean build: {', '.join(sorted(builds))}")
-    with_it, without = ways["with-explorer"], ways["without"]
-    guessed = {line["question"]: line["reply"] for line in _with_no_files(out)}
+    return counted
+
+
+def choose(folder: Path, out: Path) -> dict[str, Any]:
+    """The counts of each way, and the one to go on with: of those that reach every mark, the one
+    whose main conversations read least. A way that is told to ask an explorer is never chosen.
+
+    Raises NotAsked when a session is missing or of another build.
+    """
+    experiment = read_experiment(folder)
+    marks = experiment.marks
+    if marks is None:
+        raise NotAsked("ways.toml names no marks to choose by")
+    counted = _count(experiment, out)
+    reach = [
+        way.name
+        for way in experiment.ways
+        if not way.told
+        and counted[way.name]["right"] >= marks.right
+        and counted[way.name]["asked_on_large"] >= marks.asked_on_large
+        and counted[way.name]["asked_on_small"] <= marks.asked_on_small
+    ]
     return {
-        "build": builds.pop(),
+        "chosen": min(reach, key=lambda name: counted[name]["read_chars"], default=None),
+        "reach_the_marks": reach,
+        "cost_usd": _spent_usd(out),
+        "ways": counted,
+    }
+
+
+def confirm(folder: Path, out: Path) -> dict[str, Any]:
+    """The counts of the way with an explorer and the one without, and whether the explorer earns
+    its place.
+
+    Raises NotAsked when a session is missing or of another build, when a question was not asked
+    with no files, or when the ways are not one of each.
+    """
+    experiment = read_experiment(folder)
+    having = [way.name for way in experiment.ways if way.has_explorer]
+    lacking = [way.name for way in experiment.ways if not way.has_explorer]
+    if len(having) != 1 or len(lacking) != 1:
+        raise NotAsked("ways.toml doesn't name one way with an explorer and one without")
+    counted = _count(experiment, out)
+    with_it, without = counted[having[0]], counted[lacking[0]]
+    guessed = {line["question"]: line["reply"] for line in _with_no_files(out)}
+    for question in experiment.questions:
+        if guessed.get(question.id) is None:
+            raise NotAsked(f"{question.id} has no answer with no files. Run guess.")
+    return {
         "passes": with_it["right"] >= without["right"]
         and with_it["read_chars"] < _MOST_READ * without["read_chars"],
         "right_with_no_files": [
-            question.id for question in questions if question.is_right(guessed.get(question.id))
+            question.id
+            for question in experiment.questions
+            if question.is_right(guessed[question.id])
         ],
         "cost_usd": _spent_usd(out),
-        **ways,
+        "ways": counted,
     }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run a step from the command line. Returns 1 when something is still missing."""
     parser = argparse.ArgumentParser(prog="halter-explorer-questions", description=__doc__)
-    parser.add_argument("step", choices=("run", "count"))
+    parser.add_argument("step", choices=("guess", "run", "choose", "confirm"))
     parser.add_argument("--experiment", type=Path, required=True, help="the experiment's folder")
     parser.add_argument("--out", type=Path, required=True, help="a folder for the sessions")
-    parser.add_argument("--halter", type=Path, help="the built halter binary, for run")
+    parser.add_argument("--builds", type=Path, help="a folder of halter binaries, for run")
     given = parser.parse_args(argv)
-    if given.step == "run" and given.halter is None:
-        parser.error("run needs --halter")
+    if given.step == "run" and given.builds is None:
+        parser.error("run needs --builds")
     try:
-        tries = tomllib.loads((given.experiment / "questions.toml").read_text())["tries"]
-        if given.step == "count":
-            print(json.dumps(count(given.experiment, given.out, tries), indent=2))
+        if given.step in ("choose", "confirm"):
+            read = choose if given.step == "choose" else confirm
+            print(json.dumps(read(given.experiment, given.out), indent=2))
             return 0
         cap_usd = tomllib.loads((given.experiment / "plan.toml").read_text())["cost_cap_usd"]
-        missing = run(given.halter, given.experiment, given.out, tries, cap_usd)
+        if given.step == "guess":
+            missing = guess(given.experiment, given.out, cap_usd)
+        else:
+            missing = run(given.builds, given.experiment, given.out, cap_usd)
     except (NotAsked, NotPlain, NoCost, OSError) as error:
         print(f"halter-explorer-questions: {error}")
         return 1

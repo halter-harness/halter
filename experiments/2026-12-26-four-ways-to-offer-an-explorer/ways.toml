@@ -1,0 +1,56 @@
+# The ways to offer the explorer that are tried, each on the same questions.
+questions = "../2026-12-26-twenty-questions-with-an-explorer/questions.toml"
+# How often each question is asked each way.
+tries = 2
+# Its answer can be defended in two ways, so it can't tell two versions apart.
+leave_out = ["webpack-20-mode-none"]
+# The questions on which a session read more than 60,000 characters on average in the test before.
+large = [
+    "puma-02-preloaded",
+    "puma-03-environment",
+    "puma-04-status-codes",
+    "celery-05-time-limit",
+    "celery-08-late-acknowledgement",
+    "restic-12-missing-file",
+    "cargo-14-age-of-sources",
+    "cargo-15-automatic-cleaning",
+    "webpack-18-old-target",
+    "webpack-19-cache-on-disk",
+]
+
+# Of 38 sessions, 20 on the large questions and 18 on the others.
+[marks]
+right = 36
+asked_on_large = 11
+asked_on_small = 4
+
+[[ways]]
+letter = "a"
+name = "named"
+commit = "b227c919ab3dd6b065a9d9ea2e922f529bf0b744"
+has_explorer = true
+
+[[ways]]
+letter = "b"
+name = "with-a-number"
+commit = "7e2817a902b1c65ab1106398254f4615c3a89aa4"
+has_explorer = true
+
+[[ways]]
+letter = "c"
+name = "with-the-reason"
+commit = "6a8025b1f4455d0df2b8c8a7987eebac88d7f9dd"
+has_explorer = true
+
+[[ways]]
+letter = "d"
+name = "with-a-reminder"
+commit = "5741686be2be89c600ed9fd62a002ce6f39fc670"
+has_explorer = true
+
+[[ways]]
+letter = "e"
+name = "told-to-ask"
+commit = "b227c919ab3dd6b065a9d9ea2e922f529bf0b744"
+has_explorer = true
+told = "Ask an explorer with the tool `explore` before you read anything yourself."
