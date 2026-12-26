@@ -104,6 +104,8 @@ pub struct PromptFacts {
     pub workspace_access: WorkspaceAccess,
     /// Whether the session has tools beyond the shell, the edit tool and the job tool.
     pub has_added_tools: bool,
+    /// Whether one of those asks an explorer.
+    pub has_explorer: bool,
     /// Whether the session has the job tool.
     pub has_job_tool: bool,
 }

@@ -414,6 +414,7 @@ impl SessionSandbox {
             granted: self.grants.names(),
             workspace_access: self.rules.workspace_access,
             has_added_tools: false,
+            has_explorer: false,
             has_job_tool: false,
         }
     }

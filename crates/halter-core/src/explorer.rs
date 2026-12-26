@@ -15,10 +15,12 @@ pub const EXPLORE: &str = "explore";
 pub(crate) const INSTRUCTIONS: &str = include_str!("prompt/explorer.md");
 
 /// What the session's model is told of the tool.
-const DESCRIPTION: &str = "Asks a helper a question about the code and returns its answer, with \
-    files and line numbers. Use it when the answer takes reading many files and you need only the \
-    answer. When you know which file to read, read it yourself. The helper reads the workspace and \
-    changes nothing. Several calls in one reply run at the same time, up to four.";
+const DESCRIPTION: &str = "Searches and reads code in a context of its own, and returns only the \
+    answer, with files and line numbers. Use it proactively when you need to search or understand \
+    the code without changing it, such as \"how is a failed job tried again?\" or \"which settings \
+    have no effect here?\". To open one file you can name or find one symbol, run the command \
+    yourself. The helper changes nothing. Several calls in one reply run at the same time, up to \
+    four.";
 
 /// What the session's model is told of the question.
 const QUESTION: &str = "Everything the helper has to know. It sees nothing of this conversation.";

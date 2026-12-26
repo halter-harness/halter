@@ -648,6 +648,7 @@ fn create<C: Clock, M>(
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
         has_added_tools: !added_tools.is_empty(),
+        has_explorer: added_tools.iter().any(|tool| tool.spec.name == EXPLORE),
         has_job_tool: offers_jobs,
         ..sandbox_facts.unwrap_or_default()
     };
