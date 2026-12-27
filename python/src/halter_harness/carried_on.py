@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from halter_harness.carried_on_agent import PRINTED_AFTER
 from halter_harness.inspected_tries import ChosenTry, NotChosen
 from halter_harness.inspections import BROKEN_OFF, NotRead, session_of, trials_of
 from halter_harness.inspector_plan import (
@@ -22,10 +23,7 @@ from halter_harness.inspector_plan import (
 )
 from halter_harness.job_folder import Trial
 from halter_harness.reports_to_check import Report, read_reports
-from halter_harness.trial_files import unreadable_reason
-
-# The most that is read of what one report's command printed.
-_MOST_PRINTED_BYTES = 50_000_000
+from halter_harness.reports_tried_again import is_half_put_back, still_shown
 
 
 @dataclass(frozen=True)
@@ -43,30 +41,22 @@ class CarriedOn:
 
 
 def carried_on(tried: ChosenTry, trial: Trial, reports: list[Report]) -> CarriedOn | None:
-    """What became of the try, None when its trial lost its grade or the session broke off, since
-    the message then did not get its chance."""
+    """What became of the try, None when its trial lost its grade, the session broke off
+    before the model could answer the message, or its project was graded half put back."""
     ended = [line for line in session_of(trial) if line["type"] == "prompt_ended"]
+    printed = trial.agent_dir / Path(PRINTED_AFTER).name
+    if is_half_put_back(printed):
+        return None
     # The first prompt is the try itself.
     if trial.reward is None or len(ended) < 2 or ended[-1]["reason"] in BROKEN_OFF:
         return None
-    printed = [_printed_after(trial, number) for number in range(1, len(reports) + 1)]
     return CarriedOn(
         tried=tried,
         passed=trial.reward == 1,
         reports=reports,
-        still_shown=[
-            None if after is None else report.finding["printed"].strip() in after
-            for report, after in zip(reports, printed, strict=True)
-        ],
+        still_shown=still_shown(reports, printed),
         cost_usd=ended[-1]["prompt_totals"]["cost_usd"] or 0.0,
     )
-
-
-def _printed_after(trial: Trial, number: int) -> str | None:
-    path = trial.agent_dir / "printed-after" / f"{number}.txt"
-    if unreadable_reason(path, trial.agent_dir, _MOST_PRINTED_BYTES) is not None:
-        return None
-    return path.read_text(errors="replace")
 
 
 def count_arm(after: Sequence[CarriedOn], planned: int) -> dict[str, Any]:

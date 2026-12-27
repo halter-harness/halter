@@ -93,6 +93,7 @@ def carried_on_job(
         if printed is not None:
             (job / made.name / "agent/printed-after").mkdir()
             (job / made.name / "agent/printed-after/1.txt").write_text(printed)
+            (job / made.name / "agent/printed-after/1.status").write_text("0\n")
     return job
 
 
@@ -154,6 +155,14 @@ def test_a_try_whose_message_got_no_answer_is_left_out(
 ) -> None:
     job = carried_on_job(tmp_path, {"told": {DAYS_1: grade}}, lines=lines)
     assert counts(carries_on, job, capsys)["arms"]["told"]["left_out"] == 5
+
+
+def test_a_try_that_was_graded_half_put_back_is_left_out(
+    carries_on: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = carried_on_job(tmp_path, {"told": {DAYS_1: True, DAYS_2: True}})
+    (next(job.glob("days__1*")) / "agent/printed-after/unfinished").touch()
+    assert counts(carries_on, job, capsys)["arms"]["told"]["left_out"] == 4
 
 
 @pytest.mark.parametrize(("printed", "gone"), [("23\n", [0, 1]), ("4\n", [1, 1]), (None, [0, 0])])

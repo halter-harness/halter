@@ -17,17 +17,17 @@ from halter_harness.harbor_agent import INSTALL_DIR, SESSIONS, HalterAgent, Halt
 from halter_harness.inspected_tries import CHANGES_FILE, RECORD_FILE, folder_of
 from halter_harness.inspector_agent import CHANGES, FILES_BEFORE, RECORD, rebuild_command
 from halter_harness.reports_to_check import Report, as_told, read_reports
+from halter_harness.reports_tried_again import (
+    note_shared_files_command,
+    report_script,
+    try_again_script,
+)
 
 CARRIED_ON = "halter-carried-on"
 # What a report's command prints after the work, a file for each report. Harbor copies it out.
 PRINTED_AFTER = "/logs/agent/printed-after"
-# The finished work, kept while the reports' commands run.
-_KEPT = f"{INSTALL_DIR}/finished"
-# How long the commands of one report may take.
-_COMMAND_SECONDS = 60
-# After this long no further report's commands are started, so that the task's own time limit never
-# comes in the middle of putting the project back.
-_ALL_COMMANDS_SECONDS = 900
+# Where the reports are tried again, open to the user of the sandbox.
+TRIED_AGAIN = f"{INSTALL_DIR}/reports"
 
 
 class CarriedOnAgentOptions(HalterAgentOptions):
@@ -65,15 +65,16 @@ class CarriedOnAgent(HalterAgent):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        """Carry the session on, and then run each report's command on the work it left."""
+        """Carry the session on, and then try each report again on the work it left."""
         await super().run(instruction, environment, context)
         reports = read_reports(self._folder(environment))
         for number, report in enumerate(reports, start=1):
-            script = f"{INSTALL_DIR}/report-{number}.sh"
-            commands = "\n".join([*report.ran_before, report.finding["command"]])
-            await self.upload_text(environment, commands + "\n", script)
-        await self.exec_as_root(environment, command=f"mkdir -m 777 {_KEPT}")
-        await self.exec_as_agent(environment, command=symptoms_command(len(reports)))
+            script = f"{TRIED_AGAIN}/report-{number}.sh"
+            await self.upload_text(environment, report_script(report), script)
+        script = f"{TRIED_AGAIN}/try-again.sh"
+        text = try_again_script(len(reports), TRIED_AGAIN, PRINTED_AFTER)
+        await self.upload_text(environment, text, script)
+        await self.exec_as_agent(environment, command=f"bash {script}")
 
     def _folder(self, environment: BaseEnvironment) -> Path:
         options = self._carried_on
@@ -93,9 +94,13 @@ class CarriedOnAgent(HalterAgent):
             self._session = json.loads(record.readline())["session_id"]
         for source, target in ((RECORD_FILE, RECORD), (CHANGES_FILE, CHANGES)):
             await environment.upload_file(folder / source, target)
+        made = f"mkdir -m 777 {TRIED_AGAIN}"
         listed = f"touch {FILES_BEFORE} && chmod 666 {FILES_BEFORE}"
-        await self.exec_as_root(environment, command=f"chmod 644 {RECORD} {CHANGES} && {listed}")
+        await self.exec_as_root(
+            environment, command=f"chmod 644 {RECORD} {CHANGES} && {listed} && {made}"
+        )
         await self.exec_as_agent(environment, command=rebuild_command())
+        await self.exec_as_agent(environment, command=note_shared_files_command(TRIED_AGAIN))
         session = shlex.quote(f"{SESSIONS}/{self._session}")
         await self.exec_as_agent(
             environment, command=f"mkdir -p {session} && cp {RECORD} {session}/{RECORD_FILE}"
@@ -122,18 +127,3 @@ def _as_given(reports: list[Report]) -> str:
     """The reports as the model gets them. It isn't told of the files that an inspector made for a
     command, since a session's inspector has put everything back by then."""
     return as_told([replace(report, ran_before=()) for report in reports])
-
-
-def symptoms_command(reports: int) -> str:
-    """The shell command that runs each report's commands on the finished work and keeps what they
-    print. The project is put back after each, so none sees what another one left, and the tests
-    that grade the work see none of it. When they take too long, the last ones are left out."""
-    put_back = f'find "$PWD" -mindepth 1 -delete && cp -a {_KEPT}/. "$PWD"'
-    return (
-        f'mkdir -p {PRINTED_AFTER} && cp -a "$PWD/." {_KEPT} && '
-        f"SECONDS=0 && for n in $(seq {reports}); do "
-        f"[ $SECONDS -lt {_ALL_COMMANDS_SECONDS} ] || break; "
-        f"timeout -k 5 {_COMMAND_SECONDS} bash {INSTALL_DIR}/report-$n.sh "
-        f"> {PRINTED_AFTER}/$n.txt 2>&1 < /dev/null; "
-        f"{put_back} || exit 1; done"
-    )

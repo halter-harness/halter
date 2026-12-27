@@ -3,7 +3,6 @@ reports on the work it leaves."""
 
 import asyncio
 import json
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,12 +12,13 @@ from harbor.models.agent.context import AgentContext
 from test_harbor_agent import ENDED_WELL, Executed, FakeSandbox, make_agent
 from test_harbor_agent import setup_files as setup_files
 
-from halter_harness import carried_on_agent
-from halter_harness.carried_on_agent import CarriedOnAgent, symptoms_command
+from halter_harness.carried_on_agent import PRINTED_AFTER, TRIED_AGAIN, CarriedOnAgent
 from halter_harness.harbor_agent import BINARY, INSTRUCTION, PROFILE, SESSIONS
 from halter_harness.inspected_tries import folder_of
 from halter_harness.inspector_agent import CHANGES, FILES_BEFORE, RECORD, rebuild_command
+from halter_harness.reports_tried_again import note_shared_files_command, try_again_script
 
+TRY_AGAIN = f"bash {TRIED_AGAIN}/try-again.sh"
 SESSION = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
 FINDING = {"problem": "SURE. Late", "words": "in time", "command": "cat days", "printed": "3"}
 REPORT = {
@@ -113,13 +113,18 @@ def test_the_message_holds_the_reports_only_where_they_are_given(
     assert message == "Look again.\n" + (told if gives_reports else "")
 
 
-def test_each_report_is_tried_on_the_work_with_the_commands_before_it(
+def test_each_report_is_tried_again_after_the_session(
     setup_files: dict[str, Path], tmp_path: Path
 ) -> None:
     sandbox = TaskSandbox()
     commands = ran(agent(setup_files, tmp_path, gives_reports=False), sandbox)
-    assert sandbox.uploads["/installed-agent/report-1.sh"] == b"echo 3 > days\ncat days\n"
-    assert commands[-1].endswith(symptoms_command(1))
+    assert sandbox.uploads[f"{TRIED_AGAIN}/report-1.sh"].decode().endswith("bash -c 'cat days'\n")
+    script = sandbox.uploads[f"{TRIED_AGAIN}/try-again.sh"].decode()
+    assert script == try_again_script(1, TRIED_AGAIN, PRINTED_AFTER)
+    assert commands[-1].endswith(TRY_AGAIN)
+    noted = [n for n, c in enumerate(commands) if note_shared_files_command(TRIED_AGAIN) in c]
+    assert noted
+    assert noted[0] < next(n for n, c in enumerate(commands) if " resume --output" in c)
 
 
 def test_a_session_that_broke_off_raises_and_no_report_is_tried(
@@ -128,30 +133,10 @@ def test_a_session_that_broke_off_raises_and_no_report_is_tried(
     sandbox = TaskSandbox(resumed=Executed(stdout="halter: prompt ended: cancelled\n"))
     with pytest.raises(Exception, match="cancelled"):
         ran(agent(setup_files, tmp_path, gives_reports=False), sandbox)
-    assert not any(symptoms_command(1) in command for command, _, _ in sandbox.commands)
+    assert not any(TRY_AGAIN in command for command, _, _ in sandbox.commands)
 
 
 def test_the_results_can_tell_the_arm(setup_files: dict[str, Path], tmp_path: Path) -> None:
     context: Any = AgentContext()
     agent(setup_files, tmp_path, gives_reports=False).populate_context_post_run(context)
     assert context.metadata["arm"] == "with-reports"
-
-
-def test_no_command_sees_what_another_left_and_the_work_stays_as_it_was(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project, installed = tmp_path / "project", tmp_path / "installed"
-    for folder in (project / ".git", installed / "finished"):
-        folder.mkdir(parents=True)
-    (project / "days").write_text("3\n")
-    (project / ".git/HEAD").write_text("main\n")
-    (installed / "report-1.sh").write_text("cat days; rm -r .git days; echo new > new; exit 1\n")
-    (installed / "report-2.sh").write_text("ls -A; cat days >&2\n")
-    monkeypatch.setattr(carried_on_agent, "INSTALL_DIR", str(installed))
-    monkeypatch.setattr(carried_on_agent, "_KEPT", str(installed / "finished"))
-    monkeypatch.setattr(carried_on_agent, "PRINTED_AFTER", str(tmp_path / "printed"))
-    subprocess.run(["bash", "-c", symptoms_command(2)], cwd=project, check=True)
-    assert (tmp_path / "printed/1.txt").read_text() == "3\n"
-    assert (tmp_path / "printed/2.txt").read_text() == ".git\ndays\n3\n"
-    assert sorted(path.name for path in project.iterdir()) == [".git", "days"]
-    assert (project / ".git/HEAD").read_text() == "main\n"
