@@ -2,7 +2,7 @@
 
 ## Result
 
-deepseek-flash passes the plan's test on failed work found. Whether it passes the one on good work blamed is open, since that was judged for the first half only. It keeps the instructions that have it try the points. Qwen4-35B-A3B is out. No inspector is built into a session on these numbers yet: deepseek-flash misses too much, and better instructions are to be tried first. On 25 and 26 Dec 2026, 466 of 483 inspections finished. 12 of Claude Opus 5.6 were refused at a spending limit, and the deadline cut off 5. Every try that was inspected got the grade it had before.
+deepseek-flash passes the plan's test on failed work found. Whether it passes the one on good work blamed is open, since that was judged for the first half only. It keeps the instructions that have it try the points. Qwen4-35B-A3B is out. No inspector is built into a session on these numbers yet: deepseek-flash misses too much, and better instructions are to be tried first. On 25 and 26 Dec 2026, 466 of 483 inspections finished. 12 of Claude Opus 5.6 were refused at a spending limit, and the deadline cut off 5. Every try that was inspected got the grade it had before. The choice of deepseek-flash was taken back on 27 Dec, as the changes below say.
 
 The first half was judged as planned:
 
@@ -27,6 +27,7 @@ The inspections cost $65.40 and the judge $7.99.
 
 - 26 Dec 2026: the second half is decided on without its judge. Claude's reading replaces it. It is weaker: the reader knew which model made a finding, looked at the hidden tests' output in short form, and did not check whether findings on good work are true.
 - 26 Dec 2026: the missing inspections of Claude Opus 5.6 are not run again. They decide only whether the docs name a stronger inspector, so the docs name none on the strength of this run.
+- 27 Dec 2026: deepseek-flash is out after all, and no inspector is built into a session. A judge read the second half in `2026-12-26-settling-doubts-on-other-tasks`, on new inspections with the same instructions, build and model. It counted 3 of 51, with a 90% range of 2% to 13%, which is below the 25% of the plan. Leaving the judge out here to save its cost is what kept deepseek-flash in.
 
 ## What we learned
 
