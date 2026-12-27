@@ -479,7 +479,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut bytes_left_out = 0;
         let mut output_file = None;
         if let (Some(output), Some(shown)) = (self.inbox.jobs.output(job), shown) {
-            bytes_left_out = shown.output.left_out;
+            bytes_left_out = shown.output.left_out + shown.output.in_long_lines;
             output_file = (output.bytes() > 0).then(|| job_output_file(job));
             text.push('\n');
             text.push_str(&output_text(

@@ -323,6 +323,7 @@ mod tests {
         Unseen {
             text: text.to_owned(),
             left_out: 0,
+            in_long_lines: 0,
             error_lines: Vec::new(),
             end: String::new(),
         }
@@ -439,6 +440,7 @@ mod tests {
         let long = Unseen {
             text: "first".to_owned(),
             left_out: 1200,
+            in_long_lines: 0,
             error_lines: vec!["error: no such port".to_owned()],
             end: "last".to_owned(),
         };

@@ -339,6 +339,33 @@ async fn a_job_runs_beside_a_command_and_a_wait_gives_its_new_output_and_its_end
 }
 
 #[tokio::test]
+async fn the_record_counts_all_that_a_jobs_result_leaves_out() {
+    let scratch = Scratch::new();
+    let command = "printf '%020000d\\n' 7; seq 1 20000";
+    let mut open = Open::new(&scratch, vec![start_job(command), done()]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    let printed = fs::metadata(open.output_file(1)).unwrap().len();
+    open.close().await;
+
+    let lines = scratch.lines().into_iter();
+    let mut counted = lines.filter_map(|line| match line.entry {
+        Entry::ToolCallFinished {
+            output,
+            bytes_left_out,
+            ..
+        } => Some((output, bytes_left_out)),
+        _ => None,
+    });
+    let (output, bytes_left_out) = counted.next().unwrap();
+    let note = "[18500 bytes of this line left out. If a search matched this line, the match may \
+        be in that part. grep -o shows only the match.]";
+    assert!(output.contains(note), "{output}");
+    // The first 8 KB hold the note, which is no part of the output.
+    let shown = 2 * 8192 - note.len() as u64;
+    assert_eq!(bytes_left_out, printed - shown);
+}
+
+#[tokio::test]
 async fn the_record_holds_a_line_for_the_start_and_the_end_of_a_job() {
     let scratch = Scratch::new();
     let mut open = Open::new(&scratch, vec![start_job("echo hello; exit 4"), done()]);

@@ -207,6 +207,7 @@ mod tests {
     };
     use crate::skills::{SKILLS_CLOSE, SKILLS_OPEN};
     use crate::tool::error_lines::{ERROR_LINES_LINE, GOES_ON_LINE};
+    use crate::tool::first_and_last::LONG_LINE_NOTE;
     use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
@@ -230,7 +231,7 @@ mod tests {
     /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
 
-    /// The lines in the middle of an output that is too long.
+    /// The lines in an output that is too long.
     fn cut_output_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
         [
             ("Line for output saved whole", LEFT_OUT_SAVED_LINE),
@@ -241,6 +242,7 @@ mod tests {
                 ERROR_LINES_LINE,
             ),
             ("Line after them", GOES_ON_LINE),
+            ("Note in a shortened line", LONG_LINE_NOTE),
         ]
         .into_iter()
         .map(|(name, text)| (name, text.as_bytes().to_vec()))

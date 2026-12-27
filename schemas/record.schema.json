@@ -564,7 +564,7 @@
           }
         },
         "bytes_left_out": {
-          "description": "How many bytes of output were cut from the middle to keep it short.",
+          "description": "How many bytes of output were left out to keep it short.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -1072,7 +1072,7 @@
       "type": "object",
       "properties": {
         "bytes_left_out": {
-          "description": "How many bytes of output were cut from the middle to keep it short.",
+          "description": "How many bytes of output were left out to keep it short.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

@@ -603,7 +603,9 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
 #[tokio::test]
 async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
     let scratch = Scratch::new();
-    let long = format!("{TOKEN}{}{TOKEN}{}", "a".repeat(10_000), "b".repeat(10_000));
+    // Paragraphs this long would be shortened in a command's output.
+    let paragraphs = ("a".repeat(10_000), "b".repeat(10_000));
+    let long = format!("{TOKEN}{}\n{TOKEN}{}", paragraphs.0, paragraphs.1);
     let runner = StandIn::answering([ToolAnswer {
         addresses: vec![format!("https://example.org/?key={TOKEN}")],
         network: Some(NetworkUse {

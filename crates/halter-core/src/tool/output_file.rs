@@ -1,5 +1,5 @@
 //! Saves the whole output of a long command to a file in the session folder, so the model can
-//! read the part the shell tool cut from the middle.
+//! read the part the shell tool left out.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};

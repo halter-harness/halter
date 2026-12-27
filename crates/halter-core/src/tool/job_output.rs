@@ -64,11 +64,14 @@ pub struct Incomplete {
 pub struct Unseen {
     /// All of it, or its first 8 KB when it is long.
     pub text: String,
-    /// How many bytes are left out after `text`.
+    /// How many bytes are left out after `text`, or missing from the long lines in it when
+    /// nothing else is left out.
     pub left_out: u64,
+    /// How many more bytes are missing from long lines that are shown, each with a note there.
+    pub in_long_lines: u64,
     /// The first lines of what is left out that name an error.
     pub error_lines: Vec<String>,
-    /// Its last 8 KB, after what is left out. Empty when nothing is.
+    /// Its last 8 KB, after what is left out. Empty when that is only in long lines, or nothing.
     pub end: String,
 }
 
@@ -107,12 +110,14 @@ impl JobOutput {
         let Shown {
             text,
             left_out,
+            in_long_lines,
             error_lines,
             end,
-        } = unseen.shown();
+        } = unseen.shown_as_lines();
         let unseen = Unseen {
             text,
             left_out,
+            in_long_lines,
             error_lines,
             end,
         };
@@ -515,8 +520,8 @@ mod tests {
         let folder = OutputFolder::new(&session.0, OutputLimits::DEFAULT);
         let mut shell = Shell::new(session.0.clone(), Vec::new(), folder);
         // More than two reads and less than a pipe holds.
-        let command =
-            "printf '%015000d\\n' 7; echo a fatal one; printf '%015000d\\n' 7; echo the error";
+        let command = "printf '7\\n%.0s' {1..7500}; echo a fatal one; \
+            printf '7\\n%.0s' {1..7500}; echo the error";
 
         let drained = time.advance_through_sleep(Duration::from_millis(250));
         let pause = pause_pipes().map(|(_, inside)| inside);
@@ -528,7 +533,7 @@ mod tests {
         assert!(unseen.end.ends_with("7\nthe error\n"), "{unseen:?}");
         assert_eq!(unseen.error_lines, ["a fatal one"]);
         assert_eq!(output.take_unseen().error_lines, [] as [String; 0]);
-        assert_eq!(output.bytes(), 2 * 15_001 + 12 + 10);
+        assert_eq!(output.bytes(), 2 * 15_000 + 12 + 10);
         assert!(output.incomplete().is_some());
     }
 
@@ -604,6 +609,21 @@ mod tests {
         assert_eq!(unseen.text, "a".repeat(8192));
         assert_eq!(unseen.end, "b".repeat(8192));
         assert_eq!(unseen.left_out, 20_000 - 2 * 8192);
+        printer.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_very_long_line_does_not_hide_the_others() {
+        let session = Session::new();
+        let mut printer = session.printer(OutputLimits::DEFAULT);
+        let line = "x".repeat(20_000);
+        printer
+            .push(format!("before\n{line}\nafter\n").as_bytes())
+            .await;
+        let unseen = printer.output().take_unseen();
+        assert!(unseen.text.starts_with("before\nxxx"), "{unseen:?}");
+        assert!(unseen.text.ends_with("xxx\nafter\n"), "{unseen:?}");
+        assert_eq!((unseen.left_out, unseen.end.as_str()), (18_500, ""));
         printer.finish().await;
     }
 }

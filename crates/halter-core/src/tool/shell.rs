@@ -33,6 +33,7 @@ use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::job_texts::on_a_new_line;
 use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
@@ -173,7 +174,7 @@ pub struct ShellRun {
     pub ending: Ending,
     /// What the model is shown: how the command ended, then its output.
     pub output: String,
-    /// How many bytes were cut from the middle of the output.
+    /// How many bytes of the output were left out.
     pub bytes_left_out: u64,
     /// How long the command ran, by the clock passed in. Time in which the machine slept is not
     /// counted.
@@ -861,8 +862,7 @@ impl Shell {
         self.mask.fresh()
     }
 
-    /// Shortens the answer of a tool beyond the shell and the edit tool as a command's output is
-    /// shortened, with granted credentials masked, and saves it to the same folder. Unlike a
+    /// Cuts the middle of a long answer of a tool beyond the shell and the edit tool, with granted credentials masked, and saves it to the same folder. Unlike a
     /// command's output it is saved however short it is, since the call may not be one to make
     /// again. `seq` is the record number of the call's `tool_call_started` line.
     pub(crate) fn keep_answer(&mut self, text: &str, seq: u64) -> KeptAnswer {
@@ -870,7 +870,7 @@ impl Shell {
         cap.push(text.as_bytes());
         let held = cap.mask.end();
         cap.keep(&held);
-        let capped = cap.finish();
+        let capped = cap.finish_answer();
         KeptAnswer {
             output_file: path_in_session(&capped.saved),
             text: capped.text,
@@ -1799,24 +1799,42 @@ impl OutputCap {
         ));
     }
 
-    fn finish(self) -> Capped {
+    fn finish(mut self) -> Capped {
+        let shown = std::mem::take(&mut self.ends).shown_as_lines();
+        self.finish_with(shown)
+    }
+
+    /// Ends what is the answer of another tool. Its long lines stay whole, since they are
+    /// paragraphs more often than what a search found.
+    fn finish_answer(mut self) -> Capped {
+        let shown = std::mem::take(&mut self.ends).shown();
+        self.finish_with(shown)
+    }
+
+    fn finish_with(self, shown: Shown) -> Capped {
         let saved = self.saver.finish();
         let Shown {
             mut text,
-            left_out: bytes_left_out,
+            left_out,
+            in_long_lines,
             error_lines,
             end,
-        } = self.ends.shown();
-        if bytes_left_out > 0 {
-            let line = left_out_line(bytes_left_out, &saved);
-            text = format!("{text}\n{line}\n{}{end}", shown_between(&error_lines));
+        } = shown;
+        if left_out > 0 {
+            let line = left_out_line(left_out, &saved);
+            if end.is_empty() {
+                on_a_new_line(&mut text);
+                text.push_str(&line);
+            } else {
+                text = format!("{text}\n{line}\n{}{end}", shown_between(&error_lines));
+            }
         }
         if let Some(note) = self.read_error {
             text.push_str(&note);
         }
         Capped {
             text,
-            bytes_left_out,
+            bytes_left_out: left_out + in_long_lines,
             saved,
         }
     }

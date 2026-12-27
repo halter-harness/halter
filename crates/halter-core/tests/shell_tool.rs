@@ -292,6 +292,55 @@ async fn a_long_output_keeps_its_first_and_last_8_kb_and_is_saved_whole() {
     );
 }
 
+/// The note in place of the middle of a line of 20,000 bytes.
+const NOTE: &str = "[18500 bytes of this line left out. If a search matched this line, the match \
+    may be in that part. grep -o shows only the match.]";
+
+/// Prints a short line, one of 20,000 bytes and another short one.
+const ONE_LONG_LINE: &str = "echo before; printf '%020000d\\n' 7; echo after";
+
+#[tokio::test]
+async fn a_very_long_line_is_shortened_so_that_every_other_line_shows() {
+    let scratch = Scratch::new();
+
+    let run = run_to_end(ONE_LONG_LINE, scratch.path()).await;
+
+    assert_eq!(
+        run.output,
+        format!(
+            "exit code 0\nbefore\n{}{NOTE}{}7\nafter\n\
+             [18500 bytes left out. The full output is in $HALTER_OUTPUTS/7.txt]",
+            "0".repeat(1000),
+            "0".repeat(499)
+        )
+    );
+    assert_eq!(run.bytes_left_out, 18_500);
+    assert_eq!(
+        fs::read_to_string(saved(scratch.path(), SEQ)).unwrap(),
+        format!("before\n{}7\nafter\n", "0".repeat(19_999))
+    );
+}
+
+#[tokio::test]
+async fn an_output_that_is_still_too_long_loses_its_middle_too() {
+    let scratch = Scratch::new();
+
+    let run = run_to_end(&format!("{ONE_LONG_LINE}; seq 1 20000"), scratch.path()).await;
+
+    let full = fs::read_to_string(saved(scratch.path(), SEQ)).unwrap();
+    let (start, end) = run.output.split_once("\n[").unwrap();
+    assert!(start.contains(NOTE), "{start}");
+    assert!(end.ends_with(&full[full.len() - 8192..]), "{end}");
+    // The line in the middle counts what is missing there, and the record counts all of it.
+    let in_the_middle =
+        full.len() - (start.len() - "exit code 0\n".len() - NOTE.len()) - 18_500 - 8192;
+    assert!(
+        end.starts_with(&format!("{in_the_middle} bytes left out.")),
+        "{end}"
+    );
+    assert_eq!(run.bytes_left_out, (in_the_middle + 18_500) as u64);
+}
+
 #[tokio::test]
 async fn an_output_shown_whole_makes_no_file() {
     let scratch = Scratch::new();
@@ -428,6 +477,24 @@ async fn an_output_that_cannot_be_saved_still_comes_back_cut() {
         run.output
     );
     assert_eq!(run.output_file, None);
+}
+
+#[tokio::test]
+async fn a_shortened_line_whose_output_cannot_be_saved_says_so() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(session_folder(scratch.path())).unwrap();
+    fs::write(session_folder(scratch.path()).join("outputs"), "").unwrap();
+
+    let run = run_to_end(ONE_LONG_LINE, scratch.path()).await;
+
+    assert!(
+        run.output.ends_with(
+            "\nafter\n[18500 bytes left out. The full output was not saved: the session's limit \
+             for saved output is reached]"
+        ),
+        "{}",
+        run.output
+    );
 }
 
 #[tokio::test]
@@ -782,9 +849,9 @@ async fn a_live_output_nobody_takes_from_does_not_hold_the_command_up() {
 
     assert_eq!(run.ending, Ending::Exited(0));
     assert!(
-        run.output.ends_with("\ndone\n"),
+        run.output.contains("x\ndone\n["),
         "{}",
-        &run.output[run.output.len() - 40..]
+        &run.output[run.output.len() - 100..]
     );
 }
 
