@@ -97,12 +97,12 @@ def test_each_command_begins_in_the_project_and_only_the_last_is_quoted(sandbox:
     assert (sandbox.printed / "1.txt").read_text() == "4\n"
 
 
-def test_nothing_that_a_command_started_goes_on_after_it(sandbox: Sandbox) -> None:
-    pid = sandbox.printed / "pid"
-    leaves = report(f"sleep 60 & echo $! > {pid}; echo 3")
-    assert sandbox.tries(leaves) == [True]
+@pytest.mark.parametrize("start", ["sleep 60", "setsid sleep 60"])
+def test_nothing_that_a_command_started_goes_on_after_it(sandbox: Sandbox, start: str) -> None:
+    mine = sandbox.printed / "pid"
+    assert sandbox.tries(report(f"{start} & echo $! > {mine}; echo 3")) == [True]
     state = subprocess.run(
-        ["ps", "-o", "stat=", "-p", pid.read_text().strip()], capture_output=True, text=True
+        ["ps", "-o", "stat=", "-p", mine.read_text().strip()], capture_output=True, text=True
     ).stdout
     # One that is dead and not yet waited for shows as Z.
     assert state.strip()[:1] in ("", "Z")
@@ -116,6 +116,7 @@ def test_nothing_that_a_command_started_goes_on_after_it(sandbox: Sandbox) -> No
         ("printf 'total   3\\ndays'", " total 3 days\n", True),
         ("echo 3 >&2", "3", True),
         ("cat", "(no output)", True),
+        ("exit 124", "exit code 124", True),
     ],
 )
 def test_a_quote_is_looked_for_as_halter_did(
@@ -125,11 +126,34 @@ def test_a_quote_is_looked_for_as_halter_did(
 
 
 def test_a_command_that_is_stopped_says_nothing_unless_it_printed_the_quote(
-    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+    sandbox: Sandbox, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(reports_tried_again, "_REPORT_SECONDS", 0.2)
-    waits = "echo 3; sleep 60"
-    assert sandbox.tries(report(waits, "3"), report(waits, "4")) == [True, None]
+    # A stand-in that stops a report's command at once and notes the limit of what reads it.
+    (tmp_path / "bin").mkdir()
+    stand_in = tmp_path / "bin/timeout"
+    stand_in.write_text(
+        '#!/bin/bash\n[ "$3" = 180 ] && echo 3 && exit 124\n'
+        f'echo $1 > {tmp_path}/reads-for; shift; exec "$@"\n'
+    )
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin", prepend=":")
+    assert sandbox.tries(report("echo 4", "3"), report("echo 4", "4")) == [True, None]
+    # What reads the output outlasts the command.
+    assert int((tmp_path / "reads-for").read_text()) > 180
+
+
+@pytest.mark.parametrize(
+    ("command", "quoted"),
+    [
+        ("kill -9 $$", "stopped by signal SIGKILL"),
+        ("cat", "timed out after 120 s and was stopped"),
+        ("grep late $HALTER_OUTPUTS/1.txt", "late"),
+    ],
+)
+def test_what_only_halter_can_print_is_not_judged(
+    sandbox: Sandbox, command: str, quoted: str
+) -> None:
+    assert sandbox.tries(report(command, quoted)) == [None]
 
 
 def test_output_without_end_is_cut_off(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:

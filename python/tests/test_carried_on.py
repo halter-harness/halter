@@ -29,7 +29,7 @@ def after(
     number: int, *, was: bool, now: bool, reports: list[Report], shown: list[bool | None]
 ) -> CarriedOn:
     """Try `number` after its session was carried on."""
-    return CarriedOn(chosen(number, passed=was), now, reports, shown, 0.25)
+    return CarriedOn(chosen(number, passed=was), now, reports, shown)
 
 
 def test_what_was_fixed_and_broken_is_counted() -> None:
@@ -55,7 +55,8 @@ def test_what_was_fixed_and_broken_is_counted() -> None:
         "false_reports_no_longer_shown": [1, 3],
         "planned": 9,
         "left_out": 3,
-        "cost_usd": 1.5,
+        "fixed_tries": ["days 1", "days 3"],
+        "broken_tries": ["days 4"],
     }
 
 
@@ -155,6 +156,16 @@ def test_a_try_whose_message_got_no_answer_is_left_out(
 ) -> None:
     job = carried_on_job(tmp_path, {"told": {DAYS_1: grade}}, lines=lines)
     assert counts(carries_on, job, capsys)["arms"]["told"]["left_out"] == 5
+
+
+def test_the_cost_is_that_of_every_new_prompt(
+    carries_on: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = carried_on_job(tmp_path, {"told": {DAYS_1: None, DAYS_2: True, SPANS_1: True}})
+    record = next(job.glob("spans__1*/agent/halter/s1/record.jsonl"))
+    record.write_text(json.dumps(ended()) + "\n" + json.dumps(ended(cost=None)) + "\n")
+    told = counts(carries_on, job, capsys)["arms"]["told"]
+    assert (told["left_out"], told["cost_usd"], told["cost_unknown"]) == (3, 1.0, 1)
 
 
 def test_a_try_that_was_graded_half_put_back_is_left_out(

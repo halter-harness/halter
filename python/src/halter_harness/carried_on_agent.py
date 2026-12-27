@@ -47,6 +47,7 @@ class CarriedOnAgent(HalterAgent):
 
     options_model = CarriedOnAgentOptions
     subcommand = "resume"
+    counted_totals = "prompt_totals"
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         """Check the settings."""
@@ -118,7 +119,8 @@ class CarriedOnAgent(HalterAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        """As for any session, with the arm's name beside it."""
+        """As for any session, with the arm's name beside it. The tokens and cost are those of the
+        new prompt, since the try was paid for before."""
         super().populate_context_post_run(context)
         context.metadata = {**(context.metadata or {}), "arm": self._carried_on.arm}
 

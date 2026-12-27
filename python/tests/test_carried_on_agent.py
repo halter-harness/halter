@@ -16,7 +16,12 @@ from halter_harness.carried_on_agent import PRINTED_AFTER, TRIED_AGAIN, CarriedO
 from halter_harness.harbor_agent import BINARY, INSTRUCTION, PROFILE, SESSIONS
 from halter_harness.inspected_tries import folder_of
 from halter_harness.inspector_agent import CHANGES, FILES_BEFORE, RECORD, rebuild_command
-from halter_harness.reports_tried_again import note_shared_files_command, try_again_script
+from halter_harness.reports_to_check import read_reports
+from halter_harness.reports_tried_again import (
+    note_shared_files_command,
+    report_script,
+    try_again_script,
+)
 
 TRY_AGAIN = f"bash {TRIED_AGAIN}/try-again.sh"
 SESSION = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
@@ -118,7 +123,9 @@ def test_each_report_is_tried_again_after_the_session(
 ) -> None:
     sandbox = TaskSandbox()
     commands = ran(agent(setup_files, tmp_path, gives_reports=False), sandbox)
-    assert sandbox.uploads[f"{TRIED_AGAIN}/report-1.sh"].decode().endswith("bash -c 'cat days'\n")
+    assert sandbox.uploads[f"{TRIED_AGAIN}/report-1.sh"].decode() == report_script(
+        read_reports(tmp_path / "tries/calendar-days/2")[0]
+    )
     script = sandbox.uploads[f"{TRIED_AGAIN}/try-again.sh"].decode()
     assert script == try_again_script(1, TRIED_AGAIN, PRINTED_AFTER)
     assert commands[-1].endswith(TRY_AGAIN)
@@ -140,3 +147,22 @@ def test_the_results_can_tell_the_arm(setup_files: dict[str, Path], tmp_path: Pa
     context: Any = AgentContext()
     agent(setup_files, tmp_path, gives_reports=False).populate_context_post_run(context)
     assert context.metadata["arm"] == "with-reports"
+
+
+def test_harbor_is_given_the_cost_of_the_new_prompt_alone(
+    setup_files: dict[str, Path], tmp_path: Path
+) -> None:
+    made = agent(setup_files, tmp_path, gives_reports=False)
+    session = made.logs_dir / "halter/s1"
+    session.mkdir(parents=True)
+    usage = {"input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 3, "cache_write_tokens": 4}
+    line = {
+        "type": "prompt_ended",
+        "reason": "completed",
+        "prompt_totals": {"cost_usd": 0.25, "usage": usage},
+        "session_totals": {"cost_usd": 1.0, "usage": usage},
+    }
+    (session / "record.jsonl").write_text(json.dumps(line) + "\n")
+    context: Any = AgentContext()
+    made.populate_context_post_run(context)
+    assert context.cost_usd == 0.25
