@@ -244,6 +244,22 @@ def test_no_session_starts_that_could_pass_the_cap(
     assert not list(bench.out.glob("sessions/*/halter"))
 
 
+def test_every_running_session_is_taken_to_cost_the_most_it_may(bench: Bench) -> None:
+    assert bench.step("run") == 0
+    ended = sorted((bench.out / "sessions").iterdir())
+    for number in range(4):
+        most = long_line_test.most_usd_with_one_more(bench.out, set(ended[:number]))
+        assert most == pytest.approx(0.02 * (6 - number) + 0.25 * (number + 1))
+
+
+def test_a_build_that_can_not_be_started_is_refused(
+    bench: Bench, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (bench.halters / "today").unlink()
+    assert bench.step("run") == 1
+    assert "can't be started" in capsys.readouterr().out
+
+
 def test_a_finished_run_asks_nothing_again(bench: Bench) -> None:
     assert bench.step("run") == 0
     bench.does(ends={"today": "model_error", "shortened": "model_error"})

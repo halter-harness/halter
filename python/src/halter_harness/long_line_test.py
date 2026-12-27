@@ -144,8 +144,7 @@ def run(halters: dict[str, Path], experiment: Path, out: Path) -> list[str]:
         if _is_whole(folder):
             return None
         with lock:
-            most = _spent_usd(out, running) + SESSION_USD * (len(running) + 1)
-            if most > cap_usd:
+            if most_usd_with_one_more(out, running) > cap_usd:
                 return session.name
             running.add(folder)
         made = folder / "made"
@@ -196,6 +195,12 @@ def _spent_usd(out: Path, running: Collection[Path] = ()) -> float:
     """What everything in `out` has cost, without the sessions in `running`, which can't say yet."""
     ended = [folder for folder in (out / "sessions").glob("*") if folder not in running]
     return sum(_cost_usd(lines_so_far(folder / "halter")) for folder in ended)
+
+
+def most_usd_with_one_more(out: Path, running: Collection[Path]) -> float:
+    """The most that everything in `out` can come to when one more session starts beside those in
+    `running`."""
+    return _spent_usd(out, running) + SESSION_USD * (len(running) + 1)
 
 
 def _cost_usd(lines: Sequence[dict[str, Any]]) -> float:
