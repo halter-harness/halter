@@ -202,18 +202,23 @@ fn helper_ended(helper: u32, outcome: &HelperOutcome, used: &Totals) -> String {
     format!("helper {helper} ended: {outcome}, {}\n", used_words(used))
 }
 
+/// How the helper with this number ended, as `lines` have it.
+pub(crate) fn end_of_helper(lines: &[Line], number: u32) -> Option<&HelperOutcome> {
+    lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::HelperEnded {
+            helper, outcome, ..
+        } if *helper == number => Some(outcome),
+        _ => None,
+    })
+}
+
 /// The words on an inspection that was not done when it ended, for the line that tells what it showed,
 /// the last of `lines`. None for any other line, and for one that came to its end.
 pub(crate) fn ended_early(lines: &[Line], line: &Line) -> Option<String> {
-    let Entry::Inspected { .. } = &line.entry else {
+    let Entry::Inspected { helper, .. } = &line.entry else {
         return None;
     };
-    // The line comes right after the inspector's end.
-    let outcome = lines.iter().rev().find_map(|line| match &line.entry {
-        Entry::HelperEnded { outcome, .. } => Some(outcome),
-        _ => None,
-    })?;
-    let why = match outcome {
+    let why = match end_of_helper(lines, *helper)? {
         HelperOutcome::Ended {
             end: EndReason::Completed,
         } => return None,
@@ -235,20 +240,10 @@ fn inspected(findings: &[Fault], dropped: usize, left: Option<&str>) -> String {
         count => format!("The inspector showed {count} faults.\n"),
     };
     for (number, fault) in (1..).zip(findings) {
-        let broken = match &fault.broken {
-            Broken::Words(words) => format!("The task says: {}", in_one_row(words)),
-            Broken::TestFile(file) => format!("A test of the project fails: {}", in_one_row(file)),
-        };
-        let problem = in_one_row(&fault.problem);
-        // Writing to a string never fails.
-        let _ = write!(
-            text,
-            "\n{number}. {problem}\n   {broken}\n   Command:\n{}   Printed:\n{}",
-            set_in(&fault.command),
-            set_in(&fault.printed)
-        );
+        text.extend(["\n", &fault_text(number, fault)]);
     }
     if dropped > 0 {
+        // Writing to a string never fails.
         let _ = write!(
             text,
             "\nReports left out, because the inspector could not show them: {dropped}\n"
@@ -258,6 +253,20 @@ fn inspected(findings: &[Fault], dropped: usize, left: Option<&str>) -> String {
         text.extend(["\n", &in_one_row(left), "\n"]);
     }
     text
+}
+
+/// All of the fault with this number.
+pub(crate) fn fault_text(number: usize, fault: &Fault) -> String {
+    let broken = match &fault.broken {
+        Broken::Words(words) => format!("The task says: {}", in_one_row(words)),
+        Broken::TestFile(file) => format!("A test of the project fails: {}", in_one_row(file)),
+    };
+    let problem = in_one_row(&fault.problem);
+    format!(
+        "{number}. {problem}\n   {broken}\n   Command:\n{}   Printed:\n{}",
+        set_in(&fault.command),
+        set_in(&fault.printed)
+    )
 }
 
 /// The lines of `text`, set in below a heading of a fault.

@@ -20,6 +20,7 @@ mod what_ran;
 
 pub(crate) use faults::{answer_to_a_report, faults_in, report_tool};
 pub(crate) use points::points_in;
+pub(crate) use recorded_work::work_up_to;
 pub use recorded_work::{RecordedWork, recorded_work};
 pub(crate) use what_ran::what_ran;
 

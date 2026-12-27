@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::{self, Sender, UnboundedReceiver};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -58,11 +58,16 @@ impl RunningHelpers {
         number: u32,
         handle: SessionHandle,
         hooks_changed: UnboundedReceiver<Vec<SwitchedHook>>,
+        events: Sender<Event>,
     ) {
         let (stop, stopped) = oneshot::channel();
         self.stops.push(stop);
         self.runs.spawn(async move {
-            let run = followed(handle, only_when_sent(stopped), hooks_changed).await;
+            let progress = Progress {
+                helper: number,
+                events,
+            };
+            let run = followed(handle, only_when_sent(stopped), hooks_changed, &progress).await;
             (number, run)
         });
     }
@@ -255,7 +260,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let handle = self.start_helper(helper, start)?;
         let (hook_changes, hooks_changed) = mpsc::unbounded_channel();
         self.log.hook_changes.push(hook_changes);
-        running.add(number, handle, hooks_changed);
+        running.add(number, handle, hooks_changed, self.log.events.clone());
         Ok(())
     }
 
@@ -476,13 +481,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 }
 
-/// Reads what a helper's session does until it has ended. Once `stop` resolves, the session is told
-/// to end. Each change to the user's hooks that comes from `hooks_changed` is one for the helper's
-/// session too.
+/// Tells the client how far a helper is.
+struct Progress {
+    /// The helper's number.
+    helper: u32,
+    events: Sender<Event>,
+}
+
+impl Progress {
+    /// Tells of the model calls in `lines`, the helper's own record so far.
+    fn tell(&self, lines: &[Line]) {
+        let is_call = |line: &&Line| matches!(line.entry, Entry::TurnStarted { .. });
+        let calls = u32::try_from(lines.iter().filter(is_call).count()).unwrap_or(u32::MAX);
+        // A client that is behind misses this one, and the next one says more.
+        let _ = self.events.try_send(Event::HelperProgress {
+            helper: self.helper,
+            calls,
+        });
+    }
+}
+
+/// Reads what a helper's session does until it has ended, and tells of its model calls by `progress`.
+/// Once `stop` resolves, the session is told to end. Each change to the user's hooks that comes from
+/// `hooks_changed` is one for the helper's session too.
 async fn followed(
     mut handle: SessionHandle,
     stop: impl Future<Output = ()>,
     mut hooks_changed: UnboundedReceiver<Vec<SwitchedHook>>,
+    progress: &Progress,
 ) -> Result<HelperRun, SessionError> {
     let mut lines = Vec::new();
     let mut stop = pin!(stop);
@@ -501,7 +527,13 @@ async fn followed(
                 let _ = handle.commands.send(Command::Change(change)).await;
             }
             event = handle.events.recv() => match event {
-                Some(Event::Recorded(line)) => lines.push(line),
+                Some(Event::Recorded(line)) => {
+                    let is_call = matches!(line.entry, Entry::TurnStarted { .. });
+                    lines.push(line);
+                    if is_call {
+                        progress.tell(&lines);
+                    }
+                }
                 Some(_) => {}
                 None => break,
             },

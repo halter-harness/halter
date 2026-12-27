@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  [x] A leap day is refused in
+          2028.
+      ↑ ↓ choose
+      space take the tick away
+      return send 1 to the model
+      r read all of this fault
+      i inspect the work again
+
+   esc go back           cost $0.0076
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+

@@ -209,9 +209,9 @@ fn an_inspection_is_never_the_last_session_and_an_earlier_one_can_be_named() {
 }
 
 #[test]
-fn the_sessions_own_model_inspects_unless_a_profile_names_another() {
+fn the_sessions_own_model_inspects_unless_a_flag_or_the_policy_names_another() {
     let nothing = || vec![text(POINTS), text("All points hold.")];
-    let replies = [vec![text("Done.")], nothing(), nothing()]
+    let replies = [vec![text("Done.")], nothing(), nothing(), nothing()]
         .into_iter()
         .flatten()
         .collect();
@@ -227,6 +227,10 @@ fn the_sessions_own_model_inspects_unless_a_profile_names_another() {
 
     printed(&inspect(&scratch, &[]));
     printed(&inspect(&scratch, &["--profile", other.to_str().unwrap()]));
+    fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+    let policy = format!("[inspect]\nprofile = \"{}\"\n", other.display());
+    fs::write(scratch.path().join("home/.halter/policy.toml"), policy).unwrap();
+    printed(&inspect(&scratch, &[]));
 
     let models: Vec<Value> = server
         .requests()
@@ -234,7 +238,7 @@ fn the_sessions_own_model_inspects_unless_a_profile_names_another() {
         .map(|request| request.body["model"].clone())
         .collect();
     let (own, other) = ("example-model-1", "example-model-2");
-    assert_eq!(models, [own, own, own, other, other]);
+    assert_eq!(models, [own, own, own, other, other, other, other]);
 }
 
 #[test]

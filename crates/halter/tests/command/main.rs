@@ -29,6 +29,7 @@ mod given_more;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;
 mod inspect;
+mod inspect_here;
 mod inspect_session;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

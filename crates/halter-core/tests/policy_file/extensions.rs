@@ -317,6 +317,23 @@ fn the_advisor_is_the_one_the_users_file_names_out_of_reach_of_commands() {
 }
 
 #[test]
+fn the_inspector_is_the_one_the_users_file_names_out_of_reach_of_commands() {
+    let named = "[inspect]\nprofile = \"/srv/data/inspector.toml\"\n";
+    let scratch = Scratch::new();
+    scratch.write_user(named);
+    let inspector = scratch.read().unwrap().inspector;
+    assert_eq!(inspector, Some("/srv/data/inspector.toml".into()));
+
+    let writable = "[[project]]\npath = \"/\"\nwritable = [\"/srv/data\"]\n";
+    scratch.write_user(&format!("{named}{writable}"));
+    let error = scratch.read().unwrap_err();
+    assert!(
+        matches!(&error, PolicyError::BadValue { key, .. } if key == "inspect.profile"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_repository_cannot_add_a_server_a_hook_a_search_a_helper_or_a_note_setting() {
     for (key, text) in [
         ("mcp", "[mcp.github]\ncommand = [\"/opt/github\"]\n"),
@@ -328,6 +345,7 @@ fn a_repository_cannot_add_a_server_a_hook_a_search_a_helper_or_a_note_setting()
         ("notes", "[notes]\npropose = true\n"),
         ("explore", "[explore]\nenabled = true\n"),
         ("advisor", "[advisor]\nprofile = \"/srv/a.toml\"\n"),
+        ("inspect", "[inspect]\nprofile = \"/srv/a.toml\"\n"),
     ] {
         let scratch = Scratch::new();
         scratch.write_project(text);

@@ -1,5 +1,7 @@
 //! Runs sessions that stay open: several prompts, messages added mid-run, cancels and the close.
 
+#[path = "open_session/inspecting.rs"]
+mod inspecting;
 #[path = "open_session/notes_for_change.rs"]
 mod notes_for_change;
 #[path = "open_session/pictures.rs"]
@@ -286,6 +288,8 @@ impl Opened {
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
                 | Event::NotesDone
+                | Event::HelperProgress { .. }
+                | Event::InspectionDone(_)
                 | Event::WorkspaceCopy(_)
                 | Event::RewindRefused { .. } => {}
             }

@@ -66,7 +66,8 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     let now = SystemClock.now();
-    let (profile, profile_defaults) = match &args.profile {
+    let named = args.profile.as_ref().or(policy.inspector.as_ref());
+    let (profile, profile_defaults) = match named {
         Some(file) => profile(
             file,
             None,
@@ -92,7 +93,7 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
     };
     warn_of_unapplied_settings(sandbox, &policy);
     let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
-    let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
+    let profile_file = profile_path(named.cloned()).map_err(Outcome::CannotRun)?;
     let credentials = Credentials::of_this_user();
     let places = SandboxPlaces {
         workspace: &workspace,

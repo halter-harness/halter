@@ -29,6 +29,7 @@ mod git_branch;
 mod glyphs;
 mod helpers_page;
 mod inline_text;
+mod inspection_page;
 pub(crate) mod item_lines;
 mod job_output;
 mod job_words;
@@ -96,6 +97,7 @@ use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
 use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
+use halter_core::helper::Helper;
 use halter_core::hook::Hook;
 use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
@@ -135,6 +137,7 @@ use crate::halter_home::{
 };
 use crate::held_prompts::HeldPrompts;
 use crate::hub_work::HubWork;
+use crate::inspector_setup::inspector_of;
 use crate::keep_awake::AwakeAtWork;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
@@ -165,7 +168,7 @@ use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
 use crate::ui::settings_page::{InForce, WaitForModel};
-use crate::ui::state::{Action, Activity, State};
+use crate::ui::state::{Action, Activity, InspectorModel, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
 use crate::when_asked_choice::{allow_warning, warn_of_allow};
@@ -346,6 +349,8 @@ struct Shown {
     began_with: Vec<String>,
     /// The model it goes by.
     model: ModelSettings,
+    /// What inspects its work when the user asks, or why nothing can.
+    inspector: Result<Helper, String>,
 }
 
 impl Shown {
@@ -844,11 +849,8 @@ fn ready_again(
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
-    in_force.told_of = manifest
-        .tools
-        .iter()
-        .map(|tool| tool.name.clone())
-        .collect();
+    let told_of = manifest.tools.iter().map(|tool| tool.name.clone());
+    in_force.told_of = told_of.collect();
     let facts = facts(
         &manifest.profile,
         "The session's own.".to_owned(),
@@ -871,6 +873,8 @@ fn ready_again(
         Path::new(&manifest.workspace),
         &sessions_folder.join(session_id),
     )?;
+    let session = ForSession::of(session_id, recorded_sandbox(manifest));
+    let inspector = inspector_of(&setup.policy, &manifest.profile, &model, &session);
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
@@ -884,6 +888,7 @@ fn ready_again(
             warned: Vec::new(),
             began_with: Vec::new(),
             model: settings,
+            inspector,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1071,6 +1076,8 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
+    let session = ForSession::of(&setup.session_id, setup.sandbox);
+    let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -1081,6 +1088,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             warned: Vec::new(),
             began_with: Vec::new(),
             model: settings,
+            inspector,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1766,6 +1774,10 @@ fn show_session(
         stop_picking: Arc::clone(&stop_picking),
     };
     drawn.state.skills = skills;
+    let inspector = shown.inspector.as_ref();
+    drawn.state.inspector = inspector
+        .map(|inspector| InspectorModel::of(&inspector.profile.model, &shown.model))
+        .map_err(Clone::clone);
     match &begins.before {
         Before::Nothing => {}
         Before::Earlier(lines) => drawn.state.show_earlier(lines),
@@ -1872,7 +1884,7 @@ async fn run_both(
                 }
                 leaving |= leaves(action.as_ref());
                 // The send fails only once the session has ended, and then its events close.
-                if let Some(command) = session_command(action) {
+                if let Some(command) = asked_of_the_session(action, &shown) {
                     let _ = handle.commands.send(command).await;
                 }
             }
@@ -2004,6 +2016,7 @@ fn in_place_of(
             | Action::StopJob(_)
             | Action::Compact(_)
             | Action::WriteNotesFor(_)
+            | Action::Inspect
             | Action::Quit,
         )
         | None => None,
@@ -2122,8 +2135,19 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
     std::path::absolute(&file).unwrap_or(file)
 }
 
-/// What the screen's `action` asks of the session, or none for what is done here with the files of a
-/// message. A screen that has gone ends the session as a quit does.
+/// What the screen's `action` asks of the session that is `shown`, or none for what is done here.
+fn asked_of_the_session(action: Option<Action>, shown: &Shown) -> Option<Command> {
+    if !matches!(action, Some(Action::Inspect)) {
+        return session_command(action);
+    }
+    // The screen says why there is no inspector, and asks for none then.
+    let inspector = shown.inspector.as_ref().ok()?;
+    Some(Command::Inspect(Box::new(inspector.clone())))
+}
+
+/// What `action` asks of the session, or none for what is done here, which concerns the files of a
+/// message, and for an inspection, which needs the inspector. A screen that has gone ends the
+/// session as a quit does.
 fn session_command(action: Option<Action>) -> Option<Command> {
     let Some(action) = action else {
         return Some(Command::Close);
@@ -2148,7 +2172,8 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::UseNewKey
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
-        Action::SendWithFiles(..)
+        Action::Inspect
+        | Action::SendWithFiles(..)
         | Action::ReadFile(_)
         | Action::ListFiles(_)
         | Action::FindDropped { .. }

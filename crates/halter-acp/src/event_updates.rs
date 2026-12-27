@@ -261,6 +261,8 @@ impl EventUpdates {
             | Event::RewindDifferences { .. }
             | Event::Changes(_)
             | Event::NotesDone
+            | Event::HelperProgress { .. }
+            | Event::InspectionDone(_)
             | Event::RewindRefused { .. } => Vec::new(),
         }
     }

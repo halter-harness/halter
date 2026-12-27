@@ -504,32 +504,14 @@ fn a_check_in_the_list_says_whether_it_passed_and_else_how_its_output_ends() {
 }
 
 #[test]
-fn an_inspection_in_the_list_names_each_fault_with_the_command_that_shows_it() {
-    let fault = |problem: &str| {
-        json!({"words": "never negative", "problem": problem, "command": "python\ncheck.py",
-            "printed": "-1"})
-    };
+fn an_inspection_is_not_in_the_list_since_the_user_says_what_the_model_hears_of_it() {
+    let fault = json!({"words": "never negative", "problem": "It is negative.",
+        "command": "python check.py", "printed": "-1"});
     let mut record = Record::new();
-    for findings in [
-        vec![],
-        vec![fault("It is negative.")],
-        vec![fault("It is negative."), fault("It is late.")],
-    ] {
-        let inspected = json!({"helper": 1, "points": [], "findings": findings, "dropped": [],
-            "put_back": [], "repository_moved": false});
-        record.add("inspected", inspected);
-    }
-    assert_eq!(
-        what_ran(&record.whole()),
-        [
-            "#1 an inspection of your work showed no fault".to_owned(),
-            "#2 an inspection of your work showed 1 fault".to_owned(),
-            "    It is negative. (shown by `python check.py`)".to_owned(),
-            "#3 an inspection of your work showed 2 faults".to_owned(),
-            "    It is negative. (shown by `python check.py`)".to_owned(),
-            "    It is late. (shown by `python check.py`)".to_owned(),
-        ]
-    );
+    let inspected = json!({"helper": 1, "points": [], "findings": [fault], "dropped": [],
+        "put_back": [], "repository_moved": false});
+    record.add("inspected", inspected);
+    assert_eq!(what_ran(&record.whole()), Vec::<String>::new());
 }
 
 fn rewound(target: u64, kind: &str, left_alone: &Value, untouched: &Value) -> Value {

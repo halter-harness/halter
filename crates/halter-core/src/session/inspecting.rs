@@ -5,16 +5,22 @@ use std::sync::Arc;
 
 use super::helper_call::{HelperRun, Said};
 use super::kept_work::{Left, WorkspaceState};
-use super::{Before, Mode, Session, SessionError, SessionHandle, SessionSetup, create, spawn};
+use super::{
+    Before, Event, InspectionEnd, KeptMessage, Mode, Session, SessionError, SessionHandle,
+    SessionSetup, create, in_time, send, spawn, unless_cancelled,
+};
 use crate::added_tool::{CallEnding, ToolAnswer};
 use crate::clock::Clock;
 use crate::context::last_words;
 use crate::event::{EndReason, Entry, Line, SessionChange};
 use crate::helper::Helper;
 use crate::inspection::TaskPoint;
-use crate::inspector::{ToInspect, answer_to_a_report, faults_in, points_in, report_tool};
+use crate::inspector::{
+    ToInspect, answer_to_a_report, faults_in, points_in, report_tool, work_up_to,
+};
 use crate::model::ModelClient;
 use crate::more_tools::MoreTools;
+use crate::rewind::RewoundSession;
 use crate::tool::shell_alone;
 use crate::when_asked::WhenAsked;
 
@@ -79,26 +85,136 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<EndReason, SessionError> {
         self.start_prompt(1, work.messages.join("\n\n").into())
             .await?;
-        let end = self.inspected(inspector, work).await?;
+        let before = match self.checkpoint_before(None, &[], &[]).await? {
+            Before::Ready { snapshot, .. } => snapshot,
+            Before::Ended(end) => return self.end_prompt(end).await,
+        };
+        let end = self.inspected(inspector, work, before).await?;
+        let end = end.map_err(|why| SessionError::InspectorNotStarted { why })?;
         self.end_prompt(end).await
     }
 
-    /// Has `inspector` inspect `work`, and writes what it found. Returns why the inspector's
-    /// conversation ended.
+    /// Has `inspector` inspect what the session did so far, while no prompt runs, and tells the client
+    /// how that ended.
+    pub(super) async fn inspect_so_far(&mut self, inspector: &Helper) -> Result<(), SessionError> {
+        // Its time is its own, and not what is left of the last prompt's.
+        self.prompt_started = self.clock.awake();
+        self.inbox.keep_messages();
+        let end = self.inspection_so_far(inspector).await;
+        let kept = self.inbox.give_kept_messages();
+        let end = end?;
+        // A job can have ended meanwhile, and nothing else looks after it before the next prompt.
+        self.undo_of_jobs_in_git().await?;
+        self.start_or_write(kept).await?;
+        send(&self.log.events, Event::InspectionDone(end)).await;
+        Ok(())
+    }
+
+    /// Lets the messages `kept` start the next prompt. In a session that is closing none comes, so
+    /// they are written for the prompt after the session is opened again.
+    async fn start_or_write(&mut self, kept: Vec<KeptMessage>) -> Result<(), SessionError> {
+        if !self.inbox.closing {
+            self.inbox.start_with(kept);
+            return Ok(());
+        }
+        for message in kept {
+            self.write(message.during(self.prompt)).await?;
+        }
+        Ok(())
+    }
+
+    /// A snapshot that can put the work back, or what to answer when there is none.
+    async fn needed_snapshot(&mut self) -> Result<Result<String, InspectionEnd>, SessionError> {
+        Ok(match self.checkpoint_before(None, &[], &[]).await? {
+            Before::Ended(end) => Err(InspectionEnd::Stopped { end }),
+            Before::Ready { snapshot, .. } => snapshot.ok_or_else(|| {
+                let why = "Nothing was inspected, since Halter needs a checkpoint to put back what \
+                           the inspector changes, and it has none.";
+                InspectionEnd::NotStarted {
+                    why: why.to_owned(),
+                }
+            }),
+        })
+    }
+
+    async fn inspection_so_far(
+        &mut self,
+        inspector: &Helper,
+    ) -> Result<InspectionEnd, SessionError> {
+        let now = match self.needed_snapshot().await? {
+            Ok(now) => now,
+            Err(end) => return Ok(end),
+        };
+        let left = self.limits.time_left(self.prompt_time());
+        let lines = self.log.lines.clone();
+        let sessions_dir = self.log.record.sessions_dir().to_owned();
+        let Session {
+            checkpoints,
+            clock,
+            id,
+            inbox,
+            log,
+            mask,
+            prompt,
+            workspace,
+            ..
+        } = self;
+        let session = RewoundSession {
+            lines: &lines,
+            id,
+            sessions_dir: &sessions_dir,
+            workspace,
+            jobs: checkpoints.jobs(),
+            mask,
+        };
+        let reading = in_time(work_up_to(session, now, &*clock), left, &*clock);
+        let read = match unless_cancelled(reading, inbox, log, &*clock, *prompt).await? {
+            None => {
+                return Ok(InspectionEnd::Stopped {
+                    end: EndReason::Cancelled,
+                });
+            }
+            Some(None) => {
+                return Ok(InspectionEnd::Stopped {
+                    end: EndReason::TimeCap,
+                });
+            }
+            Some(Some(read)) => read,
+        };
+        if read.work.messages.is_empty() {
+            let why = "Nothing was inspected, since you have asked for nothing yet.".to_owned();
+            return Ok(InspectionEnd::NotStarted { why });
+        }
+        // What somebody changed while the diff was read is theirs, so it is not to be put back.
+        let before = match self.needed_snapshot().await? {
+            Ok(before) => Some(before),
+            Err(end) => return Ok(end),
+        };
+        Ok(match self.inspected(inspector, read.work, before).await? {
+            Ok(end) => InspectionEnd::Ended {
+                end,
+                no_diff: read.no_diff,
+            },
+            Err(why) => InspectionEnd::NotStarted { why },
+        })
+    }
+
+    /// Has `inspector` inspect `work`, and writes what it found. What it changes is put back as the
+    /// snapshot `before` has it, and stays without one. Returns why the inspector's conversation
+    /// ended, or why it can't start, as a sentence.
     async fn inspected(
         &mut self,
         inspector: &Helper,
         work: ToInspect,
-    ) -> Result<EndReason, SessionError> {
+        before: Option<String>,
+    ) -> Result<Result<EndReason, String>, SessionError> {
         let work = Arc::new(work);
-        let before = match self.checkpoint_before(None, &[], &[]).await? {
-            Before::Ready { snapshot, .. } => snapshot,
-            Before::Ended(end) => return Ok(end),
-        };
         let limit = self.limits.time_left(self.prompt_time());
-        let mut start = self
-            .prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1)
-            .map_err(|why| SessionError::InspectorNotStarted { why })?;
+        let start = self.prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1);
+        let mut start = match start {
+            Ok(start) => start,
+            Err(why) => return Ok(Err(why)),
+        };
         start.workspace_before = before;
         let helper = start.number;
         let untouched = WorkspaceState::of(&self.workspace).await;
@@ -117,11 +233,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             workspace_after: after.snapshot,
         })
         .await?;
-        Ok(if after.stopped {
+        Ok(Ok(if after.stopped {
             EndReason::Cancelled
         } else {
             end
-        })
+        }))
     }
 
     /// Goes through an inspection of `work` as the inspector, and puts back what it changed in the

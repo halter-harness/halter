@@ -60,6 +60,63 @@ pub(crate) fn prompt_started(seq: u64, at: &str, text: &str) -> Event {
     )
 }
 
+/// Three lines from `seq` on, of an inspection that ended for `reason` and showed `faults`.
+pub(crate) fn inspection(seq: u64, reason: &str, faults: &Value) -> [Event; 3] {
+    let at = "00:45.000";
+    let started = json!({
+        "helper": 1,
+        "role": "inspector",
+        "model": "example-model-1",
+        "record": "helpers/1/record.jsonl",
+    });
+    let ended = json!({
+        "helper": 1,
+        "outcome": "ended",
+        "reason": reason,
+        "used": {
+            "turns": 9,
+            "usage": {
+                "input_tokens": 4000,
+                "cache_read_tokens": 9000,
+                "cache_write_tokens": 0,
+                "output_tokens": 500
+            },
+            "cost_usd": 0.00345
+        },
+    });
+    let inspected = json!({
+        "helper": 1,
+        "points": [],
+        "findings": faults,
+        "dropped": [],
+        "put_back": [],
+        "repository_moved": false,
+    });
+    [
+        line(seq, at, "helper_started", started),
+        line(seq + 1, at, "helper_ended", ended),
+        line(seq + 2, at, "inspected", inspected),
+    ]
+}
+
+/// A fault against the words of the task, and one that a test of the project shows.
+pub(crate) fn two_faults() -> Value {
+    json!([
+        {
+            "problem": "A leap day is refused in 2028.",
+            "words": "fix the failing date test",
+            "command": "python - <<'END'\nfrom dates import valid\nprint(valid(2028, 2, 29))\nEND",
+            "printed": "False\n",
+        },
+        {
+            "problem": "The tests of the week view fail.",
+            "test_file": "tests/test_week.py",
+            "command": "pytest -q tests/test_week.py",
+            "printed": "1\n2\n3\n4\n5\n6\n7\n8\n1 failed\n",
+        },
+    ])
+}
+
 pub(crate) fn turn_started(seq: u64, at: &str) -> Event {
     line(
         seq,

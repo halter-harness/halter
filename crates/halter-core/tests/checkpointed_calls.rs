@@ -354,6 +354,8 @@ impl Running {
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
                 | Event::NotesDone
+                | Event::HelperProgress { .. }
+                | Event::InspectionDone(_)
                 | Event::WorkspaceCopy(_)
                 | Event::RewindRefused { .. } => {}
             }

@@ -4,6 +4,7 @@
 mod arriving_files;
 mod background_jobs;
 mod helpers;
+mod inspecting;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -44,7 +45,7 @@ use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
-use halter_core::profile::Profile;
+use halter_core::profile::{ModelSettings, Profile};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
@@ -102,6 +103,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::helpers_page::HelpersPage;
+use crate::ui::inspection_page::InspectionPage;
 use crate::ui::item_lines::{plain, token_count};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
@@ -360,6 +362,8 @@ pub(crate) enum Action {
     Rewind(RewindTo),
     /// Stop the background job with this number.
     StopJob(u32),
+    /// Have the session's inspector try the work.
+    Inspect,
     /// Compact the older turns before the next turn, and have the model keep this in its notes.
     Compact(Option<String>),
     /// Start a new session, and close this one once that has started.
@@ -565,6 +569,8 @@ pub(crate) enum Page {
     Closing(Box<ClosingPage>),
     /// What happened in the session.
     Report(Box<ReportPage>),
+    /// The faults that the last inspection showed.
+    Inspection(Box<InspectionPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -580,6 +586,26 @@ pub(crate) enum Activity {
     /// The session was opened again on a prompt that never ended, and nothing of it runs until
     /// the user says what to do with it.
     CutOff,
+}
+
+/// Whose model inspects the session's work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectorModel {
+    /// The session's own.
+    Own,
+    /// The one of a profile that the policy file names, which may be anywhere.
+    Another,
+}
+
+impl InspectorModel {
+    /// Whose model `inspector` is in a session on the model `own`.
+    pub(crate) fn of(inspector: &ModelSettings, own: &ModelSettings) -> InspectorModel {
+        if inspector == own {
+            InspectorModel::Own
+        } else {
+            InspectorModel::Another
+        }
+    }
 }
 
 /// What the steps of the check have in place of a tool call's id.
@@ -612,6 +638,10 @@ pub(crate) struct State {
     pub(crate) writing: TextArea<'static>,
     /// What the session is doing.
     pub(crate) activity: Activity,
+    /// The model that inspects the work, or why none can, in a sentence.
+    pub(crate) inspector: Result<InspectorModel, String>,
+    /// How many model calls the inspection that runs has made, or none while none runs.
+    pub(crate) inspecting: Option<u32>,
     /// When the first try of the latest model call that failed ended.
     call_failing_since: Option<Timestamp>,
     /// The wait for a model that can't be reached, while there is one.
@@ -884,6 +914,8 @@ impl State {
             skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
+            inspector: Ok(InspectorModel::Own),
+            inspecting: None,
             call_failing_since: None,
             model_wait: None,
             meter: None,
@@ -1058,6 +1090,13 @@ impl State {
                 }
             }
             Event::RewindRefused { to, why } => self.rewind_was_refused(to, why),
+            // An explorer's calls are told of too, and nothing shows them.
+            Event::HelperProgress { calls, .. } => {
+                if let Some(so_far) = &mut self.inspecting {
+                    *so_far = calls;
+                }
+            }
+            Event::InspectionDone(end) => self.inspection_done(end),
         }
     }
 
@@ -1082,7 +1121,8 @@ impl State {
                 | Page::Jobs(_)
                 | Page::Helpers(_)
                 | Page::Closing(_)
-                | Page::Report(_),
+                | Page::Report(_)
+                | Page::Inspection(_),
             )
             | None
                 if chosen =>
@@ -1105,7 +1145,8 @@ impl State {
                 | Page::Jobs(_)
                 | Page::Helpers(_)
                 | Page::Closing(_)
-                | Page::Report(_),
+                | Page::Report(_)
+                | Page::Inspection(_),
             )
             | None => {}
         }
@@ -1441,6 +1482,7 @@ impl State {
                 {
                     question.no_job_runs();
                 }
+                self.tell_what_an_inspection_showed(record, line);
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
                 }
@@ -2043,7 +2085,8 @@ impl State {
             | Page::Jobs(_)
             | Page::Helpers(_)
             | Page::Closing(_)
-            | Page::Report(_),
+            | Page::Report(_)
+            | Page::Inspection(_),
         ) = &self.page
             && !control
         {
@@ -2152,6 +2195,7 @@ impl State {
                 self.key_in_report(code);
                 None
             }
+            Some(Page::Inspection(_)) => self.key_in_inspection(code),
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
     }
@@ -2243,7 +2287,8 @@ impl State {
                 | Page::Jobs(_)
                 | Page::Helpers(_)
                 | Page::Closing(_)
-                | Page::Report(_),
+                | Page::Report(_)
+                | Page::Inspection(_),
             )
             | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
@@ -3248,7 +3293,11 @@ impl State {
             );
         let waits = matches!(
             command,
-            SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
+            SlashCommand::New
+                | SlashCommand::Resume
+                | SlashCommand::Rewind
+                | SlashCommand::Diff
+                | SlashCommand::Inspect
         );
         if (held || waits)
             && let Some(busy) = self.busy_with()
@@ -3301,6 +3350,7 @@ impl State {
                 return Some(Action::ReadChanges);
             }
             SlashCommand::Report => return self.open_report(),
+            SlashCommand::Inspect => return self.inspect(),
             SlashCommand::Settings => {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
@@ -6078,9 +6128,10 @@ mod tests {
             line(3, "00:02.000", "inspected", fields)
         };
         let mut state = working();
-        let before = state.items.len();
         state.take_event(inspected(&[]));
-        assert_eq!(state.items.len(), before);
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text.contains("no fault"))
+        );
         state.take_event(inspected(&["a\u{1b}.db"]));
         let expected = "The inspection changed these, and Halter could not put them back: \
                         a\\u{1b}.db.";
@@ -6744,10 +6795,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 15);
+        assert_eq!(choices.len(), 16);
         assert_eq!(chosen, 0);
 
-        for _ in 0..13 {
+        for _ in 0..14 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -7138,10 +7189,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..15 {
+        for _ in 0..16 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 14);
+        assert_eq!(state.command_list().1, 15);
 
         typed(&mut state, "v");
 
@@ -7892,6 +7943,8 @@ mod tests {
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
                 | Event::NotesDone
+                | Event::HelperProgress { .. }
+                | Event::InspectionDone(_)
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }

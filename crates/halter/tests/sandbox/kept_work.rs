@@ -17,15 +17,17 @@ use halter_core::policy::Policy;
 use halter_core::record::read_lines;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, SessionHandle, SessionSetup, inspect};
+use halter_core::session::{
+    Command, Event, InspectionEnd, SessionHandle, SessionSetup, inspect, open,
+};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::time::timeout;
 
-use crate::host_question::{SESSION, Scratch, clock, done, reply};
+use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply};
 use crate::session_changes::real_store;
-use crate::support::within_3_seconds;
+use crate::support::{while_it_goes_on, within_3_seconds};
 
 type Setup = SessionSetup<halter_core::clock::ManualClock>;
 
@@ -241,6 +243,49 @@ async fn files_an_inspection_changed_are_as_they_were_and_what_others_changed_st
             snapshots: (true, true),
         }
     );
+}
+
+#[tokio::test]
+async fn an_open_session_shows_its_changes_to_an_inspector_and_keeps_them() {
+    let scratch = Scratch::new();
+    let work = make_work(&scratch);
+    let setup = with_store(&scratch).await;
+    let profile = setup.profile.clone();
+    let own = ScriptedModel::new(vec![runs(1, "echo counted > edited.txt"), done()]);
+    let mut session = open(setup, own, None).expect("the session opens");
+    let send = |command| {
+        let commands = session.commands.clone();
+        async move { commands.send(command).await.expect("it takes commands") }
+    };
+    send(Command::Message("Count.".to_owned())).await;
+    while_it_goes_on(prompt_end(&mut session.events)).await;
+    let expected = files_in(&work);
+
+    let model = ScriptedModel::new(vec![done(), runs(1, CHANGES_FILES), done()]);
+    let inspector = inspector(profile, SharedModel::new(model.clone()));
+    send(Command::Inspect(Box::new(inspector))).await;
+    let end = while_it_goes_on(async {
+        loop {
+            let event = session.events.recv().await;
+            if let Event::InspectionDone(end) = event.expect("the session goes on") {
+                return end;
+            }
+        }
+    })
+    .await;
+
+    let completed = InspectionEnd::Ended {
+        end: EndReason::Completed,
+        no_diff: None,
+    };
+    assert_eq!(end, completed);
+    let told = format!("{:?}", model.requests()[1]);
+    assert!(told.contains("+counted"), "{told}");
+    assert_eq!(files_in(&work), expected);
+    assert_eq!(expected["edited.txt"], "counted\n");
+    send(Command::Close).await;
+    let ended = within_3_seconds(session.finish()).await;
+    ended.expect("the session ends cleanly");
 }
 
 #[tokio::test]

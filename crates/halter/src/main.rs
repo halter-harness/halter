@@ -31,6 +31,7 @@ mod hosted_servers;
 mod hub_work;
 mod inherited_files;
 mod inspect;
+mod inspector_setup;
 mod install_facts;
 mod job_numbers;
 mod keep_awake;

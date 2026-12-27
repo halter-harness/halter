@@ -3,13 +3,18 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use halter_core::helper::SharedModel;
+use halter_core::inspector::inspector;
 use halter_core::nested_git::GitFindings;
+use halter_core::session_checkpoints::CheckpointSetup;
 
 use super::killed::stopped;
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::nested_git::with_a_watch_that;
 use crate::nested_git::{MAKE_LIB, PLANT, undone};
+use crate::session_changes::real_store;
+use crate::support::while_it_goes_on;
 
 /// Why nobody looked after a job that Halter was killed with.
 const CUT_OFF: &str = "Halter stopped while it ran";
@@ -136,6 +141,62 @@ async fn what_a_job_plants_is_gone_before_its_end_is_told_while_no_prompt_runs()
     fs::write(&hook, "mine").unwrap();
     open.close().await;
     assert!(hook.exists());
+}
+
+/// An inspector that lists its points and then, before it says that all of them hold, lets the job
+/// that waits at the pipe `gate` go on until the session has told of its end.
+struct WhileAJobEnds {
+    script: ScriptedModel,
+    gate: PathBuf,
+    record: PathBuf,
+}
+
+impl ModelClient for WhileAJobEnds {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        if self.script.requests().len() == 1 {
+            fs::write(&self.gate, "go\n").expect("the job reads the pipe");
+            let record = || fs::read_to_string(&self.record).expect("the session has a record");
+            while !record().contains("\"job_ended\"") {
+                tokio::task::yield_now().await;
+            }
+        }
+        self.script.call(request, deltas).await
+    }
+}
+
+#[tokio::test]
+async fn what_a_job_plants_is_gone_after_an_inspection_during_which_it_ended() {
+    let scratch = open_to_all();
+    let job = format!("mkfifo gate; echo up; read -r _ < gate; {MAKE_LIB} && {PLANT}");
+    let mut setup = with_jobs(scratch.setup(Policy::default()));
+    let store = within_3_seconds(real_store(&scratch, &setup.clock)).await;
+    setup.checkpoints = CheckpointSetup::On(Box::new(store));
+    let model = WhileAJobEnds {
+        script: ScriptedModel::new(vec![done(), done()]),
+        gate: scratch.0.join("work/gate"),
+        record: scratch.sessions().join(SESSION).join("record.jsonl"),
+    };
+    let inspector = inspector(setup.profile.clone(), SharedModel::new(model));
+    let mut open = Open::with(setup, vec![start_job(&job), done(), done()]);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+
+    send(&open.session, Command::Inspect(Box::new(inspector))).await;
+    while_it_goes_on(async {
+        loop {
+            let event = open.session.events.recv().await;
+            if let Event::InspectionDone(_) = event.expect("the session goes on") {
+                return;
+            }
+        }
+    })
+    .await;
+    assert_nothing_planted(&scratch);
+    assert_eq!(told_of_git(&scratch), [(None, planted())]);
+    open.close().await;
 }
 
 #[tokio::test]

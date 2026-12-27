@@ -123,13 +123,14 @@ pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_mod
 }
 
 /// The key variables a sandboxed command must not see: the session's own, and the keys of the
-/// reviewer and the advisor the policy names, whichever setting the session runs with and whether or
-/// not the advisor is on. A profile that can't be read names no key here; a session set to `review`
-/// then fails to start on the reviewer's, and one with an advisor starts without it.
+/// reviewer, the advisor and the inspector the policy names, whichever setting the session runs with
+/// and whether or not the advisor is on. A profile that can't be read names no key here; a session set
+/// to `review` then fails to start on the reviewer's, and one with an advisor starts without it.
 pub(crate) fn hidden_keys(session_keys: Vec<String>, policy: &Policy) -> Vec<String> {
     let reviewer = policy.review.as_ref().map(|review| &review.profile);
     let advisor = policy.advisor.as_ref().map(|advisor| &advisor.profile);
-    let named = reviewer.into_iter().chain(advisor).filter_map(|path| {
+    let named = reviewer.into_iter().chain(advisor).chain(&policy.inspector);
+    let named = named.filter_map(|path| {
         let text = std::fs::read_to_string(path).ok()?;
         Profile::from_toml(&text).ok()?.model.api_key_env
     });
@@ -277,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reviewers_and_the_advisors_key_is_hidden_from_commands_whatever_the_setting() {
+    fn the_key_of_each_model_the_policy_names_is_hidden_from_commands_whatever_the_setting() {
         let path =
             std::env::temp_dir().join(format!("halter-reviewer-{}-keyed.toml", std::process::id()));
         std::fs::write(
@@ -298,7 +299,13 @@ mod tests {
             ..Policy::default()
         };
         let hidden_of_the_advisor = hidden_keys(Vec::new(), &advisor);
+        let inspector = Policy {
+            inspector: Some(path.clone()),
+            ..Policy::default()
+        };
+        let hidden_of_the_inspector = hidden_keys(Vec::new(), &inspector);
         std::fs::remove_file(&path).unwrap();
+        assert_eq!(hidden_of_the_inspector, ["EXAMPLE_REVIEWER_KEY"]);
         assert_eq!(hidden, ["EXAMPLE_SESSION_KEY", "EXAMPLE_REVIEWER_KEY"]);
         assert_eq!(hidden_of_the_advisor, ["EXAMPLE_REVIEWER_KEY"]);
         assert_eq!(

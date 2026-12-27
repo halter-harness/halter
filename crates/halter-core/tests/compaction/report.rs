@@ -2,7 +2,7 @@
 
 use halter_core::approval::DecidedBy;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
+use halter_core::event::{EndReason, Entry, Line, NotesFailure, ToolStatus};
 use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
 use halter_core::receipt::{LeftAlonePath, LeftAloneReason, NotTracked, RewindKind};
@@ -13,6 +13,7 @@ use halter_core::report::{
 use halter_core::rewind::differences::{FileDifference, FileDifferences};
 use halter_core::rewind::session_changes::SessionChanges;
 use halter_core::web_tools::WebTool;
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 
 use crate::made_up_record::{LONG_RUN_RECORD, Record};
@@ -142,6 +143,43 @@ fn the_time_of_a_session_adds_up_to_its_length() {
         inspection_ms: 256,
     };
     assert_eq!(each_part.length_ms(), 511);
+}
+
+#[test]
+fn the_time_after_an_inspection_between_two_prompts_is_between_prompts() {
+    let record = lines(HELPER_RECORD);
+    let inspected = |line: &Line| matches!(line.entry, Entry::Inspected { .. });
+    let inspected = record.iter().position(inspected).unwrap();
+    let started = |line: &Line| matches!(line.entry, Entry::HelperStarted { .. });
+    let started = record[..inspected].iter().rposition(started).unwrap();
+    let ended = |line: &Line| matches!(line.entry, Entry::PromptEnded { .. });
+    let ended = record.iter().position(ended).unwrap();
+    // The session and its prompt start, the prompt ends, and an inspection comes before the next.
+    let parts = [
+        (0, 0),
+        (1, 1),
+        (2, ended),
+        (4, started),
+        (8, inspected),
+        (16, 1),
+    ];
+    let told: Vec<Line> = (0..)
+        .zip(parts)
+        .map(|(seq, (second, place))| Line {
+            seq,
+            parent: u64::checked_sub(seq, 1),
+            ts: record[0].ts + SignedDuration::from_secs(second),
+            entry: record[place].entry.clone(),
+        })
+        .collect();
+
+    let by_hand = TimeSpent {
+        inspection_ms: 4_000,
+        between_prompts_ms: 1_000 + 2_000 + 8_000,
+        halter_ms: 1_000,
+        ..TimeSpent::default()
+    };
+    assert_eq!(session_report(&told, None).time, by_hand);
 }
 
 #[test]

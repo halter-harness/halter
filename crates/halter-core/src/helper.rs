@@ -31,7 +31,7 @@ use crate::tool_word::ToolWord;
 /// - It has the shell, but for an advisor, which has no tool. None can start a helper itself.
 /// - What it spends counts toward the session's limit while it runs, and stops it there.
 /// - No command, the session's own included, gets the variable that holds its model's API key.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Helper {
     /// What it is there for.
     pub role: HelperRole,
@@ -116,6 +116,13 @@ impl SharedModel {
     /// Shares `model`.
     pub fn new(model: impl ModelClient + Send + Sync + 'static) -> SharedModel {
         SharedModel(Arc::new(model))
+    }
+}
+
+impl PartialEq for SharedModel {
+    /// Whether both share one client.
+    fn eq(&self, other: &SharedModel) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
