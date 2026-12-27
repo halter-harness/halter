@@ -89,7 +89,7 @@ def carried_on_job(
         (job / made.name / "config.json").write_text(json.dumps(config))
         session = job / made.name / "agent/halter/s1"
         session.mkdir(parents=True)
-        told = [ended(cost=9.0), ended()] if lines is None else lines
+        told = [{"type": "assistant_message"}, ended(cost=9.0), ended()] if lines is None else lines
         (session / "record.jsonl").write_text("".join(json.dumps(line) + "\n" for line in told))
         if printed is not None:
             (job / made.name / "agent/printed-after").mkdir()
@@ -116,7 +116,12 @@ def counts(experiment: Path, job: Path, capsys: pytest.CaptureFixture[str]) -> d
     return json.loads(capsys.readouterr().out)
 
 
-DAYS_1, DAYS_2, SPANS_1 = ("example/days", 1), ("example/days", 2), ("example/spans", 1)
+DAYS_1, DAYS_2, SPANS_1, SPANS_2 = (
+    ("example/days", 1),
+    ("example/days", 2),
+    ("example/spans", 1),
+    ("example/spans", 2),
+)
 
 
 def test_the_arms_are_held_against_each_other(
@@ -125,24 +130,26 @@ def test_the_arms_are_held_against_each_other(
     job = carried_on_job(
         tmp_path,
         {
-            "told": {DAYS_1: True, DAYS_2: True, SPANS_1: True},
-            "asked": {DAYS_1: False, DAYS_2: True},
+            "told": {DAYS_1: True, DAYS_2: True, SPANS_1: False, SPANS_2: True},
+            "asked": {DAYS_1: False, DAYS_2: False, SPANS_1: True},
         },
     )
     counted = counts(carries_on, job, capsys)
-    assert counted["only_one_right"] == {"told and asked": [1, 0]}
+    assert counted["only_one_right"] == {"told and asked": [2, 1]}
     told, asked = counted["arms"]["told"], counted["arms"]["asked"]
-    assert (told["fixed"], asked["fixed"]) == ([2, 2], [0, 1])
-    assert (told["planned"], told["left_out"], asked["left_out"]) == (5, 2, 3)
-    assert told["true_reports_no_longer_shown"] == [0, 3]
-    assert told["cost_usd"] == 1.5
+    assert (told["fixed"], asked["fixed"]) == ([2, 3], [1, 2])
+    assert (told["planned"], told["left_out"], asked["left_out"]) == (5, 1, 2)
+    assert told["true_reports_no_longer_shown"] == [0, 4]
+    assert told["cost_usd"] == 2.0
 
 
 @pytest.mark.parametrize(
     ("grade", "lines"),
     [
         (None, None),
-        (True, [ended()]),
+        (True, []),
+        (True, [{"type": "assistant_message"}, ended()]),
+        (True, [ended(), {"type": "prompt_started"}]),
         (True, [ended(), ended("model_error")]),
         (True, [ended(), ended("cancelled")]),
     ],
@@ -161,11 +168,11 @@ def test_a_try_whose_message_got_no_answer_is_left_out(
 def test_the_cost_is_that_of_every_new_prompt(
     carries_on: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    job = carried_on_job(tmp_path, {"told": {DAYS_1: None, DAYS_2: True, SPANS_1: True}})
+    job = carried_on_job(tmp_path, {"told": {DAYS_1: None, SPANS_1: True}})
     record = next(job.glob("spans__1*/agent/halter/s1/record.jsonl"))
     record.write_text(json.dumps(ended()) + "\n" + json.dumps(ended(cost=None)) + "\n")
     told = counts(carries_on, job, capsys)["arms"]["told"]
-    assert (told["left_out"], told["cost_usd"], told["cost_unknown"]) == (3, 1.0, 1)
+    assert (told["left_out"], told["cost_usd"], told["cost_unknown"]) == (4, 0.5, 1)
 
 
 def test_a_try_that_was_graded_half_put_back_is_left_out(
