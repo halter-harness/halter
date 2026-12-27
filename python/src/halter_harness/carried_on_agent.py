@@ -16,6 +16,7 @@ from pydantic import Field
 from halter_harness.harbor_agent import INSTALL_DIR, SESSIONS, HalterAgent, HalterAgentOptions
 from halter_harness.inspected_tries import CHANGES_FILE, RECORD_FILE, folder_of
 from halter_harness.inspector_agent import CHANGES, FILES_BEFORE, RECORD, rebuild_command
+from halter_harness.job_files import CARRIED_ON
 from halter_harness.reports_to_check import Report, as_told, read_reports
 from halter_harness.reports_tried_again import (
     note_shared_files_command,
@@ -23,7 +24,6 @@ from halter_harness.reports_tried_again import (
     try_again_script,
 )
 
-CARRIED_ON = "halter-carried-on"
 # What a report's command prints after the work, a file for each report. Harbor copies it out.
 PRINTED_AFTER = "/logs/agent/printed-after"
 # Where the reports are tried again, open to the user of the sandbox.

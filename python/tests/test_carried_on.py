@@ -12,7 +12,7 @@ from test_inspector_plan import experiment as experiment
 from test_job_folder import MadeUpTrial, write_job
 
 from halter_harness.carried_on import CarriedOn, count_arm, main
-from halter_harness.carried_on_agent import CARRIED_ON
+from halter_harness.job_files import CARRIED_ON
 from halter_harness.reports_to_check import Report
 
 TOLD = {**FIRST, "name": "told", "carries_on": True, "gives_reports": True}
