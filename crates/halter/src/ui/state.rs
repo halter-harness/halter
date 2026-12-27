@@ -4292,6 +4292,9 @@ fn guard_words(guard: Guard) -> String {
         Guard::Inspection => {
             "Sent the faults that the inspection showed back to the model.".to_owned()
         }
+        Guard::CutOffReply => {
+            "The reply was cut off at the output limit. Asked the model to go on.".to_owned()
+        }
     }
 }
 
@@ -6641,6 +6644,10 @@ mod tests {
         assert_eq!(
             guard_words(Guard::Inspection),
             "Sent the faults that the inspection showed back to the model."
+        );
+        assert_eq!(
+            guard_words(Guard::CutOffReply),
+            "The reply was cut off at the output limit. Asked the model to go on."
         );
     }
 

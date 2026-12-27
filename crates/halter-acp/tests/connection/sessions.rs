@@ -138,11 +138,15 @@ async fn a_loaded_conversation_says_how_a_prompt_stopped_early() {
         &scratch,
         ScriptedModel::new(vec![
             Ok(reply(StopReason::OutputLimit, vec![text("It is a l")])),
+            Ok(reply(StopReason::OutputLimit, vec![text("It is a l")])),
+            Ok(reply(StopReason::OutputLimit, vec![text("It is a l")])),
             Err(ModelFailure::QuotaExhausted),
         ]),
     );
     first.open(&scratch).await;
-    first.ask("session/prompt", prompt("s1", "Tell me.")).await;
+    let (live, _) = first.ask("session/prompt", prompt("s1", "Tell me.")).await;
+    let asked = said("The reply was cut off at the output limit. Asked the model to go on.");
+    assert_eq!(live.iter().filter(|told| **told == asked).count(), 2);
     first.ask("session/prompt", prompt("s1", "Go on.")).await;
     first.leave().await;
 
@@ -151,7 +155,7 @@ async fn a_loaded_conversation_says_how_a_prompt_stopped_early() {
     editor.greet().await;
     let (told, _) = editor.open_again(&scratch, "session/load").await;
 
-    assert_eq!(told[2], said("The reply was cut off at its length limit."));
+    assert_eq!(told[4], said("The reply was cut off at its length limit."));
     let failed = told.last().unwrap()["content"]["text"].as_str().unwrap();
     assert!(
         failed.contains("**Halter:** The prompt failed: the model call failed: "),

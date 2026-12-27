@@ -52,7 +52,7 @@ pub const OLDEST_SCHEMA_VERSION: u32 = 2;
 /// The first version of the record format with a place for checkpoints and rewinds.
 pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
 
-/// A rule that Halter's code applies during a session, when its profile switches it on.
+/// A rule that Halter's code applies during a session by sending the model a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Guard {
@@ -66,6 +66,8 @@ pub enum Guard {
     RunningJobs,
     /// Sends the model the faults that an inspection of its work showed.
     Inspection,
+    /// Tells the model that its reply was cut off at the output limit, so that it goes on.
+    CutOffReply,
 }
 
 /// One line of the session record.

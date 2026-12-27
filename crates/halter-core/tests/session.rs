@@ -6,6 +6,8 @@ mod advice;
 mod checking;
 #[path = "session/compacting.rs"]
 mod compacting;
+#[path = "session/cut_off_replies.rs"]
+mod cut_off_replies;
 #[path = "session/helpers.rs"]
 mod helpers;
 #[path = "session/inspecting.rs"]
@@ -857,10 +859,9 @@ async fn the_cost_cap_ends_the_prompt_once_the_session_has_spent_it() {
 }
 
 #[tokio::test]
-async fn a_reply_cut_short_ends_the_prompt_and_runs_none_of_its_calls() {
+async fn a_reply_refused_or_out_of_room_ends_the_prompt_and_runs_none_of_its_calls() {
     for (stop, end) in [
         (StopReason::Refused, EndReason::Refused),
-        (StopReason::OutputLimit, EndReason::OutputLimit),
         (
             StopReason::ContextFull,
             EndReason::ContextFull { largest: None },
@@ -2881,6 +2882,8 @@ async fn the_finish_check_is_not_asked_without_the_guard_or_a_call_that_ran() {
 async fn the_finish_check_is_not_asked_after_a_reply_cut_short() {
     let script = vec![
         reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        reply(StopReason::OutputLimit, vec![say("days_between ret")]),
+        reply(StopReason::OutputLimit, vec![say("days_between ret")]),
         reply(StopReason::OutputLimit, vec![say("days_between ret")]),
     ];
     let (ended, _) = run_checked(script, limits()).await;

@@ -59,6 +59,7 @@ use crate::clock::Clock;
 use crate::compaction::{can_shorten, largest_after_compaction};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
+use crate::cut_off_reply::{self, CUT_OFF_REPLY_TEXT};
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::explorer::EXPLORE;
@@ -1590,11 +1591,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
+            // The prompt's time starts again in each process, and the wait for the choice is not in it.
+            self.prompt_started = self.clock.awake();
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
                 None => return Ok(()),
                 Some(Choice::CarryOn) => match step {
-                    Step::EndPrompt { prompt, end } if !self.owes_a_check(&end) => {
+                    Step::EndPrompt { prompt, end }
+                        if !self.owes_a_check(&end) && !self.owes_a_reminder(&end) =>
+                    {
                         self.end_at_last_line(prompt, end).await?
                     }
                     Step::EndPrompt { .. }
@@ -1633,19 +1638,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Carries on from `step` with one more message from the person. A prompt with work left
-    /// takes the message in, and so does one whose check has not run on the work yet. One that had
-    /// ended in all but its last line ends first, however it ended, and the message starts the next
-    /// prompt, so no message goes unanswered.
+    /// takes the message in, and so does one whose check has not run on the work yet or whose
+    /// last reply was cut off and is owed a reminder. One that had ended in all but its last line
+    /// ends first, however it ended, and the message starts the next prompt, so no message goes
+    /// unanswered.
     async fn carry_on_with(
         &mut self,
         step: Step,
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
         match step {
-            Step::EndPrompt { end, .. } if self.owes_a_check(&end) => {
+            Step::EndPrompt { end, .. }
+                if self.owes_a_check(&end) || self.owes_a_reminder(&end) =>
+            {
+                self.remind_of_cut_off(&end).await?;
                 let prompt = self.prompt;
                 self.write(kept.during(prompt)).await?;
-                self.prompt_started = self.clock.awake();
                 self.run_turns(last_turn(&self.log.lines) + 1).await
             }
             Step::EndPrompt { prompt, end } => {
@@ -1679,11 +1687,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
                 self.prompt = prompt;
-                // A process stopped after the final reply can leave the user's check or the finish
-                // check due, and this process sees to it.
+                // A process stopped after the final reply can leave the user's check, the finish
+                // check or a reminder due, and this process sees to it.
                 let end = match end {
                     EndReason::Completed => self.end_of_work().await?,
-                    end => Some(end),
+                    end => (!self.remind_of_cut_off(&end).await?).then_some(end),
                 };
                 match end {
                     Some(end) => self.end_unless_checked(end).await,
@@ -1905,7 +1913,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let end = match self.run_turn(turn).await? {
                 Some(EndReason::Completed) if self.goes_on_for_a_job().await? => None,
                 Some(EndReason::Completed) => self.end_of_work().await?,
-                end => end,
+                Some(end) => (!self.remind_of_cut_off(&end).await?).then_some(end),
+                None => None,
             };
             if let Some(end) = end {
                 return self.end_unless_checked(end).await;
@@ -1928,6 +1937,31 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt: self.prompt,
             guard: Guard::FinishCheck,
             text: FINISH_CHECK_TEXT.to_owned(),
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// Whether a prompt that would end for `reason` goes on after a reminder instead: its last
+    /// reply was cut off at the output limit, it has not had its reminders and no cap is reached,
+    /// since the model could not answer. Work that stands finished stays finished.
+    fn owes_a_reminder(&self, reason: &EndReason) -> bool {
+        *reason == EndReason::OutputLimit
+            && self.end_or_checked(EndReason::OutputLimit) == EndReason::OutputLimit
+            && !cut_off_reply::had_its_reminders(&self.log.lines, self.prompt)
+            && self.limits.reached(&self.used()).is_none()
+    }
+
+    /// Tells the model that its last reply was cut off when `owes_a_reminder` says so, and
+    /// returns whether it did.
+    async fn remind_of_cut_off(&mut self, reason: &EndReason) -> Result<bool, SessionError> {
+        if !self.owes_a_reminder(reason) {
+            return Ok(false);
+        }
+        self.write(Entry::GuardMessage {
+            prompt: self.prompt,
+            guard: Guard::CutOffReply,
+            text: CUT_OFF_REPLY_TEXT.to_owned(),
         })
         .await?;
         Ok(true)
