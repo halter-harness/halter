@@ -219,6 +219,6 @@ def test_every_job_or_trial_that_can_not_be_read_is_named(tmp_path: Path) -> Non
     with pytest.raises(NotRead) as refused:
         read_inspections([tmp_path / "gone", twice], [chosen()])
     said = str(refused.value)
-    assert "inspected its try before" in said
+    assert "had its try before" in said
     assert "no try 9 was chosen" in said
     assert str(tmp_path / "gone") in said

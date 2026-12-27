@@ -39,6 +39,8 @@ HALTER_FORM = {
 CHECK_AGENTS = ("nop", "oracle")
 # The agent that inspects finished tries.
 INSPECTOR = "halter-inspector"
+# The agent that carries on the sessions of finished tries.
+CARRIED_ON = "halter-carried-on"
 
 # With retries on, Harbor also retries any class it doesn't know, so the file names the classes
 # to retry: those the eval tool counts as lost and Harbor's own table marks as worth a retry.

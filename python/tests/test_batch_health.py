@@ -51,12 +51,13 @@ def test_only_a_job_of_inspectors_may_hold_no_pass(tmp_path: Path):
                 )
             )
         )
-        for agent in ("halter", "halter-inspector", "mini-swe-agent")
+        for agent in ("halter", "halter-inspector", "halter-carried-on", "mini-swe-agent")
     }
     none_passed = ["10 ended and none passed"]
     assert said == {
         "halter": none_passed,
         "halter-inspector": [],
+        "halter-carried-on": [],
         "mini-swe-agent": none_passed,
     }
 

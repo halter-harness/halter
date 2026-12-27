@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
-from halter_harness.job_files import CHECK_AGENTS, INSPECTOR
+from halter_harness.job_files import CARRIED_ON, CHECK_AGENTS, INSPECTOR
 from halter_harness.job_folder import planned_trial_count, read_trial, trial_end
 
 # One lost try in this many planned trials is the most a job can hold and stay clear of the void.
@@ -45,7 +45,8 @@ class JobHealth:
     running: int = 0
     cancelled: int = 0
     task_check: bool = False
-    inspects: bool = False
+    begins_finished: bool = False
+    """Whether its trials begin from finished tries. All of those may have failed before."""
     passed: int = 0
     failed: int = 0
     lost: Counter[str] = field(default_factory=Counter)
@@ -71,8 +72,8 @@ def job_health(folder: Path) -> JobHealth:
             continue
         if end.agent_name in CHECK_AGENTS:
             health.task_check = True
-        if end.agent_name == INSPECTOR:
-            health.inspects = True
+        if end.agent_name in (INSPECTOR, CARRIED_ON):
+            health.begins_finished = True
         if end.exception_class is not None:
             health.exceptions[end.exception_class] += 1
             if COUNTED_FOR_CLASS.get(end.exception_class) is Counted.UNFINISHED:
@@ -113,7 +114,8 @@ def problems(health: JobHealth) -> list[str]:
         base, of = health.ended, "ended"
     if lost * LOST_ONE_IN > base:
         found.append(f"{lost} lost of {base} {of}, over 1 in {LOST_ONE_IN}")
-    if health.ended >= ENDED_BEFORE_A_PASS and health.passed == 0 and not health.inspects:
+    none_passed = health.ended >= ENDED_BEFORE_A_PASS and health.passed == 0
+    if none_passed and not health.begins_finished:
         found.append(f"{health.ended} ended and none passed")
     return found
 

@@ -11,9 +11,9 @@ from halter_harness.inspected_tries import ChosenTry
 from halter_harness.job_folder import JobRefused, Trial, read_job
 from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
-# How a prompt ends when the inspector was stopped by something else than its work or a limit of its
+# How a prompt ends when the model was stopped by something else than its work or a limit of its
 # own. What it found until then says nothing of what it finds.
-_BROKEN_OFF = ("cancelled", "model_error")
+BROKEN_OFF = ("cancelled", "model_error")
 # What tells one fault from another. The inspector is told why a report doesn't count, so it reports
 # the fault again with what was wrong put right and the rest as it was.
 _NAMES_A_FAULT = ("problem", "words", "test_file", "command")
@@ -59,8 +59,17 @@ def read_inspections(jobs: Sequence[Path], tries: Sequence[ChosenTry]) -> list[I
 
     Raises NotRead when a job isn't finished, a trial names no try, or an arm inspected a try twice.
     """
+    return [_inspection(tried, arm, trial) for tried, arm, trial in trials_of(jobs, tries)]
+
+
+def trials_of(
+    jobs: Sequence[Path], tries: Sequence[ChosenTry]
+) -> list[tuple[ChosenTry, str, Trial]]:
+    """Every trial of the finished `jobs` with the try and the arm it was for, by task, number and
+    arm. Raises NotRead when a job isn't finished, a trial names no try, or an arm had a try twice.
+    """
     by_number = {(one.task, one.number): one for one in tries}
-    read: dict[tuple[str, int, str], Inspection] = {}
+    read: dict[tuple[str, int, str], tuple[ChosenTry, str, Trial]] = {}
     problems = []
     for folder in jobs:
         job = read_job(folder)
@@ -73,9 +82,9 @@ def read_inspections(jobs: Sequence[Path], tries: Sequence[ChosenTry]) -> list[I
             if tried is None:
                 problems.append(f"{folder}/{trial.trial_name}: no try {number} was chosen")
             elif (trial.task_name, number, arm) in read:
-                problems.append(f"{folder}/{trial.trial_name}: {arm} inspected its try before")
+                problems.append(f"{folder}/{trial.trial_name}: {arm} had its try before")
             else:
-                read[trial.task_name, number, arm] = _inspection(tried, arm, trial)
+                read[trial.task_name, number, arm] = (tried, arm, trial)
     if problems:
         raise NotRead("\n".join(problems))
     return [read[key] for key in sorted(read)]
@@ -92,11 +101,11 @@ def _settings(trial: Trial) -> tuple[int, str]:
 
 
 def _inspection(tried: ChosenTry, arm: str, trial: Trial) -> Inspection:
-    session = _session(trial)
+    session = session_of(trial)
     inspected = next((line for line in reversed(session) if line["type"] == "inspected"), None)
     ended = next((line for line in reversed(session) if line["type"] == "prompt_ended"), None)
     helper = next((line for line in reversed(session) if line["type"] == "helper_ended"), {})
-    is_whole = ended is not None and ended["reason"] not in _BROKEN_OFF
+    is_whole = ended is not None and ended["reason"] not in BROKEN_OFF
     found = inspected if is_whole else None
     return Inspection(
         tried=tried,
@@ -128,8 +137,8 @@ def _never_counted(inspected: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _session(trial: Trial) -> list[dict[str, Any]]:
-    """The lines of the inspector's record, none when it left no record that can be read."""
+def session_of(trial: Trial) -> list[dict[str, Any]]:
+    """The lines of the trial's record, none when it left no record that can be read."""
     lines: list[dict[str, Any]] = []
     for record in sorted((trial.agent_dir / "halter").glob("*/record.jsonl")):
         if unreadable_reason(record, trial.agent_dir, MOST_RECORD_BYTES) is not None:

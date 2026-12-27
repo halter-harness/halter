@@ -163,6 +163,8 @@ class HalterAgent(BaseInstalledAgent):
     options_model = HalterAgentOptions
     # Halter's own command that does the work.
     subcommand = "run"
+    # Which totals of the record's last `prompt_ended` line are the trial's.
+    counted_totals = "session_totals"
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         """Check the settings, and refuse a model given to Harbor instead of the profile."""
@@ -279,6 +281,10 @@ class HalterAgent(BaseInstalledAgent):
         """The flags of the benchmark setting that this build knows, by the command's help."""
         return boundary_flags(run_help)
 
+    def profile_flags(self) -> list[str]:
+        """How Halter's command is told the profile."""
+        return ["--profile", PROFILE]
+
     def work_arguments(self) -> list[str]:
         """What Halter's command is given besides its flags: here, to read standard input."""
         return ["-"]
@@ -292,8 +298,7 @@ class HalterAgent(BaseInstalledAgent):
         """
         flags = [
             self.subcommand,
-            "--profile",
-            PROFILE,
+            *self.profile_flags(),
             "--output",
             "json",
             "--session-dir",
@@ -346,7 +351,7 @@ class HalterAgent(BaseInstalledAgent):
         if ended is None:
             self.logger.warning("Halter's record %s has no prompt_ended line", records[-1])
             return
-        totals = ended["session_totals"]
+        totals = ended[self.counted_totals]
         usage = totals["usage"]
         context.n_input_tokens = (
             usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
