@@ -1,7 +1,6 @@
 //! Keeps the start and the end of an output as it arrives, so a long one never sits in memory.
 
 use crate::tool::error_lines::ErrorLines;
-use crate::tool::first_and_last::FirstAndLast;
 use crate::tool::long_lines::LongLines;
 
 /// How much of the start and of the end of an output is kept.
@@ -17,9 +16,9 @@ pub(crate) struct KeptEnds {
     total: u64,
     /// The lines after the head that name an error.
     errors: ErrorLines,
-    long_lines: LongLines,
-    /// The same stream once its very long lines are shortened.
-    shortened: FirstAndLast,
+    /// The same stream once its very long lines are shortened. In a box, since a value this large
+    /// makes every future that runs a command larger.
+    shortened: Box<LongLines>,
 }
 
 /// An output as it is shown, with its middle left out when it is long.
@@ -43,7 +42,7 @@ impl KeptEnds {
     /// Takes the next bytes of the stream.
     pub(crate) fn push(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
-        self.long_lines.push(bytes, &mut self.shortened);
+        self.shortened.push(bytes);
         let room = KEPT_BYTES - self.head.len();
         let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
         self.head.extend_from_slice(to_head);
@@ -76,12 +75,9 @@ impl KeptEnds {
     /// The very long lines of an output that is too long to show are shortened before its middle is
     /// cut. An output of a single line has no other line to make room for, so only its middle goes.
     pub(crate) fn shown_as_lines(mut self) -> Shown {
-        self.long_lines.end(&mut self.shortened);
-        if self.total > 2 * KEPT_BYTES as u64 && self.long_lines.make_a_difference() {
-            self.shortened.shown()
-        } else {
-            self.shown()
-        }
+        let fits = self.total <= 2 * KEPT_BYTES as u64;
+        let shortened = std::mem::take(&mut self.shortened).shown();
+        shortened.filter(|_| !fits).unwrap_or_else(|| self.shown())
     }
 
     /// What is kept, as text, with nothing but its middle left out. A cut splits no character.

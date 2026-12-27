@@ -12,7 +12,7 @@ pub(crate) const LONG_LINE_NOTE: &str = "[{bytes} bytes of this line left out. I
     matched this line, the match may be in that part. grep -o shows only the match.]";
 
 /// The most that is shown with nothing left out between the start and the end.
-const MOST_SHOWN: usize = 2 * KEPT_BYTES;
+pub(crate) const MOST_SHOWN: usize = 2 * KEPT_BYTES;
 
 /// What is shown of an output, as far as it may still be needed.
 #[derive(Debug, Default)]
@@ -159,6 +159,12 @@ impl FirstAndLast {
         }
     }
 
+    /// How many bytes it holds.
+    #[cfg(test)]
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.head.text.len() + self.tail.iter().map(Piece::len).sum::<usize>()
+    }
+
     /// The last `KEPT_BYTES`, or fewer where a note or a character would be cut in two.
     fn last_part(&self) -> Part {
         let mut last = Part::default();
@@ -187,178 +193,6 @@ impl FirstAndLast {
         {
             kept -= oldest.len();
             self.tail.pop_front();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fmt::Write as _;
-
-    use super::*;
-    use crate::tool::long_lines::LongLines;
-
-    fn note(left_out: usize) -> String {
-        LONG_LINE_NOTE.replace("{bytes}", &left_out.to_string())
-    }
-
-    /// `output` as it is shown when it arrives in pieces of `piece` bytes.
-    fn shown_in_pieces(output: &str, piece: usize) -> Shown {
-        let mut lines = LongLines::default();
-        let mut shown = FirstAndLast::default();
-        for bytes in output.as_bytes().chunks(piece) {
-            lines.push(bytes, &mut shown);
-        }
-        lines.end(&mut shown);
-        shown.shown()
-    }
-
-    fn shown(output: &str) -> Shown {
-        let whole = shown_in_pieces(output, output.len());
-        for piece in [1, 7, 1000, 8192] {
-            assert_eq!(shown_in_pieces(output, piece), whole, "pieces of {piece}");
-        }
-        whole
-    }
-
-    /// How many bytes of the output `text` shows, its notes not counted.
-    fn without_notes(text: &str) -> usize {
-        let (before_number, after_number) = LONG_LINE_NOTE.split_once("{bytes}").unwrap();
-        let mut bytes = text.len();
-        for (at, _) in text.match_indices(after_number) {
-            let start = text[..at].rfind(before_number).unwrap();
-            bytes -= at + after_number.len() - start;
-        }
-        bytes
-    }
-
-    #[test]
-    fn a_line_past_the_limit_shows_its_start_and_end_with_a_note_between() {
-        let line = format!("{}{}{}", "a".repeat(1000), "b".repeat(501), "c".repeat(500));
-        let short = shown(&format!("one\n{line}\ntwo"));
-        assert_eq!(
-            short.text,
-            format!(
-                "one\n{}{}{}\ntwo",
-                "a".repeat(1000),
-                note(501),
-                "c".repeat(500)
-            )
-        );
-        assert_eq!((short.left_out, short.in_long_lines), (501, 0));
-        assert_eq!(short.end, "");
-
-        let at_the_limit = format!("one\n{}\ntwo\n", &line[1..]);
-        let whole = shown(&at_the_limit);
-        assert_eq!((whole.text, whole.left_out), (at_the_limit, 0));
-    }
-
-    #[test]
-    fn a_character_on_either_side_of_a_note_is_never_split() {
-        // The first cut falls inside one euro sign and the second inside another.
-        let line = format!(
-            "{}€{}€{}",
-            "a".repeat(999),
-            "b".repeat(5000),
-            "c".repeat(498)
-        );
-        let shown = shown(&format!("{line}\nend"));
-        assert_eq!(
-            shown.text,
-            format!("{}{}{}\nend", "a".repeat(999), note(5006), "c".repeat(498))
-        );
-        assert_eq!(shown.left_out, 5006);
-    }
-
-    #[test]
-    fn lines_that_fit_once_shortened_are_all_shown_up_to_the_last_byte() {
-        let long = "x".repeat(20_000);
-        let note_bytes = note(18_500).len();
-        let room = MOST_SHOWN - 2 * (1500 + note_bytes + 1);
-        let fill = "short\n".repeat(room / 6) + &"y".repeat(room % 6);
-        let fits = shown(&format!("{long}\n{long}\n{fill}"));
-        assert_eq!(fits.text.len(), MOST_SHOWN);
-        assert!(fits.text.ends_with(&fill));
-        assert_eq!((fits.left_out, fits.end.as_str()), (2 * 18_500, ""));
-
-        let too_long = shown(&format!("{long}\n{long}\n{fill}y"));
-        assert_eq!(too_long.text.len(), KEPT_BYTES);
-        assert_eq!(too_long.end.len(), KEPT_BYTES);
-        assert_eq!((too_long.left_out, too_long.in_long_lines), (1, 2 * 18_500));
-    }
-
-    #[test]
-    fn a_note_at_a_cut_is_shown_whole_or_not_at_all() {
-        // Each step moves every note by a few bytes, so a cut falls on each part of one.
-        for step in 0..60 {
-            let mut output = "-".repeat(step * 29) + "\n";
-            for number in 0..30 {
-                writeln!(output, "{number}€{}", "z".repeat(3000 + number)).unwrap();
-            }
-            let cut = shown_in_pieces(&output, 8192);
-            for part in [&cut.text, &cut.end] {
-                assert!(part.len() <= KEPT_BYTES);
-                assert!(part.len() > KEPT_BYTES - 200, "{}", part.len());
-                assert_eq!(part.matches('[').count(), part.matches(']').count());
-            }
-            let of_output = without_notes(&cut.text) + without_notes(&cut.end);
-            assert_eq!(
-                of_output as u64 + cut.left_out + cut.in_long_lines,
-                output.len() as u64
-            );
-        }
-    }
-
-    #[test]
-    fn text_goes_on_in_order_after_a_note_that_did_not_fit_in_the_start() {
-        let before = "s".repeat(1999) + "\n";
-        let output = before.repeat(3) + &"t".repeat(1100) + "\n" + &"u".repeat(5000) + "\n";
-        let output = output + &"v\n".repeat(20_000);
-        let cut = shown(&output);
-        // The note would end past the first 8 KB, so nothing after the line's start is there.
-        assert_eq!(
-            cut.text,
-            format!(
-                "{}{}\n{}",
-                before.repeat(3),
-                "t".repeat(1100),
-                "u".repeat(1000)
-            )
-        );
-        assert_eq!(cut.end, "v\n".repeat(KEPT_BYTES / 2));
-        assert_eq!(cut.in_long_lines, 0);
-    }
-
-    #[test]
-    fn error_lines_come_only_from_what_is_left_out() {
-        let long = "x".repeat(20_000);
-        let fits = shown(&format!("{long}\nerror: one\n"));
-        assert_eq!(fits.error_lines, [] as [String; 0]);
-
-        let filler = "fine\n".repeat(4000);
-        let cut = shown(&format!(
-            "{long}\n{filler}error: one {long}\n{filler}error: two\n"
-        ));
-        assert_eq!(cut.error_lines.len(), 1);
-        assert!(cut.error_lines[0].starts_with("error: one xxx"));
-        assert!(cut.end.ends_with("error: two\n"));
-    }
-
-    #[test]
-    fn what_is_kept_of_a_very_large_output_stays_small() {
-        let one_line = "x".repeat(50_000);
-        let long_lines = ("y".repeat(2500) + "\n").repeat(20);
-        // Lines whose lengths never add up to a limit exactly.
-        let short_lines = "zzzzz\n".repeat(8_000);
-        for piece in [one_line, long_lines, short_lines] {
-            let mut lines = LongLines::default();
-            let mut shown = FirstAndLast::default();
-            for _ in 0..100 {
-                lines.push(piece.as_bytes(), &mut shown);
-                let kept: usize = shown.tail.iter().map(Piece::len).sum();
-                assert!(kept <= 3 * MOST_SHOWN, "{kept}");
-                assert!(lines.held() <= 4 * 1024, "{}", lines.held());
-            }
         }
     }
 }
