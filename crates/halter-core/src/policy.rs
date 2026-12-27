@@ -83,6 +83,9 @@ pub struct Policy {
     pub review: Option<ReviewSettings>,
     /// The advisor the user's file names, if any.
     pub advisor: Option<AdvisorSettings>,
+    /// The profile file of the inspector that the user's file names, with `~` expanded, or none when
+    /// the session's own model inspects. It lies where the reviewer's may lie.
+    pub inspector: Option<PathBuf>,
     /// What the user's file says about checkpoints of the workspace.
     pub checkpoints: CheckpointSettings,
     /// How many minutes a session with a person at it waits for a model that can't be reached, or
@@ -317,6 +320,7 @@ struct UserFile {
     when_asked: Option<WhenAsked>,
     review: Option<ReviewTable>,
     advisor: Option<AdvisorTable>,
+    inspect: Option<InspectTable>,
     wait_for_model_minutes: Option<u32>,
     #[serde(default)]
     checkpoints: CheckpointsTable,
@@ -363,6 +367,12 @@ struct ReviewTable {
 struct AdvisorTable {
     profile: String,
     enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectTable {
+    profile: String,
 }
 
 /// Script files go to the reviewer unless the user's file says not to.
@@ -707,6 +717,11 @@ fn apply_user_file(
             profile,
             enabled: advisor.enabled.unwrap_or(true),
         });
+    }
+    if let Some(inspect) = file.inspect {
+        let profile = profile_out_of_reach(&inspect.profile, workspace, home, policy)
+            .map_err(|problem| bad("inspect.profile", problem))?;
+        policy.inspector = Some(profile);
     }
     policy.only_local.by_user = file.rules.local_only;
     add_rules(file.rules, path, &mut policy.rules)

@@ -9,7 +9,6 @@ use crate::changed_profile::is_same_model;
 use crate::context::{id_and_name, is_complete};
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
-use crate::inspection::Fault;
 use crate::job_input::JOB;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
@@ -107,7 +106,6 @@ pub(super) fn section(
                     add(&check_item(seq, command, *status, *exit_code, output));
                 }
             }
-            Entry::Inspected { findings, .. } => add(&inspection_item(line.seq, findings)),
             Entry::Rewound {
                 target,
                 kind,
@@ -127,6 +125,8 @@ pub(super) fn section(
             | Entry::GuardMessage { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. }
+            // The user decides what the model hears of an inspection, and says it in a message.
+            | Entry::Inspected { .. }
             | Entry::TurnStarted { .. }
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
@@ -356,25 +356,6 @@ fn check_item(
 fn changed_model_item(seq: u64, id: &str) -> String {
     let model = one_line(id, CALL_CHARACTERS);
     format!("#{seq} the user changed the model to {model}\n")
-}
-
-/// One inspection of the work, and below it each fault it showed.
-fn inspection_item(seq: u64, findings: &[Fault]) -> String {
-    let count = match findings.len() {
-        0 => return format!("#{seq} an inspection of your work showed no fault\n"),
-        1 => "1 fault".to_owned(),
-        count => format!("{count} faults"),
-    };
-    let shown: Vec<String> = findings
-        .iter()
-        .map(|fault| {
-            let problem = one_line(&fault.problem, CALL_CHARACTERS);
-            let command = one_line(&fault.command, CALL_CHARACTERS);
-            format!("{problem} (shown by `{command}`)")
-        })
-        .collect();
-    let faults = set_in(&shown.join("\n"));
-    format!("#{seq} an inspection of your work showed {count}\n{faults}")
 }
 
 /// How a run of the user's check ended.

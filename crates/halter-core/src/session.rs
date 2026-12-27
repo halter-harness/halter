@@ -68,6 +68,7 @@ use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
+use crate::helper::Helper;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
 use crate::job_input::ports_of_a_start;
@@ -278,12 +279,45 @@ pub enum Event {
     Changes(Result<Box<SessionChanges>, FilesUntouched>),
     /// The notes that `Command::WriteNotesFor` asked for are written, or there are none to come.
     NotesDone,
+    /// How many model calls a helper that runs has started so far. When the client falls behind, some of these
+    /// are dropped. It is for watching only and never recorded.
+    HelperProgress {
+        /// The helper's number.
+        helper: u32,
+        /// How many model calls it has started.
+        calls: u32,
+    },
+    /// The inspection that `Command::Inspect` asked for is over. An `inspected` line comes before it
+    /// when the inspector started.
+    InspectionDone(InspectionEnd),
     /// Why a rewind that a command asked for was not done, or can't be.
     RewindRefused {
         /// The rewind.
         to: RewindTo,
         /// Why not.
         why: RewindRefused,
+    },
+}
+
+/// What came of an inspection that a client asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InspectionEnd {
+    /// The inspector started, and ended as this says. Only as completed was all of the work tried.
+    Ended {
+        /// Why the inspector's conversation ended.
+        end: EndReason,
+        /// Why the inspector was given no diff of what the session changed, when it was not.
+        no_diff: Option<FilesUntouched>,
+    },
+    /// It was stopped before the inspector started, and has no line.
+    Stopped {
+        /// What stopped it.
+        end: EndReason,
+    },
+    /// It never began.
+    NotStarted {
+        /// Why, as a sentence for the user.
+        why: String,
     },
 }
 
@@ -332,6 +366,15 @@ pub enum Command {
         /// What the model is asked to keep in its notes, in the user's words.
         keep: Option<String>,
     },
+    /// Have this inspector try what the session did so far against what the user asked for, and write
+    /// what it showed. `InspectionDone` answers it.
+    ///
+    /// It counts as no prompt, and the session's model is never told of it. What the inspector changes
+    /// in the workspace is put back. Its cost counts as the session's, and stops at the session's cap.
+    /// A message that comes meanwhile starts the next prompt once it has ended, and a cancel stops it.
+    /// It is dropped while a prompt runs or waits. No command may see the key of the inspector's model,
+    /// so its variable has to be one of those the session was started to hide.
+    Inspect(Box<Helper>),
     /// Have the model write its notes for the change to this profile that is about to come, when the
     /// change will take older turns out of the model's view. A compaction after it then uses them. A
     /// `NotesDone` answers it, once the `notes_written` line of a call is on disk. There is no call
@@ -1109,6 +1152,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             closing: false,
             open_question: None,
             asked_to_compact: None,
+            for_next_prompt: None,
         },
         workspace: parts.workspace,
         prompt: last_prompt,
@@ -1442,6 +1486,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 }
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
                 WhileIdle::NotesFor(change) => self.write_notes_for(&change).await?,
+                WhileIdle::Inspection(inspector) => self.inspect_so_far(&inspector).await?,
             }
         }
     }
@@ -4031,6 +4076,8 @@ struct Inbox<C> {
     open_question: Option<OpenQuestion>,
     /// A compaction that the user asked for, until the next turn.
     asked_to_compact: Option<AskedToCompact>,
+    /// The messages that came while something ran outside of any prompt, or none while nothing does.
+    for_next_prompt: Option<Vec<KeptMessage>>,
 }
 
 /// The commands for the session, in the order they came.
@@ -4099,6 +4146,8 @@ enum WhileIdle {
     Rewind(RewindTo),
     /// The notes for a change of profile that is about to come.
     NotesFor(Box<ChangedProfile>),
+    /// An inspection of the work so far by this inspector.
+    Inspection(Box<Helper>),
 }
 
 /// What can come in while a prompt that was cut off waits.
@@ -4378,6 +4427,28 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         lines
     }
 
+    /// Keeps every message that comes from now on for the next prompt, since none runs. A cancel that
+    /// came too late for the last prompt is dropped, so it does not stop what runs now.
+    fn keep_messages(&mut self) {
+        self.cancel_waiting = false;
+        self.for_next_prompt = Some(Vec::new());
+    }
+
+    /// Hands over the messages that were kept, and keeps no more. A cancel that came too late for what
+    /// ran is dropped, so it stops nothing else.
+    fn give_kept_messages(&mut self) -> Vec<KeptMessage> {
+        self.cancel_waiting = false;
+        self.for_next_prompt.take().unwrap_or_default()
+    }
+
+    /// Lets `messages` start the next prompt, before anything that came since.
+    fn start_with(&mut self, messages: Vec<KeptMessage>) {
+        for message in messages.into_iter().rev() {
+            let message = Command::MessageWithFiles(message);
+            self.commands.held.push_front(message);
+        }
+    }
+
     /// Whether a cancel has been taken in and not acted on. It counts as acted on now.
     fn take_cancel(&mut self) -> bool {
         std::mem::take(&mut self.cancel_waiting)
@@ -4405,6 +4476,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::StopJob(job)) => self.jobs.stop_for_the_user(job),
                 Some(Command::WriteNotesFor(change)) => {
                     return Some(WhileIdle::NotesFor(change));
+                }
+                Some(Command::Inspect(inspector)) => {
+                    return Some(WhileIdle::Inspection(inspector));
                 }
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
@@ -4443,7 +4517,12 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 }
                 // No question is open before the prompt is carried on. And a session that was just
                 // opened again has no job, since none outlives its process.
-                Some(Command::Decide { .. } | Command::WriteNotesFor(_) | Command::StopJob(_)) => {
+                Some(
+                    Command::Decide { .. }
+                    | Command::WriteNotesFor(_)
+                    | Command::Inspect(_)
+                    | Command::StopJob(_),
+                ) => {
                     continue;
                 }
                 Some(Command::Close) | None => return None,
@@ -4453,17 +4532,27 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         None
     }
 
+    /// What a message means while a prompt runs, or none for one that is kept for the next.
+    fn message_arrival(&mut self, message: KeptMessage) -> Option<Arrival> {
+        let Some(kept) = &mut self.for_next_prompt else {
+            return Some(Arrival::Message(message));
+        };
+        kept.push(message);
+        None
+    }
+
     /// What a command means while a prompt runs, or none for one that means nothing then.
     fn arrival(&mut self, command: Command) -> Option<Arrival> {
         match command {
-            Command::Message(text) => Some(Arrival::Message(text.into())),
-            Command::MessageWithFiles(kept) => Some(Arrival::Message(kept)),
+            Command::Message(text) => self.message_arrival(text.into()),
+            Command::MessageWithFiles(kept) => self.message_arrival(kept),
             Command::Cancel => Some(Arrival::Cancel),
             Command::CarryOn
             | Command::PreviewRewind(_)
             | Command::ReadDifferences(_)
             | Command::ReadChanges
             | Command::WriteNotesFor(_)
+            | Command::Inspect(_)
             | Command::Rewind(_) => None,
             Command::Compact { keep } => {
                 self.asked_to_compact = Some(AskedToCompact { keep });

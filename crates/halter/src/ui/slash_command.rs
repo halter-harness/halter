@@ -27,6 +27,8 @@ pub(crate) enum SlashCommand {
     Bell(Bell),
     /// Shows the report on the session.
     Report,
+    /// Has an inspector try the work, or shows the faults that it showed last.
+    Inspect,
     /// Says what the session's check is, or none when it has none.
     ShowCheck,
     /// Makes this the session's check, or takes it away.
@@ -98,7 +100,7 @@ const MODEL: &str = "/model";
 const COMPACT: &str = "/compact";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 15] = [
+static COMMANDS: [Choice; 16] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -128,6 +130,11 @@ static COMMANDS: [Choice; 15] = [
         label: Cow::Borrowed("/report"),
         about: Cow::Borrowed("see what happened in this session and what needs a look"),
         then: Then::Run(SlashCommand::Report),
+    },
+    Choice {
+        label: Cow::Borrowed("/inspect"),
+        about: Cow::Borrowed("have a model try the work, and pick the faults to send"),
+        then: Then::Run(SlashCommand::Inspect),
     },
     Choice {
         label: Cow::Borrowed("/status"),
@@ -480,6 +487,7 @@ mod tests {
                 "/compact",
                 "/diff",
                 "/report",
+                "/inspect",
                 "/status",
                 "/jobs",
                 "/model",
@@ -656,8 +664,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[14..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[15].about, "skill: Fills in forms.");
+        assert_eq!(last[15..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[16].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

@@ -58,19 +58,27 @@ pub async fn recorded_work(
         jobs: checkpoints.jobs(),
         mask: &mask,
     };
-    let read = diff_and_files_before(session, now, checkpoints, clock).await;
+    Ok(work_up_to(session, now, clock).await)
+}
+
+/// The work of `session` up to the snapshot `now`.
+pub(crate) async fn work_up_to(
+    session: RewoundSession<'_>,
+    now: String,
+    clock: &impl Clock,
+) -> RecordedWork {
+    let read = diff_and_files_before(session, now, clock).await;
     let (changed, files_before, no_diff) = match read {
         Ok((diff, files_before)) => (diff, files_before, None),
-        Err(why) => (
-            mask.text(&without_snapshots(&edited_files(lines))),
-            BTreeSet::new(),
-            Some(why),
-        ),
+        Err(why) => {
+            let names = without_snapshots(&edited_files(session.lines));
+            (session.mask.text(&names), BTreeSet::new(), Some(why))
+        }
     };
-    Ok(RecordedWork {
-        work: ToInspect::of_session(lines, &changed, files_before),
+    RecordedWork {
+        work: ToInspect::of_session(session.lines, &changed, files_before),
         no_diff,
-    })
+    }
 }
 
 /// What `session` changed up to the snapshot `now`, and the files that the project had before. No
@@ -78,7 +86,6 @@ pub async fn recorded_work(
 async fn diff_and_files_before(
     session: RewoundSession<'_>,
     now: String,
-    checkpoints: &CheckpointSetup,
     clock: &impl Clock,
 ) -> Result<(String, BTreeSet<String>), FilesUntouched> {
     let start = snapshot_at_the_start(session.lines, &now);
@@ -87,7 +94,7 @@ async fn diff_and_files_before(
         return Err(FilesUntouched::CheckpointsOff);
     }
     let diff = session.work_diff(Some(Ok(now)), clock.now(), clock).await?;
-    let (Some(start), Some(jobs)) = (start, checkpoints.jobs()) else {
+    let (Some(start), Some(jobs)) = (start, session.jobs) else {
         return Ok((diff, BTreeSet::new()));
     };
     let files = jobs.files(&start, clock).await;

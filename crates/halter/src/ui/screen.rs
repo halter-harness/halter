@@ -30,6 +30,7 @@ use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::helpers_page::HelpersPage;
+use crate::ui::inspection_page::InspectionPage;
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, most_columns, pieces,
     plain, wrap,
@@ -474,7 +475,8 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
             | Page::Changes(_)
             | Page::Jobs(_)
             | Page::Helpers(_)
-            | Page::Report(_),
+            | Page::Report(_)
+            | Page::Inspection(_),
         )
         | None => {}
     }
@@ -523,6 +525,20 @@ fn helpers_page(
     let page = page.folded_into(rows);
     *in_sight = Some((page.in_sight, page.first_row));
     (page.lines.into(), foot)
+}
+
+/// The lines of the page with the inspector's faults, the keys at its foot and, in `in_sight`, the
+/// chosen fault.
+fn inspection_page(
+    page: &InspectionPage,
+    in_sight: &mut Option<(Range<usize>, usize)>,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let (lines, chosen, heading) = page.lines(usize::from(area.width), &look.theme);
+    *in_sight = Some((chosen, heading));
+    let foot = foot_keys(&page.keys(&look.keys), area, &look.theme);
+    (lines.into(), foot)
 }
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -605,6 +621,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let keys = page.keys(&look.keys);
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }
+        Some(Page::Inspection(page)) => inspection_page(page, &mut in_sight, area, look),
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
             copy_lines = command;
@@ -1491,6 +1508,7 @@ fn placeholder(state: &State, width: usize) -> &'static str {
         (Activity::Waiting(..) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
         }
+        _ if state.inspecting.is_some() => "Add a message. Halter reads it after the inspection.",
         (Activity::Waiting(..) | Activity::Working, _) => {
             "Add a message. Halter reads it after this step."
         }
@@ -1504,7 +1522,11 @@ const WAITING_SHOWN: usize = 3;
 /// will be read.
 fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
-    let when = "Halter reads it after this step";
+    let when = if state.inspecting.is_some() {
+        "Halter reads it afterwards"
+    } else {
+        "Halter reads it after this step"
+    };
     let mut lines = Vec::new();
     for (index, message) in state.waiting.iter().enumerate() {
         if index + 1 == WAITING_SHOWN && state.waiting.len() > WAITING_SHOWN {
@@ -1554,7 +1576,9 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
         Page::Jobs(page) => ("go back", page.shows_output()),
-        Page::Helpers(_) | Page::Closing(_) | Page::Report(_) => ("go back", false),
+        Page::Helpers(_) | Page::Closing(_) | Page::Report(_) | Page::Inspection(_) => {
+            ("go back", false)
+        }
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -1653,6 +1677,18 @@ fn status_words(
                 KeyHint::new("/", "commands"),
                 KeyHint::new(keys.new_line, "new line"),
             ],
+            Activity::Waiting(..) | Activity::Working if let Some(calls) = state.inspecting => {
+                let noun = if calls == 1 { "call" } else { "calls" };
+                let stops = format!("{} twice", keys.escape);
+                let said = format!(
+                    "Inspecting the work, {calls} model {noun} so far. Press {stops} to stop."
+                );
+                return StatusWords::Said(if display_width(&said) > width {
+                    format!("{calls} model {noun}. {stops}: stop")
+                } else {
+                    said
+                });
+            }
             Activity::Waiting(..) | Activity::Working => {
                 vec![stop(), send(or_read("add a message")), all_keys()]
             }
@@ -1937,8 +1973,9 @@ pub(crate) mod tests {
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
         a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
-        job_ended, job_exit, job_started, line, own_call_started, prompt_ended, prompt_started,
-        reply, reply_with_calls, search_started, session_started, session_started_in, turn_started,
+        inspection, job_ended, job_exit, job_started, line, own_call_started, prompt_ended,
+        prompt_started, reply, reply_with_calls, search_started, session_started,
+        session_started_in, turn_started, two_faults,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -3650,6 +3687,48 @@ pub(crate) mod tests {
             "../../../halter-core/tests/fixtures/long_run_record.jsonl"
         )));
         state
+    }
+
+    #[test]
+    fn slash_inspect_shows_the_faults_and_counts_the_calls_until_then() {
+        let mut state = finished();
+        typed(&mut state, "/inspect");
+        let asked = state.take_key(KeyEvent::from(ENTER));
+        assert_eq!(asked, Some(Action::Inspect));
+        state.take_event(Event::HelperProgress {
+            helper: 1,
+            calls: 12,
+        });
+        assert!(placeholder(&state, 80).ends_with("Halter reads it after the inspection."));
+        typed(&mut state, "and the week view?");
+        press(&mut state, &[ENTER]);
+        assert_fixture("inspecting", &drawn(&mut state, 100, 30, "00:44.000"));
+        assert_fixture("inspecting-40", &drawn(&mut state, 40, 12, "00:44.000"));
+
+        let mut state = finished();
+        for event in inspection(5, "turn_cap", &two_faults()) {
+            state.take_event(event);
+        }
+        typed(&mut state, "/inspect");
+        press(&mut state, &[ENTER]);
+        assert_fixture("inspection", &drawn(&mut state, 100, 40, "00:50.000"));
+        press(&mut state, &[KeyCode::Char(' ')]);
+        assert_fixture("inspection-80", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture("inspection-40", &drawn(&mut state, 40, 12, "00:50.000"));
+    }
+
+    #[test]
+    fn the_words_on_an_inspection_are_short_only_where_the_sentence_does_not_fit() {
+        let mut state = finished();
+        state.activity = Activity::Working;
+        state.inspecting = Some(1);
+        let sentence = "Inspecting the work, 1 model call so far. Press esc twice to stop.";
+        let said = |width| match status_words(&state, &facts(), at("00:44.000"), width, &MAC) {
+            StatusWords::Said(words) => words,
+            StatusWords::Keys(_) => panic!("an inspection is told in words"),
+        };
+        assert_eq!(said(sentence.len()), sentence);
+        assert_eq!(said(sentence.len() - 1), "1 model call. esc twice: stop");
     }
 
     #[test]

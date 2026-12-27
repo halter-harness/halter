@@ -74,7 +74,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter report <session id>` prints what happened in a session as Markdown, for when you were away: the question that waits for you, what you asked and how each prompt ended, each run of the check, the files that changed, what left the machine and what needs a look, such as a command that failed and never ran again. Halter reads it from the record and asks no model, so it costs nothing and says the same each time. Without checkpoints, and while the session is open elsewhere, it names only the files that the edit tool changed, and says so. In the terminal UI, `/report` shows the same, and Enter on a row opens the conversation where it happened. A prompt that ran for more than 10 minutes gets a short form of it when it ends.
 
-`halter inspect` has a model try the work of your last session in the folder against what you asked for. It prints each fault with the words it breaks, the command that shows it and what that command printed. The session has to be closed and checkpoints on, and `halter inspect <session id>` takes an earlier one. The model gets your messages, the list of what ran, a diff of what the session changed and the session's last words, and its commands run in the sandbox. Halter puts back what they change in the project, unless it is killed meanwhile. Nothing goes to the session, so you decide what to fix. It runs on the session's own model, or on the one of the profile that `--profile` names, and costs what that model costs. Most faults it prints are real, but it finds only a few of those that are there, so an inspection that shows none doesn't mean that the work is right.
+`halter inspect` has a model try the work of your last session in the folder against what you asked for. It prints each fault with the words it breaks, the command that shows it and what that command printed. The session has to be closed and checkpoints on, and `halter inspect <session id>` takes an earlier one. The model gets your messages, the list of what ran, a diff of what the session changed and the session's last words, and its commands run in the sandbox. Halter puts back what they change in the project, unless it is killed meanwhile. Nothing goes to the session, so you decide what to fix. It runs on the session's own model, or on the one of the profile that `--profile` or [your policy file](#the-inspector) names, and costs what that model costs. Most faults it prints are real, but it finds only a few of those that are there, so an inspection that shows none doesn't mean that the work is right.
 
 `halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
@@ -172,6 +172,19 @@ profile = "~/.halter/advisor.toml"
 ```
 
 The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you name one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
+
+## The inspector
+
+`/inspect` in the terminal UI has a second model try the work of the open session against what you asked for, as `halter inspect` does for a closed one. The status line counts its model calls, and `esc` twice stops it. A message that you send meanwhile starts the next prompt afterwards. When it is done, a page shows each fault with the command that shows it. `space` ticks a fault, and `return` sends the ticked ones to the model that did the work, which is told to check each one before it changes anything. It hears nothing of the other faults. `/inspect` shows the page again until your next prompt or a rewind.
+
+The session's own model inspects, unless your policy file names another one:
+
+```toml
+[inspect]
+profile = "~/.halter/inspector.toml"
+```
+
+The profile is one like any other, lies outside the workspace, and its key is hidden from commands. A session reads it when it is opened. What an inspection costs counts toward the session's cost.
 
 ## Notes
 

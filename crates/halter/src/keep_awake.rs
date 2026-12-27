@@ -53,8 +53,8 @@ impl Drop for KeepAwake {
     }
 }
 
-/// Keeps the Mac awake while a session that stays open works on a prompt, and lets it sleep while
-/// a question waits for the user.
+/// Keeps the Mac awake while a session that stays open works on a prompt or has its work
+/// inspected, and lets it sleep while a question waits for the user.
 #[derive(Debug, Default)]
 pub(crate) struct AwakeAtWork {
     awake: Option<KeepAwake>,
@@ -63,8 +63,13 @@ pub(crate) struct AwakeAtWork {
 impl AwakeAtWork {
     /// Takes in what the session did.
     pub(crate) fn hears(&mut self, event: &Event) {
-        let Event::Recorded(line) = event else {
-            return;
+        let line = match event {
+            Event::Recorded(line) => line,
+            Event::InspectionDone(_) => {
+                self.awake = None;
+                return;
+            }
+            _ => return,
         };
         let works = matches!(
             line.entry,
@@ -73,6 +78,7 @@ impl AwakeAtWork {
                 | Entry::TurnStarted { .. }
                 | Entry::ToolCallStarted { .. }
                 | Entry::ApprovalDecided { .. }
+                | Entry::HelperStarted { .. }
         );
         let waits = matches!(
             line.entry,
@@ -91,8 +97,11 @@ mod tests {
     use nix::sys::signal::kill;
     use nix::unistd::Pid;
 
+    use halter_core::event::EndReason;
+    use halter_core::session::InspectionEnd;
+
     use super::*;
-    use crate::ui::sample::{line, prompt_ended, prompt_started, turn_started};
+    use crate::ui::sample::{inspection, line, prompt_ended, prompt_started, turn_started};
 
     #[test]
     fn the_program_runs_until_it_is_dropped() {
@@ -137,6 +146,14 @@ mod tests {
         assert!(!is_awake(&requested()));
         assert!(is_awake(&decided()));
         assert!(!is_awake(&prompt_ended(5, "00:05.000")));
+        // An inspection comes after the prompt whose work it tries.
+        for line in inspection(6, "completed", &serde_json::json!([])) {
+            assert!(is_awake(&line));
+        }
+        let end = InspectionEnd::Stopped {
+            end: EndReason::Cancelled,
+        };
+        assert!(!is_awake(&Event::InspectionDone(end)));
         // A prompt that was cut off goes on with its next turn.
         assert!(is_awake(&turn_started(6, "00:06.000")));
     }

@@ -76,6 +76,7 @@ pub(super) fn time_spent(lines: &[Line]) -> TimeSpent {
     let mut spent = TimeSpent::default();
     let mut doing = Doing::Nothing;
     let mut has_open_call = false;
+    let mut in_a_prompt = false;
     let mut last = lines.first().map(|line| line.ts);
     for line in lines {
         let since = last.replace(line.ts).unwrap_or(line.ts);
@@ -88,9 +89,20 @@ pub(super) fn time_spent(lines: &[Line]) -> TimeSpent {
         match line.entry {
             Entry::ToolCallStarted { .. } => has_open_call = true,
             Entry::ToolCallFinished { .. } | Entry::SessionResumed { .. } => has_open_call = false,
+            Entry::PromptStarted { .. } => in_a_prompt = true,
+            Entry::PromptEnded { .. } => in_a_prompt = false,
             _ => {}
         }
         doing = after(line, doing, has_open_call);
+        // After an inspection that the user asked for between two prompts, and when Halter takes over a
+        // session that was stopped in one, no prompt is there to go on.
+        let is_over = matches!(
+            line.entry,
+            Entry::Inspected { .. } | Entry::SessionResumed { .. }
+        );
+        if is_over && !in_a_prompt {
+            doing = Doing::Nothing;
+        }
     }
     spent
 }
