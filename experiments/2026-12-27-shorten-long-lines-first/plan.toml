@@ -1,0 +1,75 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether shortening very long lines first helps the model find what it looks for"
+hypothesis = """
+When a command prints more than 16 KB, Halter shows the first 8 KB and the last 8 KB. One very long
+line can fill all of that. The candidate shortens each line over 2,000 bytes first, to its first
+1,000 and last 500 bytes with a note that a match may be in the part left out, and cuts the middle
+only when the output is still over 16 KB. Output of 16 KB or less, and output that is one single
+line, stays as it is.
+
+The test has 24 small made-up folders with one file each, and none of a benchmark's tasks. Each
+question asks for five values of one kind. Four are in sight either way, and where the fifth is
+makes three groups of eight:
+
+- hidden: deep in a long line, where both builds cut it out. It shows whether the note makes the
+  model look further.
+- crowded-out: on a short line between two long ones, which only the candidate shows. It shows
+  whether seeing the other lines helps.
+- shown-today: in a part of a long line that only today's build shows. It shows whether the
+  candidate does harm.
+
+Both builds are asked every question four times with deepseek-flash, 192 sessions in all. A program
+compares the answers, and one is right only with all five values and no other.
+
+The candidate is merged only when both of these hold:
+
+- In the first two groups together it gives at least 10 more right answers than today's build, out
+  of 64 each.
+- In the third it gives at most 3 fewer, out of 32 each.
+
+Otherwise it is dropped, and there is no second try with other words.
+
+Expected: both hold. The model may also find every value with both builds, by searches that print
+only the match. Then there is no gain to show, and the candidate is dropped too. Nothing is said
+about other models or about whole tasks, and no benchmark score is claimed.
+
+A session is lost when Halter was killed, the provider failed or it ran out of time, since a busy
+machine can cause that. It is given again and kept. One that reaches its cap of $0.25, or that ends
+any other way without the right answer, counts as wrong.
+"""
+stop_rule = """
+A session starts only while everything asked, the lost sessions too, and the most that it and those
+running can cost stay within the cap. Nothing is counted while one of the 192 is missing.
+"""
+cost_cap_usd = 8.0
+
+[[counts]]
+count = "Sessions that end with the right answer, by build and by group"
+over = ["folders", "Halter builds", "model", "machine"]
+answers = "Whether the candidate is merged"
+
+[[counts]]
+count = "Cost of each build's sessions"
+over = ["folders", "Halter builds", "model", "machine"]
+answers = "What the candidate costs or saves. It decides nothing"
+
+[[inputs]]
+name = "folders"
+source = "python/src/halter_harness/long_line_folders.py, which makes the folders, their questions and the answers"
+pin = "sha256 of all they hold 7961af23b37f138ca57940f21903f7d39ddab35ff55585e1e8a78c76fcb7ead4, which the program checks before it asks or counts"
+
+[[inputs]]
+name = "Halter builds"
+source = "halter-harness/halter: today's build is the first commit on main that holds this folder, or a later one that notes.md names. The candidate is that commit with only the change 'Shorten very long lines first' on top"
+pin = "Every session's record holds the commit of its build. notes.md names both, and sessions of a third build are not counted"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder, at its host's default effort"
+pin = "notes.md records the model id the provider reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac with Apple silicon, in the os sandbox, running: cd python && uv run halter-long-line-test run --experiment ../experiments/2026-12-27-shorten-long-lines-first --out NEW-FOLDER --today BUILD --shortened BUILD, a folder in no Git repository, and then the same with count"
+pin = "notes.md records the system's version"
