@@ -231,6 +231,18 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_starts_where_the_end_does_is_in_it() {
+        let after = KEPT_BYTES - END_BYTES - note(18_500).len();
+        let line = "x".repeat(20_000);
+        for (more, in_long_lines) in [(0, 18_500), (1, 0)] {
+            let short_lines = "\n".repeat(after + more);
+            let cut = shown(&("v\n".repeat(20_000) + &line + &short_lines));
+            assert_eq!(cut.end.starts_with('['), more == 0);
+            assert_eq!(cut.in_long_lines, in_long_lines);
+        }
+    }
+
+    #[test]
     fn error_lines_come_only_from_what_is_left_out() {
         let long = "x".repeat(20_000);
         let fits = shown(&format!("{long}\nerror: one\n"));
@@ -249,11 +261,12 @@ mod tests {
     fn what_is_kept_of_a_very_large_output_stays_small() {
         let one_line = "x".repeat(50_000);
         let long_lines = ("y".repeat(2500) + "\n").repeat(20);
-        // Lines whose lengths never add up to a limit exactly.
+        // Lengths that never add up to a limit exactly.
+        let bit_of_a_line = "x".repeat(333);
         let short_lines = "zzzzz\n".repeat(8_000);
-        for piece in [one_line, long_lines, short_lines] {
+        for piece in [one_line, bit_of_a_line, long_lines, short_lines] {
             let mut lines = LongLines::default();
-            for _ in 0..100 {
+            for _ in 0..200 {
                 lines.push(piece.as_bytes());
                 let kept = lines.start.len() + lines.rest.len() + lines.shown.kept_bytes();
                 assert!(kept <= 3 * MOST_SHOWN, "{kept}");
