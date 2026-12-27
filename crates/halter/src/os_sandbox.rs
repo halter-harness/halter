@@ -5,6 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
+use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
@@ -86,6 +87,19 @@ pub(crate) fn hiding_credentials(
     let environment = credentials.environment(&of_extensions);
     let names: Vec<String> = granted.iter().cloned().chain(of_extensions).collect();
     sandbox.hiding(&names, environment)
+}
+
+/// The `sandbox` with the values hidden of the credentials that the session of `manifest` was granted
+/// when it began, whichever of them its commands still get.
+pub(crate) fn hiding_the_grants_of(
+    manifest: &Manifest,
+    sandbox: SessionSandbox,
+    policy: &Policy,
+    credentials: &Credentials,
+) -> SessionSandbox {
+    let boundary = manifest.boundary.as_ref();
+    let granted = boundary.map_or(&[][..], |boundary| &boundary.environment.granted);
+    hiding_credentials(sandbox, granted, policy, credentials)
 }
 
 /// Fails when `granted` names a credential of a server or the search. A command that has it could

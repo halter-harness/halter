@@ -320,6 +320,19 @@ impl StoreJobs {
         self.read_answer(&job, clock).await
     }
 
+    /// The paths of the files that `snapshot` holds. One whose name is no text is left out. It ends
+    /// within [`READ_LIMIT`], and fails when the store no longer has the snapshot.
+    pub(crate) async fn files(
+        &self,
+        snapshot: &str,
+        clock: &impl Clock,
+    ) -> Result<Vec<String>, CheckpointFailure> {
+        let job = StoreJob::Files {
+            snapshot: snapshot.to_owned(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
     /// Whether the workspace's ignore rules, as they are now, name each of `paths` or a folder it
     /// lies in. One behind a link counts as named. It ends within [`READ_LIMIT`].
     pub(crate) async fn are_ignored(

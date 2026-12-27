@@ -11,7 +11,7 @@ mod later_known;
 pub(crate) mod not_covered;
 pub mod other_calls;
 
-pub(crate) use disk_history::{ends_inside_a_change, latest_snapshot};
+pub(crate) use disk_history::{ends_inside_a_change, latest_snapshot, snapshot_at_the_start};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::successors;
@@ -2266,6 +2266,19 @@ mod tests {
         let lines = record(&[Did::JobStarts(1, Some("a")), Did::JobEnds(1, Some("b"))]);
         assert_eq!(disk_history::latest_snapshot(&lines, 0), Some("b"));
         assert_eq!(disk_history::latest_snapshot(&lines[..3], 0), Some("a"));
+    }
+
+    #[test]
+    fn the_first_snapshot_shows_the_start_unless_something_could_write_without_one() {
+        let start = |did: &[Did]| snapshot_at_the_start(&record(did), "now");
+        let [found, today] = ["a", "now"].map(|snapshot| Some(snapshot.to_owned()));
+        assert_eq!(start(&[Did::Call("a", "b"), Did::Edit("c", "d")]), found);
+        assert_eq!(start(&[Did::JobStarts(1, Some("a"))]), found);
+        assert_eq!(start(&[Did::CallThatNeverEnded("a")]), found);
+        assert_eq!(start(&[Did::CallThatCannotWrite]), today);
+        assert_eq!(start(&[]), today);
+        assert_eq!(start(&[Did::CallWithNoSnapshot, Did::Call("a", "b")]), None);
+        assert_eq!(start(&[Did::JobStarts(1, None), Did::Call("a", "b")]), None);
     }
 
     #[test]

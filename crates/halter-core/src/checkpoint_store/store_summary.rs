@@ -59,14 +59,32 @@ pub(crate) fn summarize(
     }))
 }
 
+/// The paths of the files that `snapshot` holds, as the disk has them. One whose name is no text is left
+/// out. Fails when the store no longer has the snapshot.
+pub(crate) fn files_in(git: &StoreGit, snapshot: &str) -> Result<Vec<String>, CheckpointFailure> {
+    let listed = names_in(git, snapshot)?;
+    let names = listed.split(|&byte| byte == 0);
+    let names = names.filter_map(|name| std::str::from_utf8(name).ok());
+    let names = names.filter(|name| !name.is_empty());
+    Ok(names.map(str::to_owned).collect())
+}
+
 fn count_files(git: &StoreGit, snapshot: &str) -> Result<u64, CheckpointFailure> {
+    let listed = names_in(git, snapshot)?;
+    let names = listed.split(|&byte| byte == 0);
+    Ok(names.filter(|name| !name.is_empty()).count() as u64)
+}
+
+/// The paths of the files that `snapshot` holds, each with a zero byte after it.
+fn names_in(git: &StoreGit, snapshot: &str) -> Result<Vec<u8>, CheckpointFailure> {
+    if !is_object_id(snapshot) {
+        return Err(failure("a snapshot to look at has no usable id"));
+    }
     let listed = git.command().map(|mut command| {
         command.args(["ls-tree", "-r", "-z", "--name-only", snapshot]);
         command
     });
-    let listed = output_of("counting a snapshot's files", listed)?;
-    let names = listed.split(|&byte| byte == 0);
-    Ok(names.filter(|name| !name.is_empty()).count() as u64)
+    Ok(output_of("listing a snapshot's files", listed)?)
 }
 
 /// When the first of all the snapshots that sessions still keep was taken.

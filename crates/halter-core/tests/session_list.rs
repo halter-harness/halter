@@ -123,6 +123,21 @@ fn the_session_used_last_comes_first_whatever_its_id() {
 }
 
 #[test]
+fn an_inspection_is_in_no_list_since_nobody_can_carry_it_on() {
+    let sessions = Sessions::new();
+    sessions.write("work", 9, &[]);
+    let of_an_inspection = (r#""mode":"headless""#, r#""mode":"inspection""#);
+    sessions.write("inspection", 35, &[of_an_inspection]);
+
+    let list = sessions.list();
+    assert_eq!(ids(&list), ["work"]);
+    assert_eq!(list.unreadable, 0);
+    let found = conversations(&sessions.0, None).unwrap();
+    let found: Vec<&str> = found.iter().map(|one| one.session_id.as_str()).collect();
+    assert_eq!(found, ["work"]);
+}
+
+#[test]
 fn a_session_without_prices_has_no_cost() {
     let sessions = Sessions::new();
     let prices = r#","price_usd_per_million_tokens":{"input":0.5,"output":2.0,"cache_read":0.05,"cache_write":0.6}"#;

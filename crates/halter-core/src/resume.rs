@@ -839,7 +839,9 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     Ok(step)
 }
 
-fn is_inspection(lines: &[Line]) -> bool {
+/// Whether `lines`, a session's whole record, are of an inspection.
+#[must_use]
+pub fn is_inspection(lines: &[Line]) -> bool {
     lines.first().is_some_and(|line| {
         matches!(&line.entry, Entry::SessionStarted(manifest) if manifest.mode == Mode::Inspection)
     })

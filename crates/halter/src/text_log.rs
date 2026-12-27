@@ -202,31 +202,69 @@ fn helper_ended(helper: u32, outcome: &HelperOutcome, used: &Totals) -> String {
     format!("helper {helper} ended: {outcome}, {}\n", used_words(used))
 }
 
-/// What an inspection showed, and the words on what it `left` changed.
+/// The words on an inspection that was not done when it ended, for the line that tells what it showed,
+/// the last of `lines`. None for any other line, and for one that came to its end.
+pub(crate) fn ended_early(lines: &[Line], line: &Line) -> Option<String> {
+    let Entry::Inspected { .. } = &line.entry else {
+        return None;
+    };
+    // The line comes right after the inspector's end.
+    let outcome = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::HelperEnded { outcome, .. } => Some(outcome),
+        _ => None,
+    })?;
+    let why = match outcome {
+        HelperOutcome::Ended {
+            end: EndReason::Completed,
+        } => return None,
+        HelperOutcome::Ended { end } => reason(end),
+        HelperOutcome::CutOff => "cut off".to_owned(),
+    };
+    Some(format!(
+        "The inspection ended early ({why}), so not all of the work was tried.\n"
+    ))
+}
+
+/// What an inspection showed, each fault with the whole command that shows it, and the words on what
+/// it `left` changed.
 fn inspected(findings: &[Fault], dropped: usize, left: Option<&str>) -> String {
-    let mut text = format!(
-        "inspection: faults shown: {}, dropped: {dropped}\n",
-        findings.len()
-    );
-    for fault in findings {
+    let mut text = match findings.len() {
+        0 => "The inspector showed no fault. It misses many, so the work can still be wrong.\n"
+            .into(),
+        1 => "The inspector showed 1 fault.\n".to_owned(),
+        count => format!("The inspector showed {count} faults.\n"),
+    };
+    for (number, fault) in (1..).zip(findings) {
         let broken = match &fault.broken {
-            Broken::Words(words) => format!("the task says: {}", in_one_row(words)),
-            Broken::TestFile(file) => format!("a test of the project fails: {}", in_one_row(file)),
+            Broken::Words(words) => format!("The task says: {}", in_one_row(words)),
+            Broken::TestFile(file) => format!("A test of the project fails: {}", in_one_row(file)),
         };
-        let command = in_one_row(&fault.command);
-        let printed = in_one_row(&fault.printed);
         let problem = in_one_row(&fault.problem);
         // Writing to a string never fails.
         let _ = write!(
             text,
-            "  | {problem}\n  | {broken}\n  | ran: {command}\n  | printed: {printed}\n"
+            "\n{number}. {problem}\n   {broken}\n   Command:\n{}   Printed:\n{}",
+            set_in(&fault.command),
+            set_in(&fault.printed)
+        );
+    }
+    if dropped > 0 {
+        let _ = write!(
+            text,
+            "\nReports left out, because the inspector could not show them: {dropped}\n"
         );
     }
     if let Some(left) = left {
-        text.push_str(&in_one_row(left));
-        text.push('\n');
+        text.extend(["\n", &in_one_row(left), "\n"]);
     }
     text
+}
+
+/// The lines of `text`, set in below a heading of a fault.
+fn set_in(text: &str) -> String {
+    let text = with_unseen_written_out(text);
+    let lines: Vec<&str> = text.lines().collect();
+    format!("       {}\n", lines.join("\n       "))
 }
 
 /// How a command or another call ended, with its output below.
@@ -1169,6 +1207,34 @@ mod tests {
     }
 
     #[test]
+    fn each_fault_is_printed_whole_and_nothing_in_it_can_pass_for_halters_own_words() {
+        let fault = |problem: &str| Fault {
+            broken: Broken::Words("it counts\nboth ends".to_owned()),
+            problem: problem.to_owned(),
+            command: "cat <<'E'\n  a\nE".to_owned(),
+            printed: "a\u{1b}[2J\n\nb".to_owned(),
+        };
+        let shown = inspected(
+            &[fault("One.\nThe inspector showed no fault."), fault("Two.")],
+            0,
+            None,
+        );
+        let rest = "\x20  The task says: it counts\\nboth ends\n   Command:\n       cat <<'E'\n         a\n       E\n   \
+                    Printed:\n       a\\u{1b}[2J\n       \n       b\n";
+        assert_eq!(
+            shown,
+            format!(
+                "The inspector showed 2 faults.\n\n1. One.\\nThe inspector showed no fault.\n{rest}\n2. Two.\n{rest}"
+            )
+        );
+        let nothing = inspected(&[], 0, None);
+        assert_eq!(
+            nothing,
+            "The inspector showed no fault. It misses many, so the work can still be wrong.\n"
+        );
+    }
+
+    #[test]
     fn the_log_tells_of_each_helper_and_of_what_each_inspection_showed() {
         let record = include_str!("../../halter-core/tests/fixtures/helper_record.jsonl");
         let log: String = record
@@ -1191,19 +1257,21 @@ mod tests {
              helper 1 ended: completed, 3 turns, 4000 tokens in, 100 out, $0.0018\n\
              inspector 2 started: example-model-1\n\
              helper 2 ended: completed, 9 turns, 13000 tokens in, 500 out, $0.0034\n\
-             inspection: faults shown: 1, dropped: 1\n  \
-             | With the later date first the result is below zero.\n  \
-             | the task says: never a negative number\n  \
-             | ran: python -c 'from src.dates import *; print(days_between(D2, D1))'\n  \
-             | printed: -1\n\
+             The inspector showed 1 fault.\n\n\
+             1. With the later date first the result is below zero.\n   \
+             The task says: never a negative number\n   \
+             Command:\n       \
+             python -c 'from src.dates import *; print(days_between(D2, D1))'\n   \
+             Printed:\n       -1\n\n\
+             Reports left out, because the inspector could not show them: 1\n\
              inspection: its faults went back to the model\n\
              inspector 3 started: example-model-1\n\
              helper 3 ended: turn_cap, 20 turns, 25000 tokens in, 900 out, $0.0053\n\
-             inspection: faults shown: 1, dropped: 0\n  \
-             | The test of the project for parse fails.\n  \
-             | a test of the project fails: tests/test_dates.py\n  \
-             | ran: python -m pytest tests/test_dates.py\n  \
-             | printed: 1 failed\n\
+             The inspector showed 1 fault.\n\n\
+             1. The test of the project for parse fails.\n   \
+             A test of the project fails: tests/test_dates.py\n   \
+             Command:\n       python -m pytest tests/test_dates.py\n   \
+             Printed:\n       1 failed\n\n\
              The inspection changed these, and Halter could not put them back: \
              src/dates.db. The inspection changed the project's repository, such as its \
              commit or what is staged, and Halter does not change it back.\n\

@@ -10,6 +10,7 @@ use jiff::Timestamp;
 use crate::active_path::active_path;
 use crate::event::{Entry, Line};
 use crate::record::{RecordError, in_use, read_lines, record_path};
+use crate::resume::is_inspection;
 use crate::totals::session_totals;
 
 /// The sessions of one workspace that had a prompt, the one used last first.
@@ -54,9 +55,9 @@ pub enum Standing {
 /// links followed, as a session's first line has it.
 ///
 /// It changes nothing in any record. A folder that is no session, or whose record is still
-/// empty, is passed over, and a session that never had a prompt is left out, since there is
-/// nothing to go back to. A sessions folder that does not exist holds no sessions. Any other
-/// failure to list the folder is an error.
+/// empty, is passed over. A session that never had a prompt is left out, since there is nothing to
+/// go back to, and so is an inspection, which can't be carried on. A sessions folder that does not
+/// exist holds no sessions. Any other failure to list the folder is an error.
 pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<SessionList> {
     let mut list = SessionList {
         sessions: Vec::new(),
@@ -104,6 +105,9 @@ pub fn conversations(
             continue;
         }
         let lines = read_lines(sessions_dir, &session_id).unwrap_or_default();
+        if is_inspection(&lines) {
+            continue;
+        }
         if let (Some(prompt), Some(last)) = (last_prompt(&lines), lines.last()) {
             found.push(Conversation {
                 session_id,
@@ -150,9 +154,12 @@ pub(crate) fn workspace_of(path: &Path) -> Option<PathBuf> {
     line["workspace"].as_str().map(PathBuf::from)
 }
 
-/// The session's summary, or none when it never had a prompt.
+/// The session's summary, or none when it never had a prompt or was an inspection.
 fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummary>, RecordError> {
     let lines = read_lines(sessions_dir, session_id)?;
+    if is_inspection(&lines) {
+        return Ok(None);
+    }
     let (Some(prompt), Some(last)) = (last_prompt(&lines), lines.last()) else {
         return Ok(None);
     };

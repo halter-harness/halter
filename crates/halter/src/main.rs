@@ -252,6 +252,10 @@ enum Command {
     Resume(ResumeArgs),
     /// Take a session back to an earlier point, with the files its commands and edits changed.
     Rewind(RewindArgs),
+    /// Have a model try the work of a finished session against what you asked for, and print each
+    /// fault with the command that shows it. It puts back what it changes, and tells the session
+    /// nothing.
+    Inspect(InspectArgs),
     /// Let an editor run Halter, over the Agent Client Protocol. The editor starts this and
     /// talks to it on standard input and output.
     Acp(AcpArgs),
@@ -284,10 +288,6 @@ enum Command {
     /// calls the model.
     #[command(hide = true)]
     RecallAnswers(RecallAnswersArgs),
-    /// Try finished work against what its user asked for, and write what is wrong with it to a
-    /// session record. For measuring the inspector; it calls the model.
-    #[command(hide = true)]
-    Inspect(InspectArgs),
     /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
     /// never does.
     #[command(hide = true)]
@@ -377,19 +377,21 @@ struct RecallAnswersArgs {
     sessions: PathBuf,
 }
 
-/// What the hidden mode that measures the inspector takes.
+/// What `halter inspect` takes.
 #[derive(Args)]
 struct InspectArgs {
+    /// The session whose work to try. It must be closed [default: the last one in the workspace]
+    session: Option<String>,
     #[command(flatten)]
-    work: WorkArgs,
-    /// The folder with the work in it.
+    told: ToldArgs,
+    /// The folder whose last session to take, when you name none.
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
-    /// The inspector's profile.
+    /// The profile of the model that inspects [default: the session's own model]
     #[arg(long, value_name = "FILE")]
-    profile: PathBuf,
+    profile: Option<PathBuf>,
     /// Replace the profile's endpoint.
-    #[arg(long, value_name = "URL")]
+    #[arg(long, value_name = "URL", requires = "profile")]
     base_url: Option<String>,
     /// The inspector's instructions, in place of Halter's own.
     #[arg(long, value_name = "FILE")]
@@ -402,8 +404,9 @@ struct InspectArgs {
     /// policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
-    /// Take no checkpoints, so what the inspector changes is named and not put back
-    #[arg(long)]
+    /// Take no checkpoints, so what the inspector changes is named and not put back. For
+    /// measuring only.
+    #[arg(long, hide = true, requires = "changes")]
     no_checkpoints: bool,
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
@@ -415,17 +418,16 @@ struct InspectArgs {
     caps: CapArgs,
 }
 
-/// The files that tell what finished work was about.
+/// For measuring the inspector: the files that tell of finished work whose session isn't on this
+/// machine. With them, the session is the path of its record, and its work lies in the workspace.
 #[derive(Debug, Args)]
-struct WorkArgs {
-    /// The record of the session that did the work.
-    record: PathBuf,
+struct ToldArgs {
     /// What that session changed, as a diff.
-    #[arg(long, value_name = "FILE")]
-    changes: PathBuf,
+    #[arg(long, value_name = "FILE", hide = true, requires_all = ["session", "files_before"])]
+    changes: Option<PathBuf>,
     /// The files that were there before it, one path from the folder per line.
-    #[arg(long, value_name = "FILE")]
-    files_before: PathBuf,
+    #[arg(long, value_name = "FILE", hide = true, requires = "changes")]
+    files_before: Option<PathBuf>,
 }
 
 /// What the hidden sandbox mode takes.

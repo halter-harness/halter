@@ -15,10 +15,12 @@ use crate::project_instructions::ProjectInstructions;
 
 mod faults;
 mod points;
+mod recorded_work;
 mod what_ran;
 
 pub(crate) use faults::{answer_to_a_report, faults_in, report_tool};
 pub(crate) use points::points_in;
+pub use recorded_work::{RecordedWork, recorded_work};
 pub(crate) use what_ran::what_ran;
 
 /// What an inspector is told before anything else, when nobody chose other words.
