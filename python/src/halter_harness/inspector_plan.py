@@ -30,6 +30,11 @@ TRIES_FOLDER = "inspected-tries"
 # In the experiment's `kept_folder`: the instructions that did best on the first half.
 CHOSEN_FILE = "chosen-instructions.md"
 
+# A session that is carried on ends well before its task's own time limit of 90 minutes. That leaves
+# time for the commands of the reports. A limit that came in the middle of one would leave the work
+# half put back when it is graded.
+_MOST_SECONDS_CARRIED_ON = 3600
+
 
 class BadInspectorPlan(Exception):
     """The file of the arms or the tries can't be used, for the reasons given."""
@@ -39,7 +44,11 @@ class BadInspectorPlan(Exception):
 class InspectorArm:
     """One inspector: its profile and its instructions, both files. With no instructions it gets the
     ones the first half chooses. `most_passed` is how many of each task's passed tries it inspects
-    at most, None for all. One that `checks_reports` gets the reports that lie beside each try."""
+    at most, None for all. One that `checks_reports` gets the reports that lie beside each try.
+
+    One that `carries_on` inspects nothing: the model that made the try goes on with its own
+    session, and the instructions are the next message to it. With `gives_reports` the reports
+    stand below that."""
 
     name: str
     half: str
@@ -47,6 +56,14 @@ class InspectorArm:
     instructions: Path | None
     most_passed: int | None
     checks_reports: bool
+    carries_on: bool
+    gives_reports: bool
+
+    @property
+    def needs_reports(self) -> bool:
+        """Whether each try needs reports beside it. A session that is carried on without them is
+        held against them all the same."""
+        return self.checks_reports or self.carries_on
 
 
 @dataclass(frozen=True)
@@ -104,7 +121,7 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
 
     Raises BadInspectorPlan when the tries are not the ones the file names, no arm is named, the
     half of an arm has no try, an arm names no half or a file that is not there, a try has no
-    reports for an arm that checks them, or an arm waits for a choice that nobody makes. One of the
+    reports for an arm that needs them, or an arm waits for a choice that nobody makes. One of the
     halves may have no arm, and then it is left alone.
     """
     written = read_arms(experiment)
@@ -159,7 +176,7 @@ def read_inspector_plan(experiment: Path) -> InspectorPlan:
     ]
     files = [file for arm in plan.arms for file in (arm.profile, arm.instructions)]
     problems += [f"{file} is not there" for file in files if file and not file.is_file()]
-    checked = {arm.half for arm in plan.arms if arm.checks_reports}
+    checked = {arm.half for arm in plan.arms if arm.needs_reports}
     for one in plan.tries:
         if one.half in checked:
             try:
@@ -180,6 +197,8 @@ def _arm(arm: dict[str, Any], experiment: Path) -> InspectorArm:
         instructions=None if chosen else experiment / arm["instructions"],
         most_passed=arm.get("most_passed_tries_of_a_task"),
         checks_reports=arm.get("checks_reports", False),
+        carries_on=arm.get("carries_on", False),
+        gives_reports=arm.get("gives_reports", False),
     )
 
 
@@ -262,8 +281,13 @@ def _agent(
     if arm.instructions is None:
         # The job is laid out before the first half is judged, and that may fail to choose.
         settings["chosen_instructions"] = str(plan.kept_folder / CHOSEN_FILE)
+    agent = "inspector_agent:InspectorAgent"
+    if arm.carries_on:
+        agent = "carried_on_agent:CarriedOnAgent"
+        settings["gives_reports"] = arm.gives_reports
+        settings["max_seconds"] = _MOST_SECONDS_CARRIED_ON
     return {
-        "import_path": "halter_harness.inspector_agent:InspectorAgent",
+        "import_path": f"halter_harness.{agent}",
         "kwargs": settings,
         "extra_allowed_hosts": [halter.model_host],
     }

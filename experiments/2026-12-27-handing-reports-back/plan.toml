@@ -1,0 +1,103 @@
+schema_version = 2
+kind = "measurement"
+title = "What a model does with an inspector's reports on its finished work"
+hypothesis = """
+An inspector finds real faults in most finished work, and some of its reports are wrong about what was
+asked for. What the reports are worth depends on what the working model then does: whether it fixes
+what is wrong and leaves alone what is right. That was never measured.
+
+This carries on finished sessions. The model that did the work gets one more message in its own
+session, the hidden tests run again, and the new grade is held against the old one.
+
+The tries come from 2026-12-26-checking-what-inspectors-report. There two inspectors reported on each,
+and a third one tried to knock the reports down. The tries here are those that Halter made and that
+kept a report the first inspectors were sure of: 124, of which 56 had passed and 68 had failed. The
+other 35 of that experiment were made by another agent, and Halter can't carry on their sessions. The
+model gets only the sure reports that were kept: 710, of which a judge called 670 true. 23 of the
+failed tries have the failure itself among their reports. 14 of the good ones have a false report.
+
+There are two arms, and both carry on all 124 tries:
+
+- `with-reports` hands over the reports and asks to fix what is right in them.
+- `look-again` asks for one more look and tells of no report. A model that goes over its work once more
+  may fix things without any inspector, and may break them too.
+
+Handing reports back does its job when all of these hold for `with-reports`:
+
+- It fixes 12 or more of the 23 failed tries whose failure is reported.
+- It breaks 4 or fewer of the 56 good tries.
+- It ends with 64 or more of the 124 tries right. Before, 56 were.
+- It ends with at least 5 more right than `look-again`, counted on the tries that both arms finished.
+
+When all hold, the inspector is built into a session, and its sure reports go back to the model. When
+`look-again` comes within 5 of it, a second look is worth having in its place, since it needs no
+inspector. When good work breaks, the notes say which report led there, a false one or a true one, and
+the message or the rule for what goes back changes first. When reported failures stay unfixed, the
+notes say whether the model disagreed, tried and failed, or fixed the example alone.
+
+The notes also say how many reports no longer show after the work, true ones and false ones, in both
+arms. A true fault that is gone is worth having also where the hidden tests don't look at it.
+Output that differs from run to run counts as gone in both arms, so only the difference between them
+says something.
+
+Where tries are left out of the counts, a mark is the same share of what was counted, rounded against
+the reports.
+
+What this can't say: the tries were chosen, with more failed work than a model hands in, so the gain
+in new sessions will be another one. The reports come from two inspectors and a check, which is more
+than one inspection gives. The hidden tests change their mind on a few tries without any change to the
+work, and the difference between the arms is what holds that apart.
+
+Expected: `with-reports` fixes 9 to 16 of the 23 and breaks 2 to 7 of the 56.
+"""
+stop_rule = """
+A session stops at 400 turns, $5 or an hour, which are there to end a loop. One that comes to any of
+these is counted with the work it left, as a real session would be. One whose model stopped answering
+is left out.
+Nothing stops the batch at its cap: a person checks the spend, and the prepaid balance of the key is
+the hard stop.
+
+The result is read only when 9 in 10 of the 124 tries were carried on and graded in each arm. When
+some weren't, the missing ones are run again before anything is decided.
+"""
+cost_cap_usd = 40.0
+
+[[counts]]
+count = "Failed tries that pass afterwards, those with their failure among the reports apart"
+over = ["tries and reports", "messages", "Halter build", "model"]
+answers = "Whether a model fixes what an inspector reports"
+
+[[counts]]
+count = "Good tries that fail afterwards"
+over = ["tries and reports", "messages", "Halter build", "model"]
+answers = "Whether reports on right work do harm"
+
+[[counts]]
+count = "Tries right at the end in each arm, those that only one arm ends right, and what a round costs"
+over = ["tries and reports", "messages", "Halter build", "model"]
+answers = "Whether the reports do more than one more look"
+
+[[counts]]
+count = "True and false reports whose command no longer prints what the report quotes"
+over = ["tries and reports", "messages", "Halter build", "model"]
+answers = "Whether faults go away that the hidden tests don't look at"
+
+[[inputs]]
+name = "tries and reports"
+source = "The tries of the experiment above, each with the sure reports that its check kept. Kept out of the repo, since they hold model output"
+pin = "The archive's sha256 is f98ae8a7b45fcacaff8d1cb0ddc409807bc43f2d1a5e97dca8f6b9592db732ca. inspector.toml holds the one of the list of tries"
+
+[[inputs]]
+name = "messages"
+source = "fix-what-was-reported.md with the reports of a try below it, and look-again.md, both in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml"
+pin = "The commit of the build stands in each job file. A record that is carried on keeps the commit of the build that began it"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder. The host names no dated release"
+pin = "Every reply in a record holds the backend id that the host gave. The notes say whether it changed since the tries were made"

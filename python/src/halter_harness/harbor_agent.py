@@ -279,6 +279,10 @@ class HalterAgent(BaseInstalledAgent):
         """The flags of the benchmark setting that this build knows, by the command's help."""
         return boundary_flags(run_help)
 
+    def profile_flags(self) -> list[str]:
+        """How Halter's command is told the profile."""
+        return ["--profile", PROFILE]
+
     def work_arguments(self) -> list[str]:
         """What Halter's command is given besides its flags: here, to read standard input."""
         return ["-"]
@@ -292,8 +296,7 @@ class HalterAgent(BaseInstalledAgent):
         """
         flags = [
             self.subcommand,
-            "--profile",
-            PROFILE,
+            *self.profile_flags(),
             "--output",
             "json",
             "--session-dir",
