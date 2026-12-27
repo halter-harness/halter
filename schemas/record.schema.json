@@ -3457,7 +3457,7 @@
       }
     },
     "Guard": {
-      "description": "A rule that Halter's code applies during a session, when its profile switches it on.",
+      "description": "A rule that Halter's code applies during a session by sending the model a message.",
       "oneOf": [
         {
           "description": "Asks the model to check its work once, when a prompt would end as completed.",
@@ -3483,6 +3483,11 @@
           "description": "Sends the model the faults that an inspection of its work showed.",
           "type": "string",
           "const": "inspection"
+        },
+        {
+          "description": "Tells the model that its reply was cut off at the output limit, so that it goes on.",
+          "type": "string",
+          "const": "cut_off_reply"
         }
       ]
     },

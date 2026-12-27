@@ -176,6 +176,7 @@ mod tests {
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
+    use crate::cut_off_reply::CUT_OFF_REPLY_TEXT;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
@@ -317,6 +318,10 @@ mod tests {
             (
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Message after a reply that was cut off",
+                CUT_OFF_REPLY_TEXT.as_bytes().to_vec(),
             ),
         ]);
         texts.extend(rewind_messages());

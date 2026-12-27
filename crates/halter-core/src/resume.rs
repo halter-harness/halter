@@ -16,6 +16,7 @@ use crate::call_gate::findings_text;
 use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
 use crate::compaction::can_shorten;
+use crate::cut_off_reply;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
 use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
@@ -925,6 +926,12 @@ fn step_in_prompt(
         StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
         StopReason::Refused => Some(EndReason::Refused),
     };
+    if stop == StopReason::OutputLimit && cut_off_reply::is_told(record) {
+        return Ok(Step::CallModel {
+            prompt,
+            turn: turn + 1,
+        });
+    }
     if let Some(end) = cut_short {
         return Ok(Step::EndPrompt { prompt, end });
     }
@@ -1940,6 +1947,39 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_cut_off_reply_with_its_reminder_written_takes_another_turn() {
+        let cut_off = || reply(StopReason::OutputLimit, &["a"]);
+        let reminder = || Entry::GuardMessage {
+            prompt: 1,
+            guard: crate::event::Guard::CutOffReply,
+            text: "go on".to_owned(),
+        };
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), cut_off(), reminder()]),
+            Step::CallModel { prompt: 1, turn: 2 }
+        ));
+        // The reminder of the reply before it says nothing of this one, and neither does a
+        // message from the user.
+        for last in [cut_off(), message()] {
+            assert!(matches!(
+                step(vec![
+                    prompt(1),
+                    turn(1),
+                    cut_off(),
+                    reminder(),
+                    turn(2),
+                    cut_off(),
+                    last
+                ]),
+                Step::EndPrompt {
+                    end: EndReason::OutputLimit,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

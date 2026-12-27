@@ -10,7 +10,7 @@ use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::attached_files::{attached_list, own_words};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
 use halter_core::job_input::{JOB, ports_of_a_start};
@@ -340,6 +340,7 @@ impl EventUpdates {
                 let words = failure_after_a_call(&entry).or_else(|| left_by_an_inspection(&entry));
                 words.map(Told::Notice).into_iter().collect()
             }
+            Entry::GuardMessage { guard, .. } => guard_notice(guard).into_iter().collect(),
             Entry::GitChecked { findings, .. } => vec![Told::Notice(findings.for_the_user())],
             // The rest is what the editor sent, what shows in a call's own result, what only the
             // terminal's settings or the next request change, what the prompt's end says, or a
@@ -348,7 +349,6 @@ impl EventUpdates {
                 failure: CheckpointFailure::Stopped,
                 ..
             }
-            | Entry::GuardMessage { .. }
             | Entry::ApprovalReviewed { .. }
             | Entry::SessionChanged(_)
             | Entry::RewindStarted { .. }
@@ -673,6 +673,21 @@ fn left_by_an_inspection(entry: &Entry) -> Option<String> {
             ..
         } => left_changed(not_put_back, *repository_moved),
         _ => None,
+    }
+}
+
+/// What the editor is told of a guard's message, or none for one whose cause shows elsewhere.
+fn guard_notice(guard: Guard) -> Option<Told> {
+    match guard {
+        // A reply that breaks off would otherwise be followed by another with no word of why.
+        Guard::CutOffReply => Some(Told::Notice(
+            "The reply was cut off at the output limit. Asked the model to go on.".to_owned(),
+        )),
+        Guard::FinishCheck
+        | Guard::CheckSet
+        | Guard::Check
+        | Guard::RunningJobs
+        | Guard::Inspection => None,
     }
 }
 

@@ -594,6 +594,10 @@ fn guard_message(guard: Guard, text: &str) -> String {
         Guard::RunningJobs => format!("running jobs: {}\n", shown(text)),
         // The lines just before it name the faults.
         Guard::Inspection => "inspection: its faults went back to the model\n".to_owned(),
+        Guard::CutOffReply => {
+            "cut-off reply: the output limit was reached, so the model was asked to go on\n"
+                .to_owned()
+        }
     }
 }
 
@@ -1287,6 +1291,10 @@ mod tests {
         assert_eq!(
             render(&line).unwrap(),
             "finish check: Check the work.\\u{1b}[2J\n"
+        );
+        assert_eq!(
+            guard_message(Guard::CutOffReply, "Go on."),
+            "cut-off reply: the output limit was reached, so the model was asked to go on\n"
         );
     }
 
