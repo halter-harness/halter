@@ -99,15 +99,25 @@ impl Project {
 
     /// What the job that looks at the whole store from `snapshot` answers.
     fn summary(&self, snapshot: &str) -> Value {
+        self.answer_to(&StoreJob::Summary {
+            snapshot: snapshot.to_owned(),
+        })
+    }
+
+    /// The files that the store says `snapshot` holds.
+    fn files(&self, snapshot: &str) -> Value {
+        self.answer_to(&StoreJob::Files {
+            snapshot: snapshot.to_owned(),
+        })
+    }
+
+    fn answer_to(&self, job: &StoreJob) -> Value {
         let paths = StorePaths {
             git: self.git.clone(),
             store: self.store(),
             workspace: self.root.join("work"),
         };
-        let job = StoreJob::Summary {
-            snapshot: snapshot.to_owned(),
-        };
-        let job = serde_json::to_vec(&job).expect("the job can be written");
+        let job = serde_json::to_vec(job).expect("the job can be written");
         let mut answer = Vec::new();
         let clock = ManualClock::new(day(0));
         let runtime = tokio::runtime::Builder::new_current_thread().build();
@@ -904,6 +914,30 @@ fn a_summary_from_a_snapshot_that_is_gone_is_empty() {
 
     assert_eq!(project.summary(&"1".repeat(40)), json!({"Ok": null}));
     let refused = project.summary("--all");
+    assert_eq!(
+        refused["Err"]["problem"],
+        "a snapshot to look at has no usable id"
+    );
+}
+
+#[test]
+fn the_files_of_a_snapshot_are_those_it_holds_whatever_the_workspace_has_now() {
+    let project = Project::new();
+    project.write(".gitignore", "/build/\n");
+    fs::create_dir_all(project.root.join("work/build")).expect("the workspace is writable");
+    project.write("build/output", "made");
+    fs::create_dir_all(project.root.join("work/src")).expect("the workspace is writable");
+    project.write("src/zwei\nZeilen, größer", "one file whatever its name");
+    let first = project.snapshot("s1", day(3));
+    project.write("later", "text");
+
+    let files = project.files(&first);
+    assert_eq!(
+        files,
+        json!({"Ok": [".gitignore", "src/zwei\nZeilen, größer"]})
+    );
+    assert!(project.files(&"1".repeat(40)).get("Err").is_some());
+    let refused = project.files("--all");
     assert_eq!(
         refused["Err"]["problem"],
         "a snapshot to look at has no usable id"

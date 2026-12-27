@@ -39,7 +39,7 @@ use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
 use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_credentials, make_session_temp,
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_the_grants_of, make_session_temp,
     remove_session_temp, workspace_access,
 };
 use crate::policy_file::check_policy;
@@ -457,19 +457,15 @@ pub(crate) fn prepare(
     }
     let hidden_env = hidden_keys(key_variables(lines), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
-    let at_start = manifest
-        .boundary
-        .as_ref()
-        .map_or(&[][..], |boundary| &boundary.environment.granted);
     let sandbox =
-        sandbox.map(|sandbox| hiding_credentials(sandbox, at_start, &policy, credentials));
+        sandbox.map(|sandbox| hiding_the_grants_of(manifest, sandbox, &policy, credentials));
     Ok((policy, sandbox))
 }
 
 /// Refuses a workspace that now leads to another folder. Line 0 names it with no link in its
 /// path, so a command of a session in a folder above can have put one there, and this session's
 /// commands could then write whatever it points at.
-fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
+pub(crate) fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
     let problem = match workspace.canonicalize() {
         Ok(real) if real == workspace => return Ok(()),
         // A missing workspace is reported when the session is opened.

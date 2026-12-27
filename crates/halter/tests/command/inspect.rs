@@ -1,4 +1,4 @@
-//! `halter inspect`, the hidden command that inspects finished work in a folder.
+//! `halter inspect`, with the hidden flags that give it the changes and the files before them.
 
 use std::fs;
 use std::process::Output;

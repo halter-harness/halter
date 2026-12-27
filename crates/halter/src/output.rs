@@ -84,6 +84,7 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
             (OutputForm::Text, Event::Recorded(line)) => {
                 self.lines.push(line.clone());
                 let text = text_log::asked_call(&self.lines, line).unwrap_or_default()
+                    + &text_log::ended_early(&self.lines, line).unwrap_or_default()
                     + &text_log::render(line).unwrap_or_default()
                     + &self.meter_line(line);
                 let text = if is_first_web_call(&self.lines, line) {

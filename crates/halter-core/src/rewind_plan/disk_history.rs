@@ -244,6 +244,16 @@ pub(crate) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
     })
 }
 
+/// The snapshot of the workspace from before the session of `lines`, a whole record, changed anything
+/// in it. It is `now`, the one of the workspace as it is, when nothing the session did could write.
+/// None when something that could write ran without a snapshot, so what it made may be in the first one.
+pub(crate) fn snapshot_at_the_start(lines: &[Line], now: &str) -> Option<String> {
+    let history = DiskHistory::since(lines, 0, now);
+    let mut jobs = history.job_runs.iter();
+    let is_seen = history.calls_without_checkpoint == 0 && jobs.all(|job| job.before.is_some());
+    is_seen.then_some(history.overall.before)
+}
+
 /// Whether `lines`, a whole record, ends inside a call, a run of the check, an inspection or a rewind
 /// that can change files, so no snapshot says what it did.
 pub(crate) fn ends_inside_a_change(lines: &[Line]) -> bool {

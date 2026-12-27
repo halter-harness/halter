@@ -23,7 +23,7 @@ use crate::checkpoint_store::sorting::Coverage;
 use crate::checkpoint_store::store_folder::prepare_store;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
-use crate::checkpoint_store::store_summary::summarize;
+use crate::checkpoint_store::store_summary::{files_in, summarize};
 use crate::checkpoint_store::tidying::{cannot_pack, join_small_packs, remove_half_packs, tidy};
 use crate::checkpoint_store::workspace_copy::{
     CopiedGroup, GroupSize, WorkspaceCopy, take_snapshot_on_copy,
@@ -129,6 +129,11 @@ pub enum StoreJob {
         /// The id of the snapshot.
         snapshot: String,
     },
+    /// Lists the files that a snapshot holds. The answer is their paths, or a [`CheckpointFailure`].
+    Files {
+        /// The id of the snapshot.
+        snapshot: String,
+    },
     /// Finds the paths in a snapshot that a disk may take for other paths. The answer is a list
     /// of paths for each of those given, or a [`CheckpointFailure`].
     NamesAlike {
@@ -198,6 +203,7 @@ pub async fn serve_job(
 ) -> Result<(), String> {
     let job: StoreJob = serde_json::from_reader(input)
         .map_err(|error| format!("the job cannot be read: {error}"))?;
+    let reading = || StoreGit::reading(paths.git.clone(), paths.store.clone());
     match job {
         StoreJob::Open => {
             let answer = open(paths);
@@ -259,11 +265,10 @@ pub async fn serve_job(
             write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::Compare { pairs } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            write_answer(output, &JobLine::Answer(compare(&git, &pairs)))
+            write_answer(output, &JobLine::Answer(compare(&reading(), &pairs)))
         }
         StoreJob::Notes { snapshots } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            let git = reading();
             let notes = ObjectReader::start(&git).and_then(|mut reader| {
                 let notes = snapshots.iter().map(|id| reader.read_note(id));
                 notes.collect::<Result<Vec<_>, _>>()
@@ -271,28 +276,30 @@ pub async fn serve_job(
             write_answer(output, &JobLine::Answer(notes))
         }
         StoreJob::Summary { snapshot } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            write_answer(output, &JobLine::Answer(summarize(&git, &snapshot)))
+            write_answer(output, &JobLine::Answer(summarize(&reading(), &snapshot)))
+        }
+        StoreJob::Files { snapshot } => {
+            write_answer(output, &JobLine::Answer(files_in(&reading(), &snapshot)))
         }
         StoreJob::NamesAlike {
             snapshot,
             paths: names,
         } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            let git = reading();
             write_answer(
                 output,
                 &JobLine::Answer(names_alike(&git, &snapshot, &names)),
             )
         }
         StoreJob::Ignored { paths: asked } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            let git = reading();
             let answer = WorkspaceGit::new(git, paths.workspace.clone())
                 .map_err(CheckpointFailure::from)
                 .and_then(|git| are_ignored(&git, &asked));
             write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::Read { contents } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            let git = reading();
             write_contents(&git, &contents, output)
         }
     }
