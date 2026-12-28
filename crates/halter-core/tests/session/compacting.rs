@@ -100,7 +100,7 @@ async fn a_session_over_its_limit_goes_on_from_a_digest_and_the_saved_results() 
     assert_eq!(first, "fix the dates");
     assert!(digest.starts_with("Digest 1. "), "{digest}");
     assert!(
-        digest.contains(&format!("\n#{number} echo one\n")),
+        digest.contains(&format!("\n#{number} echo one → exit 0\n")),
         "{digest}"
     );
     assert!(!digest.contains("echo two"), "{digest}");
