@@ -1300,7 +1300,7 @@ impl Running {
             };
             match stop {
                 Stop::Exited(status) => {
-                    if status.is_err() || self.jobs == Jobs::EndWithCommand {
+                    if status.is_err() {
                         self.group.kill();
                     }
                     self.group.stop_watchdog().await;
