@@ -308,7 +308,7 @@ fn names_paths(arguments: &[Word], workspace: &Path) -> bool {
 
 /// Whether an option in `arguments`, before any `--`, is one of the letters `short`, alone or in
 /// a cluster, or one of the names `long`.
-fn has_flag(arguments: &[Word], short: &str, long: &[&str]) -> bool {
+pub(crate) fn has_flag(arguments: &[Word], short: &str, long: &[&str]) -> bool {
     arguments
         .iter()
         .take_while(|word| word.as_deref() != Some("--"))
@@ -323,7 +323,7 @@ fn has_flag(arguments: &[Word], short: &str, long: &[&str]) -> bool {
 
 /// The words of `arguments` that are no options, for a program whose options take no word after
 /// them.
-fn plain_words(arguments: &[Word]) -> Vec<Word> {
+pub(crate) fn plain_words(arguments: &[Word]) -> Vec<Word> {
     const NO_VALUES: ValueOptions = ValueOptions {
         short: "",
         long: &[],

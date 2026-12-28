@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::future::{Future, pending};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -177,6 +178,51 @@ async fn exit_code_and_both_streams_are_reported_in_order() {
     assert_eq!(run.exit_code(), Some(3));
     assert_eq!(run.output, "exit code 3\nout\nerr\nagain\n");
     assert_eq!(run.bytes_left_out, 0);
+}
+
+/// Runs a command that takes this long by the test's clock and then ends as `ending` says.
+async fn run_taking(time: Duration, ending: &str) -> ShellRun {
+    let scratch = Scratch::new();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let end = NamedPipe::new(&scratch, "end");
+    let wait = format!("READY; read -r _ < '{}'; {ending}", end.path.display());
+    let command = ready.ready_at(&wait);
+    let clock = clock();
+    let mut shell = shell(scratch.path());
+    let run = shell.run(&command, SEQ, LIMIT, &clock, pending(), unwatched());
+    let pass_time = async {
+        ready.closed().await;
+        clock.advance(time);
+        // Opening the pipe waits for the command to read it. It stays open until the command has
+        // ended, since macOS can lose a writer that closes at once.
+        std::thread::spawn(move || {
+            let mut pipe = fs::OpenOptions::new().write(true).open(end.path)?;
+            pipe.write_all(b"\n").map(|()| pipe)
+        })
+    };
+    let (run, writer) = within_3_seconds(async { tokio::join!(run, pass_time) }).await;
+    let written = writer.join().expect("the writer does not panic");
+    written.expect("the command reads the pipe");
+    run
+}
+
+#[tokio::test]
+async fn a_result_says_how_long_the_command_ran_from_ten_seconds_on() {
+    for (milliseconds, ending, first_line) in [
+        (9_999, "exit 1", "exit code 1"),
+        (10_000, "exit 1", "exit code 1 after 10s"),
+        (110_500, "exit 0", "exit code 0 after 1m 50s"),
+        (9_999, "kill -KILL $$", "stopped by signal SIGKILL"),
+        (
+            42_000,
+            "kill -KILL $$",
+            "stopped by signal SIGKILL after 42s",
+        ),
+    ] {
+        let run = run_taking(Duration::from_millis(milliseconds), ending).await;
+
+        assert_eq!(run.output, format!("{first_line}\n(no output)"));
+    }
 }
 
 #[tokio::test]

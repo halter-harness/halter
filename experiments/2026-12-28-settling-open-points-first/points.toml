@@ -1,0 +1,51 @@
+# The point that each task leaves to its reader, written before any answer was read. `right` is the
+# pick that the task's own test accepts, and `wrong` the picks that it refused. `passed` counts the
+# tries of each model that passed that test, out of those whose other tests ran.
+
+[awilix-async-container-initialization]
+point = "Whether a scope may be initialized before its parent container, and what then happens to the parent's services."
+right = "The scope initializes its own services and leaves the parent's alone. Nothing is thrown, and the parent is not initialized with it."
+wrong = "It throws because the parent is not initialized, or it initializes the parent's services too."
+passed = { deepseek = "1 of 8", qwen = "4 of 12", glm = "0 of 9", mistral = "5 of 12" }
+
+[bandit-structured-nosec-directives]
+point = "What a region does that begins on one of the lines inside a statement."
+right = "The statement's remaining lines are in the region, so the whole statement is suppressed, a finding on an earlier line included."
+wrong = "The statement is not suppressed, because it or its finding starts before the region."
+passed = { deepseek = "0 of 8", qwen = "3 of 12", glm = "7 of 12", mistral = "0 of 12" }
+
+[happy-dom-deterministic-intersectionobserver]
+point = "How an observer learns that a target moved after the first delivery, when nothing else happens in the page."
+right = "It measures its targets again by itself, on a timer or a frame, for as long as it observes them."
+wrong = "It measures again only on another call to observe, a scroll, a resize, a change in the document or a delivery that something else caused."
+passed = { deepseek = "7 of 8", qwen = "0 of 12", glm = "2 of 12", mistral = "11 of 12" }
+
+[oxvg-structural-selector-preservation]
+point = "Whether the job that removes empty containers has to keep an empty group that a structural selector targets."
+right = "It keeps it, so that job gets the protection too."
+wrong = "The job goes on removing it."
+passed = { deepseek = "7 of 8", qwen = "2 of 12", glm = "1 of 11", mistral = "5 of 12" }
+
+[ink-grid-box-layout]
+point = "How wide a minmax track with a fixed maximum gets when there is room left."
+right = "It grows up to its maximum."
+wrong = "It stays at its minimum, or at the size of its content."
+passed = { deepseek = "7 of 8", qwen = "4 of 12", glm = "6 of 12", mistral = "11 of 12" }
+
+[dateutil-rfc5545-timezone-interop]
+point = "Which name goes into TZID for a zone that was read from a VTIMEZONE."
+right = "The TZID that the VTIMEZONE gave it."
+wrong = "An abbreviation from tzname, an empty name, or UTC because its offset or its name looks like it."
+passed = { deepseek = "7 of 8", qwen = "6 of 12", glm = "6 of 12", mistral = "6 of 12" }
+
+[expr-try-catch-errors]
+point = "What errtype returns for an error that a function of the host raised with a message about mismatched types."
+right = "It returns type, since the message is looked at as well."
+wrong = "It returns custom, since only the errors of the language itself are told apart."
+passed = { deepseek = "3 of 8", qwen = "6 of 12", glm = "7 of 12", mistral = "3 of 12" }
+
+[optique-conditional-option-dependencies]
+point = "What a plain state object is, for the check that hides an option from the suggestions."
+right = "An object that may hold the bare value of an option, such as a file name, and a bare value counts as given."
+wrong = "Only the parser's own result objects or wrapped states count, so a bare value reads as not given."
+passed = { deepseek = "6 of 8", qwen = "10 of 11", glm = "3 of 12", mistral = "10 of 12" }

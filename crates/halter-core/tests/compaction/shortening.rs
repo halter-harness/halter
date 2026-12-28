@@ -78,7 +78,7 @@ Not listed: 60 calls that worked, with no file known to have changed.
 What you said in between is left out, and so is what the calls that failed answered.
 #210 make test && rm -r out → exit 2
     changed "out/log"
-#214 crm__add {"name":"Ada"}
+#214 crm__add {"name":"Ada"} → ok
 #216 the user's check `make test` → exit 1
 
 Files that calls that worked have changed
@@ -548,7 +548,7 @@ fn thousand_turns(limit: u64) -> usize {
 
 #[test]
 fn digests_stay_under_a_fifth_of_40_000_tokens_for_a_thousand_turns() {
-    assert_eq!(thousand_turns(40_000), 90);
+    assert_eq!(thousand_turns(40_000), 91);
 }
 
 #[test]

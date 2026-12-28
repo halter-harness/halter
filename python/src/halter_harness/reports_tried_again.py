@@ -4,6 +4,7 @@ This runs in the sandbox that the grader looks at next, so whatever a command do
 undone after it.
 """
 
+import re
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
@@ -20,6 +21,9 @@ _ALL_REPORTS_SECONDS = 900
 _MOST_PRINTED_BYTES = 20_000_000
 # What only Halter's own shell tool says, or keeps for a command: nothing here can print it again.
 _ONLY_IN_HALTER = ("stopped by signal", "timed out after", "HALTER_OUTPUTS")
+# How long a command ran, which Halter says after its exit code when it was long. It is another time
+# on another run.
+_RUN_TIME = re.compile(r"(?<=exit code )(-?\d+) after \d+[hms](?: \d+[ms])*")
 # In the environment of all that a report's commands start, to find it again.
 _MARK = "HALTER_TRIED_AGAIN"
 # Is there from the start of the script to its end. Where it is left, the project may be half put
@@ -122,7 +126,7 @@ def _is_still_shown(report: Report, printed: Path, number: int) -> bool | None:
     # Halter gives a model a command's result in this form, and an inspector may quote all of it.
     result = output if cut_off else f"exit code {status}\n{output or '(no output)'}"
     # Halter took a quote whatever its spaces were.
-    if _spaced_once(finding["printed"]) in _spaced_once(result):
+    if _comparable(finding["printed"]) in _comparable(result):
         return True
     return None if cut_off else False
 
@@ -133,5 +137,5 @@ def _read(file: Path) -> str | None:
     return file.read_text(errors="replace")
 
 
-def _spaced_once(text: str) -> str:
-    return " ".join(text.split())
+def _comparable(text: str) -> str:
+    return _RUN_TIME.sub(r"\1", " ".join(text.split()))

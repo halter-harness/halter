@@ -56,7 +56,7 @@ while left:
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
     let ended = &completed(&scratch)[1];
-    assert!(ended.starts_with("exit code 0\n"), "{ended}");
+    assert!(ended.starts_with("exit code 0 after 10s\n"), "{ended}");
 }
 
 #[tokio::test]

@@ -691,6 +691,7 @@ mod tests {
                 Effect::RemoteHistoryRewrite,
                 Effect::HttpDelete,
                 Effect::WorkspaceLoss,
+                Effect::LocalHistoryLoss,
             ]
             .map(|effect| Finding::Listed {
                 effect,

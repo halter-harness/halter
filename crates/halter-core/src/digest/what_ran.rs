@@ -185,9 +185,8 @@ fn said(seq: u64, blocks: &[Block], most: usize) -> String {
 fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> String {
     let (called, edited) = called(call.block, CALL_CHARACTERS);
     let mut item = format!("#{} {called}", call.number);
-    if let Some(end) = end(call) {
-        item.push_str(" → ");
-        item.push_str(&end);
+    if let Some(end) = end(call).or_else(|| success(call)) {
+        item = format!("{item} → {end}");
     }
     let edited = edited.map(|path| in_workspace(of.path, &path));
     let changed = of.changed.get(&call.number).into_iter().flatten();
@@ -303,6 +302,17 @@ pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
     worked(call) && (call.is_command() || is_look)
 }
 
+/// What the list says of a call that did what it was to do. An exit code is all that is known of a
+/// command: `make test | tail` ends with 0 when the tests fail. A call about a background job can
+/// succeed while the job fails or still runs, so it gets the job's exit code, or nothing.
+fn success(call: &PastCall<'_>) -> Option<String> {
+    let is_about_a_job = id_and_name(call.block).is_some_and(|(_, name)| name == JOB);
+    if call.is_command() || is_about_a_job {
+        return call.exit_code.map(|code| format!("exit {code}"));
+    }
+    Some("ok".to_owned())
+}
+
 /// How a call ended, or none when it did what it was to do.
 pub(crate) fn end(call: &PastCall<'_>) -> Option<String> {
     if call.status == ToolStatus::RefusedByBoundary {
@@ -344,12 +354,18 @@ fn check_item(
     if exit_code == Some(0) {
         return item;
     }
-    // The output can start with a line that says the exit code again.
-    let again = exit_code.map(|code| format!("exit code {code}\n"));
-    let output = again
-        .and_then(|again| output.strip_prefix(&again))
+    let output = exit_code
+        .and_then(|code| below_the_exit_code(output, code))
         .unwrap_or(output);
     item + &set_in(&end_of_output(output).join("\n"))
+}
+
+/// What stands below the first line of `output` when that line says the exit `code` again, with or
+/// without how long the command ran.
+fn below_the_exit_code(output: &str, code: i32) -> Option<&str> {
+    let (first, rest) = output.split_once('\n')?;
+    let time = first.strip_prefix(&format!("exit code {code}"))?;
+    (time.is_empty() || time.starts_with(" after ")).then_some(rest)
 }
 
 /// The user's change to the model `id`.

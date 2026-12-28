@@ -1558,6 +1558,24 @@ async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
 }
 
 #[tokio::test]
+async fn a_command_that_destroys_git_history_is_asked_about_though_its_snapshot_works() {
+    let scratch = Scratch::new();
+    let script = vec![vec![shell("call_1", "rm -rf .git")]];
+
+    let (_, lines) = scratch.start(&clock(), script).await.end().await;
+
+    let finding = Finding::Listed {
+        effect: Effect::LocalHistoryLoss,
+        words: ["rm", "-rf", ".git"].map(str::to_owned).into(),
+    };
+    assert_eq!(asked(&lines), [[finding]]);
+    assert_eq!(
+        said(&lines),
+        [finished("call_1", ToolStatus::RefusedByBoundary, None)]
+    );
+}
+
+#[tokio::test]
 async fn a_command_that_loses_files_is_asked_about_when_its_snapshot_fails() {
     let scratch = Scratch::new();
     scratch.fail(2, &git_failed());
