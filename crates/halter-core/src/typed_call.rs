@@ -76,7 +76,7 @@ fn after_object(text: &str) -> Option<&str> {
     while let Some((at, character)) = characters.next() {
         match character {
             '"' => in_string = !in_string,
-            '\\' if in_string => {
+            '\\' => {
                 characters.next();
             }
             '{' | '[' if !in_string => open += 1,
@@ -132,6 +132,8 @@ mod tests {
             "<function=edit><parameter=path>a.rs</parameter>",
             // A brace inside a string closes nothing.
             r#"{"name":"shell","args":{"command":"echo \"}}\" }} > a"}}"#,
+            // An object inside the input that closes before it.
+            r#"{"name":"shell","args":{"env":{"A":"1"},"command":"ls"}}"#,
             // The first name belongs to something else.
             r#"{"name":"a"} {"type":"function","function":{"name":"shell","arguments":"{}"}}"#,
         ] {
@@ -150,6 +152,8 @@ mod tests {
             "The parser takes <function=other>",
             // An example with an explanation after it is for the user.
             r#"A call looks like {"name":"shell","args":{"command":"ls"}} in the log."#,
+            // A brace inside a string opens nothing.
+            r#"I read {"name":"shell","args":{"command":"echo {"}} in `parse.rs`"#,
             "Models write <function=shell> there, so I handle it.",
             // So is one with something else at its end.
             "Models write `<function=shell>` there, so I handle it in `parse.rs`",
