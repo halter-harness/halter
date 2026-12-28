@@ -669,6 +669,7 @@ impl CheckpointStore {
 mod tests {
     use std::fs;
     use std::path::Path;
+    use std::pin::pin;
 
     use super::*;
     use crate::checkpoint_store::serve_job::StorePaths;
@@ -736,6 +737,11 @@ mod tests {
         assert!(!shares(jobs("/no/workspace"), smaller));
     }
 
+    async fn within_3_seconds<T>(step: impl Future<Output = T>) -> T {
+        let ended = tokio::time::timeout(Duration::from_secs(3), step).await;
+        ended.expect("the step ends within 3 seconds")
+    }
+
     #[tokio::test]
     async fn a_snapshot_that_waits_for_the_whole_copy_lets_others_have_their_turn() {
         let name = format!("halter-turns-{}", std::process::id());
@@ -771,24 +777,33 @@ mod tests {
         let take = |limit| snapshots.take(SnapshotNeeds::of_a_call(&[], limit), &clock);
         let minute = Duration::from_mins(1);
 
+        // Each step has its own limit, since a snapshot starts several programs and a busy machine
+        // starts each of them slowly.
         let work = async {
             assert_eq!(
-                take(Duration::MAX).await,
+                within_3_seconds(take(Duration::MAX)).await,
                 Some(Err(CheckpointFailure::TimedOut))
             );
+            let mut patient = pin!(take(Duration::MAX));
             let hurried = async {
-                clock.sleep_begins(minute).await;
+                within_3_seconds(clock.sleep_begins(minute)).await;
                 let half = Duration::from_secs(10);
-                let (taken, ()) = tokio::join!(take(half * 2), clock.advance_through_sleep(half));
+                let hurried =
+                    async { tokio::join!(take(half * 2), clock.advance_through_sleep(half)).0 };
+                let taken = within_3_seconds(hurried).await;
                 assert_eq!(taken, Some(Ok("snapshot 3".to_owned())));
                 clock.advance(half * 5);
             };
-            let (patient, ()) = tokio::join!(take(Duration::MAX), hurried);
-            assert_eq!(patient, Some(Ok("snapshot 4".to_owned())));
+            tokio::select! {
+                biased;
+                _ = &mut patient => panic!("it waits for a minute of the clock"),
+                () = hurried => {}
+            }
+            let taken = within_3_seconds(patient).await;
+            assert_eq!(taken, Some(Ok("snapshot 4".to_owned())));
         };
-        let within_3_seconds = tokio::time::timeout(Duration::from_secs(3), work);
         tokio::select! {
-            ended = within_3_seconds => ended.unwrap(),
+            () = work => {}
             _ = snapshots.store.keep_the_copy() => unreachable!("it never returns"),
         }
         fs::remove_dir_all(&scratch).unwrap();

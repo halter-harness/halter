@@ -139,9 +139,13 @@ struct Left {
     snapshots: (bool, bool),
 }
 
+fn helpers_of(scratch: &Scratch) -> PathBuf {
+    scratch.sessions().join(SESSION).join("helpers")
+}
+
 /// An inspection that is over: why it ended, what it left and what its commands answered.
 async fn over(scratch: &Scratch, mut handle: SessionHandle) -> (EndReason, Left, Vec<Line>) {
-    let helpers = scratch.sessions().join(SESSION).join("helpers");
+    let helpers = helpers_of(scratch);
     all_events(&mut handle, &helpers).await;
     let end = within_3_seconds(handle.finish())
         .await
@@ -190,6 +194,22 @@ async fn all_events(handle: &mut SessionHandle, helpers: &Path) {
                 lines_before = lines;
             }
         }
+    }
+}
+
+/// Waits until a command of the inspector has made `file`. Like [`all_events`], it fails only when the
+/// inspector does nothing for 3 seconds.
+async fn until_there(file: &Path, helpers: &Path) {
+    let look = async || {
+        while !file.exists() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut lines_before = 0;
+    while timeout(Duration::from_secs(3), look()).await.is_err() {
+        let lines = read_lines(helpers, "1").map_or(0, |own| own.len());
+        assert!(lines > lines_before, "the inspection does nothing");
+        lines_before = lines;
     }
 }
 
@@ -301,12 +321,7 @@ async fn a_stopped_inspection_puts_its_files_back_too() {
     let command = format!("{CHANGES_FILES}; sleep 60 & : > {}; wait", runs.display());
 
     let handle = start(setup, &[&command]);
-    within_3_seconds(async {
-        while !runs.exists() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    until_there(&runs, &helpers_of(&scratch)).await;
     handle
         .commands
         .send(Command::Cancel)

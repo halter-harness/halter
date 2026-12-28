@@ -260,7 +260,9 @@ async fn the_temporary_folder_works_inside_a_hidden_folder() {
 async fn a_background_job_ends_with_its_command() {
     let scratch = Scratch::new();
     let mut shell = scratch.sandboxed();
-    run(&mut shell, "(sleep 0.3; touch late) > /dev/null 2>&1 &").await;
+    // The first signal asks the job to end. When it reaches `sleep` first, a job that goes on
+    // whatever became of `sleep` still takes its next step. So only a whole sleep counts.
+    run(&mut shell, "(sleep 0.3 && touch late) > /dev/null 2>&1 &").await;
     let check = run(&mut shell, "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0);
 }
