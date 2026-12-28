@@ -52,6 +52,7 @@ pub mod guards;
 mod handover_notes;
 pub mod helper;
 pub mod helper_run;
+mod history_loss;
 pub mod hook;
 pub mod host_rule;
 mod http_delete;

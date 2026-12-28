@@ -439,6 +439,40 @@ async fn the_refuse_and_allow_settings_answer_without_waiting() {
 }
 
 #[tokio::test]
+async fn a_command_that_destroys_git_history_never_runs_under_refuse_even_with_checkpoints_off() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Refuse, 600),
+        script(&[
+            "echo ran > ran.txt; git gc --prune=now",
+            "git gc --prune; echo ran",
+        ]),
+    );
+    let (_, entries) = running.end().await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Refused by RefuseSetting",
+            "finished RefusedByBoundary"
+        ]
+    );
+    assert!(!scratch.0.join("workspace/ran.txt").exists());
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command. It would rewrite or delete history in the project's \
+         Git repository (`git gc --prune=now`), which no rewind brings back, and this run has \
+         nobody to approve it. Do not try another way to do the same thing; tell the user what \
+         you wanted to do."
+    );
+    assert_eq!(
+        call_lines(&entries, "call_2"),
+        ["started", "finished Completed"]
+    );
+}
+
+#[tokio::test]
 async fn a_refuse_rule_refuses_with_no_question_even_under_allow() {
     let scratch = Scratch::new();
     let clock = clock();

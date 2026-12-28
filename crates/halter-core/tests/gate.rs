@@ -842,6 +842,7 @@ fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
         "git $verb origin main",
         "git -C $dir push -f",
         "git $options show",
+        "git reflog \"$verb\" --all",
         "kubectl delete pod $name",
         "kubectl $verb pod web",
         "helm uninstall $release",

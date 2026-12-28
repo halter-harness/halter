@@ -127,7 +127,7 @@ fn names_git(command: &str) -> bool {
 }
 
 /// Whether a command sets one of the variables by which git finds a repository or its parts.
-fn sets_a_repository(walk: &Walk) -> bool {
+pub(crate) fn sets_a_repository(walk: &Walk) -> bool {
     let of_calls = walk.calls.iter().flat_map(|call| &call.assignments);
     of_calls.chain(&walk.set_variables).any(|(name, _)| {
         let is_a_person = ["GIT_AUTHOR_", "GIT_COMMITTER_"]
@@ -266,7 +266,7 @@ fn writes_elsewhere(verb: &str, flags: &[&str]) -> bool {
 
 /// Whether `folder` is neither the project nor in it, by its name and with its links followed, and
 /// is no other working copy of the project's repository.
-fn lies_outside(folder: &Path, project: &Path) -> bool {
+pub(crate) fn lies_outside(folder: &Path, project: &Path) -> bool {
     let is_outside = [without_dots(folder), links_followed(folder)]
         .iter()
         .all(|folder| !folder.starts_with(project));

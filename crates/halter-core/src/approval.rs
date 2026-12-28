@@ -164,6 +164,9 @@ pub enum Effect {
     /// Delete or overwrite files of the workspace, such as `rm -rf src`. Found only when no
     /// checkpoint could be taken to undo it.
     WorkspaceLoss,
+    /// Rewrite or delete history of the project's own Git repository, such as
+    /// `git gc --prune=now`. No checkpoint holds it.
+    LocalHistoryLoss,
 }
 
 /// Why the gate could not read a command.
