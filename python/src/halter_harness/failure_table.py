@@ -23,7 +23,7 @@ _BETWEEN_COLUMNS = "   "
 
 @dataclass(frozen=True)
 class _FailedTask:
-    """The failed tries of one task by one agent of one job, and how many of its tries counted."""
+    """The failed tries of one version of a task by one agent of one job, and how many it graded."""
 
     task: str
     arm: str
@@ -31,8 +31,12 @@ class _FailedTask:
     graded: int
 
     def reports(self) -> list[dict[str, Any]]:
-        """What the tests said of each try whose report could be read."""
-        return [one["tests"] for one in self.tries if one["tests"] is not None]
+        """What the tests said of each try whose report names a failing test.
+
+        A report that names none, as when the work stops every test from starting, tells nothing of
+        how close the try came.
+        """
+        return [one["tests"] for one in self.tries if one["tests"] and one["tests"]["failed"]]
 
     def fewest_failing(self) -> tuple[int, int] | None:
         """The failing tests and all tests of the try that came closest, or None if unknown."""
@@ -45,14 +49,15 @@ class _FailedTask:
         )
 
     def failing_every_time(self) -> str:
-        """How many of the tests that failed at all failed in every try."""
+        """How many of the tests that failed at all failed in every try with a report."""
         tries = len(self.reports())
         if tries == 0:
             return NOT_KNOWN
         if tries == 1:
             return "one try"
         in_tries = self.failing_tests()
-        return f"{list(in_tries.values()).count(tries)} of {len(in_tries)}"
+        tests = f"{list(in_tries.values()).count(tries)} of {len(in_tries)}"
+        return tests if tries == len(self.tries) else f"{tests}, in {tries} tries"
 
 
 def failure_table(job_folders: Sequence[Path]) -> str:
@@ -74,12 +79,12 @@ def failure_table(job_folders: Sequence[Path]) -> str:
 
 
 def _by_task(tries: list[dict[str, Any]]) -> list[_FailedTask]:
-    grouped: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    grouped: defaultdict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for one in tries:
-        grouped[one["task"], f"{one['agent']} in {one['job']}"].append(one)
+        grouped[one["task"], f"{one['agent']} in {one['job']}", one["task_digest"]].append(one)
     tasks = [
         _FailedTask(task, arm, tuple(of_task), of_task[0]["solved_by_arm"][arm]["graded"])
-        for (task, arm), of_task in grouped.items()
+        for (task, arm, _), of_task in grouped.items()
     ]
     # A task whose reports can't be read comes last.
     return sorted(tasks, key=lambda task: (task.fewest_failing() or (sys.maxsize, 0), task.task))
@@ -114,7 +119,7 @@ def _details(task: _FailedTask) -> str:
         [
             one["trial"],
             _of((one["tests"]["failed"], one["tests"]["total"]) if one["tests"] else None),
-            one["end_reason"] or one["exception"] or NOT_KNOWN,
+            _ended(one),
             one["session_file"] or "none",
         ]
         for one in task.tries
@@ -126,6 +131,11 @@ def _details(task: _FailedTask) -> str:
     if unread:
         parts.append("\n".join(["Not read", *unread]))
     return "\n\n".join(parts)
+
+
+def _ended(one: dict[str, Any]) -> str:
+    """How the session ended by its own record, and the error that ended the try, if any."""
+    return ", ".join(filter(None, [one["end_reason"], one["exception"]])) or NOT_KNOWN
 
 
 def _of(counts: tuple[int, int] | None) -> str:

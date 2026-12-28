@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from made_up_experiment import record_lines, write_record
-from test_job_folder import MadeUpTrial, write_job
+from test_job_folder import DIGEST, MadeUpTrial, write_job
 
 from halter_harness.failed_tries import (
     MESSAGE_END_CHARACTERS,
@@ -73,6 +73,7 @@ def test_a_failed_try_says_what_failed_how_close_it_was_and_how_it_ended(tmp_pat
     )
     assert listed == {
         "task": "add-users",
+        "task_digest": DIGEST,
         "trial": "add-users__halter-baseline-0",
         "job": "example-job",
         "agent": "halter-baseline",

@@ -1,6 +1,7 @@
 """Tests for the tables of failed tries, on made-up jobs."""
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,40 @@ def test_another_agents_try_shows_the_error_it_ended_with_and_its_trace(tmp_path
     row = next(line for line in failure_table([job]).splitlines() if line.startswith("a__1 "))
     trace = job / "a__1" / "agent" / "trajectory.json"
     assert row == f"a__1   not known       AgentTimeoutError   {trace}"
+
+
+def test_a_try_that_the_grader_ended_shows_both_ends(tmp_path: Path) -> None:
+    trial, tests = one_try("a", 1, "x")
+    hung = replace(trial, rewards=None, exception="VerifierTimeoutError")
+    shown = failure_table([write_run(tmp_path, (hung, tests))])
+    assert "a__1   1 of 3          completed, VerifierTimeoutError   " in shown
+
+
+def test_a_failed_try_with_no_failing_test_says_nothing_of_how_close_it_came(
+    tmp_path: Path,
+) -> None:
+    broken, _ = one_try("a", 3)
+    job = write_run(
+        tmp_path,
+        one_try("a", 1, "x", "y"),
+        one_try("a", 2, "x"),
+        (broken, []),
+        one_try("b", 1),
+    )
+    lines = failure_table([job]).splitlines()
+    overview = [line for line in lines if line.endswith("example-job")][:2]
+    assert overview[0].startswith("3 of 3         1 of 3                 1 of 2, in 2 tries   a ")
+    assert overview[1].startswith("1 of 1         not known              not known            b ")
+    assert any(line.startswith("a__3   0 of 0 ") for line in lines)
+
+
+def test_two_versions_of_a_task_are_shown_apart(tmp_path: Path) -> None:
+    trial, tests = one_try("a", 3, "y")
+    other = replace(trial, digest="sha256:" + "7" * 64)
+    job = write_run(tmp_path, one_try("a", 1, "x"), one_try("a", 2, "x"), (other, tests))
+    shown = failure_table([job])
+    assert "2 of 2         1 of 3                 1 of 1 " in shown
+    assert "1 of 1         1 of 3                 one try " in shown
 
 
 def test_two_jobs_are_shown_apart(tmp_path: Path) -> None:

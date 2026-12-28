@@ -144,6 +144,7 @@ def _failed_try(trial: Trial, solved: dict[str, dict[str, int]]) -> dict[str, An
         unread.append("its trace can't be read whole, so nobody knows which names it tried")
     return {
         "task": trial.task_name,
+        "task_digest": trial.task_digest,
         "trial": trial.trial_name,
         "job": trial.job_name,
         "agent": trial.agent_name,
