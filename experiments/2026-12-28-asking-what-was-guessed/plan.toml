@@ -33,12 +33,12 @@ cost_cap_usd = 5.0
 
 [[counts]]
 count = "Failed tries whose answer names the point their failing tests disagreed on"
-over = ["tries", "sessions", "model"]
+over = ["tries", "sessions", "program", "model"]
 answers = "Whether the model knows where it guessed when the guess was wrong"
 
 [[counts]]
 count = "Points listed by each passed try"
-over = ["tries", "sessions", "model"]
+over = ["tries", "sessions", "program", "model"]
 answers = "Whether a user would get a list too long to read"
 
 [[inputs]]
@@ -50,6 +50,11 @@ pin = "sha256 f336104605dcefee97167e43ba1cb6ccfbd844ec2f99a452c45a2f30cc2b3436"
 name = "sessions"
 source = "The session records of 2026-12-17-halter-against-itself and 2026-12-18-mini-swe-agent-against-halter, development tasks only"
 pin = "tries.jsonl holds the sha256 of each record, and it is checked before the session is sent"
+
+[[inputs]]
+name = "program"
+source = "ask.py in this folder, run on the owner's Mac. It sends each session once and counts all input at the full price, so the cap never under-counts"
+pin = "The commit on main that notes.md names"
 
 [[inputs]]
 name = "model"
