@@ -65,6 +65,16 @@ impl GitHubApp {
         })
     }
 
+    /// The public ID of Halter's own app.
+    pub(crate) fn own_client_id() -> String {
+        CLIENT_ID.to_owned()
+    }
+
+    /// The public ID of this app.
+    pub(crate) fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
     /// The page where a user chooses the repositories the app may reach.
     pub(crate) fn installation_url(&self) -> String {
         format!("{}/apps/{}/installations/new", self.site, self.slug)

@@ -74,6 +74,10 @@ pub(crate) struct Grant {
     /// What the policy file and the user's approval know this sign-in by.
     pub(crate) connection: String,
     pub(crate) account: Account,
+    /// The app that the user signed in through, which alone can renew it. A record without one is
+    /// of Halter's own app.
+    #[serde(default = "GitHubApp::own_client_id")]
+    client_id: String,
     access_token: String,
     refresh_token: String,
     expires_at: i64,
@@ -94,11 +98,12 @@ pub(crate) struct Stored {
 }
 
 impl Grant {
-    /// A sign-in that nothing was approved for yet.
-    pub(crate) fn new(account: Account, tokens: &Tokens, now: Timestamp) -> Grant {
+    /// A sign-in through `app` that nothing was approved for yet.
+    pub(crate) fn new(app: &GitHubApp, account: Account, tokens: &Tokens, now: Timestamp) -> Grant {
         Grant {
             connection: Uuid::new_v4().simple().to_string(),
             account,
+            client_id: app.client_id().to_owned(),
             access_token: tokens.access_token.clone(),
             refresh_token: tokens.refresh_token.clone(),
             expires_at: now.as_second() + i64::from(tokens.expires_in),
@@ -331,12 +336,18 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         is_stored && grant.lasts(&self.clock)
     }
 
-    /// What is stored for the connection, whether or not it has run out.
+    /// What is stored for the connection, whether or not it has run out. A sign-in through another
+    /// app doesn't count: it can't be renewed here, and it reaches the repositories chosen for that
+    /// app.
     fn stored(&self) -> Result<(StoredKey, Grant), NoSignIn> {
         Grant::stored(&self.store)
             .map_err(|error| NoSignIn::NotNow(format!("Halter can't read the sign-in: {error}.")))?
             .and_then(|stored| Some((stored.key, stored.grant?)))
-            .filter(|(_, grant)| grant.connection == self.connection)
+            .filter(|(_, grant)| {
+                let app = self.app.as_ref();
+                grant.connection == self.connection
+                    && app.is_none_or(|app| app.client_id() == grant.client_id)
+            })
             .ok_or(NoSignIn::SignedOut)
     }
 
@@ -529,6 +540,7 @@ pub(crate) mod tests {
                 login: format!("example-{account}"),
                 id: account,
             },
+            client_id: "made-up-app".to_owned(),
             access_token: "ghu_madeupaccess".to_owned(),
             refresh_token: "ghr_madeuprefresh".to_owned(),
             expires_at: now.as_second() + 3600,
@@ -681,6 +693,29 @@ pub(crate) mod tests {
             assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
         }
         assert_eq!(stored_token(&home).unwrap(), "ghu_madeupaccess");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_through_another_app_is_neither_used_nor_renewed() {
+        for expires_in in [0, 3600] {
+            let home = Home::new();
+            let (sign_in, github) = run_out(&home, [renewal()]);
+            let before = Grant::stored(&home.store()).unwrap().unwrap();
+            let mut other = grant_of(42);
+            other.client_id = "another-app".to_owned();
+            other.expires_at += expires_in;
+            other.save(&home.store(), Some(&before.key)).unwrap();
+            assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
+            assert!(github.asked().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stored_sign_in_that_names_no_app_is_of_halters_own() {
+        let mut record = serde_json::to_value(grant_of(42)).unwrap();
+        record.as_object_mut().unwrap().remove("client_id").unwrap();
+        let grant: Grant = serde_json::from_value(record).unwrap();
+        assert_eq!(grant.client_id, GitHubApp::own_client_id());
     }
 
     #[tokio::test]
