@@ -91,7 +91,7 @@ pub(crate) fn seatbelt_entry(
             }
             job.kill(grace);
         }
-        None => end_everything(),
+        None => {},
     }
     match ended {
         Ok(EntryStatus::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
