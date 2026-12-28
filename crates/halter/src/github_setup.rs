@@ -236,8 +236,12 @@ impl Connection {
                     .to_owned(),
             );
         }
+        // One that is off is not in the review, so the yes doesn't cover it.
         let is_shown = |name: &str| {
-            permissions.contains_key(name) || kept.is_some_and(|pin| pin.tools.contains_key(name))
+            let is_on = permissions
+                .get(name)
+                .is_some_and(|word| *word != ToolWord::Off);
+            is_on || kept.is_some_and(|pin| pin.tools.contains_key(name))
         };
         let tools = offered.into_iter().filter(|(name, _)| is_shown(name));
         let pin = Pin {
@@ -686,6 +690,21 @@ pub(crate) mod tests {
         assert_eq!(project.stored().account.id, 43);
         let approved = approved(&project.pins()).unwrap().unwrap();
         assert_eq!(approved.pin.settings, after.pinned());
+    }
+
+    #[test]
+    fn a_yes_covers_no_tool_that_is_off() {
+        let project = Project::new();
+        project.write(
+            "[mcp.github]\ngithub_connection = \"0000000000000000000000000000002a\"\n\
+             tools = { issue_read = \"off\" }\n",
+        );
+        let draft = project.draft(grant_of(42), starter_tools()).unwrap();
+        assert!(!draft.details().contains("issue_read"));
+        project.save(draft).unwrap();
+        assert_eq!(project.server().tools["issue_read"], ToolWord::Off);
+        let approved = approved(&project.pins()).unwrap().unwrap();
+        assert!(approved.pin.tools.keys().eq(["issue_write"]));
     }
 
     #[test]
