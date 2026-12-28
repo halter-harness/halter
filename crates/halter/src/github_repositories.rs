@@ -1,44 +1,34 @@
 //! Checks what the signed-in user and the GitHub App can access together.
 
-use halter_core::policy::Policy;
-use halter_mcp::HostedServer;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::hosted_servers::refused_hosts;
+use crate::github_app::{GitHubApp, NoAnswer};
 
-const APP_SLUG: Option<&str> = option_env!("HALTER_GITHUB_APP_SLUG");
-const API: &str = "https://api.github.com";
 const PAGE_SIZE: usize = 5;
 const MAX_PAGES: usize = 4;
 
-pub(crate) fn installation_url() -> Option<String> {
-    APP_SLUG.and_then(install_page)
-}
-
-fn install_page(slug: &str) -> Option<String> {
-    ((1..=100).contains(&slug.len())
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-    .then(|| format!("https://github.com/apps/{slug}/installations/new"))
-}
-
+/// A repository that `app` may reach as the user whose access token this is, or none.
 pub(crate) async fn example_repository(
-    policy: &Policy,
+    app: &GitHubApp,
     access_token: &str,
+    refused_hosts: &[String],
 ) -> Result<Option<String>, String> {
-    let refused = refused_hosts(policy);
     first_repository(async |path| {
-        let host = HostedServer::new(&format!("{API}{path}"), Some(access_token), &refused)
-            .map_err(|why| format!("Halter can't check repository access: {why}."))?;
-        match host.get_json().await {
-            Ok((200, reply)) => Ok(reply),
-            Ok((401, _)) => Err("GitHub did not accept this sign-in.".to_owned()),
-            Ok((403, _)) => Err("GitHub refused the repository check. Check your GitHub account and organization access, then try again.".to_owned()),
-            Ok(_) | Err(_) => Err("Halter couldn't check repository access. Try again.".to_owned()),
-        }
-    }).await
+        let said = match app.get(&path, access_token, refused_hosts).await {
+            Ok((200, reply)) => return Ok(reply),
+            Ok((401, _)) => {
+                "GitHub did not accept this sign-in. Press Esc and choose GitHub again to sign in."
+            }
+            Ok((403, _)) => {
+                "GitHub refused the repository check. Check your GitHub account and organization \
+                 access, then try again."
+            }
+            Ok(_) | Err(NoAnswer) => "Halter couldn't check repository access. Try again.",
+        };
+        Err(said.to_owned())
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -67,6 +57,8 @@ async fn first_repository(
     get: impl AsyncFn(String) -> Result<Value, String>,
 ) -> Result<Option<String>, String> {
     let unreadable = |_| "GitHub sent an unreadable repository access response.".to_owned();
+    // One organization can refuse the check while another has the repository.
+    let mut refused = None;
     for page in 1..=MAX_PAGES {
         let reply = get(format!(
             "/user/installations?per_page={PAGE_SIZE}&page={page}"
@@ -78,17 +70,26 @@ async fn first_repository(
                 continue;
             }
             let id = installation.id;
-            let reply = get(format!("/user/installations/{id}/repositories?per_page=1")).await?;
-            let repos: Repositories = serde_json::from_value(reply).map_err(unreadable)?;
-            if let Some(repo) = repos.repositories.into_iter().next() {
-                return Ok(Some(repo.full_name));
+            let found = get(format!("/user/installations/{id}/repositories?per_page=1"))
+                .await
+                .and_then(|reply| {
+                    serde_json::from_value::<Repositories>(reply).map_err(unreadable)
+                });
+            match found.map(|found| found.repositories.into_iter().next()) {
+                Ok(Some(repository)) => return Ok(Some(repository.full_name)),
+                Ok(None) => {}
+                Err(why) => refused = refused.or(Some(why)),
             }
         }
         if installations.total_count <= page * PAGE_SIZE {
-            return Ok(None);
+            return refused.map_or(Ok(None), Err);
         }
     }
-    Err("Halter couldn't verify access across all installations. Check your selected repositories on GitHub and try again.".to_owned())
+    Err(
+        "Halter couldn't verify access across all installations. Check your selected repositories \
+         on GitHub and try again."
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -96,17 +97,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn installation_link_stays_on_the_apps_page_on_github() {
-        assert_eq!(
-            install_page("halter-test").as_deref(),
-            Some("https://github.com/apps/halter-test/installations/new")
-        );
-        for slug in ["", "../login", "a?b", "a%2fb", "a\\b", "a/b"] {
-            assert_eq!(install_page(slug), None);
-        }
-    }
+    use crate::github_app::tests::FakeGitHub;
 
     #[tokio::test]
     async fn authorization_without_an_accessible_repository_is_not_enough() {
@@ -143,5 +134,30 @@ mod tests {
     async fn a_failed_check_is_not_a_verified_repository() {
         let found = first_repository(async |_| Ok(json!({"message": "unexpected"}))).await;
         assert!(found.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_installation_that_refuses_hides_no_repository_of_another() {
+        let installations = json!({"total_count": 2, "installations": [{"id": 42}, {"id": 43}]});
+        let has_one = json!({"repositories": [{"full_name": "example/test"}]});
+        for (second, expected) in [
+            ((200, has_one), Ok(Some("example/test".to_owned()))),
+            ((200, json!({"repositories": []})), Err(())),
+        ] {
+            let github = FakeGitHub::new([(200, installations.clone()), (403, json!({})), second]);
+            let found = example_repository(&github.app, "ghu_madeup", &[]).await;
+            assert_eq!(found.map_err(|_| ()), expected);
+            assert_eq!(
+                github.asked()[1],
+                "GET /user/installations/42/repositories?per_page=1  Bearer ghu_madeup"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_github_refuses_leads_back_to_signing_in() {
+        let github = FakeGitHub::new([(401, json!({}))]);
+        let why = example_repository(&github.app, "ghu_madeup", &[]).await;
+        assert!(why.unwrap_err().contains("choose GitHub again"));
     }
 }

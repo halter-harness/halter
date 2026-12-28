@@ -1,14 +1,13 @@
 //! What the settings page shows of each MCP server in the policy file.
 
-use std::sync::Arc;
-
+use halter_core::clock::SystemClock;
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::{Policy, ServerPlace, ServerSettings, offered_tool_name};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 
 use crate::credentials::Credentials;
-use crate::github_sign_in::GitHubServer;
+use crate::github_grant::GitHubServer;
 use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::first_line;
@@ -264,9 +263,7 @@ fn can_be_used(
             hosted_server(url.as_str(), token.as_deref(), policy, credentials).map(|_| ())
         }
         ServerPlace::GitHub { connection } => {
-            GitHubServer::new(connection, Arc::new(policy.clone()), credentials)
-                .map(|_| ())
-                .map_err(LeftOut::GitHub)
+            GitHubServer::new(connection, policy, credentials, SystemClock).map(|_| ())
         }
     }
 }

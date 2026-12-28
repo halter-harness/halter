@@ -491,13 +491,8 @@ pub(crate) enum SettingsAsk {
     /// Add this MCP server to the file and store its keys, those of the given names also in the
     /// place of other ones, and show the first step of its review.
     AddServer(Box<NewServer>, BTreeSet<String>),
-    /// Start or reuse the managed GitHub sign-in.
-    SignInGitHub,
-    OpenGitHubInstallation,
-    CheckGitHubRepositories(Box<settings_page::RepositoryStep>),
-    ReviewGitHub(Box<crate::github_setup::Connection>),
-    /// Activate the review the user was shown.
-    EnableGitHub(Box<crate::github_setup::Draft>),
+    /// Take this step in the setup of GitHub.
+    GitHub(settings_page::GitHubAsk),
     /// Keep the user's yes to this server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// Show this in the pager, which is all of what the page shows a part of.
@@ -2638,16 +2633,10 @@ impl State {
             settings_page::Asked::AddServer(server, replace) => {
                 SettingsAsk::AddServer(server, replace)
             }
-            settings_page::Asked::SignInGitHub => SettingsAsk::SignInGitHub,
-            settings_page::Asked::OpenGitHubInstallation => SettingsAsk::OpenGitHubInstallation,
-            settings_page::Asked::CheckGitHubRepositories(step) => {
-                SettingsAsk::CheckGitHubRepositories(step)
-            }
-            settings_page::Asked::ReviewGitHub(connection) => SettingsAsk::ReviewGitHub(connection),
-            settings_page::Asked::EnableGitHub(draft) => SettingsAsk::EnableGitHub(draft),
-            settings_page::Asked::Copy(text) => {
+            settings_page::Asked::GitHub(ask) => SettingsAsk::GitHub(ask),
+            settings_page::Asked::Copy(text, what) => {
                 self.screen_action = Some(ScreenAction::Copy(text));
-                self.note = Some("Sent the install command to the clipboard.".to_owned());
+                self.note = Some(format!("Sent {what} to the clipboard."));
                 return None;
             }
             settings_page::Asked::ApproveServer(server) => SettingsAsk::ApproveServer(server),

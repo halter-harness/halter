@@ -253,12 +253,12 @@ fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
             (facts(&page), format!("start {name} and list its tools"))
         }
         Reachable::Hosted { url, .. } => {
-            let credentials = server.settings.place.credentials();
+            let key = server.key();
             notes.push(format!(
                 "Halter doesn't run this server. Whoever does can change what it does at any time, \
                  and gets the arguments of each call to {name}."
             ));
-            let sends = match credentials.first() {
+            let sends = match &key {
                 Some(key) => format!(", sends it the value of {key}"),
                 None => String::new(),
             };
@@ -272,7 +272,7 @@ fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
             }
             let facts = vec![
                 ("Address", url.clone()),
-                (CREDENTIALS, or_none(credentials)),
+                (CREDENTIALS, or_none(key.as_slice())),
             ];
             (facts, format!("connect to {name} and list its tools"))
         }

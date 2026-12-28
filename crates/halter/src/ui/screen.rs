@@ -3808,6 +3808,19 @@ pub(crate) mod tests {
     const DOWN: KeyCode = KeyCode::Down;
 
     #[test]
+    fn a_copied_github_link_is_called_that() {
+        use crate::ui::settings_page::GitHubStep;
+        use crate::ui::settings_page::tests::repository_step;
+
+        let mut state = on_the_settings_page("");
+        let step = GitHubStep::Repositories(Box::new(repository_step()));
+        state.settings_page().unwrap().show_github(step);
+        press(&mut state, &[KeyCode::Char('c')]);
+        let note = state.note.as_deref();
+        assert_eq!(note, Some("Sent the GitHub link to the clipboard."));
+    }
+
+    #[test]
     fn slash_settings_shows_the_settings_and_each_sheet_of_them() {
         let mut state = on_the_settings_page("when_asked = \"refuse\"\n");
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));

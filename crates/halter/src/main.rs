@@ -21,6 +21,8 @@ mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
 mod git_watch_entry;
+mod github_app;
+mod github_grant;
 mod github_repositories;
 mod github_setup;
 mod github_sign_in;

@@ -22,7 +22,7 @@ use halter_mcp::{HostedServerError, ServerLife, StartServer};
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
-use crate::github_sign_in::GitHubServer;
+use crate::github_grant::{GitHubServer, NoSignIn};
 use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
 use crate::sandboxed_server::SandboxedServer;
@@ -56,8 +56,8 @@ pub(crate) enum LeftOut {
     Changed(PinChange),
     /// Its address can't be used.
     Address(HostedServerError),
-    /// A managed GitHub sign-in is unavailable.
-    GitHub(String),
+    /// The GitHub sign-in can't be used.
+    GitHub(NoSignIn),
     /// The policy lists none of its tools.
     NoTools,
     /// The user has not said yes to any tool that the policy lists.
@@ -397,10 +397,12 @@ fn servers(
                     policy,
                     credentials,
                 )?),
-                ServerPlace::GitHub { connection } => Box::new(
-                    GitHubServer::new(connection, Arc::clone(&shared_policy), credentials)
-                        .map_err(LeftOut::GitHub)?,
-                ),
+                ServerPlace::GitHub { connection } => Box::new(GitHubServer::new(
+                    connection,
+                    policy,
+                    credentials,
+                    SystemClock,
+                )?),
             };
             Ok((approved, starter))
         });
@@ -511,7 +513,7 @@ pub(crate) fn reason(server: &str, why: &LeftOut) -> String {
         LeftOut::Credential(problem) => {
             format!("{problem}.")
         }
-        LeftOut::GitHub(why) => why.clone(),
+        LeftOut::GitHub(why) => why.to_string(),
     }
 }
 

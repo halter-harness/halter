@@ -22,7 +22,7 @@ use halter_mcp::{NoOffer, Offer, ServerTool, StartServer, first_look};
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
-use crate::github_sign_in::GitHubServer;
+use crate::github_grant::GitHubServer;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
 use crate::mcp_pages::{AddressPage, FilesPage, ToolRow, ToolsPage, tools_in_full};
@@ -93,6 +93,9 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
     }
 }
 
+/// What GitHub's own server gets as its key.
+const GITHUB_SIGN_IN: &str = "your GitHub sign-in";
+
 /// A server of the policy file, and the yes it has.
 pub(crate) struct Reviewed {
     pub(crate) name: String,
@@ -132,6 +135,10 @@ impl Reviewed {
         let place = ReviewPlace::new(open_in)?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
+        let left_out = |why| {
+            let why = reason(name, &why);
+            cannot_approve(name, why.trim_end_matches('.'))
+        };
         let reachable = match &settings.place {
             ServerPlace::Local(local) => {
                 let install = place.install(&place.sandbox()?, name, local).await;
@@ -149,10 +156,7 @@ impl Reviewed {
             ServerPlace::Hosted { url, token } => {
                 let server =
                     hosted_server(url.as_str(), token.as_deref(), &place.policy, credentials);
-                let server = server.map_err(|why| {
-                    let why = reason(name, &why);
-                    cannot_approve(name, why.trim_end_matches('.'))
-                })?;
+                let server = server.map_err(left_out)?;
                 Reachable::Hosted {
                     url: url.to_string(),
                     server: Box::new(server),
@@ -161,8 +165,8 @@ impl Reviewed {
             ServerPlace::GitHub { connection } => Reachable::Hosted {
                 url: GITHUB_MCP_URL.to_owned(),
                 server: Box::new(
-                    GitHubServer::new(connection, Arc::clone(&place.policy), credentials)
-                        .map_err(|why| cannot_approve(name, why.trim_end_matches('.')))?,
+                    GitHubServer::new(connection, &place.policy, credentials, SystemClock)
+                        .map_err(left_out)?,
                 ),
             },
         };
@@ -200,10 +204,18 @@ impl Reviewed {
                     name: self.name.clone(),
                     standing: self.standing(),
                     url: url.clone(),
-                    key: self.settings.place.credentials().first().cloned(),
+                    key: self.key(),
                 };
                 page.text(width) + &self.short_credentials_text(width)
             }
+        }
+    }
+
+    /// What a server at an address gets as its key, in words that also follow "the value of".
+    pub(crate) fn key(&self) -> Option<String> {
+        match &self.settings.place {
+            ServerPlace::GitHub { .. } => Some(GITHUB_SIGN_IN.to_owned()),
+            place => place.credentials().first().cloned(),
         }
     }
 
