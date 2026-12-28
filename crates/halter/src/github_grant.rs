@@ -219,34 +219,54 @@ fn note_aside(store: &KeyStore) {
     let _ = fs::remove_file(store.home().join(NOTE_FILE));
 }
 
-/// How many renewals are under way in this process, for the wait at its end.
-static RENEWALS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+/// How many renewals are under way, for the wait at the end of the process.
+struct Renewals {
+    count: Mutex<usize>,
+    ended: Condvar,
+}
 
-/// A renewal that is under way until this is dropped.
-struct UnderWay;
+/// Those of this process.
+static RENEWALS: Renewals = Renewals::none();
 
-impl UnderWay {
-    fn begin() -> UnderWay {
-        *RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        UnderWay
+impl Renewals {
+    const fn none() -> Renewals {
+        Renewals {
+            count: Mutex::new(0),
+            ended: Condvar::new(),
+        }
+    }
+
+    fn begin(&self) -> UnderWay<'_> {
+        *self.count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        UnderWay(self)
+    }
+
+    /// Waits until none is under way, and says whether that came within `longest`.
+    fn finish(&self, longest: Duration) -> bool {
+        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = self
+            .ended
+            .wait_timeout_while(count, longest, |count| *count > 0);
+        *waited.unwrap_or_else(PoisonError::into_inner).0 == 0
     }
 }
 
-impl Drop for UnderWay {
+/// A renewal that is under way until this is dropped.
+struct UnderWay<'a>(&'a Renewals);
+
+impl Drop for UnderWay<'_> {
     fn drop(&mut self) {
-        *RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        RENEWALS.1.notify_all();
+        let count = &self.0.count;
+        *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.ended.notify_all();
     }
 }
 
 /// Waits until no renewal is under way, before the process ends: GitHub may have taken the old
 /// tokens back already, and the new ones are not stored yet. Returns at once when there is none.
 pub(crate) fn finish_renewals() {
-    let under_way = RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner);
     // One that takes longer than its request and its tries to store may is given up.
-    let _ = RENEWALS
-        .1
-        .wait_timeout_while(under_way, RENEWAL_LIMIT, |count| *count > 0);
+    RENEWALS.finish(RENEWAL_LIMIT);
 }
 
 /// Finds the sign-in of one connection, and renews it when it runs out.
@@ -351,7 +371,7 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         if grant.lasts(&self.clock) {
             return Ok((before, grant));
         }
-        let _under_way = UnderWay::begin();
+        let _under_way = RENEWALS.begin();
         let tokens = self.new_tokens(&grant.refresh_token).await?;
         grant.access_token = tokens.access_token;
         grant.refresh_token = tokens.refresh_token;
@@ -729,16 +749,21 @@ pub(crate) mod tests {
         assert!(server.start().await.is_ok());
 
         // From here on the store can't be read.
-        let keys = home.0.join("keys.json");
+        let (keys, note) = (home.0.join("keys.json"), home.0.join(NOTE_FILE));
+        let (kept_keys, kept_note) = (fs::read(&keys).unwrap(), fs::read(&note).unwrap());
         fs::write(&keys, "made up").unwrap();
         assert!(server.can_reuse().unwrap().await);
         assert!(server.start().await.is_ok());
         assert!(GitHubServer::of(sign_in.clone()).is_ok());
 
         // Without its note the store is what counts.
-        fs::remove_file(home.0.join(NOTE_FILE)).unwrap();
+        fs::remove_file(&note).unwrap();
         assert!(!server.can_reuse().unwrap().await);
         assert!(GitHubServer::of(sign_in).is_err());
+        fs::write(&keys, kept_keys).unwrap();
+        assert!(server.can_reuse().unwrap().await);
+        fs::write(&note, kept_note).unwrap();
+        assert!(server.can_reuse().unwrap().await);
     }
 
     #[tokio::test]
@@ -758,16 +783,32 @@ pub(crate) mod tests {
 
     #[test]
     fn the_end_of_halter_waits_for_a_renewal_that_is_under_way() {
-        let is_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let under_way = UnderWay::begin();
-        let ends = std::sync::Arc::clone(&is_done);
-        let renewal = std::thread::spawn(move || {
-            ends.store(true, std::sync::atomic::Ordering::SeqCst);
-            drop(under_way);
+        let renewals = Renewals::none();
+        assert!(renewals.finish(RENEWAL_LIMIT));
+        let under_way = renewals.begin();
+        assert!(!renewals.finish(Duration::ZERO));
+        std::thread::scope(|threads| {
+            threads.spawn(|| drop(under_way));
+            assert!(renewals.finish(RENEWAL_LIMIT));
         });
-        finish_renewals();
-        assert!(is_done.load(std::sync::atomic::Ordering::SeqCst));
-        renewal.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_renewal_that_can_not_be_stored_says_so() {
+        let home = Home::new();
+        let (sign_in, _github) = run_out(&home, [renewal()]);
+        let _busy = FileLock::try_take(&home.0.join("keys.lock"))
+            .unwrap()
+            .unwrap();
+        let clock = sign_in.clock.clone();
+        let time_passes = async {
+            for _ in 0..SAVE_WAIT.as_millis() / SAVE_AGAIN.as_millis() {
+                clock.advance_through_sleep(SAVE_AGAIN).await;
+            }
+        };
+        let (renewed, ()) = tokio::join!(sign_in.current(), time_passes);
+        let why = renewed.unwrap_err().to_string();
+        assert!(why.contains("can't store it"), "{why}");
     }
 
     #[test]
@@ -792,7 +833,10 @@ pub(crate) mod tests {
             let ended = grant_of(44).save_over(&store, before);
             assert!(matches!(ended, Err(KeyStoreError::Changed(_))));
         }
+        grant_of(43).save(&store, Some(&stored().key)).unwrap();
+        assert!(home.0.join(NOTE_FILE).exists());
         remove(&store, &stored().key).unwrap();
+        assert!(!home.0.join(NOTE_FILE).exists());
         assert!(grant_of(42).save_over(&store, Some(&before)).is_err());
     }
 

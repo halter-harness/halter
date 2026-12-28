@@ -349,11 +349,28 @@ mod tests {
         lasting.as_object_mut().unwrap().remove("refresh_token");
         let (grant, _) = signed_in([(200, lasting)], &[5]).await;
         assert_eq!(grant.unwrap_err(), UNEXPECTED);
+        let wrong = [
+            ("access_token", json!("ghs_madeupaccess")),
+            ("refresh_token", json!("ghu_madeuprefresh")),
+            ("expires_in", json!(0)),
+        ];
+        for (field, value) in wrong {
+            let mut tokens = tokens();
+            tokens[field] = value;
+            assert!(Tokens::read(tokens).is_none(), "{field}");
+        }
+
+        // Tokens beside a sign of trouble are not taken.
+        let mut with_error = tokens();
+        with_error["error"] = json!(5);
+        assert!(PollAnswer::read(200, with_error).is_err());
+        assert!(PollAnswer::read(400, tokens()).is_err());
+        assert!(PollAnswer::read(200, tokens()).is_ok());
     }
 
     #[test]
     fn a_token_may_be_long_and_hold_any_mark_but_no_space() {
-        let long = format!("ghu_{}.{}", "a".repeat(600), "b-_~".repeat(100));
+        let long = format!("ghu_{}.{}", "a".repeat(2000), "b-_~".repeat(100));
         assert!(is_token(&long, "ghu_"));
         for wrong in [
             "ghu_made up token",

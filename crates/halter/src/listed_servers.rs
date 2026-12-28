@@ -281,7 +281,7 @@ fn kind(why: &LeftOut) -> ProblemKind {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use halter_core::policy::{PolicyRule, ServerWorkspace, SourcedRule};
 
     use super::*;
@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// A server whose one tool takes `bytes` of each request.
-    fn taking(name: &str, is_on: bool, bytes: usize) -> ListedServer {
+    pub(crate) fn taking(name: &str, is_on: bool, bytes: usize) -> ListedServer {
         ListedServer {
             name: name.to_owned(),
             is_on,

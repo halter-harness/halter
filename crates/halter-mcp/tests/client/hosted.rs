@@ -575,12 +575,14 @@ async fn a_hosted_server_that_repeats_its_key_in_an_answer_has_it_hidden() {
 #[tokio::test]
 async fn a_plain_request_gives_the_status_and_a_small_json_answer() {
     let asks = json!({ "error": "slow_down" });
-    let too_long = json!("a".repeat(32 * 1024)).to_string();
+    let too_long = json!("a".repeat(32 * 1024 - 1)).to_string();
+    let longest = json!("a".repeat(32 * 1024 - 2));
     for (status, body, expected) in [
         ("200 OK", "{\"a\": 1}", Some((200, json!({ "a": 1 })))),
         ("400 Bad Request", &asks.to_string(), Some((400, asks))),
         ("502 Bad Gateway", "<html>", Some((502, Value::Null))),
         ("200 OK", "<html>", None),
+        ("200 OK", &longest.to_string(), Some((200, longest))),
         ("200 OK", &too_long, None),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");

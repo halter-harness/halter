@@ -21,7 +21,7 @@ use crate::github_grant::{Grant, NoSignIn, SignIn, Stored, remove};
 use crate::github_repositories::example_repository;
 use crate::github_sign_in::UNREACHED;
 use crate::hosted_servers::refused_hosts;
-use crate::listed_servers::listed_servers;
+use crate::listed_servers::{ListedServer, listed_servers};
 use crate::mcp_servers::{check_sizes, size};
 use crate::page_lines::safe;
 use crate::policy_settings::PolicySettings;
@@ -188,7 +188,7 @@ impl Connection {
         })?;
         let policy = self.before.policy.clone();
         let draft = self.draft(&offer, approved(pins)?)?;
-        draft.check_budget(&policy)?;
+        draft.check_budget(&listed_here(&policy))?;
         Ok(draft)
     }
 
@@ -277,6 +277,11 @@ fn approved(pins: &Path) -> Result<Option<ApprovedServer>, String> {
     Ok(pins.servers.remove(GITHUB_SERVER))
 }
 
+/// The servers that the policy file has, as sessions of this project get them.
+fn listed_here(policy: &Policy) -> Vec<ListedServer> {
+    listed_servers(policy, &[], &Credentials::of_this_user())
+}
+
 fn save_grant(grant: &Grant, store: &KeyStore, before: Option<&Stored>) -> Result<(), String> {
     grant
         .save_over(store, before)
@@ -349,9 +354,9 @@ impl Draft {
     }
 
     /// Fails when the tools take more room in a request than a session gives, next to those of the
-    /// project's other servers.
-    fn check_budget(&self, policy: &Policy) -> Result<(), String> {
-        let mut sizes: Vec<_> = listed_servers(policy, &[], &Credentials::of_this_user())
+    /// project's other `servers`.
+    fn check_budget(&self, servers: &[ListedServer]) -> Result<(), String> {
+        let mut sizes: Vec<_> = servers
             .iter()
             .filter(|server| {
                 server.name != GITHUB_SERVER && server.is_on && server.problem.is_none()
@@ -432,7 +437,7 @@ impl Draft {
                 "GitHub's settings changed during the review. Open GitHub again.".to_owned(),
             );
         }
-        self.check_budget(&policy)?;
+        self.check_budget(&listed_here(&policy))?;
         save_grant(&self.grant, store, self.stored.as_ref())?;
         let mut make = |change: PolicyChange| -> Result<(), String> {
             policy = changed(settings, &policy, &change, clock)?;
@@ -517,6 +522,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::github_app::tests::FakeGitHub;
     use crate::github_grant::tests::{Home, grant_of};
+    use crate::listed_servers::tests::taking;
+    use crate::listed_servers::{ProblemKind, ServerProblem};
+    use crate::mcp_servers::{MOST_BYTES, MOST_TOOL_BYTES};
 
     pub(crate) fn signed_in_for_test(policy: Policy) -> Connection {
         let before = Before {
@@ -740,6 +748,10 @@ pub(crate) mod tests {
         let beyond = draft.beyond_this_project().unwrap();
         assert!(beyond.contains("also use @example-43"), "{beyond}");
         assert!(beyond.ends_with(": /made/up."), "{beyond}");
+
+        // The same account in one more project changes nothing for the others.
+        let same = project.draft(grant_of(42), starter_tools()).unwrap();
+        assert_eq!(same.beyond_this_project(), None);
     }
 
     #[test]
@@ -751,10 +763,13 @@ pub(crate) mod tests {
 
         let mut newer = grant_of(42);
         newer.connection = "f".repeat(32);
+        newer.account.login = "example-renamed".to_owned();
         let connection = project.connected(newer);
+        assert_eq!(connection.login(), "example-renamed");
         assert!(connection.is_set_up());
         connection.save_sign_in(&project.home.store()).unwrap();
         assert_eq!(project.stored().connection, grant_of(42).connection);
+        assert_eq!(project.stored().account.login, "example-renamed");
         assert_eq!(std::fs::read(&project.settings.file).unwrap(), policy);
     }
 
@@ -866,6 +881,57 @@ pub(crate) mod tests {
         assert_eq!(
             starter_permission(&offered("merge_pull_request", true)),
             None
+        );
+        // One that doesn't say which repository it means is none of them.
+        for missing in ["owner", "repo"] {
+            let mut tool = offered("issue_read", true);
+            let properties = tool.input_schema.get_mut("properties").unwrap();
+            properties.as_object_mut().unwrap().remove(missing);
+            assert_eq!(starter_permission(&tool), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_check_for_a_repository_goes_by_the_new_sign_in() {
+        let github = FakeGitHub::new([
+            (200, json!({"total_count": 1, "installations": [{"id": 7}]})),
+            (
+                200,
+                json!({"repositories": [{"full_name": "example/test"}]}),
+            ),
+        ]);
+        let connection = signed_in_for_test(Policy::default());
+        let found = connection.example_repository(&github.app).await;
+        assert_eq!(found, Ok(Some("example/test".to_owned())));
+        for asked in github.asked() {
+            assert!(asked.ends_with("Bearer ghu_madeupaccess"), "{asked}");
+        }
+    }
+
+    #[test]
+    fn githubs_tools_have_to_fit_next_to_those_of_the_servers_that_are_in_use() {
+        let draft = draft_for_review();
+        assert_eq!(draft.summary(), "Tool approvals: Always allow: 1.");
+        let full = |change: fn(&mut ListedServer)| {
+            let mut servers: Vec<_> = (0..MOST_BYTES / MOST_TOOL_BYTES)
+                .map(|number| taking(&format!("server{number}"), true, MOST_TOOL_BYTES))
+                .collect();
+            servers.iter_mut().for_each(change);
+            draft.check_budget(&servers)
+        };
+        assert_eq!(draft.check_budget(&[]), Ok(()));
+        assert!(full(|_| ()).is_err());
+        assert_eq!(full(|server| server.is_on = false), Ok(()));
+        let left_out = |server: &mut ListedServer| {
+            server.problem = Some(ServerProblem {
+                kind: ProblemKind::LeftOut,
+                reason: String::new(),
+            });
+        };
+        assert_eq!(full(left_out), Ok(()));
+        assert_eq!(
+            full(|server| server.name = GITHUB_SERVER.to_owned()),
+            Ok(())
         );
     }
 }

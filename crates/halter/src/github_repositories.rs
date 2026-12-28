@@ -131,6 +131,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_page_is_asked_for_after_the_last_one() {
+        let page = json!({"total_count": 10, "installations": []});
+        let github = FakeGitHub::new([(200, page.clone()), (200, page)]);
+        let found = example_repository(&github.app, "ghu_madeup", &[]).await;
+        assert_eq!(found, Ok(None));
+        assert_eq!(github.asked().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_failed_check_is_not_a_verified_repository() {
         let found = first_repository(async |_| Ok(json!({"message": "unexpected"}))).await;
         assert!(found.is_err());
