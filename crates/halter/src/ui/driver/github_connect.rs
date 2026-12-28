@@ -13,7 +13,7 @@ use super::{
 };
 use crate::github_app::GitHubApp;
 use crate::github_grant::{Grant, SignIn};
-use crate::github_setup::{Before, Connection, Draft, forget};
+use crate::github_setup::{Before, Connection, Draft, forget, listed_here};
 use crate::github_sign_in::Pending;
 use crate::halter_home::pins_path;
 use crate::ui::clipboard::is_over_ssh;
@@ -213,7 +213,7 @@ impl<C: Clock + Clone + 'static> Setup<'_, C> {
             Err(why) => Some(Err(why)),
             Ok(pins) => {
                 let checking = "Checking the tools GitHub offers.";
-                self.until(checking, None, connection.review(&pins, clock))?
+                self.until(checking, None, connection.review(&pins, clock, listed_here))?
             }
         };
         Ok(match draft {
@@ -228,8 +228,9 @@ impl<C: Clock + Clone + 'static> Setup<'_, C> {
 
     fn enable(&mut self, draft: Draft) -> Done {
         let is_another = draft.is_another_connection();
-        let saved =
-            pins_path().and_then(|pins| draft.save(self.settings, &self.store, &pins, self.clock));
+        let saved = pins_path().and_then(|pins| {
+            draft.save(self.settings, &self.store, &pins, self.clock, listed_here)
+        });
         // Part of it can be in the file after a failure too.
         self.state.settings_changed = true;
         match saved {

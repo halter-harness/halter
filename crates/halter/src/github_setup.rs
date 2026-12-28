@@ -180,15 +180,20 @@ impl Connection {
     }
 
     /// Looks at the account's tools. Nothing is saved or enabled. What the user approved so far is
-    /// read from the file `pins`.
-    pub(crate) async fn review(self, pins: &Path, clock: &impl Clock) -> Result<Draft, String> {
+    /// read from the file `pins`, and `listed` gives the servers that a policy has.
+    pub(crate) async fn review(
+        self,
+        pins: &Path,
+        clock: &impl Clock,
+        listed: impl Fn(&Policy) -> Vec<ListedServer>,
+    ) -> Result<Draft, String> {
         let host = self.grant.host(&refused_hosts(&self.before.policy))?;
         let offer = first_look(&host, clock).await.map_err(|why| match why {
             NoOffer::Failed(why) | NoOffer::NotStarted(why) | NoOffer::Changed(why) => safe(&why),
         })?;
         let policy = self.before.policy.clone();
         let draft = self.draft(&offer, approved(pins)?)?;
-        draft.check_budget(&listed_here(&policy))?;
+        draft.check_budget(&listed(&policy))?;
         Ok(draft)
     }
 
@@ -277,8 +282,8 @@ fn approved(pins: &Path) -> Result<Option<ApprovedServer>, String> {
     Ok(pins.servers.remove(GITHUB_SERVER))
 }
 
-/// The servers that the policy file has, as sessions of this project get them.
-fn listed_here(policy: &Policy) -> Vec<ListedServer> {
+/// The servers that `policy` has, with what this user approved and stored for them.
+pub(crate) fn listed_here(policy: &Policy) -> Vec<ListedServer> {
     listed_servers(policy, &[], &Credentials::of_this_user())
 }
 
@@ -421,13 +426,14 @@ impl Draft {
     }
 
     /// Saves the sign-in and the yes, and then switches GitHub on for the project. The yes is kept in
-    /// the file `pins`. After a failure part way, going through the setup again does the rest.
+    /// the file `pins`, and `listed` gives the servers that a policy has. After a failure part way, going through the setup again does the rest.
     pub(crate) fn save(
         self,
         settings: &PolicySettings,
         store: &KeyStore,
         pins: &Path,
         clock: &impl Clock,
+        listed: impl Fn(&Policy) -> Vec<ListedServer>,
     ) -> Result<(), String> {
         let mut policy = sandboxed_policy(settings)?;
         if policy.extensions.servers.get(GITHUB_SERVER) != self.server.as_ref()
@@ -437,7 +443,7 @@ impl Draft {
                 "GitHub's settings changed during the review. Open GitHub again.".to_owned(),
             );
         }
-        self.check_budget(&listed_here(&policy))?;
+        self.check_budget(&listed(&policy))?;
         save_grant(&self.grant, store, self.stored.as_ref())?;
         let mut make = |change: PolicyChange| -> Result<(), String> {
             policy = changed(settings, &policy, &change, clock)?;
@@ -606,7 +612,9 @@ pub(crate) mod tests {
 
         fn save(&self, draft: Draft) -> Result<(), String> {
             let store = self.home.store();
-            draft.save(&self.settings, &store, &self.pins(), &self.clock)
+            draft.save(&self.settings, &store, &self.pins(), &self.clock, |_| {
+                Vec::new()
+            })
         }
 
         fn server(&self) -> ServerSettings {
