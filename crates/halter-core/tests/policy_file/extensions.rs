@@ -62,7 +62,7 @@ fn a_managed_github_connection_pins_the_official_endpoint_and_not_an_environment
     let policy = scratch.read().unwrap();
     let settings = &policy.extensions.servers["github"];
     assert_eq!(settings.place, place);
-    assert!(settings.place.credentials().is_empty());
+    assert_eq!(settings.place.credentials(), [""; 0]);
     assert_eq!(settings.pinned()["url"], json!(GITHUB_MCP_URL));
     assert_eq!(settings.pinned()["github_connection"], json!(id));
 
@@ -73,7 +73,7 @@ fn a_managed_github_connection_pins_the_official_endpoint_and_not_an_environment
         "token = \"OTHER_TOKEN\"",
     ] {
         let (_, problem) = bad_value(&format!("{table}{extra}"));
-        assert!(problem.contains("GitHub connection"), "{problem}");
+        assert_eq!(problem, "a GitHub connection can't take this setting");
     }
     let (key, _) = bad_value("[mcp.github]\ngithub_connection = \"not-a-reference\"\n");
     assert!(key.ends_with("github_connection"), "{key}");

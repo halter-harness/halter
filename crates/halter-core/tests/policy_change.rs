@@ -516,6 +516,26 @@ async fn a_server_that_a_folder_above_has_off_is_named_as_on_in_the_projects_tab
     assert_change(&before, server("docs", true), &after).await;
 }
 
+#[tokio::test]
+async fn another_github_sign_in_takes_the_place_of_the_old_one_and_the_words_on_its_tools_stay() {
+    let table = |connection: &str| {
+        format!(
+            "# mine\n[mcp.github]\ngithub_connection = \"{connection}\" # GitHub\n\
+             tools = {{ issue_read = \"read\" }}\n"
+        )
+    };
+    let (old, new) = ("0123456789abcdef0123456789abcdef", "f".repeat(32));
+    let change = PolicyChange::GitHubConnection(new.clone());
+    assert_change(&table(old), change.clone(), &table(&new)).await;
+
+    // A server of the user's own by that name never turns into Halter's.
+    let own = "[mcp.github]\nurl = \"https://mcp.example/\"\n";
+    let scratch = Scratch::with(own);
+    let shown = scratch.read();
+    assert!(scratch.change_shown(&shown, &change).await.is_err());
+    assert_eq!(scratch.text(), own);
+}
+
 fn new_server(name: &str, place: ServerPlace) -> PolicyChange {
     PolicyChange::NewServer {
         name: name.to_owned(),

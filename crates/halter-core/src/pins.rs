@@ -59,7 +59,7 @@ pub struct ApprovedPin {
 }
 
 /// A server's pin, with how its connection opened when the user looked at it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovedServer {
     /// When the user said yes, in UTC to the millisecond.

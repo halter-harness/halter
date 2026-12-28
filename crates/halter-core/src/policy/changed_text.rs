@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::ser::ValueSerializer;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, Value};
 
-use crate::policy::extension_settings::{HookTable, hook_settings};
+use crate::policy::extension_settings::{GITHUB_SERVER, HookTable, hook_settings};
 use crate::policy::setting_change::PolicyChange;
 use crate::policy::{PolicyError, ServerPlace, applied_folder, expand, name_list};
 use crate::tool_word::ToolWord;
@@ -68,6 +68,9 @@ fn edited(
         PolicyChange::Advisor(on) => with_key(text, "advisor", "enabled", *on),
         PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),
         PolicyChange::NewServer { name, place } => with_server(text, name, place),
+        PolicyChange::GitHubConnection(connection) => {
+            with_server_key(text, GITHUB_SERVER, "github_connection", connection)
+        }
         PolicyChange::ToolsOff { server, tools } => with_tools_off(text, server, tools),
         PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
         PolicyChange::Server { name, on: true } => {
@@ -172,6 +175,14 @@ fn without_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) 
             name_list::remove(names, name);
         }
     }
+    Some(document.to_string())
+}
+
+/// `text` with a key set in the table of a server that is there.
+fn with_server_key(text: &str, server: &str, key: &str, value: &str) -> Option<String> {
+    let mut document = document(text)?;
+    let table = document.get_mut("mcp")?.get_mut(server)?;
+    set(table, key, Value::from(value))?;
     Some(document.to_string())
 }
 

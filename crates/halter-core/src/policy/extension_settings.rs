@@ -24,6 +24,9 @@ use crate::tool_word::ToolWord;
 /// The only MCP endpoint that receives a managed GitHub access token.
 pub const GITHUB_MCP_URL: &str = "https://api.githubcopilot.com/mcp/";
 
+/// The name in the policy file of the one server that uses a managed GitHub sign-in.
+pub const GITHUB_SERVER: &str = "github";
+
 /// How long a call to a server may take when its table sets no limit.
 const SERVER_DEFAULT_SECONDS: u32 = 60;
 
@@ -348,6 +351,10 @@ pub(super) fn servers(
 
 fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerSettings, BadValue> {
     let time_limit = time_limit(table.timeout_s, SERVER_DEFAULT_SECONDS)?;
+    let github = match &table.github_connection {
+        Some(connection) => Some(github_place(name, connection, &table)?),
+        None => None,
+    };
     let tools = match table.tools {
         ToolList::Words(words) => words,
         ToolList::Names(names) => names
@@ -366,40 +373,15 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
             ));
         }
     }
-    let place = match (table.command, table.url, table.github_connection) {
-        (None, None, Some(connection)) => {
-            for (key, is_set) in [
-                ("credentials", table.credentials.is_some()),
-                ("hosts", table.hosts.is_some()),
-                ("workspace", table.workspace.is_some()),
-                ("read", table.read.is_some()),
-                ("token", table.token.is_some()),
-            ] {
-                if is_set {
-                    return Err((
-                        key.to_owned(),
-                        "a GitHub connection can't take this setting".to_owned(),
-                    ));
-                }
-            }
-            if name != "github"
-                || connection.len() != 32
-                || !connection.bytes().all(|c| c.is_ascii_hexdigit())
-            {
-                return Err((
-                    "github_connection".to_owned(),
-                    "use Sign in with GitHub in /settings to set this connection".to_owned(),
-                ));
-            }
-            ServerPlace::GitHub { connection }
-        }
-        (_, _, Some(_)) => {
-            return Err((
-                "github_connection".to_owned(),
-                "a GitHub connection can't set a command or URL".to_owned(),
-            ));
-        }
-        (Some(command), None, None) => {
+    if let Some(place) = github {
+        return Ok(ServerSettings {
+            place,
+            tools,
+            time_limit,
+        });
+    }
+    let place = match (table.command, table.url) {
+        (Some(command), None) => {
             if table.token.is_some() {
                 return Err(only_with("token", "url"));
             }
@@ -412,7 +394,7 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
                 home,
             )?)
         }
-        (None, Some(url), None) => {
+        (None, Some(url)) => {
             for (key, is_set) in [
                 ("credentials", table.credentials.is_some()),
                 ("hosts", table.hosts.is_some()),
@@ -437,7 +419,7 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
                 token: table.token,
             }
         }
-        (Some(_), Some(_), None) | (None, None, None) => {
+        (Some(_), Some(_)) | (None, None) => {
             return Err((
                 "command".to_owned(),
                 "a server needs either command, for a program that Halter starts, or url, for a \
@@ -450,6 +432,40 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
         place,
         tools,
         time_limit,
+    })
+}
+
+/// GitHub's own server with the sign-in `connection`, which only `/settings` writes.
+fn github_place(
+    name: &str,
+    connection: &str,
+    table: &ServerTable,
+) -> Result<ServerPlace, BadValue> {
+    let refused = [
+        ("command", table.command.is_some()),
+        ("url", table.url.is_some()),
+        ("token", table.token.is_some()),
+        ("credentials", table.credentials.is_some()),
+        ("hosts", table.hosts.is_some()),
+        ("workspace", table.workspace.is_some()),
+        ("read", table.read.is_some()),
+    ];
+    if let Some((key, _)) = refused.into_iter().find(|(_, is_set)| *is_set) {
+        return Err((
+            key.to_owned(),
+            "a GitHub connection can't take this setting".to_owned(),
+        ));
+    }
+    let is_reference =
+        connection.len() == 32 && connection.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if name != GITHUB_SERVER || !is_reference {
+        return Err((
+            "github_connection".to_owned(),
+            "use Sign in with GitHub in /settings to set this connection".to_owned(),
+        ));
+    }
+    Ok(ServerPlace::GitHub {
+        connection: connection.to_owned(),
     })
 }
 
