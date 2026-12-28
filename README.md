@@ -42,6 +42,7 @@ cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it wa
 - [Dev containers](docs/dev-containers.md)
 - [Other machines over SSH](docs/other-machines.md)
 - [Notebooks](docs/notebooks.md)
+- [GitHub issues and pull requests](docs/github.md)
 - [Open models on your machine](docs/open-models.md)
 - [Checking your own web pages in a browser](docs/browser-check.md)
 
