@@ -12,6 +12,8 @@ mod cut_off_replies;
 mod helpers;
 #[path = "session/inspecting.rs"]
 mod inspecting;
+#[path = "session/unusable_replies.rs"]
+mod unusable_replies;
 
 use std::collections::HashSet;
 use std::fs;

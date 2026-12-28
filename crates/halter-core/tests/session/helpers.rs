@@ -398,6 +398,20 @@ async fn a_helper_that_used_all_its_turns_hands_over_the_last_it_wrote() {
 }
 
 #[tokio::test]
+async fn a_helper_that_gives_no_usable_reply_is_reported_as_stopped() {
+    let typed = r#"{"name":"shell","args":{"command":"ls"}}"#;
+    let script = vec![done(""), done(typed), done("")];
+    let (session, _, _scratch) = asked(script, limits()).await;
+
+    assert_eq!(session.end, EndReason::Completed);
+    let (_, status, text) = &session.results()[0];
+    assert_eq!(*status, ToolStatus::Failed);
+    let why = "The helper stopped before it was done: its model gave an empty reply or wrote a \
+               tool call as text.";
+    assert!(text.starts_with(why), "{text}");
+}
+
+#[tokio::test]
 async fn a_helper_gets_the_tools_time_and_no_more_than_the_prompt_has_left() {
     for (prompt_seconds, helper_seconds) in [(7200, 60), (40, 40)] {
         let scratch = Scratch::new();

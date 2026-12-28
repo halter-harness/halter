@@ -11,6 +11,7 @@ use crate::advisor::FAILED_TWICE_TEXT;
 use crate::clock::Clock;
 use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
+use crate::resume::Step;
 use crate::user_check::{
     CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
     is_of_a_run, left_running_at, may_have_changed_files, rounds, run_after_last_reply,
@@ -98,6 +99,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Ok(None)
                 }
             };
+        }
+    }
+
+    /// What ends a prompt that would end for `end`, once its last reply is owed no reminder. A check
+    /// that is due says whether the work is done, so it runs after a last reply that says nothing
+    /// as it does after an answer.
+    pub(super) fn end_left_to_the_check(&self, end: EndReason) -> EndReason {
+        let is_left = end == EndReason::NoUsableReply
+            && self.due_check().is_some()
+            && self.owed_reminder(&end).is_none();
+        if is_left { EndReason::Completed } else { end }
+    }
+
+    /// The step of a resume, with the end of a prompt as `end_left_to_the_check` gives it.
+    pub(super) fn left_to_the_check(&self, step: Step) -> Step {
+        match step {
+            Step::EndPrompt { prompt, end } => Step::EndPrompt {
+                prompt,
+                end: self.end_left_to_the_check(end),
+            },
+            Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => step,
         }
     }
 

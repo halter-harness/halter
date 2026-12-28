@@ -303,6 +303,12 @@ fn call(id: &str, name: &str, input: Value) -> Block {
     }
 }
 
+fn say(text: &str) -> Block {
+    Block::Text {
+        text: text.to_owned(),
+    }
+}
+
 fn shell(id: &str, command: &str) -> Block {
     call(id, "shell", json!({"command": command}))
 }

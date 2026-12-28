@@ -144,6 +144,7 @@ fn status_for(end: &EndReason) -> u8 {
         | EndReason::CostUnknown
         | EndReason::Refused
         | EndReason::OutputLimit
+        | EndReason::NoUsableReply
         | EndReason::ContextFull { .. }
         | EndReason::CheckFailed
         | EndReason::CheckNotRun => ENDED_EARLY,
@@ -211,6 +212,7 @@ mod tests {
             (EndReason::CostUnknown, 1, "cost_unknown"),
             (EndReason::Refused, 1, "refused"),
             (EndReason::OutputLimit, 1, "output_limit"),
+            (EndReason::NoUsableReply, 1, "no_usable_reply"),
             (EndReason::ContextFull { largest: None }, 1, "context_full"),
             (EndReason::CheckFailed, 1, "check_failed"),
             (EndReason::CheckNotRun, 1, "check_not_run"),

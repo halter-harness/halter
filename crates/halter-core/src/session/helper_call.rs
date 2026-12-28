@@ -572,6 +572,9 @@ pub(super) fn ending_of(run: &HelperRun) -> CallEnding {
         EndReason::CostUnknown => stopped("its server did not say what a call cost"),
         EndReason::Refused => stopped("its model declined to answer"),
         EndReason::OutputLimit => stopped("its reply was cut off at the output limit"),
+        EndReason::NoUsableReply => {
+            stopped("its model gave an empty reply or wrote a tool call as text")
+        }
         EndReason::ContextFull { .. } => stopped("its conversation outgrew the context window"),
         EndReason::CheckFailed | EndReason::CheckNotRun => stopped("its work was not accepted"),
         EndReason::ModelError { failure } => stopped(&format!("its model call failed: {failure}")),

@@ -191,6 +191,107 @@ async fn a_check_that_still_fails_after_three_rounds_ends_the_prompt_as_check_fa
 }
 
 #[tokio::test]
+async fn after_two_reminders_the_check_says_whether_the_work_is_done() {
+    let typed = done(r#"{"name":"shell","args":{"command":"touch fixed"}}"#);
+    for last in [done(""), typed] {
+        let silent = vec![last.clone(); 3];
+        let works = [vec![runs("call_1", "touch fixed")], silent.clone()].concat();
+        let (ended, model, _scratch) = run_checked("test -f fixed", works).await;
+        assert_eq!(ended.end, EndReason::Completed, "{last:?}");
+        assert_eq!(check_ends(&ended.lines), [EXIT_1, PASSED], "{last:?}");
+        assert_eq!(model.requests().len(), 4, "{last:?}");
+
+        // A check that fails goes back to the model like any other.
+        let fixed_late = vec![runs("call_1", "touch fixed"), done("Fixed.")];
+        let script = [silent, fixed_late].concat();
+        let (ended, _, _scratch) = run_checked("test -f fixed", script).await;
+        assert_eq!(ended.end, EndReason::Completed, "{last:?}");
+        assert_eq!(
+            check_ends(&ended.lines),
+            [EXIT_1, EXIT_1, PASSED],
+            "{last:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_reply_on_the_last_turn_leaves_the_end_to_the_check() {
+    let scratch = Scratch::new();
+    let two_turns = Limits {
+        max_turns: 2,
+        ..limits()
+    };
+    let setup = check_setup(&scratch, "test -f fixed", two_turns, &clock());
+    let model = ScriptedModel::new(vec![runs("call_1", "touch fixed"), done("")]);
+    let handle = start(setup, "fix the dates".to_owned(), model, None).unwrap();
+    let running = Running {
+        handle,
+        events: Vec::new(),
+    };
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(check_ends(&ended.lines), [EXIT_1, PASSED]);
+}
+
+#[tokio::test]
+async fn a_prompt_stopped_around_the_check_after_two_reminders_ends_as_the_check_says() {
+    let script = [vec![runs("call_1", "touch fixed")], vec![done(""); 3]].concat();
+    let (whole, _, _scratch) = run_checked("test -f fixed", script).await;
+    assert_eq!(whole.end, EndReason::Completed);
+    let before_the_check = &whole.lines[..whole.lines.len() - 3];
+    let after_the_check = &whole.lines[..whole.lines.len() - 1];
+    assert_eq!(types(before_the_check).last().unwrap(), "assistant_message");
+
+    for (kept, command, end, runs_it) in [
+        (before_the_check, None, EndReason::Completed, true),
+        (after_the_check, None, EndReason::Completed, false),
+        (
+            before_the_check,
+            Some(Command::CarryOn),
+            EndReason::Completed,
+            true,
+        ),
+        (
+            after_the_check,
+            Some(Command::CarryOn),
+            EndReason::Completed,
+            false,
+        ),
+        (
+            before_the_check,
+            Some(Command::Cancel),
+            EndReason::CheckNotRun,
+            false,
+        ),
+        (
+            after_the_check,
+            Some(Command::Cancel),
+            EndReason::Completed,
+            false,
+        ),
+    ] {
+        let scratch = stopped_after(kept);
+        fs::write(scratch.workspace().join("fixed"), "").unwrap();
+        let case = format!("{command:?} after {}", types(kept).last().unwrap());
+        let (lines, ended) = if let Some(command) = command {
+            after(reopened(&scratch, Vec::new()), command).await
+        } else {
+            let ended = resume_with(&scratch, kept, Vec::new(), resume_setup(limits()));
+            let ended = ended.end().await;
+            (types(&ended.lines).split_off(1), ended.end)
+        };
+        assert_eq!(ended, end, "{case}");
+        let expected: &[&str] = if runs_it {
+            &["check_started", "check_finished", "prompt_ended"]
+        } else {
+            &["prompt_ended"]
+        };
+        assert_eq!(lines, expected, "{case}");
+    }
+}
+
+#[tokio::test]
 async fn no_work_starts_on_a_check_that_cannot_start() {
     let (ended, model, _scratch) = run_checked("mke-no-such-program test", Vec::new()).await;
 

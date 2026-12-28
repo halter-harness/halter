@@ -19,6 +19,8 @@ from halter_harness.kept_work import KeptAs, NotSaved, PatchKeeper
 
 TEXT = {"type": "text", "text": "The dates are fixed."}
 DONE = {"type": "assistant_message", "stop": "end_turn", "blocks": [TEXT]}
+# What Halter writes right after a reply that it takes for an answer.
+GOES_ON = {"type": "guard_message", "guard": "finish_check"}
 CALL_STARTED = {"type": "tool_call_started"}
 
 
@@ -69,10 +71,11 @@ class LocalSandbox:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", content)
 
-    def write(self, line: dict[str, Any]) -> None:
+    def write(self, *lines: dict[str, Any]) -> None:
         with self.record.open("a") as file:
-            file.write(json.dumps({"seq": self.lines, **line}) + "\n")
-        self.lines += 1
+            for line in lines:
+                file.write(json.dumps({"seq": self.lines, **line}) + "\n")
+                self.lines += 1
 
     def is_path_mounted(self, environment_path: str, host_path: Path) -> bool:
         return self.mounts and (environment_path, host_path) == ("/logs/agent", self.logs)
@@ -140,11 +143,11 @@ def test_the_first_patch_holds_the_first_done_and_the_end_patch_the_end(
     async def run() -> str:
         sandbox.write({"type": "prompt_started"})
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         sandbox.write(CALL_STARTED)
         sandbox.commit("second")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         return "the run's result"
 
     assert run_beside(sandbox, run) == "the run's result"
@@ -170,7 +173,7 @@ def test_a_patch_the_model_swaps_after_the_save_does_not_match_its_digest(
 
     async def run() -> str:
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         return ""
 
@@ -205,7 +208,7 @@ def test_halter_stands_still_while_the_patch_is_taken_and_goes_on_after(
 
     async def run() -> str:
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         return ""
 
@@ -220,7 +223,7 @@ def test_halter_stands_still_while_the_patch_is_taken_and_goes_on_after(
 def test_a_run_that_ends_at_its_first_done_has_its_work_saved(sandbox: LocalSandbox) -> None:
     async def run() -> str:
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         sandbox.halter.kill()
         sandbox.halter.wait()
         return ""
@@ -235,7 +238,7 @@ def test_a_command_that_started_before_the_save_leaves_no_first_grade(
     sandbox: LocalSandbox, late: str
 ) -> None:
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         with sandbox.record.open("a") as file:
             file.write(late)
         await sandbox.until_a_save_was_tried()
@@ -252,7 +255,7 @@ def test_a_command_that_starts_just_before_halter_stands_still_leaves_no_first_g
     sandbox.before_a_save = lambda: sandbox.write(CALL_STARTED)
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         return ""
 
@@ -279,7 +282,7 @@ def test_a_save_that_does_not_tell_its_digest_and_the_records_size_leaves_no_fir
     sandbox.told_by_a_save = told
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         return "the run's result"
 
     assert run_beside(sandbox, run) == "the run's result"
@@ -313,7 +316,7 @@ def test_a_helper_that_starts_at_the_first_done_spoils_it_only_with_a_command(
         # A helper that worked before the first done is a part of it.
         write_helper(sandbox, 1, CALL_STARTED)
         sandbox.write({"type": "helper_started", "helper": 1})
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         sandbox.write({"type": "helper_started", "helper": 2})
         write_helper(sandbox, 2, *its_lines)
         await sandbox.until_a_save_was_tried()
@@ -336,7 +339,7 @@ def test_a_command_that_starts_right_after_the_save_does_no_harm(
     sandbox.after_a_save = lambda: sandbox.write(CALL_STARTED)
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         return ""
 
@@ -365,6 +368,52 @@ def test_a_reply_that_asks_for_a_call_or_was_cut_off_is_not_done(
     assert sandbox.patch("end.patch") == ""
 
 
+@pytest.mark.parametrize(
+    "told",
+    [
+        {"type": "guard_message", "guard": "empty_reply"},
+        {"type": "guard_message", "guard": "typed_call"},
+        {"type": "prompt_ended", "reason": "no_usable_reply"},
+    ],
+)
+def test_a_reply_that_halter_took_for_no_answer_is_not_done(
+    sandbox: LocalSandbox, told: dict[str, Any]
+) -> None:
+    async def run() -> str:
+        sandbox.write(DONE)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not sandbox.saves_tried
+        sandbox.write(told, DONE, GOES_ON)
+        await sandbox.until_a_save_was_tried()
+        return ""
+
+    run_beside(sandbox, run)
+    assert (sandbox.saved.done_seq, sandbox.saved.problem) == (2, None)
+
+
+@pytest.mark.parametrize(
+    "taken",
+    [
+        GOES_ON,
+        {"type": "check_started"},
+        {"type": "user_message"},
+        {"type": "prompt_ended", "reason": "completed"},
+        {"type": "prompt_ended", "reason": "turn_cap"},
+    ],
+)
+def test_a_reply_that_halter_took_for_an_answer_is_done(
+    sandbox: LocalSandbox, taken: dict[str, Any]
+) -> None:
+    async def run() -> str:
+        sandbox.write(DONE, taken)
+        await sandbox.until_a_save_was_tried()
+        return ""
+
+    run_beside(sandbox, run)
+    assert (sandbox.saved.done_seq, sandbox.saved.problem) == (0, None)
+
+
 def test_a_run_that_was_stopped_stays_stopped(sandbox: LocalSandbox) -> None:
     async def run() -> str:
         raise asyncio.CancelledError
@@ -390,7 +439,7 @@ def test_a_save_that_runs_out_of_time_is_told_and_halter_goes_on(sandbox: LocalS
     sandbox.fails = {"first.patch": TIMED_OUT}
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         return "the run's result"
 
@@ -404,7 +453,7 @@ def test_a_run_stopped_during_a_save_leaves_halter_going(sandbox: LocalSandbox) 
     sandbox.fails = {"first.patch": asyncio.CancelledError()}
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         for _ in range(20):
             await asyncio.sleep(0)
         raise asyncio.CancelledError
@@ -419,7 +468,7 @@ def test_a_run_stopped_during_a_save_leaves_halter_going(sandbox: LocalSandbox) 
 def test_a_run_cut_off_after_its_first_done_has_both_states_saved(sandbox: LocalSandbox) -> None:
     async def run() -> str:
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         for _ in range(20):
             await asyncio.sleep(0)
         sandbox.commit("spoiled later")
@@ -437,7 +486,7 @@ def test_a_run_cut_off_before_the_watching_saw_its_done_is_told(sandbox: LocalSa
         sandbox.write(CALL_STARTED)
         for _ in range(20):
             await asyncio.sleep(0)
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
@@ -453,7 +502,7 @@ def test_a_save_at_the_end_that_fails_is_told_and_the_run_counts(
     sandbox.fails = {"end.patch": error}
 
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         return "the run's result"
 
     assert run_beside(sandbox, run) == "the run's result"
@@ -510,7 +559,7 @@ def test_a_record_that_links_out_of_the_trial_is_not_read(
     sandbox: LocalSandbox, tmp_path: Path, linked: str
 ) -> None:
     async def run() -> str:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         moved = tmp_path / "outside"
         (sandbox.logs / linked).rename(moved)
         (sandbox.logs / linked).symlink_to(moved)

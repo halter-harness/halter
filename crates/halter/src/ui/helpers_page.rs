@@ -210,6 +210,7 @@ fn state(end: Option<&HelperEnd>, theme: &Theme) -> Value {
             | EndReason::OutputLimit
             | EndReason::ContextFull { .. } => ("hit a limit", theme.red),
             EndReason::Refused
+            | EndReason::NoUsableReply
             | EndReason::CheckFailed
             | EndReason::CheckNotRun
             | EndReason::ModelError { .. } => ("failed", theme.red),
@@ -281,6 +282,7 @@ mod tests {
                 "hit a limit",
             ),
             (Some(ended(EndReason::Refused)), "failed"),
+            (Some(ended(EndReason::NoUsableReply)), "failed"),
         ] {
             let mut helper = listed_helpers(&a_record_with_helpers()).remove(0);
             helper.end = outcome.map(|outcome| HelperEnd {

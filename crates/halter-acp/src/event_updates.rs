@@ -633,6 +633,13 @@ pub(crate) fn prompt_end(
             StopReason::MaxTokens,
             Some("The reply was cut off at its length limit."),
         ),
+        EndReason::NoUsableReply => (
+            StopReason::EndTurn,
+            Some(
+                "Stopped: the model gave an empty reply or wrote a tool call as text, so the work \
+                 may not be done.",
+            ),
+        ),
         EndReason::ContextFull {
             largest: Some(largest),
         } => {
@@ -681,9 +688,17 @@ fn left_by_an_inspection(entry: &Entry) -> Option<String> {
 /// What the editor is told of a guard's message, or none for one whose cause shows elsewhere.
 fn guard_notice(guard: Guard) -> Option<Told> {
     match guard {
-        // A reply that breaks off would otherwise be followed by another with no word of why.
+        // Such a reply would otherwise be followed by another with no word of why.
         Guard::CutOffReply => Some(Told::Notice(
             "The reply was cut off at the output limit. Asked the model to go on.".to_owned(),
+        )),
+        Guard::EmptyReply => Some(Told::Notice(
+            "The reply was empty. Asked the model to go on.".to_owned(),
+        )),
+        Guard::TypedCall => Some(Told::Notice(
+            "The reply held a tool call written as text, so nothing ran. Asked the model to make \
+             the call."
+                .to_owned(),
         )),
         Guard::FinishCheck
         | Guard::CheckSet

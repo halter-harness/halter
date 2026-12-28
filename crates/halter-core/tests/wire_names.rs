@@ -60,6 +60,7 @@ fn end_reasons_are_written_under_reason() {
         (EndReason::Cancelled, "cancelled"),
         (EndReason::Refused, "refused"),
         (EndReason::OutputLimit, "output_limit"),
+        (EndReason::NoUsableReply, "no_usable_reply"),
         (EndReason::ContextFull { largest: None }, "context_full"),
         (EndReason::CheckFailed, "check_failed"),
         (EndReason::CheckNotRun, "check_not_run"),
@@ -79,6 +80,7 @@ fn end_reasons_are_written_under_reason() {
             | EndReason::Cancelled
             | EndReason::Refused
             | EndReason::OutputLimit
+            | EndReason::NoUsableReply
             | EndReason::ContextFull { .. }
             | EndReason::CheckFailed
             | EndReason::CheckNotRun

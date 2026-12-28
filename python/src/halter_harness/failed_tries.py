@@ -19,7 +19,7 @@ from typing import Any
 from halter_harness.arm_reading import trial_record
 from halter_harness.job_folder import Job, JobRefused, Trial, read_job
 from halter_harness.session_record import SessionRecord
-from halter_harness.trial_files import unreadable_reason
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 from halter_harness.try_rows import trace_commands
 
 # Far above the longest test report a real grader writes, and far below the machine's memory.
@@ -144,6 +144,7 @@ def _failed_try(trial: Trial, solved: dict[str, dict[str, int]]) -> dict[str, An
         unread.append("its trace can't be read whole, so nobody knows which names it tried")
     return {
         "task": trial.task_name,
+        "task_digest": trial.task_digest,
         "trial": trial.trial_name,
         "job": trial.job_name,
         "agent": trial.agent_name,
@@ -152,8 +153,21 @@ def _failed_try(trial: Trial, solved: dict[str, dict[str, int]]) -> dict[str, An
         "minutes": round(trial.minutes, 1),
         "tests": None if tests is None else _test_counts(tests, commands),
         "solved_by_arm": dict(sorted(solved.items())),
+        "session_file": _session_file(trial.agent_dir),
         "unread": unread,
     }
+
+
+def _session_file(agent_dir: Path) -> str | None:
+    """The file that tells what a try did: Halter's record, or the trace another agent left.
+
+    None when there is no such file, or more than one record. A link out of the trial is none.
+    """
+    records = sorted(agent_dir.glob("halter/*/record.jsonl"))
+    files = records or [agent_dir / "trajectory.json"]
+    if len(files) > 1 or unreadable_reason(files[0], agent_dir, MOST_RECORD_BYTES) is not None:
+        return None
+    return str(files[0])
 
 
 def failing_tests(trial_dir: Path) -> list[tuple[str, str]] | str:

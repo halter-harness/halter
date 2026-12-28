@@ -59,7 +59,6 @@ use crate::clock::Clock;
 use crate::compaction::{can_shorten, largest_after_compaction};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
-use crate::cut_off_reply::{self, CUT_OFF_REPLY_TEXT};
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::explorer::EXPLORE;
@@ -77,8 +76,7 @@ use crate::limits::{Limits, Used};
 use crate::live_copy::{CopyState, SnapshotNeeds};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
-    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
-    Usage,
+    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, Usage,
 };
 use crate::nested_git::GitFindings;
 use crate::person_at::PersonAt;
@@ -91,6 +89,7 @@ use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
+use crate::reply_reminder::{Unusable, end_at_last_reply, had_its_reminders};
 use crate::resume::{InDoubt, Step, last_prompt_number};
 use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
@@ -1638,12 +1637,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let choice = self.next_choice().await?;
             // The prompt's time starts again in each process, and the wait for the choice is not in it.
             self.prompt_started = self.clock.awake();
+            let step = self.left_to_the_check(step);
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
                 None => return Ok(()),
                 Some(Choice::CarryOn) => match step {
                     Step::EndPrompt { prompt, end }
-                        if !self.owes_a_check(&end) && !self.owes_a_reminder(&end) =>
+                        if !self.owes_a_check(&end) && self.owed_reminder(&end).is_none() =>
                     {
                         self.end_at_last_line(prompt, end).await?
                     }
@@ -1684,9 +1684,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Carries on from `step` with one more message from the person. A prompt with work left
     /// takes the message in, and so does one whose check has not run on the work yet or whose
-    /// last reply was cut off and is owed a reminder. One that had ended in all but its last line
-    /// ends first, however it ended, and the message starts the next prompt, so no message goes
-    /// unanswered.
+    /// last reply is owed a reminder. One that had ended in all but its last line ends first,
+    /// however it ended, and the message starts the next prompt, so no message goes unanswered.
     async fn carry_on_with(
         &mut self,
         step: Step,
@@ -1694,9 +1693,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<EndReason, SessionError> {
         match step {
             Step::EndPrompt { end, .. }
-                if self.owes_a_check(&end) || self.owes_a_reminder(&end) =>
+                if self.owes_a_check(&end) || self.owed_reminder(&end).is_some() =>
             {
-                self.remind_of_cut_off(&end).await?;
+                self.remind_of_reply(&end).await?;
                 let prompt = self.prompt;
                 self.write(kept.during(prompt)).await?;
                 self.run_turns(last_turn(&self.log.lines) + 1).await
@@ -1734,9 +1733,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 self.prompt = prompt;
                 // A process stopped after the final reply can leave the user's check, the finish
                 // check or a reminder due, and this process sees to it.
-                let end = match end {
-                    EndReason::Completed => self.end_of_work().await?,
-                    end => (!self.remind_of_cut_off(&end).await?).then_some(end),
+                let end = if end == EndReason::Completed {
+                    self.end_of_work().await?
+                } else {
+                    self.end_or_go_on(end).await?
                 };
                 match end {
                     Some(end) => self.end_unless_checked(end).await,
@@ -1956,9 +1956,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return self.end_unless_checked(end).await;
             }
             let end = match self.run_turn(turn).await? {
-                Some(EndReason::Completed) if self.goes_on_for_a_job().await? => None,
-                Some(EndReason::Completed) => self.end_of_work().await?,
-                Some(end) => (!self.remind_of_cut_off(&end).await?).then_some(end),
+                Some(end) => self.end_or_go_on(end).await?,
                 None => None,
             };
             if let Some(end) = end {
@@ -1966,6 +1964,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             turn += 1;
         }
+    }
+
+    /// The reason a prompt ends whose last reply would end it for `end`, or none when it goes on.
+    async fn end_or_go_on(&mut self, end: EndReason) -> Result<Option<EndReason>, SessionError> {
+        if self.remind_of_reply(&end).await? {
+            return Ok(None);
+        }
+        let end = self.end_left_to_the_check(end);
+        if end != EndReason::Completed && end != EndReason::NoUsableReply {
+            return Ok(Some(end));
+        }
+        self.write_arrived().await?;
+        // No prompt ends here with a message the model has not seen.
+        if self.message_unseen() || self.goes_on_for_a_job().await? {
+            return Ok(None);
+        }
+        if end == EndReason::Completed {
+            return self.end_of_work().await;
+        }
+        Ok(Some(end))
     }
 
     /// Writes the finish check's message when it is due, and says whether it did, so the prompt
@@ -1987,26 +2005,30 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(true)
     }
 
-    /// Whether a prompt that would end for `reason` goes on after a reminder instead: its last
-    /// reply was cut off at the output limit, it has not had its reminders and no cap is reached,
-    /// since the model could not answer. Work that stands finished stays finished.
-    fn owes_a_reminder(&self, reason: &EndReason) -> bool {
-        *reason == EndReason::OutputLimit
-            && self.end_or_checked(EndReason::OutputLimit) == EndReason::OutputLimit
-            && !cut_off_reply::had_its_reminders(&self.log.lines, self.prompt)
-            && self.limits.reached(&self.used()).is_none()
+    /// What a prompt that would end for `reason` reminds the model of instead, so that it goes on:
+    /// what is wrong with its last reply. None when that reply is not why the prompt ends, when it
+    /// has had its reminders, when a cap is reached, since the model could not answer, and when the
+    /// work stands finished anyway.
+    fn owed_reminder(&self, reason: &EndReason) -> Option<Unusable> {
+        let unusable =
+            Unusable::last_reply(&self.log.lines).filter(|unusable| unusable.end() == *reason)?;
+        let owed = self.end_or_checked(reason.clone()) == *reason
+            && !had_its_reminders(&self.log.lines, self.prompt)
+            && self.limits.reached(&self.used()).is_none();
+        owed.then_some(unusable)
     }
 
-    /// Tells the model that its last reply was cut off when `owes_a_reminder` says so, and
-    /// returns whether it did.
-    async fn remind_of_cut_off(&mut self, reason: &EndReason) -> Result<bool, SessionError> {
-        if !self.owes_a_reminder(reason) {
+    /// Tells the model what is wrong with its last reply when `owed_reminder` says so, and returns
+    /// whether it did.
+    async fn remind_of_reply(&mut self, reason: &EndReason) -> Result<bool, SessionError> {
+        let Some(unusable) = self.owed_reminder(reason) else {
             return Ok(false);
-        }
+        };
+        let (guard, text) = unusable.reminder();
         self.write(Entry::GuardMessage {
             prompt: self.prompt,
-            guard: Guard::CutOffReply,
-            text: CUT_OFF_REPLY_TEXT.to_owned(),
+            guard,
+            text: text.to_owned(),
         })
         .await?;
         Ok(true)
@@ -2031,6 +2053,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | EndReason::CostUnknown
             | EndReason::Refused
             | EndReason::OutputLimit
+            | EndReason::NoUsableReply
             | EndReason::ContextFull { .. }
             | EndReason::ModelError { .. } => {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
@@ -2068,12 +2091,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let calls = calls(&reply.blocks);
-        let cut_short = match reply.stop {
-            StopReason::EndTurn | StopReason::ToolUse => None,
-            StopReason::OutputLimit => Some(EndReason::OutputLimit),
-            StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
-            StopReason::Refused => Some(EndReason::Refused),
-        };
         self.write(Entry::AssistantMessage {
             turn,
             stop: reply.stop,
@@ -2086,16 +2103,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         // A reply cut short is never sent back, so none of its calls run: an input cut off at
-        // the output limit may be half written.
-        if cut_short.is_some() {
-            return Ok(cut_short);
+        // the output limit may be half written. One with nothing in it, or with a call written as
+        // text, gives nothing to go on with.
+        if let Some(end) = end_at_last_reply(&self.log.lines) {
+            return Ok(Some(end));
         }
         if calls.is_empty() {
-            self.write_arrived().await?;
-            // No prompt ends as completed with a message the model has not seen.
-            if self.message_unseen() {
-                return Ok(None);
-            }
             return Ok(Some(EndReason::Completed));
         }
         let calls = calls

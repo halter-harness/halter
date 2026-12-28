@@ -139,6 +139,7 @@ def make_agent(
         "cost_unknown",
         "check_failed",
         "check_not_run",
+        "no_usable_reply",
     ],
 )
 def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str) -> None:

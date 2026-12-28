@@ -503,6 +503,9 @@ pub(crate) fn why_it_ended(end: &EndReason) -> Cow<'static, str> {
         EndReason::Cancelled => "Stopped.",
         EndReason::Refused => "The model declined.",
         EndReason::OutputLimit => "The reply was cut off at the output token limit.",
+        EndReason::NoUsableReply => {
+            "The model gave an empty reply or wrote a tool call as text, so the work may not be done."
+        }
         EndReason::ContextFull { largest: None } => "The context window is full.",
         EndReason::ContextFull {
             largest: Some(largest),

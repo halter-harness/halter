@@ -480,6 +480,42 @@ async fn a_message_during_the_last_model_call_keeps_the_prompt_from_ending_unrea
 }
 
 #[tokio::test]
+async fn a_message_during_a_reply_with_nothing_in_it_is_answered() {
+    for empty_replies in [1, 3] {
+        let scratch = Scratch::new();
+        let script = [vec![done(""); empty_replies], vec![done("leap years too")]].concat();
+        let model = HeldModel {
+            script: ScriptedModel::new(script),
+            permits: Arc::new(Semaphore::new(empty_replies - 1)),
+            called: Arc::new(Semaphore::new(0)),
+        };
+        let mut session = Opened::new(&scratch, model.clone());
+
+        session
+            .send(Command::Message("check the dates".to_owned()))
+            .await;
+        for _ in 0..empty_replies {
+            session
+                .until(|entry| matches!(entry, Entry::TurnStarted { .. }))
+                .await;
+        }
+        session.send(Command::Message(MESSAGE.to_owned())).await;
+        session.until(is_user_message).await;
+        model.permits.add_permits(2);
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        let lines = session.close().await;
+
+        let requests = model.script.requests();
+        assert_eq!(requests.len(), empty_replies + 1);
+        assert!(requests[empty_replies].messages.contains(&user(MESSAGE)));
+        let prompts = lines
+            .iter()
+            .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }));
+        assert_eq!(prompts.count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_one_prompt_session_also_reads_a_message_before_it_ends() {
     let scratch = Scratch::new();
     let model = HeldModel {
