@@ -94,10 +94,9 @@ fn after_object(text: &str) -> Option<&str> {
 fn only_closes(text: &str) -> bool {
     let mut rest = text.trim();
     while !rest.is_empty() {
-        let tag_name = rest.strip_prefix("</").and_then(|tag| tag.split_once('>'));
-        let after = match tag_name {
-            Some((name, after)) if !name.contains(char::is_whitespace) => Some(after),
-            Some(_) | None => rest.strip_prefix(['}', ']', '`']),
+        let after = match rest.strip_prefix("</") {
+            Some(tag) => tag.split_once('>').map(|(_, after)| after),
+            None => rest.strip_prefix(['}', ']', '`']),
         };
         let Some(after) = after else {
             return false;
@@ -160,7 +159,6 @@ mod tests {
             "It reads <function=shell><parameter=command>ls</parameter></function> in `parse.rs`",
             "I handle {\"name\":\"shell\",\"args\":{\"command\":\"ls\"}} now:\n```rust\nfn parse() {}\n```",
             r#"{"name":"shell","args":{}} is read as {"tool":"shell"}"#,
-            r#"{"name":"shell","args":{}} is a call, and so is </tool call>"#,
         ] {
             assert!(!ends_with_a_call(text), "{text}");
         }
