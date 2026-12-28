@@ -344,12 +344,18 @@ fn check_item(
     if exit_code == Some(0) {
         return item;
     }
-    // The output can start with a line that says the exit code again.
-    let again = exit_code.map(|code| format!("exit code {code}\n"));
-    let output = again
-        .and_then(|again| output.strip_prefix(&again))
+    let output = exit_code
+        .and_then(|code| below_the_exit_code(output, code))
         .unwrap_or(output);
     item + &set_in(&end_of_output(output).join("\n"))
+}
+
+/// What stands below the first line of `output` when that line says the exit `code` again, with or
+/// without how long the command ran.
+fn below_the_exit_code(output: &str, code: i32) -> Option<&str> {
+    let (first, rest) = output.split_once('\n')?;
+    let time = first.strip_prefix(&format!("exit code {code}"))?;
+    (time.is_empty() || time.starts_with(" after ")).then_some(rest)
 }
 
 /// The user's change to the model `id`.

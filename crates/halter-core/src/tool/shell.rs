@@ -30,6 +30,7 @@ use tokio::task::JoinSet;
 use crate::added_tool::AnsweredFile;
 use crate::clock::Clock;
 use crate::disk_room::{DiskFilled, filled, free_space};
+use crate::duration_words;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
@@ -672,7 +673,7 @@ impl Shell {
         live.finish();
         let output_file = path_in_session(&capped.saved);
         let network = self.take_network_use();
-        let mut output = model_text(&ending, &capped.text);
+        let mut output = model_text(&ending, duration, &capped.text);
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
@@ -1848,9 +1849,15 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
     }
 }
 
-/// The text the model reads: how the command ended, then what it printed.
-fn model_text(ending: &Ending, output: &str) -> String {
-    let headline = Headline(ending);
+/// How long a command runs before its result says the time. From here on the wait costs enough to
+/// change what the model does next, such as to set a longer time limit. The tests of real commands
+/// end well before it, so no result in them depends on the speed of the machine.
+const TIME_IS_SAID_FROM: Duration = Duration::from_secs(10);
+
+/// The text the model reads: how the command, which ran for `duration`, ended, then what it
+/// printed.
+fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
+    let headline = Headline { ending, duration };
     if let Ending::CouldNotStart(_) = ending {
         return headline.to_string();
     }
@@ -1862,16 +1869,36 @@ fn model_text(ending: &Ending, output: &str) -> String {
     format!("{headline}\n{output}")
 }
 
-struct Headline<'a>(&'a Ending);
+/// The first line of a result. A command that ended by itself after a long time gets the time. The
+/// other endings say what stopped the command, and a time limit is a time already.
+struct Headline<'a> {
+    ending: &'a Ending,
+    duration: Duration,
+}
+
+impl Headline<'_> {
+    fn time(&self) -> String {
+        if self.duration < TIME_IS_SAID_FROM {
+            return String::new();
+        }
+        format!(
+            " after {}",
+            duration_words::duration(self.duration.as_secs())
+        )
+    }
+}
 
 impl fmt::Display for Headline<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Ending::Exited(code) => write!(f, "exit code {code}"),
-            Ending::Signalled(number) => match Signal::try_from(*number) {
-                Ok(signal) => write!(f, "stopped by signal {}", signal.as_str()),
-                Err(_) => write!(f, "stopped by signal {number}"),
-            },
+        match self.ending {
+            Ending::Exited(code) => write!(f, "exit code {code}{}", self.time()),
+            Ending::Signalled(number) => {
+                match Signal::try_from(*number) {
+                    Ok(signal) => write!(f, "stopped by signal {}", signal.as_str())?,
+                    Err(_) => write!(f, "stopped by signal {number}")?,
+                }
+                f.write_str(&self.time())
+            }
             Ending::TimedOut(TimeLimit::Command(limit)) => {
                 write!(f, "timed out after {} and was stopped", Seconds(*limit))
             }
@@ -2261,11 +2288,15 @@ mod tests {
     #[test]
     fn a_signal_is_named() {
         assert_eq!(
-            model_text(&Ending::Signalled(9), ""),
+            model_text(&Ending::Signalled(9), Duration::ZERO, ""),
             "stopped by signal SIGKILL\n(no output)"
         );
         assert_eq!(
-            model_text(&Ending::Abandoned("it was lost".into()), "x"),
+            model_text(
+                &Ending::Abandoned("it was lost".into()),
+                Duration::from_secs(20),
+                "x"
+            ),
             "the command started and was then killed, because it was lost\nx"
         );
     }

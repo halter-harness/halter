@@ -504,6 +504,29 @@ fn a_check_in_the_list_says_whether_it_passed_and_else_how_its_output_ends() {
 }
 
 #[test]
+fn the_first_line_of_a_failed_checks_output_is_left_out_when_it_says_the_exit_code_again() {
+    for (first, is_left_out) in [
+        ("exit code 2", true),
+        ("exit code 2 after 8m 2s", true),
+        ("exit code 21", false),
+        ("exit code 2 of the inner make", false),
+    ] {
+        let mut record = Record::new();
+        record.add("check_started", json!({"command": "make test"}));
+        let output = format!("{first}\n1 test failed\n");
+        let finished = json!({"status": "completed", "output": output, "exit_code": 2,
+            "duration_ms": 5, "bytes_left_out": 0});
+        record.add("check_finished", finished);
+        let mut expected = vec!["#1 the user's check `make test` → exit 2".to_owned()];
+        if !is_left_out {
+            expected.push(format!("    | {first}"));
+        }
+        expected.push("    | 1 test failed".to_owned());
+        assert_eq!(what_ran(&record.whole()), expected, "{first}");
+    }
+}
+
+#[test]
 fn an_inspection_is_not_in_the_list_since_the_user_says_what_the_model_hears_of_it() {
     let fault = json!({"words": "never negative", "problem": "It is negative.",
         "command": "python check.py", "printed": "-1"});

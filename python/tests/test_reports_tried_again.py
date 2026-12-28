@@ -113,6 +113,10 @@ def test_nothing_that_a_command_started_goes_on_after_it(sandbox: Sandbox, start
     [
         ("exit 1", "exit code 1\n(no output)", True),
         ("exit 1", "exit code 2", False),
+        ("echo 3; exit 1", "exit code 1 after 8m 2s\n3", True),
+        ("exit 1", "exit code 1 after 2h", True),
+        ("exit 1", "exit code 2 after 12s", False),
+        ("echo done", "done after 12s", False),
         ("printf 'total   3\\ndays'", " total 3 days\n", True),
         ("echo 3 >&2", "3", True),
         ("cat", "(no output)", True),
