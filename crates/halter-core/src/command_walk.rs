@@ -32,6 +32,9 @@ pub(crate) struct Call {
     pub(crate) words: Vec<Word>,
     /// The words as each wrapper in front stood, outermost first.
     pub(crate) wrapped: Vec<Vec<Word>>,
+    /// The fixed start of each of its words that ends in a wildcard, as `build/` in `rm build/*`.
+    /// The word itself has no text, since bash builds it.
+    pub(crate) wildcard_starts: Vec<String>,
     /// Variables set for it alone, as in `PGHOST=db psql`.
     pub(crate) assignments: Vec<(String, Word)>,
     /// Where its standard input comes from.
@@ -223,9 +226,13 @@ impl Walk {
             return;
         };
         let mut words = vec![self.read(&name.value, level)];
+        let mut wildcard_starts = Vec::new();
         for item in simple.suffix.iter().flat_map(|suffix| &suffix.0) {
             match item {
-                CommandPrefixOrSuffixItem::Word(word) => words.push(self.read(&word.value, level)),
+                CommandPrefixOrSuffixItem::Word(word) => {
+                    words.push(self.read(&word.value, level));
+                    wildcard_starts.extend(wildcard_start(&word.value));
+                }
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
                     // `export PGHOST=db` sets the variable for what follows.
                     let value = self.read_assignment(assignment, level);
@@ -236,12 +243,13 @@ impl Walk {
                 other => self.walk_item(other, &mut input, level),
             }
         }
-        self.add_call(words, assignments, input, level);
+        self.add_call(words, wildcard_starts, assignments, input, level);
     }
 
     fn add_call(
         &mut self,
         words: Vec<Word>,
+        wildcard_starts: Vec<String>,
         mut assignments: Vec<(String, Word)>,
         input: CallInput,
         level: usize,
@@ -288,6 +296,7 @@ impl Walk {
         self.calls.push(Call {
             words,
             wrapped: found.wrapped,
+            wildcard_starts,
             assignments,
             input,
         });
@@ -413,6 +422,11 @@ impl Walk {
     fn walk_expanding_text(&mut self, raw: &str, level: usize) {
         self.read_expanding(raw, level);
     }
+}
+
+/// What stands before the wildcard in a word such as `build/*`, when bash builds nothing else of it.
+fn wildcard_start(raw: &str) -> Option<String> {
+    read_word(raw.strip_suffix('*')?).ok()?.text
 }
 
 fn assignment_name(assignment: &Assignment) -> String {

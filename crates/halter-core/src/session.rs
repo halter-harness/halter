@@ -68,6 +68,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::helper::Helper;
+use crate::history_loss::history_losses;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
 use crate::job_input::ports_of_a_start;
@@ -2346,6 +2347,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(ControlFlow::Break(None));
             }
         };
+        findings.extend(history_losses(command, &self.workspace));
         // Whether a command that loses files can be undone is known once the snapshot
         // before it was tried, which can lack a part of the workspace.
         let mut before = None;

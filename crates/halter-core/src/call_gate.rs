@@ -97,7 +97,7 @@ absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` be
 count.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 22] = [
+pub(crate) const FINDING_PHRASES: [&str; 23] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -126,6 +126,8 @@ pub(crate) const FINDING_PHRASES: [&str; 22] = [
      the session has read text from a website or an MCP server, as this one has",
     "would search the web, which the user has not turned on",
     "would open a web address that neither the user nor a search gave",
+    "would rewrite or delete history in the project's Git repository (`{words}`), which no rewind \
+     brings back",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -457,6 +459,7 @@ fn listed_index(effect: Effect) -> usize {
         Effect::RemoteHistoryRewrite => 6,
         Effect::HttpDelete => 7,
         Effect::WorkspaceLoss => 15,
+        Effect::LocalHistoryLoss => 22,
     }
 }
 
@@ -928,7 +931,7 @@ mod tests {
         said.push(finding_phrase(&shares(&["TOKEN"], "w")));
         said.push(finding_phrase(&Finding::Listed {
             effect: Effect::WorkspaceLoss,
-            words,
+            words: words.clone(),
         }));
         said.push(finding_phrase(&Finding::ToolAsks));
         said.push(finding_phrase(&Finding::ToolAsksAfterOutsideText));
@@ -940,6 +943,10 @@ mod tests {
         }));
         said.push(finding_phrase(&Finding::SearchNotChosen));
         said.push(finding_phrase(&Finding::AddressNotGiven));
+        said.push(finding_phrase(&Finding::Listed {
+            effect: Effect::LocalHistoryLoss,
+            words,
+        }));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {

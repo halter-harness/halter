@@ -426,6 +426,7 @@ fn listed_effects_have_their_written_names() {
         (Effect::RemoteHistoryRewrite, "remote_history_rewrite"),
         (Effect::HttpDelete, "http_delete"),
         (Effect::WorkspaceLoss, "workspace_loss"),
+        (Effect::LocalHistoryLoss, "local_history_loss"),
     ] {
         match effect {
             Effect::InfrastructureTeardown
@@ -434,7 +435,8 @@ fn listed_effects_have_their_written_names() {
             | Effect::DatabaseWipe
             | Effect::RemoteHistoryRewrite
             | Effect::HttpDelete
-            | Effect::WorkspaceLoss => {}
+            | Effect::WorkspaceLoss
+            | Effect::LocalHistoryLoss => {}
         }
         assert_eq!(written(&effect), json!(name));
     }
