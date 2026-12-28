@@ -175,7 +175,12 @@ impl Grant {
 
     /// What tells this sign-in from the ones before and after it, without a secret.
     fn note(&self) -> String {
-        format!("{} {}", self.connection, self.expires_at)
+        format!("{} {} {}", self.connection, self.expires_at, self.client_id)
+    }
+
+    /// Whether both were made through one app, so that they reach the same repositories.
+    pub(crate) fn is_of_the_app_of(&self, other: &Grant) -> bool {
+        self.client_id == other.client_id
     }
 
     fn lasts(&self, clock: &impl Clock) -> bool {
@@ -319,10 +324,15 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         fs::read_to_string(self.store.home().join(NOTE_FILE)).ok()
     }
 
-    /// Fails when no sign-in is stored for the connection.
+    /// Fails when no sign-in through this app is stored for the connection.
     fn check(&self) -> Result<(), NoSignIn> {
+        let is_noted = |note: &str| {
+            let app = self.app.as_ref();
+            note.starts_with(&self.connection)
+                && app.is_none_or(|app| note.split(' ').next_back() == Some(app.client_id()))
+        };
         match self.note() {
-            Some(note) if note.starts_with(&self.connection) => Ok(()),
+            Some(note) if is_noted(&note) => Ok(()),
             _ => self.stored().map(|_| ()),
         }
     }
@@ -330,8 +340,8 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
     /// Whether `grant`, which was stored once, is stored still and lasts.
     fn holds(&self, grant: &Grant) -> bool {
         let is_stored = match self.note() {
-            None => self.stored().is_ok_and(|(_, stored)| stored == *grant),
-            Some(note) => note == grant.note(),
+            Some(note) if note == grant.note() => true,
+            _ => self.stored().is_ok_and(|(_, stored)| stored == *grant),
         };
         is_stored && grant.lasts(&self.clock)
     }
@@ -547,6 +557,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// The same sign-in, made through another app.
+    pub(crate) fn through_another_app(grant: Grant) -> Grant {
+        Grant {
+            client_id: "another-app".to_owned(),
+            ..grant
+        }
+    }
+
     /// A folder of its own for a test, which goes with this.
     pub(crate) struct Home(pub(crate) PathBuf);
 
@@ -701,12 +719,15 @@ pub(crate) mod tests {
             let home = Home::new();
             let (sign_in, github) = run_out(&home, [renewal()]);
             let before = Grant::stored(&home.store()).unwrap().unwrap();
-            let mut other = grant_of(42);
-            other.client_id = "another-app".to_owned();
+            let mut other = through_another_app(grant_of(42));
             other.expires_at += expires_in;
             other.save(&home.store(), Some(&before.key)).unwrap();
             assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
-            assert!(github.asked().is_empty());
+            assert_eq!(github.asked(), Vec::<String>::new());
+            assert_eq!(
+                GitHubServer::of(sign_in).unwrap_err(),
+                LeftOut::GitHub(NoSignIn::SignedOut)
+            );
         }
     }
 
@@ -796,6 +817,8 @@ pub(crate) mod tests {
         assert!(!server.can_reuse().unwrap().await);
         assert!(GitHubServer::of(sign_in).is_err());
         fs::write(&keys, kept_keys).unwrap();
+        assert!(server.can_reuse().unwrap().await);
+        fs::write(&note, "another note").unwrap();
         assert!(server.can_reuse().unwrap().await);
         fs::write(&note, kept_note).unwrap();
         assert!(server.can_reuse().unwrap().await);

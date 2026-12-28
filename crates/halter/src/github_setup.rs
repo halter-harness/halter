@@ -149,8 +149,13 @@ impl Connection {
         &self.grant.account.login
     }
 
-    /// Whether this is a new sign-in to the account that the policy file has already.
+    /// Whether this is a new sign-in to the account that the policy file has already, through the
+    /// same app. Another app reaches only the repositories that the user chooses for it.
     pub(crate) fn is_set_up(&self) -> bool {
+        let prior = self.before.account();
+        if !prior.is_some_and(|prior| prior.is_of_the_app_of(&self.grant)) {
+            return false;
+        }
         let place = self.before.server.as_ref().map(|server| &server.place);
         matches!(place, Some(ServerPlace::GitHub { connection })
             if *connection == self.grant.connection)
@@ -527,7 +532,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::github_app::tests::FakeGitHub;
-    use crate::github_grant::tests::{Home, grant_of};
+    use crate::github_grant::tests::{Home, grant_of, through_another_app};
     use crate::listed_servers::tests::taking;
     use crate::listed_servers::{ProblemKind, ServerProblem};
     use crate::mcp_servers::{MOST_BYTES, MOST_TOOL_BYTES};
@@ -779,6 +784,15 @@ pub(crate) mod tests {
         assert_eq!(project.stored().connection, grant_of(42).connection);
         assert_eq!(project.stored().account.login, "example-renamed");
         assert_eq!(std::fs::read(&project.settings.file).unwrap(), policy);
+    }
+
+    #[test]
+    fn a_new_sign_in_through_another_app_still_needs_its_repositories() {
+        let project = Project::new();
+        let first = project.draft(grant_of(42), starter_tools()).unwrap();
+        project.save(first).unwrap();
+        let connection = project.connected(through_another_app(grant_of(42)));
+        assert!(!connection.is_set_up());
     }
 
     #[test]
