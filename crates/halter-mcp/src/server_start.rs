@@ -14,6 +14,9 @@ use crate::hosted_server::HostedServer;
 pub type StartingServer<'a> =
     Pin<Box<dyn Future<Output = Result<StartedServer, NotStarted>> + Send + 'a>>;
 
+/// Checks whether a running server can still use the context it opened with.
+pub type ReuseServer<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// The end of a server's program under way.
 pub type EndingProgram = Pin<Box<dyn Future<Output = String> + Send>>;
 
@@ -26,6 +29,14 @@ pub trait StartServer: Debug + Send + Sync {
     /// Starts the program. It returns once the program runs, which says nothing yet of whether
     /// it speaks the protocol.
     fn start(&self) -> StartingServer<'_>;
+
+    /// Tells before each call whether the server that runs can take it. When it can't, as after its
+    /// sign-in was renewed or forgotten, it is ended and [`start`](StartServer::start) is asked for
+    /// another, whose tools are compared with the approved ones again. None, as here, where one that
+    /// runs always can.
+    fn can_reuse(&self) -> Option<ReuseServer<'_>> {
+        None
+    }
 }
 
 /// A server that was just started, and how to talk to it.
@@ -62,6 +73,9 @@ pub enum NotStarted {
     Changed(String),
     /// It could not be started this time, for the reason in the text.
     Failed(String),
+    /// Something it needs is out of reach at the moment, as the text says in whole sentences. That
+    /// says nothing about the server, so it doesn't count as a failure of it.
+    OutOfReach(String),
 }
 
 /// A server's program that runs. Dropping it kills the program.

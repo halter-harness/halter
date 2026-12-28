@@ -14,14 +14,15 @@ use halter_core::grant::SHORTEST_MASKED;
 use halter_core::pinned_files::{PinnedEntry, PinnedFiles};
 use halter_core::pins::{ApprovedServer, Opening, Pin};
 use halter_core::policy::{
-    LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace, is_tool_name,
-    offered_tool_name,
+    GITHUB_MCP_URL, LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace,
+    is_tool_name, offered_tool_name,
 };
 use halter_core::tool_word::ToolWord;
-use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
+use halter_mcp::{NoOffer, Offer, ServerTool, StartServer, first_look};
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::github_grant::GitHubServer;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
 use crate::mcp_pages::{AddressPage, FilesPage, ToolRow, ToolsPage, tools_in_full};
@@ -92,6 +93,9 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
     }
 }
 
+/// What GitHub's own server gets as its key.
+const GITHUB_SIGN_IN: &str = "your GitHub sign-in";
+
 /// A server of the policy file, and the yes it has.
 pub(crate) struct Reviewed {
     pub(crate) name: String,
@@ -113,7 +117,10 @@ pub(crate) enum Reachable {
         install: Box<ExtensionInstall>,
     },
     /// At its address, which Halter knows nothing more of.
-    Hosted { url: String, server: HostedServer },
+    Hosted {
+        url: String,
+        server: Box<dyn StartServer>,
+    },
 }
 
 impl Reviewed {
@@ -128,6 +135,10 @@ impl Reviewed {
         let place = ReviewPlace::new(open_in)?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
+        let left_out = |why| {
+            let why = reason(name, &why);
+            cannot_approve(name, why.trim_end_matches('.'))
+        };
         let reachable = match &settings.place {
             ServerPlace::Local(local) => {
                 let install = place.install(&place.sandbox()?, name, local).await;
@@ -145,15 +156,19 @@ impl Reviewed {
             ServerPlace::Hosted { url, token } => {
                 let server =
                     hosted_server(url.as_str(), token.as_deref(), &place.policy, credentials);
-                let server = server.map_err(|why| {
-                    let why = reason(name, &why);
-                    cannot_approve(name, why.trim_end_matches('.'))
-                })?;
+                let server = server.map_err(left_out)?;
                 Reachable::Hosted {
                     url: url.to_string(),
-                    server,
+                    server: Box::new(server),
                 }
             }
+            ServerPlace::GitHub { connection } => Reachable::Hosted {
+                url: GITHUB_MCP_URL.to_owned(),
+                server: Box::new(
+                    GitHubServer::new(connection, &place.policy, credentials, SystemClock)
+                        .map_err(left_out)?,
+                ),
+            },
         };
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
@@ -189,10 +204,18 @@ impl Reviewed {
                     name: self.name.clone(),
                     standing: self.standing(),
                     url: url.clone(),
-                    key: self.settings.place.credentials().first().cloned(),
+                    key: self.key(),
                 };
                 page.text(width) + &self.short_credentials_text(width)
             }
+        }
+    }
+
+    /// What a server at an address gets as its key, in words that also follow "the value of".
+    pub(crate) fn key(&self) -> Option<String> {
+        match &self.settings.place {
+            ServerPlace::GitHub { .. } => Some(GITHUB_SIGN_IN.to_owned()),
+            place => place.credentials().first().cloned(),
         }
     }
 
@@ -264,7 +287,7 @@ impl Reviewed {
         let (local, install) = match &self.place {
             Reachable::Local { settings, install } => (settings, install),
             Reachable::Hosted { server, .. } => {
-                return self.looked_at(first_look(server, &SystemClock).await);
+                return self.looked_at(first_look(server.as_ref(), &SystemClock).await);
             }
         };
         let place = ReviewPlace::new(self.open_in.as_deref())?;

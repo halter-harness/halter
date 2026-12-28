@@ -280,6 +280,7 @@ impl SetTool {
                  {server} does with them.",
                 url.host_str().unwrap_or_default()
             ),
+            Some(ServerPlace::GitHub { .. }) => format!("{runs} The arguments go to GitHub."),
             Some(ServerPlace::Local(_)) | None => runs,
         }
     }

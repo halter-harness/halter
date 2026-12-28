@@ -22,7 +22,7 @@ pub use first_look::{NoOffer, Offer, first_look};
 pub use hosted_server::{HostedServer, HostedServerError};
 pub use server_life::ServerLife;
 pub use server_start::{
-    EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer, StartedServer,
-    StartingServer,
+    EndingProgram, Input, NotStarted, Output, ReuseServer, ServerProgram, StartServer,
+    StartedServer, StartingServer,
 };
 pub use web_search::{WebSearch, search_server};

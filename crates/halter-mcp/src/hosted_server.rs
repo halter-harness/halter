@@ -139,6 +139,30 @@ impl HostedServer {
         Ok(HostedServer { url, http, key })
     }
 
+    /// Gets a small JSON response from this exact address, without exposing HTTP diagnostics.
+    pub async fn get_json(&self) -> Result<(u16, serde_json::Value), HostedServerError> {
+        read_json(self.http.get(self.url.clone())).await
+    }
+
+    /// Posts a form to this exact address. Returns only the status and a bounded JSON response.
+    pub async fn post_form(
+        &self,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, serde_json::Value), HostedServerError> {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields.iter().copied())
+            .finish();
+        let request = self
+            .http
+            .post(self.url.clone())
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(form);
+        read_json(request).await
+    }
+
     /// `said`, which came from the server, with `[the server's key]` in place of the key. A key
     /// under [`SHORTEST_MASKED`] characters stays, since it would match ordinary text.
     ///
@@ -146,6 +170,32 @@ impl HostedServer {
     pub(crate) fn without_key(&self, said: &str) -> String {
         self.key.masked(said)
     }
+}
+
+async fn read_json(
+    request: reqwest::RequestBuilder,
+) -> Result<(u16, serde_json::Value), HostedServerError> {
+    let failed = || HostedServerError::Setup("the service did not return a usable answer".into());
+    let mut reply = request
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(CONNECT_LIMIT)
+        .send()
+        .await
+        .map_err(|_| failed())?;
+    let status = reply.status();
+    let mut bytes = Vec::new();
+    while let Some(part) = reply.chunk().await.map_err(|_| failed())? {
+        if bytes.len().saturating_add(part.len()) > 32 * 1024 {
+            return Err(failed());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    let json = match serde_json::from_slice(&bytes) {
+        Ok(json) => json,
+        Err(_) if !status.is_success() => serde_json::Value::Null,
+        Err(_) => return Err(failed()),
+    };
+    Ok((status.as_u16(), json))
 }
 
 /// The header that carries `key`, marked so that it never shows in `Debug` output.

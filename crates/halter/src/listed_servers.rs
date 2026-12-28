@@ -1,11 +1,13 @@
 //! What the settings page shows of each MCP server in the policy file.
 
+use halter_core::clock::SystemClock;
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::{Policy, ServerPlace, ServerSettings, offered_tool_name};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 
 use crate::credentials::Credentials;
+use crate::github_grant::GitHubServer;
 use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::first_line;
@@ -206,6 +208,7 @@ fn listed(
     let (host, hosts) = match &settings.place {
         ServerPlace::Local(local) => (None, local.hosts.clone()),
         ServerPlace::Hosted { url, .. } => (url.host_str().map(str::to_owned), Vec::new()),
+        ServerPlace::GitHub { .. } => (Some("api.githubcopilot.com".to_owned()), Vec::new()),
     };
     // A server that is off and was never approved is one that waits for its review.
     let waits_for_review = approved.is_none() && !is_on;
@@ -253,12 +256,17 @@ fn can_be_used(
     policy: &Policy,
     credentials: &Credentials,
 ) -> Result<(), LeftOut> {
+    if let ServerPlace::GitHub { connection } = &settings.place {
+        // A review needs the sign-in, so the lack of it comes first.
+        GitHubServer::new(connection, policy, credentials, SystemClock)?;
+    }
     usable(settings, approved)?;
     match &settings.place {
         ServerPlace::Local(local) => with_credentials(local, credentials).map(|_| ()),
         ServerPlace::Hosted { url, token } => {
             hosted_server(url.as_str(), token.as_deref(), policy, credentials).map(|_| ())
         }
+        ServerPlace::GitHub { .. } => Ok(()),
     }
 }
 
@@ -267,13 +275,13 @@ fn kind(why: &LeftOut) -> ProblemKind {
         LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved | LeftOut::NoTools => {
             ProblemKind::NeedsReview
         }
-        LeftOut::Address(_) => ProblemKind::LeftOut,
+        LeftOut::Address(_) | LeftOut::GitHub(_) => ProblemKind::LeftOut,
         LeftOut::Credential(_) => ProblemKind::StopsSessions,
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use halter_core::policy::{PolicyRule, ServerWorkspace, SourcedRule};
 
     use super::*;
@@ -477,6 +485,18 @@ mod tests {
     }
 
     #[test]
+    fn github_without_its_sign_in_needs_that_before_a_review() {
+        let settings = ServerSettings {
+            place: ServerPlace::GitHub {
+                connection: "0".repeat(32),
+            },
+            ..settings(ServerWorkspace::None, &[])
+        };
+        let listed = listed("github", &settings, true, None, &Policy::default(), &none());
+        assert_eq!(listed.problem.unwrap().kind, ProblemKind::LeftOut);
+    }
+
+    #[test]
     fn no_new_session_can_use_a_server_where_the_policy_file_leaves_the_sandbox_out() {
         let settings = settings(ServerWorkspace::None, &[]);
         let mut pins = Pins::default();
@@ -526,7 +546,7 @@ mod tests {
     }
 
     /// A server whose one tool takes `bytes` of each request.
-    fn taking(name: &str, is_on: bool, bytes: usize) -> ListedServer {
+    pub(crate) fn taking(name: &str, is_on: bool, bytes: usize) -> ListedServer {
         ListedServer {
             name: name.to_owned(),
             is_on,

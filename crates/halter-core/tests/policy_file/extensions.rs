@@ -49,6 +49,37 @@ fn the_two_hooks(guard: String) -> Vec<HookSettings> {
 }
 
 #[test]
+fn a_managed_github_connection_pins_the_official_endpoint_and_not_an_environment_key() {
+    use halter_core::policy::{GITHUB_MCP_URL, server_table};
+    use serde_json::json;
+
+    let scratch = Scratch::new();
+    let id = "0123456789abcdef0123456789abcdef";
+    let place = ServerPlace::GitHub {
+        connection: id.to_owned(),
+    };
+    scratch.write_user(&server_table("github", &place));
+    let policy = scratch.read().unwrap();
+    let settings = &policy.extensions.servers["github"];
+    assert_eq!(settings.place, place);
+    assert_eq!(settings.place.credentials(), [""; 0]);
+    assert_eq!(settings.pinned()["url"], json!(GITHUB_MCP_URL));
+    assert_eq!(settings.pinned()["github_connection"], json!(id));
+
+    let table = format!("[mcp.github]\ngithub_connection = {id:?}\n");
+    for extra in [
+        "url = \"https://elsewhere.example/mcp\"",
+        "command = [\"/usr/bin/false\"]",
+        "token = \"OTHER_TOKEN\"",
+    ] {
+        let (_, problem) = bad_value(&format!("{table}{extra}"));
+        assert_eq!(problem, "a GitHub connection can't take this setting");
+    }
+    let (key, _) = bad_value("[mcp.github]\ngithub_connection = \"not-a-reference\"\n");
+    assert!(key.ends_with("github_connection"), "{key}");
+}
+
+#[test]
 fn every_key_of_the_tables_is_read() {
     let scratch = Scratch::new();
     scratch.write_user(

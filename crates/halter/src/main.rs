@@ -21,6 +21,11 @@ mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
 mod git_watch_entry;
+mod github_app;
+mod github_grant;
+mod github_repositories;
+mod github_setup;
+mod github_sign_in;
 mod grant_warning;
 mod halter_home;
 mod held_prompts;
@@ -857,6 +862,7 @@ fn main() -> ExitCode {
     };
     let (status, last_line) = outcome.status_and_last_line();
     exit::print_last_line(&last_line);
+    github_grant::finish_renewals();
     ExitCode::from(status)
 }
 

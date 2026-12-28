@@ -1,6 +1,8 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+mod github_connect;
+
 use crate::adapter::{Adapter, ForSession};
 use crate::stored_keys::stored_keys;
 use std::cell::RefCell;
@@ -52,6 +54,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
 use crate::credentials::Credentials;
+use crate::github_app::GitHubApp;
 use crate::halter_home::ProfilePlace;
 use crate::halter_home::home_folder;
 use crate::held_prompts::HeldPrompts;
@@ -87,8 +90,8 @@ use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, ToReview,
-    hook_stays_off, hook_switched_here, new_sessions_only, own_tool_switched_here, saved,
+    BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, SettingsPage,
+    ToReview, hook_stays_off, hook_switched_here, new_sessions_only, own_tool_switched_here, saved,
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_a_tool, words_for_the_search,
 };
@@ -206,7 +209,7 @@ pub(crate) fn run_screen(
     facts: &mut Facts,
     keys: &KeyNames,
     handover: &Handover,
-    clock: &impl Clock,
+    clock: &(impl Clock + Clone + 'static),
     events: &Receiver<News>,
     actions: &Sender<Action>,
 ) -> io::Result<()> {
@@ -308,7 +311,7 @@ fn do_screen_action(
     state: &mut State,
     facts: &Facts,
     handover: &Handover,
-    clock: &impl Clock,
+    clock: &(impl Clock + Clone + 'static),
     actions: &Sender<Action>,
 ) -> io::Result<()> {
     let Some(action) = state.screen_action.take() else {
@@ -733,7 +736,7 @@ fn do_with_settings(
     facts: &Facts,
     handover: &Handover,
     settings: &PolicySettings,
-    clock: &impl Clock,
+    clock: &(impl Clock + Clone + 'static),
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
     let (ask, approved) = once_approved(state, facts, handover, settings, clock, ask);
@@ -742,6 +745,7 @@ fn do_with_settings(
     let mut changed = None;
     let mut policy = None;
     let mut next = None;
+    let mut github = None;
     match ask {
         // A yes has become what is left to do after it.
         SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
@@ -771,10 +775,7 @@ fn do_with_settings(
                 hosts.take_back(&host);
                 in_force = in_force_now(state, facts, handover);
                 said = Some(taken_back(&host, &in_force));
-                changed = Some(Action::Change(SessionChange {
-                    hosts_taken_back: vec![host],
-                    ..SessionChange::default()
-                }));
+                changed = Some(told_of_a_host_taken_back(host));
             }
         }
         SettingsAsk::SwitchServer(name, on) => {
@@ -816,6 +817,11 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = own_tool_switched_here(&change, &in_force);
         }
+        SettingsAsk::GitHub(ask) => {
+            let done = github_connect::take(screen, state, facts, handover, settings, clock, ask)?;
+            in_force = in_force_now(state, facts, handover);
+            (said, changed, github) = (done.said, done.action, done.next);
+        }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
@@ -827,16 +833,20 @@ fn do_with_settings(
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = page_file(policy, settings, facts, handover, &in_force);
     state.show_settings(file, in_force, said);
+    if let (Some(step), Some(page)) = (github, state.settings_page()) {
+        page.show_github(step);
+    }
     if let (Some(step), Some(page)) = (next, state.settings_page()) {
-        match step {
-            Step::Question(reviewed) => page.ask_about(reviewed),
-            Step::First(server) => page.show_server(server),
-            Step::Second(started) => page.show_started(started),
-            Step::Found(config, found) => page.show_found(*config, found),
-            Step::Replace(server, names) => page.ask_to_replace(*server, names),
-        }
+        step.show_on(page);
     }
     Ok(changed)
+}
+
+fn told_of_a_host_taken_back(host: String) -> Action {
+    Action::Change(SessionChange {
+        hosts_taken_back: vec![host],
+        ..SessionChange::default()
+    })
 }
 
 /// Shows in the user's pager what `ask` asks to see, or returns a sentence on why it can't be shown.
@@ -875,6 +885,18 @@ enum Step {
     Found(Box<ServerConfig>, Found),
     /// The question whether keys of this server, which is being added, take the place of others.
     Replace(Box<NewServer>, Vec<String>),
+}
+
+impl Step {
+    fn show_on(self, page: &mut SettingsPage) {
+        match self {
+            Step::Question(reviewed) => page.ask_about(reviewed),
+            Step::First(server) => page.show_server(server),
+            Step::Second(started) => page.show_started(started),
+            Step::Found(config, found) => page.show_found(*config, found),
+            Step::Replace(server, names) => page.ask_to_replace(*server, names),
+        }
+    }
 }
 
 /// Does what `ask` is for in a review, and returns what comes next, or none when the user stopped
@@ -1062,7 +1084,7 @@ fn started(
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
                 () = clock.sleep(FRAME) => match heard_meanwhile(state)? {
-                    Heard::Nothing => {}
+                    Heard::Nothing | Heard::CopyCode | Heard::CopyLink => {}
                     Heard::Something => show(state)?,
                     Heard::Stop => return Ok(None),
                 },
@@ -1078,6 +1100,8 @@ enum Heard {
     Nothing,
     /// Something that the screen may show.
     Something,
+    CopyCode,
+    CopyLink,
     /// A key that stops what the page waits for.
     Stop,
 }
@@ -1090,6 +1114,11 @@ fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
     while input_came()? {
         match event::read()? {
             TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
+            TerminalEvent::Key(key) if key.modifiers.is_empty() => match key.code {
+                KeyCode::Char('c') => heard = Heard::CopyCode,
+                KeyCode::Char('l') => heard = Heard::CopyLink,
+                _ => {}
+            },
             TerminalEvent::FocusGained => state.focus = Focus::In,
             TerminalEvent::FocusLost => state.focus = Focus::Out,
             TerminalEvent::Resize(..) => heard = Heard::Something,
@@ -1347,6 +1376,7 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::StartServer(..)
         | SettingsAsk::FindServer(_)
         | SettingsAsk::AddServer(..)
+        | SettingsAsk::GitHub(_)
         | SettingsAsk::ApproveServer(_)
         | SettingsAsk::ShowInFull(_)
         | SettingsAsk::SwitchHook(_, false)
@@ -1377,6 +1407,7 @@ fn page_file(
 ) -> PolicyFile {
     let credentials = &*handover.credentials.borrow();
     PolicyFile {
+        github_app: GitHubApp::of_this_build(),
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
             |policy| listed_servers(policy, &in_force.servers, credentials),
@@ -1484,6 +1515,7 @@ fn switch_here(
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
+        | PolicyChange::GitHubConnection(_)
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }
         | PolicyChange::HideFiles { .. }
@@ -1645,6 +1677,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
+        | PolicyChange::GitHubConnection(_)
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }
         | PolicyChange::HideFiles { .. }

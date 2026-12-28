@@ -25,6 +25,7 @@ mod explorer;
 mod free_port;
 mod gate_verdicts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod github_server;
 mod given_more;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;

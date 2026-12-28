@@ -17,6 +17,7 @@ serde_json.workspace = true
 sse-stream.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
+url.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true

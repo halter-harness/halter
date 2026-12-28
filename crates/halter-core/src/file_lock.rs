@@ -26,7 +26,7 @@ impl FileLock {
     /// `longest` on `clock` while another process holds it. None when it was held all that time.
     ///
     /// Dropping the future stops the wait and takes nothing.
-    pub(crate) async fn take(
+    pub async fn take(
         path: &Path,
         longest: Duration,
         clock: &impl Clock,

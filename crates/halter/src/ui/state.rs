@@ -491,6 +491,8 @@ pub(crate) enum SettingsAsk {
     /// Add this MCP server to the file and store its keys, those of the given names also in the
     /// place of other ones, and show the first step of its review.
     AddServer(Box<NewServer>, BTreeSet<String>),
+    /// Take this step in the setup of GitHub.
+    GitHub(settings_page::GitHubAsk),
     /// Keep the user's yes to this server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// Show this in the pager, which is all of what the page shows a part of.
@@ -2581,10 +2583,19 @@ impl State {
     /// Takes a key while the settings page is shown.
     fn key_in_settings(&mut self, code: KeyCode) -> Option<Action> {
         let look = self.appearance();
+        let busy = self.busy_with();
         let Some(Page::Settings(page)) = &mut self.page else {
             return None;
         };
         self.note = None;
+        // A question of the session's would stay out of sight while GitHub is waited for.
+        if code == KeyCode::Enter
+            && let Some(busy) = busy
+            && page.return_waits_for_github(look)
+        {
+            self.note = Some(busy.to_owned());
+            return None;
+        }
         if page.is_broken() {
             match code {
                 KeyCode::Up => self.page_top = self.page_top.saturating_sub(1),
@@ -2599,6 +2610,14 @@ impl State {
                 return None;
             }
             settings_page::Asked::Look(command) => return self.run_command(command),
+            settings_page::Asked::StartNewSession => {
+                if let Some(busy) = self.busy_with() {
+                    self.note = Some(busy.to_owned());
+                    return None;
+                }
+                self.page = None;
+                return self.start_new();
+            }
             settings_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
                 return None;
@@ -2623,9 +2642,10 @@ impl State {
             settings_page::Asked::AddServer(server, replace) => {
                 SettingsAsk::AddServer(server, replace)
             }
-            settings_page::Asked::Copy(text) => {
+            settings_page::Asked::GitHub(ask) => SettingsAsk::GitHub(ask),
+            settings_page::Asked::Copy(text, what) => {
                 self.screen_action = Some(ScreenAction::Copy(text));
-                self.note = Some("Sent the install command to the clipboard.".to_owned());
+                self.note = Some(format!("Sent {what} to the clipboard."));
                 return None;
             }
             settings_page::Asked::ApproveServer(server) => SettingsAsk::ApproveServer(server),

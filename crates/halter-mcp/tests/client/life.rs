@@ -429,6 +429,19 @@ async fn a_server_that_does_not_start_gets_one_more_try() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_whose_sign_in_is_out_of_reach_is_tried_again_however_often() {
+    let away = NotStarted::OutOfReach("Sign in again.".to_owned());
+    let life = Life::new(vec![Start::Not(away); 4]);
+    for _ in 0..4 {
+        assert_eq!(
+            not_sent(life.call("echo", json!({})).await),
+            "github can't be used now. Sign in again. The call was never sent."
+        );
+    }
+    assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_that_cannot_be_opened_is_ended_and_its_last_words_are_told() {
     let life = Life::new([Start::Runs(Speaks::Neither, json!([]))]);
     assert_eq!(

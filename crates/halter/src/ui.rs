@@ -132,6 +132,7 @@ use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
+use crate::github_grant::finish_renewals;
 use crate::halter_home::{
     ProfilePlace, halter_home, home_folder, profile_path, sessions_dir, ui_settings_path,
 };
@@ -751,6 +752,7 @@ fn before_the_session<Picked: Send + 'static>(
                     Request::ExitAtOnce => {
                         stop_program(&stopping.open_program);
                         terminal::give_back_at_once(NOTHING_OPENED);
+                        finish_renewals();
                         std::process::exit(CANCELLED.into());
                     }
                 },
@@ -1461,6 +1463,7 @@ async fn started_again(
 fn leave_with_nothing_open(said: &str) -> ! {
     let (status, line) = Outcome::Shown(said.to_owned()).status_and_last_line();
     terminal::give_back_at_once(&line);
+    finish_renewals();
     std::process::exit(status.into());
 }
 
@@ -1506,6 +1509,7 @@ fn leave_on_any_signal(outcome: &Outcome) {
             let _ = ready.send(());
             signals.next().await;
             terminal::give_back_at_once(&line);
+            finish_renewals();
             std::process::exit(status.into());
         });
     });
@@ -1524,6 +1528,7 @@ fn leave_without_waiting(
     stop_open_program(open_program, editor_file);
     let (status, line) = outcome.status_and_last_line();
     terminal::give_back_at_once(&line);
+    finish_renewals();
     std::process::exit(status.into());
 }
 
@@ -1532,6 +1537,7 @@ fn leave_without_waiting(
 fn exit_at_once_from_the_screen(open_program: &foreground::OpenProgram, editor_file: &Path) -> ! {
     stop_open_program(open_program, editor_file);
     terminal::give_back_at_once(STOPPED_AT_ONCE);
+    finish_renewals();
     std::process::exit(CANCELLED.into());
 }
 

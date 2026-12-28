@@ -21,6 +21,12 @@ use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
 use crate::tool_word::ToolWord;
 
+/// The only MCP endpoint that receives a managed GitHub access token.
+pub const GITHUB_MCP_URL: &str = "https://api.githubcopilot.com/mcp/";
+
+/// The name in the policy file of the one server that uses a managed GitHub sign-in.
+pub const GITHUB_SERVER: &str = "github";
+
 /// How long a call to a server may take when its table sets no limit.
 const SERVER_DEFAULT_SECONDS: u32 = 60;
 
@@ -123,6 +129,10 @@ impl ServerSettings {
             ServerPlace::Hosted { url, token } => {
                 vec![("url", json!(url.as_str())), ("token", json!(token))]
             }
+            ServerPlace::GitHub { connection } => vec![
+                ("url", json!(GITHUB_MCP_URL)),
+                ("github_connection", json!(connection)),
+            ],
         };
         settings
             .into_iter()
@@ -143,6 +153,11 @@ pub enum ServerPlace {
         /// The variable that holds its key, if it needs one.
         token: Option<String>,
     },
+    /// GitHub's hosted server, with a managed connection from Halter's own key store.
+    GitHub {
+        /// An opaque sign-in identifier, never a key or a variable name.
+        connection: String,
+    },
 }
 
 impl ServerPlace {
@@ -151,6 +166,7 @@ impl ServerPlace {
         match self {
             ServerPlace::Local(local) => &local.credentials,
             ServerPlace::Hosted { token, .. } => token.as_slice(),
+            ServerPlace::GitHub { .. } => &[],
         }
     }
 }
@@ -257,6 +273,7 @@ pub(super) struct ServerTable {
     command: Option<Vec<String>>,
     url: Option<String>,
     token: Option<String>,
+    github_connection: Option<String>,
     #[serde(default)]
     tools: ToolList,
     credentials: Option<Vec<String>>,
@@ -334,6 +351,10 @@ pub(super) fn servers(
 
 fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerSettings, BadValue> {
     let time_limit = time_limit(table.timeout_s, SERVER_DEFAULT_SECONDS)?;
+    let github = match &table.github_connection {
+        Some(connection) => Some(github_place(name, connection, &table)?),
+        None => None,
+    };
     let tools = match table.tools {
         ToolList::Words(words) => words,
         ToolList::Names(names) => names
@@ -351,6 +372,13 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
                 ),
             ));
         }
+    }
+    if let Some(place) = github {
+        return Ok(ServerSettings {
+            place,
+            tools,
+            time_limit,
+        });
     }
     let place = match (table.command, table.url) {
         (Some(command), None) => {
@@ -404,6 +432,40 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
         place,
         tools,
         time_limit,
+    })
+}
+
+/// GitHub's own server with the sign-in `connection`, which only `/settings` writes.
+fn github_place(
+    name: &str,
+    connection: &str,
+    table: &ServerTable,
+) -> Result<ServerPlace, BadValue> {
+    let refused = [
+        ("command", table.command.is_some()),
+        ("url", table.url.is_some()),
+        ("token", table.token.is_some()),
+        ("credentials", table.credentials.is_some()),
+        ("hosts", table.hosts.is_some()),
+        ("workspace", table.workspace.is_some()),
+        ("read", table.read.is_some()),
+    ];
+    if let Some((key, _)) = refused.into_iter().find(|(_, is_set)| *is_set) {
+        return Err((
+            key.to_owned(),
+            "a GitHub connection can't take this setting".to_owned(),
+        ));
+    }
+    let is_reference =
+        connection.len() == 32 && connection.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if name != GITHUB_SERVER || !is_reference {
+        return Err((
+            "github_connection".to_owned(),
+            "use Sign in with GitHub in /settings to set this connection".to_owned(),
+        ));
+    }
+    Ok(ServerPlace::GitHub {
+        connection: connection.to_owned(),
     })
 }
 

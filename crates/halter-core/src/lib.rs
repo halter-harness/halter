@@ -30,6 +30,7 @@ mod cut_off_text;
 mod cut_text;
 mod database_wipe;
 mod destructive_list;
+pub mod device_poll;
 pub mod digest;
 pub mod disk_room;
 pub mod duration_words;

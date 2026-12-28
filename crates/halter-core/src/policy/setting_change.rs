@@ -11,6 +11,7 @@ use crate::clock::Clock;
 use crate::file_lock::FileLock;
 use crate::file_swap::{FileSwap, SwapError};
 use crate::policy::changed_text::{ProjectFolder, changed_text};
+use crate::policy::extension_settings::GITHUB_SERVER;
 use crate::policy::{
     LARGEST_FILE, Policy, PolicyError, ServerPlace, policy_with, read_file, too_large,
 };
@@ -55,6 +56,9 @@ pub enum PolicyChange {
         /// files to read.
         place: ServerPlace,
     },
+    /// The sign-in that Halter's own GitHub server uses. The words on its tools stay, and the user's
+    /// yes to it doesn't cover another sign-in. The change fails where the file has no such server.
+    GitHubConnection(String),
     /// All the tools of a server that are off. Those that the file doesn't name yet are added, and
     /// the tools with another word keep it.
     ToolsOff {
@@ -151,6 +155,13 @@ impl PolicyChange {
                     place: server.place.clone(),
                 })
             }
+            PolicyChange::GitHubConnection(_) => {
+                let server = extensions.servers.get(GITHUB_SERVER)?;
+                let ServerPlace::GitHub { connection } = &server.place else {
+                    return None;
+                };
+                Some(PolicyChange::GitHubConnection(connection.clone()))
+            }
             PolicyChange::ToolsOff { server, .. } => {
                 let tools = &extensions.servers.get(server)?.tools;
                 let off = tools.iter().filter(|(_, word)| **word == ToolWord::Off);
@@ -246,6 +257,22 @@ pub enum ChangeError {
     },
 }
 
+/// An approval of a managed sign-in can't change or switch on a replacement with the same name.
+fn same_github_connection(change: &PolicyChange, shown: &Policy, current: &Policy) -> bool {
+    let (PolicyChange::Tool { server: name, .. } | PolicyChange::Server { name, .. }) = change
+    else {
+        return true;
+    };
+    let place = |policy: &Policy| {
+        let server = policy.extensions.servers.get(name);
+        server.map(|server| server.place.clone())
+    };
+    let (before, after) = (place(shown), place(current));
+    let is_managed =
+        |place: &Option<ServerPlace>| matches!(place, Some(ServerPlace::GitHub { .. }));
+    !(is_managed(&before) || is_managed(&after)) || before == after
+}
+
 /// Changes one setting in the policy file at `user_file`, and gives the policy a new session in
 /// `workspace` would read. A missing file is made, readable by the user alone.
 ///
@@ -307,6 +334,7 @@ pub async fn change_policy(
     if value != change.as_in(shown, workspace)
         || value.as_ref() == Some(change)
         || !(same_reviewer && same_advisor)
+        || !same_github_connection(change, shown, &current)
     {
         return Ok(ChangeOutcome::NotWritten(current));
     }

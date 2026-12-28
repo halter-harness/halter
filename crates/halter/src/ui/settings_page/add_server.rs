@@ -86,7 +86,7 @@ pub(super) fn next_after(server: NewServer) -> Stepped {
                 let typed = String::new();
                 Stepped::Next(AddServer::Hosts { server, typed })
             }
-            ServerPlace::Hosted { .. } => Stepped::Add(server),
+            ServerPlace::Hosted { .. } | ServerPlace::GitHub { .. } => Stepped::Add(server),
         };
     }
     let typed = Hidden(String::new());
@@ -509,7 +509,10 @@ mod tests {
             does,
             ["find the installed server", "copy the install command"]
         );
-        assert_eq!(typed(&mut page, "c"), Asked::Copy(command.to_owned()));
+        assert_eq!(
+            typed(&mut page, "c"),
+            Asked::Copy(command.to_owned(), "the install command")
+        );
         assert_eq!(typed(&mut page, "x"), Asked::Nothing);
         assert_eq!(press(&mut page, KeyCode::Backspace), Asked::Nothing);
         assert_eq!(config_of(&press(&mut page, RETURN)), &config);
