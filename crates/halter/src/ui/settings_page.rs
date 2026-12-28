@@ -2122,7 +2122,8 @@ fn approval_rows(policy: &Policy, in_force: &InForce) -> Vec<Row> {
         )
     } else {
         (
-            "The call never runs. The model gets the reason and can try something else.",
+            "The call never runs. The model gets the reason and can try something else. A new host \
+             stays blocked without a question too.",
             OnReturn::Change(PolicyChange::WhenAsked(WhenAsked::Refuse)),
         )
     };

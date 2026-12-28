@@ -645,6 +645,72 @@ async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_go
     .await;
 }
 
+/// Runs a session at the terminal in which `when_asked` answers, with a reviewer whose unanswered
+/// questions go to `fallback`, and whose one call asks for a new host. Refuses the host when asked,
+/// and returns every decision once the prompt has completed.
+async fn decisions_about_a_new_host(
+    when_asked: WhenAsked,
+    fallback: Option<Fallback>,
+) -> Vec<(Decision, DecidedBy)> {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
+    let mut setup = scratch.setup(Policy::default());
+    setup.when_asked = when_asked;
+    let reviewer = fallback.map(|fallback| Reviewer {
+        fallback,
+        ..allowing_reviewer(&scratch).0
+    });
+    let mut session = open(setup, model, reviewer).expect("the session opens");
+    send(&session, Command::Message("fetch the page".to_owned())).await;
+    let end = loop {
+        let event = session.events.recv().await.expect("the prompt ends");
+        let Event::Recorded(line) = event else {
+            continue;
+        };
+        match line.entry {
+            Entry::ApprovalRequested { call_id, .. } => {
+                let decision = Decision::Refused;
+                send(&session, Command::Decide { call_id, decision }).await;
+            }
+            Entry::PromptEnded { end, .. } => break end,
+            _ => {}
+        }
+    };
+    assert_eq!(end, EndReason::Completed);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+    let lines = scratch.lines();
+    assert_eq!(results(&lines)[0].1, Some(HostRefusal::NotAllowed));
+    decisions(&lines)
+}
+
+#[tokio::test]
+async fn a_terminal_session_set_to_refuse_goes_on_without_asking_about_a_new_host() {
+    while_it_goes_on(async {
+        let refuse = decisions_about_a_new_host(WhenAsked::Refuse, None).await;
+        assert_eq!(refuse, []);
+
+        let refuse = Some(Fallback::Refuse);
+        let review_then_refuse = decisions_about_a_new_host(WhenAsked::Review, refuse).await;
+        assert_eq!(review_then_refuse, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_terminal_session_that_allows_or_reviews_commands_still_asks_about_a_new_host() {
+    while_it_goes_on(async {
+        let by_the_person = [(Decision::Refused, DecidedBy::Person)];
+        let allow = decisions_about_a_new_host(WhenAsked::Allow, None).await;
+        assert_eq!(allow, by_the_person);
+
+        let person = Some(Fallback::Person);
+        let review = decisions_about_a_new_host(WhenAsked::Review, person).await;
+        assert_eq!(review, by_the_person);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
     while_it_goes_on(async {
