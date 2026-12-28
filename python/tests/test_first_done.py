@@ -392,6 +392,28 @@ def test_a_reply_that_halter_took_for_no_answer_is_not_done(
     assert (sandbox.saved.done_seq, sandbox.saved.problem) == (2, None)
 
 
+@pytest.mark.parametrize(
+    "taken",
+    [
+        GOES_ON,
+        {"type": "check_started"},
+        {"type": "user_message"},
+        {"type": "prompt_ended", "reason": "completed"},
+        {"type": "prompt_ended", "reason": "turn_cap"},
+    ],
+)
+def test_a_reply_that_halter_took_for_an_answer_is_done(
+    sandbox: LocalSandbox, taken: dict[str, Any]
+) -> None:
+    async def run() -> str:
+        sandbox.write(DONE, taken)
+        await sandbox.until_a_save_was_tried()
+        return ""
+
+    run_beside(sandbox, run)
+    assert (sandbox.saved.done_seq, sandbox.saved.problem) == (0, None)
+
+
 def test_a_run_that_was_stopped_stays_stopped(sandbox: LocalSandbox) -> None:
     async def run() -> str:
         raise asyncio.CancelledError
