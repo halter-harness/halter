@@ -266,6 +266,43 @@ async fn a_background_job_ends_with_its_command() {
 }
 
 #[tokio::test]
+async fn probe_when_a_job_that_was_ended_writes() {
+    use std::os::unix::fs::MetadataExt;
+
+    for (form, job) in [
+        ("next step always", "sleep 0.3; touch late"),
+        ("next step after success", "sleep 0.3 && touch late"),
+    ] {
+        let mut early = Vec::new();
+        let mut survived = 0;
+        for _ in 0..125 {
+            let scratch = Scratch::new();
+            let mut shells: Vec<_> = (0..8).map(|_| scratch.sandboxed()).collect();
+            for (number, shell) in shells.iter_mut().enumerate() {
+                let job = job.replace("late", &format!("late{number}"));
+                let command = format!("touch start{number}; ({job}) > /dev/null 2>&1 &");
+                run(shell, &command).await;
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            for number in 0..8 {
+                let made = |name: &str| {
+                    let about = scratch.path(&format!("work/{name}{number}")).metadata();
+                    about.map(|about| about.mtime() * 1_000 + about.mtime_nsec() / 1_000_000)
+                };
+                let Ok(late) = made("late") else { continue };
+                match late - made("start").unwrap() {
+                    after @ ..290 => early.push(after),
+                    _ => survived += 1,
+                }
+            }
+        }
+        println!(
+            "{form}: of 1,000 jobs {survived} slept to the end, written early (ms): {early:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_job_that_leaves_the_group_ends_with_its_command() {
     let scratch = Scratch::new();
     let mut shell = scratch.sandboxed();
