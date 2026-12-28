@@ -36,9 +36,10 @@ impl OpenFiles {
         }
     }
 
-    /// The files that a program of this user has open for writing. A file that was removed is not
-    /// among them, nor one that macOS knows by a name outside the workspace.
-    pub(super) async fn for_writing(&self) -> io::Result<Vec<WorkspacePath>> {
+    /// The files that a program of this user has open for writing, each once however often it is
+    /// open. A file that was removed is not among them, nor one that macOS knows by a name outside
+    /// the workspace.
+    pub(super) async fn for_writing(&self) -> io::Result<BTreeSet<WorkspacePath>> {
         let first = processes().await?;
         let mut open = self.open_in_any(first.clone()).await?;
         // A program can have handed its files to one that it started during the look, and ended.
@@ -47,7 +48,7 @@ impl OpenFiles {
         Ok(open)
     }
 
-    async fn open_in_any(&self, processes: BTreeSet<u32>) -> io::Result<Vec<WorkspacePath>> {
+    async fn open_in_any(&self, processes: BTreeSet<u32>) -> io::Result<BTreeSet<WorkspacePath>> {
         let turn = Arc::clone(&self.looking).lock_owned().await;
         let workspace = self.workspace.clone();
         let look = tokio::task::spawn_blocking(move || {
@@ -105,6 +106,8 @@ mod tests {
         fs::write(at("work/closed.txt"), "").unwrap();
         let open = [
             File::create(at("work/src/log.txt")),
+            // Open twice, as when a process that is just being started holds a copy of each open file.
+            File::options().append(true).open(at("work/src/log.txt")),
             File::create(at("work/removed.txt")),
             File::create(at("outside.txt")),
             File::open(at("work/read.txt")),
@@ -116,6 +119,7 @@ mod tests {
 
         drop(open);
         fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(found, [WorkspacePath::new("src/log.txt").unwrap()]);
+        let log = WorkspacePath::new("src/log.txt").unwrap();
+        assert_eq!(found, BTreeSet::from([log]));
     }
 }
