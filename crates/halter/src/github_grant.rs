@@ -715,7 +715,7 @@ pub(crate) mod tests {
         let mut record = serde_json::to_value(grant_of(42)).unwrap();
         record.as_object_mut().unwrap().remove("client_id").unwrap();
         let grant: Grant = serde_json::from_value(record).unwrap();
-        assert_eq!(grant.client_id, GitHubApp::own_client_id());
+        assert_eq!(grant.client_id, "Iv23liOdYuzp0WHT2Cae");
     }
 
     #[tokio::test]
