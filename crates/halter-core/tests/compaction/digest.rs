@@ -74,8 +74,8 @@ fn a_digest_lists_what_happened_and_where_things_stood() {
 What ran
 #2 the user's check `make test` → exit 2
     | 1 test failed
-#6 cat src/dates.py
-#9 edit \"/work/shop/src/dates.py\"
+#6 cat src/dates.py → exit 0
+#9 edit \"/work/shop/src/dates.py\" → ok
 #12 make docs → exit 2
     changed \"docs/log.txt\", \"docs/out.html\"
     | two
@@ -99,9 +99,9 @@ The model's own notes, written at #17. Where they and the list differ, the list 
 }
 
 #[test]
-fn each_way_a_command_can_end_has_its_own_words_and_only_a_success_has_none() {
+fn each_way_a_command_can_end_has_its_own_words() {
     let endings = [
-        ("completed", Some(0), "exit code 0\nok", ""),
+        ("completed", Some(0), "exit code 0\nok", " → exit 0"),
         (
             "completed",
             Some(1),
@@ -228,7 +228,7 @@ fn a_call_that_was_allowed_after_a_hook_let_it_through_reads_as_any_other() {
     record.add("approval_decided", decided);
     record.starts("shell", &input);
     record.ends("completed", Some(0), "exit code 0\n");
-    assert_eq!(what_ran(&record.whole()), ["#4 git push"]);
+    assert_eq!(what_ran(&record.whole()), ["#4 git push → exit 0"]);
 }
 
 #[test]
@@ -258,10 +258,10 @@ fn other_calls_are_told_by_their_tool_and_what_they_asked_for() {
     assert_eq!(
         what_ran(&text),
         [
-            "#2 web_search {\"query\":\"halter\"}",
-            "#5 view \"plan.pdf\", page 3",
-            "#8 view {\"file\":\"plan.pdf\"}",
-            &format!("#11 tracker__create {long} … {}\"}}", "x".repeat(51)),
+            "#2 web_search {\"query\":\"halter\"} → ok",
+            "#5 view \"plan.pdf\", page 3 → ok",
+            "#8 view {\"file\":\"plan.pdf\"} → ok",
+            &format!("#11 tracker__create {long} … {}\"}} → ok", "x".repeat(51)),
             "#14 shell {\"command\": → not run, since the call was not valid",
             "    | the input for shell is not valid JSON: EOF",
         ]
@@ -277,7 +277,7 @@ fn an_edit_that_did_not_apply_says_so_and_changes_no_file() {
     assert_eq!(
         what_ran(&text),
         [
-            "#2 edit \"./src/a.rs\"",
+            "#2 edit \"./src/a.rs\" → ok",
             "#5 edit \"src/b.rs\" → failed",
             "    | old_text does not appear in src/b.rs",
         ]
@@ -862,21 +862,21 @@ fn a_digest_says_which_results_are_not_saved_whole() {
     assert_eq!(
         what_ran(&text),
         [
-            "#2 one",
-            "#5 two",
+            "#2 one → exit 0",
+            "#5 two → exit 0",
             "    only the part you were shown is saved: $HALTER_OUTPUTS/5-shown.txt",
-            "#8 three",
+            "#8 three → exit 0",
             "    the part you were shown: $HALTER_OUTPUTS/8-shown.txt",
-            "#11 four",
+            "#11 four → exit 0",
             "    its file holds only the start of the output",
             "    the part you were shown is not saved",
-            "#14 wait 1",
+            "#14 wait 1 → exit 0",
             "    the newest output of job 1: $HALTER_OUTPUTS/job-1.txt",
             "    the part you were shown: $HALTER_OUTPUTS/14-shown.txt",
-            "#17 wait 2",
+            "#17 wait 2 → exit 0",
             "    the newest output of job 2: $HALTER_OUTPUTS/job-2.txt",
             "    the part you were shown is not saved",
-            "#20 five",
+            "#20 five → exit 0",
             "    its result is not saved",
             "#23 six → not run",
         ]
@@ -888,13 +888,13 @@ fn a_digest_says_which_results_are_not_saved_whole() {
     assert_eq!(
         what_ran(&text),
         [
-            "#2 one",
-            "#5 two",
-            "#8 three",
-            "#11 four",
-            "#14 wait 1",
-            "#17 wait 2",
-            "#20 five",
+            "#2 one → exit 0",
+            "#5 two → exit 0",
+            "#8 three → exit 0",
+            "#11 four → exit 0",
+            "#14 wait 1 → exit 0",
+            "#17 wait 2 → exit 0",
+            "#20 five → exit 0",
             "#23 six → not run"
         ]
     );
@@ -974,6 +974,22 @@ fn a_command_that_failed_and_then_ran_as_a_job_did_not_fail_last() {
     let text = record.whole();
     let last_failed = format!("Last run failed: #{lint}");
     assert!(standing(&text).contains(&last_failed.as_str()), "{text}");
+}
+
+#[test]
+fn a_call_about_a_background_job_says_how_the_job_ended_and_never_just_that_it_worked() {
+    for (exit_code, expected) in [
+        (Some(1), "#2 job {\"action\":\"wait\",\"job\":1} → exit 1"),
+        (Some(0), "#2 job {\"action\":\"wait\",\"job\":1} → exit 0"),
+        (None, "#2 job {\"action\":\"wait\",\"job\":1}"),
+    ] {
+        let mut record = Record::new();
+        let input = json!({"action": "wait", "job": 1});
+        record.asks_for("job", &input);
+        record.starts("job", &input);
+        record.ends("completed", exit_code, "job 1");
+        assert_eq!(what_ran(&record.whole()), [expected], "{exit_code:?}");
+    }
 }
 
 #[test]
@@ -1099,7 +1115,7 @@ fn a_result_belongs_to_the_call_of_the_reply_before_it() {
     record.asks_for("shell", &json!({"command": "two"}));
     record.starts("shell", &json!({"command": "two"}));
     record.ends("completed", Some(0), "exit code 0\n");
-    assert_eq!(what_ran(&record.whole()), ["#3 two"]);
+    assert_eq!(what_ran(&record.whole()), ["#3 two → exit 0"]);
 }
 
 #[test]

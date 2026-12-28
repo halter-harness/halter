@@ -185,9 +185,8 @@ fn said(seq: u64, blocks: &[Block], most: usize) -> String {
 fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> String {
     let (called, edited) = called(call.block, CALL_CHARACTERS);
     let mut item = format!("#{} {called}", call.number);
-    if let Some(end) = end(call) {
-        item.push_str(" → ");
-        item.push_str(&end);
+    if let Some(end) = end(call).or_else(|| success(call)) {
+        item = format!("{item} → {end}");
     }
     let edited = edited.map(|path| in_workspace(of.path, &path));
     let changed = of.changed.get(&call.number).into_iter().flatten();
@@ -301,6 +300,17 @@ pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
         name == VIEW || name == JOB || WebTool::ALL.iter().any(|tool| tool.name() == name)
     });
     worked(call) && (call.is_command() || is_look)
+}
+
+/// What the list says of a call that did what it was to do. An exit code is all that is known of a
+/// command: `make test | tail` ends with 0 when the tests fail. A call about a background job can
+/// succeed while the job fails or still runs, so it gets the job's exit code, or nothing.
+fn success(call: &PastCall<'_>) -> Option<String> {
+    let is_about_a_job = id_and_name(call.block).is_some_and(|(_, name)| name == JOB);
+    if call.is_command() || is_about_a_job {
+        return call.exit_code.map(|code| format!("exit {code}"));
+    }
+    Some("ok".to_owned())
 }
 
 /// How a call ended, or none when it did what it was to do.
