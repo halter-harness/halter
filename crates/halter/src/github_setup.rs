@@ -30,6 +30,7 @@ use crate::policy_settings::PolicySettings;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Before {
     pub(crate) policy: Policy,
+    workspace: PathBuf,
     stored: Option<Stored>,
     server: Option<ServerSettings>,
 }
@@ -86,6 +87,7 @@ impl Before {
             .map_err(|error| format!("Halter can't read the GitHub sign-in: {error}."))?;
         Ok(Self {
             policy,
+            workspace: settings.workspace.clone(),
             stored,
             server,
         })
@@ -258,6 +260,7 @@ impl Connection {
             replaces: prior.map(|prior| prior.account.login.clone()),
             others: here
                 .projects_with(GITHUB_SERVER)
+                .filter(|folder| *folder != before.workspace)
                 .map(Path::to_owned)
                 .collect(),
             grant,
@@ -517,6 +520,7 @@ pub(crate) mod tests {
     pub(crate) fn signed_in_for_test(policy: Policy) -> Connection {
         let before = Before {
             policy,
+            workspace: PathBuf::from("/made/up"),
             stored: None,
             server: None,
         };
@@ -676,7 +680,7 @@ pub(crate) mod tests {
             beyond.contains("replaces the sign-in of @example-42"),
             "{beyond}"
         );
-        assert!(beyond.ends_with(": /made/up."), "{beyond}");
+        assert!(beyond.ends_with("have GitHub on: /made/up."), "{beyond}");
         project.save(draft).unwrap();
 
         let after = project.server();
