@@ -2583,10 +2583,19 @@ impl State {
     /// Takes a key while the settings page is shown.
     fn key_in_settings(&mut self, code: KeyCode) -> Option<Action> {
         let look = self.appearance();
+        let busy = self.busy_with();
         let Some(Page::Settings(page)) = &mut self.page else {
             return None;
         };
         self.note = None;
+        // A question of the session's would stay out of sight while GitHub is waited for.
+        if code == KeyCode::Enter
+            && let Some(busy) = busy
+            && page.return_waits_for_github(look)
+        {
+            self.note = Some(busy.to_owned());
+            return None;
+        }
         if page.is_broken() {
             match code {
                 KeyCode::Up => self.page_top = self.page_top.saturating_sub(1),

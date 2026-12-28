@@ -297,6 +297,11 @@ impl KeyStore {
         }
     }
 
+    /// Halter's home folder, where the store has its lock and, on Linux, its file.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// What a message calls the place where the keys are.
     pub fn place_name(&self) -> String {
         match self.place {

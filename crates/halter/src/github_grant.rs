@@ -1,8 +1,8 @@
 //! The stored GitHub sign-in, its renewal, and the hosted server that gets its access token.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::fs;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
@@ -19,7 +19,6 @@ use uuid::Uuid;
 use crate::credentials::Credentials;
 use crate::github_app::{GitHubApp, NoAnswer};
 use crate::github_sign_in::{Account, TOKEN_PATH, Tokens, is_token};
-use crate::halter_home::halter_home;
 use crate::hosted_servers::refused_hosts;
 use crate::mcp_servers::LeftOut;
 use crate::own_runtime::{aside, wait_here};
@@ -37,8 +36,17 @@ const SAVE_WAIT: Duration = Duration::from_secs(5);
 /// How long it waits between two tries.
 const SAVE_AGAIN: Duration = Duration::from_millis(50);
 
+/// How long a server waits for its sign-in, which can hang on a question that macOS asks.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(20);
+
+/// The longest that the request and the storing take together.
+const RENEWAL_LIMIT: Duration = Duration::from_secs(16);
+
 /// The file in Halter's home folder that one renewal at a time holds.
 const LOCK_FILE: &str = "github-refresh.lock";
+
+/// The file there that says which sign-in is stored. It holds no secret.
+const NOTE_FILE: &str = "github-sign-in";
 
 /// Why the sign-in can't be used now. Shown, each is one or more whole sentences.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +132,45 @@ impl Grant {
         before: Option<&StoredKey>,
     ) -> Result<(), KeyStoreError> {
         let record = serde_json::to_string(self).expect("a sign-in is plain text and numbers");
-        store.replace_if(&KeyOwner::GitHub, before, Some(&record))
+        note_aside(store);
+        store.replace_if(&KeyOwner::GitHub, before, Some(&record))?;
+        // Without it the store is looked at more often, and nothing else changes.
+        let _ = fs::write(store.home().join(NOTE_FILE), self.note());
+        Ok(())
+    }
+
+    /// Stores it in the place of `before`, or of what a renewal made of that meanwhile. Nothing is
+    /// left to do when it is stored already, renewed or not.
+    pub(crate) fn save_over(
+        &self,
+        store: &KeyStore,
+        before: Option<&Stored>,
+    ) -> Result<(), KeyStoreError> {
+        let changed = match self.save(store, before.map(|before| &before.key)) {
+            Err(changed @ KeyStoreError::Changed(_)) => changed,
+            ended => return ended,
+        };
+        let Some(Stored {
+            key,
+            grant: Some(now),
+        }) = Grant::stored(store)?
+        else {
+            return Err(changed);
+        };
+        let before = before.and_then(|before| before.grant.as_ref());
+        let is_renewed = before.is_some_and(|before| before.connection == now.connection);
+        if now == *self || (is_renewed && before == Some(self)) {
+            Ok(())
+        } else if is_renewed {
+            self.save(store, Some(&key))
+        } else {
+            Err(changed)
+        }
+    }
+
+    /// What tells this sign-in from the ones before and after it, without a secret.
+    fn note(&self) -> String {
+        format!("{} {}", self.connection, self.expires_at)
     }
 
     fn lasts(&self, clock: &impl Clock) -> bool {
@@ -135,14 +181,19 @@ impl Grant {
         &self.access_token
     }
 
-    /// Whether GitHub still takes the access token. The user can take it back on GitHub at any time.
+    /// Whether GitHub still takes the access token, which the user can take back on GitHub at any
+    /// time.
     pub(crate) async fn is_accepted(
         &self,
         app: &GitHubApp,
         refused_hosts: &[String],
     ) -> Result<bool, NoAnswer> {
-        let (status, _) = app.get("/user", &self.access_token, refused_hosts).await?;
-        Ok(status == 200)
+        match app.get("/user", &self.access_token, refused_hosts).await? {
+            (200, _) => Ok(true),
+            (401, _) => Ok(false),
+            // GitHub also refuses this way what came too often.
+            _ => Err(NoAnswer),
+        }
     }
 
     /// GitHub's hosted server, which gets the access token.
@@ -152,6 +203,52 @@ impl Grant {
     }
 }
 
+/// Takes the stored sign-in away, which has to be `before` still.
+pub(crate) fn remove(store: &KeyStore, before: &StoredKey) -> Result<(), KeyStoreError> {
+    note_aside(store);
+    store.replace_if(&KeyOwner::GitHub, Some(before), None)
+}
+
+/// Takes away the note beside `store` before the store changes, so that no kill part way leaves one
+/// that is wrong.
+///
+/// A look at the store can have macOS ask the user, so Halter looks at the note first, and at the
+/// store where the note is missing or names another connection.
+fn note_aside(store: &KeyStore) {
+    // A folder where this fails takes no change of the store either, which locks a file there.
+    let _ = fs::remove_file(store.home().join(NOTE_FILE));
+}
+
+/// How many renewals are under way in this process, for the wait at its end.
+static RENEWALS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// A renewal that is under way until this is dropped.
+struct UnderWay;
+
+impl UnderWay {
+    fn begin() -> UnderWay {
+        *RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        UnderWay
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        *RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        RENEWALS.1.notify_all();
+    }
+}
+
+/// Waits until no renewal is under way, before the process ends: GitHub may have taken the old
+/// tokens back already, and the new ones are not stored yet. Returns at once when there is none.
+pub(crate) fn finish_renewals() {
+    let under_way = RENEWALS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    // One that takes longer than its request and its tries to store may is given up.
+    let _ = RENEWALS
+        .1
+        .wait_timeout_while(under_way, RENEWAL_LIMIT, |count| *count > 0);
+}
+
 /// Finds the sign-in of one connection, and renews it when it runs out.
 #[derive(Debug, Clone)]
 pub(crate) struct SignIn<C> {
@@ -159,18 +256,16 @@ pub(crate) struct SignIn<C> {
     /// None in a build that names no app, which can use a sign-in and can't renew it.
     app: Option<GitHubApp>,
     store: KeyStore,
-    lock: PathBuf,
     refused_hosts: Vec<String>,
     clock: C,
 }
 
 impl<C: Clock + Clone + 'static> SignIn<C> {
-    /// The sign-in `connection` in `store`, renewed through `app` under a lock in the folder `home`.
+    /// The sign-in `connection` in `store`, renewed through `app`.
     pub(crate) fn new(
         connection: &str,
         app: Option<GitHubApp>,
         store: KeyStore,
-        home: &Path,
         refused_hosts: Vec<String>,
         clock: C,
     ) -> Self {
@@ -178,7 +273,6 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
             connection: connection.to_owned(),
             app,
             store,
-            lock: home.join(LOCK_FILE),
             refused_hosts,
             clock,
         }
@@ -190,18 +284,31 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         policy: &Policy,
         store: &KeyStore,
         clock: C,
-    ) -> Result<Self, NoSignIn> {
-        let home = halter_home().map_err(|why| NoSignIn::NotNow(why + "."))?;
+    ) -> Self {
         let app = GitHubApp::of_this_build();
-        let refused = refused_hosts(policy);
-        Ok(SignIn::new(
-            connection,
-            app,
-            store.clone(),
-            &home,
-            refused,
-            clock,
-        ))
+        SignIn::new(connection, app, store.clone(), refused_hosts(policy), clock)
+    }
+
+    /// What the note beside the store says is stored, or none when there is no note.
+    fn note(&self) -> Option<String> {
+        fs::read_to_string(self.store.home().join(NOTE_FILE)).ok()
+    }
+
+    /// Fails when no sign-in is stored for the connection.
+    fn check(&self) -> Result<(), NoSignIn> {
+        match self.note() {
+            Some(note) if note.starts_with(&self.connection) => Ok(()),
+            _ => self.stored().map(|_| ()),
+        }
+    }
+
+    /// Whether `grant`, which was stored once, is stored still and lasts.
+    fn holds(&self, grant: &Grant) -> bool {
+        let is_stored = match self.note() {
+            None => self.stored().is_ok_and(|(_, stored)| stored == *grant),
+            Some(note) => note == grant.note(),
+        };
+        is_stored && grant.lasts(&self.clock)
     }
 
     /// What is stored for the connection, whether or not it has run out.
@@ -235,7 +342,7 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
 
     async fn renewed(&self) -> Result<(StoredKey, Grant), NoSignIn> {
         let not_now = |why: &str| NoSignIn::NotNow(why.to_owned());
-        let _lock = FileLock::take(&self.lock, LOCK_WAIT, &self.clock)
+        let _lock = FileLock::take(&self.store.home().join(LOCK_FILE), LOCK_WAIT, &self.clock)
             .await
             .map_err(|_| not_now("Halter can't lock the GitHub sign-in to renew it."))?
             .ok_or_else(|| not_now("Another Halter is renewing the GitHub sign-in."))?;
@@ -244,6 +351,7 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         if grant.lasts(&self.clock) {
             return Ok((before, grant));
         }
+        let _under_way = UnderWay::begin();
         let tokens = self.new_tokens(&grant.refresh_token).await?;
         grant.access_token = tokens.access_token;
         grant.refresh_token = tokens.refresh_token;
@@ -256,6 +364,8 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
         let app = self.app.as_ref().ok_or_else(|| {
             NoSignIn::NotNow("This build of Halter can't renew a GitHub sign-in.".to_owned())
         })?;
+        app.check_hosts(&self.refused_hosts)
+            .map_err(NoSignIn::NotNow)?;
         let fields = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
@@ -266,10 +376,14 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
             .map_err(|NoAnswer| {
                 NoSignIn::NotNow("Halter couldn't reach GitHub to renew the sign-in.".to_owned())
             })?;
-        if status != 200 {
+        // GitHub names an error of the request with the status 200. Another status without one, as
+        // for requests that came too often, says nothing of the sign-in.
+        if status == 401 || reply["error"].is_string() {
             return Err(NoSignIn::SignedOut);
         }
-        Tokens::read(reply).ok_or(NoSignIn::SignedOut)
+        Tokens::read(reply).ok_or_else(|| {
+            NoSignIn::NotNow("GitHub didn't renew the sign-in. Try again later.".to_owned())
+        })
     }
 
     /// Stores a renewed sign-in, trying again for a while, since nothing else can bring it back. One
@@ -298,7 +412,7 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
 #[derive(Debug)]
 pub(crate) struct GitHubServer<C> {
     sign_in: SignIn<C>,
-    used: Mutex<Option<StoredKey>>,
+    used: Mutex<Option<Grant>>,
 }
 
 impl<C: Clock + Clone + 'static> GitHubServer<C> {
@@ -312,14 +426,13 @@ impl<C: Clock + Clone + 'static> GitHubServer<C> {
     ) -> Result<Self, LeftOut> {
         let store = credentials.store();
         let store = store.ok_or(LeftOut::GitHub(NoSignIn::SignedOut))?;
-        let sign_in = SignIn::of_this_user(connection, policy, store, clock);
-        GitHubServer::of(sign_in.map_err(LeftOut::GitHub)?)
+        GitHubServer::of(SignIn::of_this_user(connection, policy, store, clock))
     }
 
     fn of(sign_in: SignIn<C>) -> Result<Self, LeftOut> {
         HostedServer::new(GITHUB_MCP_URL, None, &sign_in.refused_hosts)
             .map_err(LeftOut::Address)?;
-        sign_in.stored().map_err(LeftOut::GitHub)?;
+        sign_in.check().map_err(LeftOut::GitHub)?;
         Ok(GitHubServer {
             sign_in,
             used: Mutex::new(None),
@@ -327,38 +440,55 @@ impl<C: Clock + Clone + 'static> GitHubServer<C> {
     }
 }
 
+impl<C: Clock + Clone + fmt::Debug + 'static> GitHubServer<C> {
+    /// The sign-in that the last start used, while it holds.
+    async fn used_still(&self) -> Option<Grant> {
+        let sign_in = self.sign_in.clone();
+        let used = self.used.lock();
+        let used = used.unwrap_or_else(PoisonError::into_inner).clone()?;
+        aside(move || sign_in.holds(&used).then_some(used))
+            .await
+            .ok()?
+    }
+
+    async fn sign_in(&self) -> Result<Grant, NoSignIn> {
+        let grant = async {
+            match self.used_still().await {
+                Some(grant) => Ok(grant),
+                None => self.sign_in.current().await.map(|(_, grant)| grant),
+            }
+        };
+        tokio::select! {
+            biased;
+            grant = grant => grant,
+            () = self.sign_in.clock.sleep(SIGN_IN_WAIT) => Err(NoSignIn::NotNow(
+                "Halter couldn't get the GitHub sign-in in time.".to_owned(),
+            )),
+        }
+    }
+}
+
 impl<C: Clock + Clone + fmt::Debug + 'static> StartServer for GitHubServer<C> {
     fn start(&self) -> StartingServer<'_> {
         Box::pin(async {
             let out_of_reach = |why: NoSignIn| NotStarted::OutOfReach(why.to_string());
-            let (key, grant) = self.sign_in.current().await.map_err(out_of_reach)?;
+            let grant = self.sign_in().await.map_err(out_of_reach)?;
             let host = grant
                 .host(&self.sign_in.refused_hosts)
                 .map_err(NotStarted::OutOfReach)?;
-            *self.used.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+            *self.used.lock().unwrap_or_else(PoisonError::into_inner) = Some(grant);
             Ok(StartedServer::Hosted(host))
         })
     }
 
     fn can_reuse(&self) -> Option<ReuseServer<'_>> {
-        Some(Box::pin(async {
-            let sign_in = self.sign_in.clone();
-            let used = self.used.lock();
-            let used = used.unwrap_or_else(PoisonError::into_inner).clone();
-            aside(move || {
-                sign_in.stored().is_ok_and(|(now, grant)| {
-                    used.as_ref() == Some(&now) && grant.lasts(&sign_in.clock)
-                })
-            })
-            .await
-            .unwrap_or(false)
-        }))
+        Some(Box::pin(async { self.used_still().await.is_some() }))
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fs;
+    use std::path::PathBuf;
 
     use halter_core::clock::ManualClock;
     use serde_json::{Value, json};
@@ -425,7 +555,7 @@ pub(crate) mod tests {
         clock.advance(Duration::from_secs(3600));
         let github = FakeGitHub::new(answers);
         let app = Some(github.app.clone());
-        let sign_in = SignIn::new(CONNECTION, app, home.store(), &home.0, Vec::new(), clock);
+        let sign_in = SignIn::new(CONNECTION, app, home.store(), Vec::new(), clock);
         (sign_in, github)
     }
 
@@ -466,7 +596,9 @@ pub(crate) mod tests {
         let home = Home::new();
         let (sign_in, github) = run_out(&home, [renewal()]);
         // Nothing but the lock holds the renewal back, so it is under way when the wait ends.
-        let lock = FileLock::try_take(&sign_in.lock).unwrap().unwrap();
+        let lock = FileLock::try_take(&home.0.join(LOCK_FILE))
+            .unwrap()
+            .unwrap();
         let clock = sign_in.clock.clone();
         wait_here(async {
             tokio::select! {
@@ -511,11 +643,22 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn only_githubs_refusal_asks_for_a_new_sign_in() {
         let home = Home::new();
-        let refused = (200, json!({"error": "bad_refresh_token"}));
-        let (sign_in, _github) = run_out(&home, [(502, json!({})), refused]);
-        let not_now = sign_in.current().await.unwrap_err();
-        assert!(matches!(&not_now, NoSignIn::NotNow(why) if why.contains("couldn't reach")));
-        assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
+        let too_often = json!({"message": "You have exceeded a secondary rate limit."});
+        let refused = json!({"error": "bad_refresh_token"});
+        let answers = [
+            (502, json!({})),
+            (403, too_often),
+            (200, refused),
+            (401, json!({})),
+        ];
+        let (sign_in, _github) = run_out(&home, answers);
+        for expected in ["couldn't reach", "didn't renew"] {
+            let not_now = sign_in.current().await.unwrap_err();
+            assert!(matches!(&not_now, NoSignIn::NotNow(why) if why.contains(expected)));
+        }
+        for _ in 0..2 {
+            assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
+        }
         assert_eq!(stored_token(&home).unwrap(), "ghu_madeupaccess");
     }
 
@@ -524,9 +667,7 @@ pub(crate) mod tests {
         let home = Home::new();
         let (sign_in, _github) = run_out(&home, [renewal()]);
         let before = Grant::stored(&home.store()).unwrap().unwrap().key;
-        home.store()
-            .replace_if(&KeyOwner::GitHub, Some(&before), None)
-            .unwrap();
+        remove(&home.store(), &before).unwrap();
         sign_in.save_renewed(&grant_of(42), &before).await.unwrap();
         assert_eq!(stored_token(&home), None);
         assert_eq!(sign_in.current().await.unwrap_err(), NoSignIn::SignedOut);
@@ -546,6 +687,7 @@ pub(crate) mod tests {
         let stored = Grant::stored(&home.store()).unwrap().unwrap();
         let mut newer = stored.grant.unwrap();
         newer.access_token = "ghu_yetanotherone".to_owned();
+        newer.expires_at += 1;
         newer.save(&home.store(), Some(&stored.key)).unwrap();
         assert!(!can_reuse().await);
         assert!(server.start().await.is_ok());
@@ -576,6 +718,79 @@ pub(crate) mod tests {
             server.start().await,
             Err(NotStarted::OutOfReach(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_holds_needs_no_look_at_the_store() {
+        let home = Home::new();
+        let (sign_in, _github) = run_out(&home, [renewal()]);
+        let server = GitHubServer::of(sign_in.clone()).unwrap();
+        assert!(server.start().await.is_ok());
+
+        // From here on the store can't be read.
+        let keys = home.0.join("keys.json");
+        fs::write(&keys, "made up").unwrap();
+        assert!(server.can_reuse().unwrap().await);
+        assert!(server.start().await.is_ok());
+        assert!(GitHubServer::of(sign_in.clone()).is_ok());
+
+        // Without its note the store is what counts.
+        fs::remove_file(home.0.join(NOTE_FILE)).unwrap();
+        assert!(!server.can_reuse().unwrap().await);
+        assert!(GitHubServer::of(sign_in).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_is_not_there_in_time_is_no_failure_of_the_server() {
+        let home = Home::new();
+        let (sign_in, _github) = run_out(&home, []);
+        let _held = FileLock::try_take(&home.0.join(LOCK_FILE))
+            .unwrap()
+            .unwrap();
+        let clock = sign_in.clock.clone();
+        let server = GitHubServer::of(sign_in).unwrap();
+        let (started, ()) = tokio::join!(server.start(), clock.advance_through_sleep(SIGN_IN_WAIT));
+        assert!(matches!(started, Err(NotStarted::OutOfReach(why)) if !why.is_empty()));
+    }
+
+    #[test]
+    fn the_end_of_halter_waits_for_a_renewal_that_is_under_way() {
+        let is_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let under_way = UnderWay::begin();
+        let ends = std::sync::Arc::clone(&is_done);
+        let renewal = std::thread::spawn(move || {
+            ends.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(under_way);
+        });
+        finish_renewals();
+        assert!(is_done.load(std::sync::atomic::Ordering::SeqCst));
+        renewal.join().unwrap();
+    }
+
+    #[test]
+    fn a_new_sign_in_is_stored_over_a_renewal_and_over_nothing_else() {
+        let home = Home::new();
+        let store = home.store();
+        let stored = || Grant::stored(&store).unwrap().unwrap();
+        grant_of(42).save(&store, None).unwrap();
+        let before = stored();
+        let mut renewed = grant_of(42);
+        renewed.access_token = "ghu_anotheraccess".to_owned();
+        renewed.save(&store, Some(&before.key)).unwrap();
+
+        // The one that was there before is not brought back.
+        grant_of(42).save_over(&store, Some(&before)).unwrap();
+        assert_eq!(stored().grant, Some(renewed));
+        for _ in 0..2 {
+            grant_of(43).save_over(&store, Some(&before)).unwrap();
+            assert_eq!(stored().grant, Some(grant_of(43)));
+        }
+        for before in [Some(&before), None] {
+            let ended = grant_of(44).save_over(&store, before);
+            assert!(matches!(ended, Err(KeyStoreError::Changed(_))));
+        }
+        remove(&store, &stored().key).unwrap();
+        assert!(grant_of(42).save_over(&store, Some(&before)).is_err());
     }
 
     #[test]

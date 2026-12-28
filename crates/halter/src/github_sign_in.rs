@@ -81,6 +81,7 @@ impl Pending {
         refused_hosts: &[String],
         clock: &impl Clock,
     ) -> Result<Self, String> {
+        app.check_hosts(refused_hosts)?;
         let (status, reply) = app
             .post(CODE_PATH, &[], refused_hosts)
             .await

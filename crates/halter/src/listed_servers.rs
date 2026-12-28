@@ -256,15 +256,17 @@ fn can_be_used(
     policy: &Policy,
     credentials: &Credentials,
 ) -> Result<(), LeftOut> {
+    if let ServerPlace::GitHub { connection } = &settings.place {
+        // A review needs the sign-in, so the lack of it comes first.
+        GitHubServer::new(connection, policy, credentials, SystemClock)?;
+    }
     usable(settings, approved)?;
     match &settings.place {
         ServerPlace::Local(local) => with_credentials(local, credentials).map(|_| ()),
         ServerPlace::Hosted { url, token } => {
             hosted_server(url.as_str(), token.as_deref(), policy, credentials).map(|_| ())
         }
-        ServerPlace::GitHub { connection } => {
-            GitHubServer::new(connection, policy, credentials, SystemClock).map(|_| ())
-        }
+        ServerPlace::GitHub { .. } => Ok(()),
     }
 }
 
@@ -480,6 +482,18 @@ mod tests {
         let listed = listed("tracker", &key, true, None, &Policy::default(), &none());
         assert_eq!(listed.host.as_deref(), Some("tracker.example"));
         assert_eq!(listed.credentials, [missing]);
+    }
+
+    #[test]
+    fn github_without_its_sign_in_needs_that_before_a_review() {
+        let settings = ServerSettings {
+            place: ServerPlace::GitHub {
+                connection: "0".repeat(32),
+            },
+            ..settings(ServerWorkspace::None, &[])
+        };
+        let listed = listed("github", &settings, true, None, &Policy::default(), &none());
+        assert_eq!(listed.problem.unwrap().kind, ProblemKind::LeftOut);
     }
 
     #[test]

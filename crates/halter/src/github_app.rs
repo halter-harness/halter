@@ -1,5 +1,6 @@
 //! The GitHub App that Halter signs in through, and the requests it makes of GitHub.
 
+use halter_core::policy::GITHUB_MCP_URL;
 use halter_mcp::HostedServer;
 use serde_json::Value;
 
@@ -50,6 +51,15 @@ impl GitHubApp {
     /// The page where a user chooses the repositories the app may reach.
     pub(crate) fn installation_url(&self) -> String {
         format!("{}/apps/{}/installations/new", self.site, self.slug)
+    }
+
+    /// Fails with the reason, in a whole sentence, when the user's settings refuse a host that a
+    /// sign-in needs.
+    pub(crate) fn check_hosts(&self, refused_hosts: &[String]) -> Result<(), String> {
+        [self.site.as_str(), &self.api, GITHUB_MCP_URL]
+            .into_iter()
+            .try_for_each(|url| HostedServer::new(url, None, refused_hosts).map(|_| ()))
+            .map_err(|problem| format!("Halter can't use GitHub: {problem}."))
     }
 
     /// Posts `fields` with the app's ID to `path` of the site, and returns the status and the
@@ -199,5 +209,10 @@ pub(crate) mod tests {
             app.get("/user", "ghu_madeup", &refused).await,
             Err(NoAnswer)
         );
+        assert_eq!(app.check_hosts(&[]), Ok(()));
+        for host in ["github.com", "api.github.com", "api.githubcopilot.com"] {
+            let why = app.check_hosts(&[host.to_owned()]).unwrap_err();
+            assert!(why.ends_with(&format!("refuses {host}.")), "{why}");
+        }
     }
 }

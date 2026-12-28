@@ -18,6 +18,7 @@ What GitHub returns goes to your model, and the arguments of each call go to Git
 - It is stored where your API keys are: the Keychain on macOS, a file that only you can read on Linux. No command of a session can read it.
 - It is one sign-in for all projects. Another project uses it once you enable GitHub there.
 - Halter renews it when it runs out, which is every 8 hours. GitHub drops one that nobody used for 6 months.
+- A small file `github-sign-in` in Halter's home folder says which sign-in is stored, so macOS asks for the Keychain less often. It holds no secret.
 - When GitHub no longer takes it, choose **Sign in again** on the page of the server. The same row changes the account, which all projects then use.
 - **Forget GitHub sign-in** deletes it from your machine. To take the app's access away too, remove it at `https://github.com/settings/installations`.
 

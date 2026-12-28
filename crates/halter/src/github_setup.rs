@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
-use halter_core::key_store::{KeyOwner, KeyStore, StoredKey};
+use halter_core::key_store::KeyStore;
 use halter_core::pins::{ApprovedServer, Opening, Pin, PinnedTool, Pins};
 use halter_core::policy::{
     ChangeOutcome, GITHUB_SERVER, Policy, PolicyChange, ServerPlace, ServerSettings,
@@ -17,7 +17,7 @@ use halter_mcp::{NoOffer, Offer, ServerTool, first_look};
 
 use crate::credentials::Credentials;
 use crate::github_app::{GitHubApp, NoAnswer};
-use crate::github_grant::{Grant, NoSignIn, SignIn, Stored};
+use crate::github_grant::{Grant, NoSignIn, SignIn, Stored, remove};
 use crate::github_repositories::example_repository;
 use crate::github_sign_in::UNREACHED;
 use crate::hosted_servers::refused_hosts;
@@ -46,7 +46,7 @@ pub(crate) struct Connection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Draft {
     grant: Grant,
-    stored: Option<StoredKey>,
+    stored: Option<Stored>,
     server: Option<ServerSettings>,
     approved: Option<ApprovedServer>,
     pin: Pin,
@@ -69,20 +69,23 @@ fn sandboxed_policy(settings: &PolicySettings) -> Result<Policy, String> {
     Ok(policy)
 }
 
+/// The GitHub server in the policy file, if there is one. Fails when it is one that the user set up.
+fn managed_server(policy: &Policy) -> Result<Option<ServerSettings>, String> {
+    let server = policy.extensions.servers.get(GITHUB_SERVER).cloned();
+    let is_own = |server: &ServerSettings| !matches!(server.place, ServerPlace::GitHub { .. });
+    if server.as_ref().is_some_and(is_own) {
+        return Err(
+            "GitHub is already configured. Open github under MCP servers to manage it.".to_owned(),
+        );
+    }
+    Ok(server)
+}
+
 impl Before {
     /// Reads the policy and what `store` has for GitHub. No request is made.
     pub(crate) fn read(settings: &PolicySettings, store: &KeyStore) -> Result<Self, String> {
         let policy = sandboxed_policy(settings)?;
-        let server = policy.extensions.servers.get(GITHUB_SERVER).cloned();
-        if server
-            .as_ref()
-            .is_some_and(|server| !matches!(server.place, ServerPlace::GitHub { .. }))
-        {
-            return Err(
-                "GitHub is already configured. Open github under MCP servers to manage it."
-                    .to_owned(),
-            );
-        }
+        let server = managed_server(&policy)?;
         let stored = Grant::stored(store)
             .map_err(|error| format!("Halter can't read the GitHub sign-in: {error}."))?;
         Ok(Self {
@@ -98,7 +101,7 @@ impl Before {
     pub(crate) async fn reuse<C: Clock + Clone + 'static>(
         &mut self,
         app: &GitHubApp,
-        sign_in: impl FnOnce(&str) -> Result<SignIn<C>, NoSignIn>,
+        sign_in: impl FnOnce(&str) -> SignIn<C>,
     ) -> Result<Option<Grant>, String> {
         let Some(grant) = self
             .stored
@@ -107,11 +110,8 @@ impl Before {
         else {
             return Ok(None);
         };
-        let current = match sign_in(&grant.connection) {
-            Ok(sign_in) => sign_in.current().await,
-            Err(why) => Err(why),
-        };
-        let (key, grant) = match current {
+        app.check_hosts(&refused_hosts(&self.policy))?;
+        let (key, grant) = match sign_in(&grant.connection).current().await {
             Ok(current) => current,
             Err(NoSignIn::SignedOut) => return Ok(None),
             Err(NoSignIn::NotNow(why)) => return Err(why),
@@ -158,21 +158,14 @@ impl Connection {
 
     /// Stores the sign-in and changes no setting.
     pub(crate) fn save_sign_in(&self, store: &KeyStore) -> Result<(), String> {
-        save_grant(
-            &self.grant,
-            store,
-            self.before.stored.as_ref().map(|stored| &stored.key),
-        )
+        save_grant(&self.grant, store, self.before.stored.as_ref())
     }
 
-    /// Takes in the policy as it is now. Fails when the GitHub server in it has changed.
+    /// Takes in the policy as it is now, also after a try at saving that ended part way. Fails when
+    /// the GitHub server in it is no longer one that Halter signs in to.
     pub(crate) fn update_policy(&mut self, settings: &PolicySettings) -> Result<(), String> {
         let policy = sandboxed_policy(settings)?;
-        if policy.extensions.servers.get(GITHUB_SERVER) != self.before.server.as_ref() {
-            return Err(
-                "The GitHub settings changed. Press Esc and open GitHub setup again.".to_owned(),
-            );
-        }
+        self.before.server = managed_server(&policy)?;
         self.before.policy = policy;
         Ok(())
     }
@@ -264,7 +257,7 @@ impl Connection {
                 .map(Path::to_owned)
                 .collect(),
             grant,
-            stored: before.stored.map(|stored| stored.key),
+            stored: before.stored,
             server: before.server,
             approved,
             pin,
@@ -280,9 +273,9 @@ fn approved(pins: &Path) -> Result<Option<ApprovedServer>, String> {
     Ok(pins.servers.remove(GITHUB_SERVER))
 }
 
-fn save_grant(grant: &Grant, store: &KeyStore, before: Option<&StoredKey>) -> Result<(), String> {
+fn save_grant(grant: &Grant, store: &KeyStore, before: Option<&Stored>) -> Result<(), String> {
     grant
-        .save(store, before)
+        .save_over(store, before)
         .map_err(|error| format!("Halter can't store the GitHub sign-in: {error}."))
 }
 
@@ -292,9 +285,7 @@ pub(crate) fn forget(store: &KeyStore) -> Result<&'static str, String> {
     let Some(stored) = Grant::stored(store).map_err(failed)? else {
         return Ok("No GitHub sign-in is stored.");
     };
-    store
-        .replace_if(&KeyOwner::GitHub, Some(&stored.key), None)
-        .map_err(failed)?;
+    remove(store, &stored.key).map_err(failed)?;
     Ok("Halter forgot the GitHub sign-in. GitHub works in no project until you sign in again.")
 }
 
@@ -405,12 +396,18 @@ impl Draft {
             .collect();
         let folders = folders.join(", ");
         match (&self.replaces, folders.as_str()) {
-            (None, _) => None,
             (Some(login), "") => Some(format!("This replaces the sign-in of @{login}.")),
             (Some(login), folders) => Some(format!(
                 "This replaces the sign-in of @{login}, also in the other projects that have \
                  GitHub on: {folders}."
             )),
+            (None, folders) if self.is_another_connection() && !folders.is_empty() => {
+                Some(format!(
+                    "The other projects that have GitHub on also use @{} from now on: {folders}.",
+                    self.login()
+                ))
+            }
+            (None, _) => None,
         }
     }
 
@@ -692,6 +689,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_yes_that_was_saved_only_in_part_can_be_given_again() {
+        let project = Project::new();
+        let mut connection = project.connected(grant_of(42));
+        let review = |connection: &Connection| {
+            let offer = offer_of(starter_tools());
+            connection.clone().draft(&offer, None).unwrap()
+        };
+        // The approvals can't be written where a folder has their place.
+        std::fs::create_dir(project.pins()).unwrap();
+        assert!(project.save(review(&connection)).is_err());
+        std::fs::remove_dir(project.pins()).unwrap();
+
+        connection.update_policy(&project.settings).unwrap();
+        project.save(review(&connection)).unwrap();
+        assert_eq!(project.stored(), grant_of(42));
+    }
+
+    #[test]
+    fn a_review_names_the_other_projects_that_a_new_account_reaches() {
+        let project = Project::new();
+        let first = project.draft(grant_of(42), starter_tools()).unwrap();
+        project.save(first).unwrap();
+        project.write(&format!(
+            "{}\n[[project]]\npath = \"/made/up\"\nmcp = [\"github\"]\n",
+            std::fs::read_to_string(&project.settings.file).unwrap()
+        ));
+        forget(&project.home.store()).unwrap();
+
+        let draft = project.draft(grant_of(43), starter_tools()).unwrap();
+        let beyond = draft.beyond_this_project().unwrap();
+        assert!(beyond.contains("also use @example-43"), "{beyond}");
+        assert!(beyond.ends_with(": /made/up."), "{beyond}");
+    }
+
+    #[test]
     fn a_new_sign_in_to_the_same_account_keeps_its_connection_and_changes_no_setting() {
         let project = Project::new();
         let first = project.draft(grant_of(42), starter_tools()).unwrap();
@@ -787,15 +819,7 @@ pub(crate) mod tests {
         let github = FakeGitHub::new(answers);
         let sign_in = |connection: &str| {
             let (app, clock) = (Some(github.app.clone()), project.clock.clone());
-            let home = &project.home.0;
-            Ok(SignIn::new(
-                connection,
-                app,
-                store.clone(),
-                home,
-                Vec::new(),
-                clock,
-            ))
+            SignIn::new(connection, app, store.clone(), Vec::new(), clock)
         };
         assert_eq!(nothing.reuse(&github.app, sign_in).await, Ok(None));
         let expected = [Ok(Some(grant_of(42))), Ok(None), Err(UNREACHED.to_owned())];

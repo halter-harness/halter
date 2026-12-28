@@ -3821,6 +3821,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn github_is_not_waited_for_while_the_session_works() {
+        use crate::github_setup::tests::draft_for_review;
+        use crate::ui::settings_page::{GitHubAsk, GitHubStep};
+
+        let mut state = on_the_settings_page("");
+        let draft = Box::new(draft_for_review());
+        let review = GitHubStep::Review(draft.clone());
+        state.settings_page().unwrap().show_github(review);
+        drawn(&mut state, 100, 30, "00:50.000");
+        let activity = std::mem::replace(&mut state.activity, Activity::Working);
+        press(&mut state, &[ENTER]);
+        assert_eq!(state.screen_action, None);
+        assert!(state.note.as_deref().unwrap().contains("still working"));
+
+        // The review is still there to answer.
+        state.activity = activity;
+        drawn(&mut state, 100, 30, "00:59.000");
+        press(&mut state, &[ENTER]);
+        let enable = SettingsAsk::GitHub(GitHubAsk::Enable(draft));
+        assert_eq!(state.screen_action, Some(ScreenAction::Settings(enable)));
+    }
+
+    #[test]
     fn slash_settings_shows_the_settings_and_each_sheet_of_them() {
         let mut state = on_the_settings_page("when_asked = \"refuse\"\n");
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));

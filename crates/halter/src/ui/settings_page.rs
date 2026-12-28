@@ -1133,6 +1133,23 @@ impl SettingsPage {
         }
     }
 
+    /// Whether Return on the chosen row takes a step in the setup of GitHub that keeps the user on
+    /// this page until GitHub has answered.
+    pub(crate) fn return_waits_for_github(&self, look: Appearance) -> bool {
+        let row = self.rows(look).into_iter().nth(self.sheet().chosen);
+        match row.map(|row| row.then) {
+            Some(OnReturn::GitHub(ask)) => match ask {
+                GitHubAsk::Connect
+                | GitHubAsk::SignInAgain
+                | GitHubAsk::CheckRepositories(_)
+                | GitHubAsk::Review(_)
+                | GitHubAsk::Enable(_) => true,
+                GitHubAsk::ChooseRepositories(_) | GitHubAsk::Forget => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Takes Return on a row of the setup.
     fn ask_github(&mut self, ask: GitHubAsk) -> Asked {
         let sheet = self.sheet_mut();

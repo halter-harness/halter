@@ -6,6 +6,7 @@ use std::process;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::exit::{CANCELLED, print_last_line};
+use crate::github_grant::finish_renewals;
 
 /// Listens for SIGINT and SIGTERM from when it is made until it is dropped.
 ///
@@ -84,5 +85,6 @@ pub(crate) const STOPPED_AT_ONCE: &str = "stopped at once; the record ends where
 /// crash. Each command's watchdog stops its process group once this process has gone.
 pub(crate) fn exit_at_once() -> ! {
     print_last_line(STOPPED_AT_ONCE);
+    finish_renewals();
     process::exit(CANCELLED.into());
 }

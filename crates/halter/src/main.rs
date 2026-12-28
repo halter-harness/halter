@@ -862,6 +862,7 @@ fn main() -> ExitCode {
     };
     let (status, last_line) = outcome.status_and_last_line();
     exit::print_last_line(&last_line);
+    github_grant::finish_renewals();
     ExitCode::from(status)
 }
 
