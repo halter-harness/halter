@@ -2901,10 +2901,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Whether a person is asked about a host the proxy refused. An editor is asked only while
-    /// questions are the person's to answer, and the terminal always.
+    /// questions are the person's to answer. The terminal is asked unless the user chose to have
+    /// what nobody answers refused, since they may have left it.
     fn asks_about_hosts(&self) -> bool {
         match self.person {
-            PersonAt::Terminal => true,
+            PersonAt::Terminal => match self.gate.when_asked {
+                WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Allow => true,
+                WhenAsked::Refuse => false,
+                WhenAsked::Review => self
+                    .review
+                    .as_ref()
+                    .is_none_or(|review| review.reviewer.fallback != Fallback::Refuse),
+            },
             PersonAt::Editor(_) => self.gate.when_asked == WhenAsked::Ask,
             PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
         }
