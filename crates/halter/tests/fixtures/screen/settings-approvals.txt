@@ -10,7 +10,7 @@
 
 
       The call never runs. The model gets the reason and can try something
-      else.
+      else. A new host stays blocked without a question too.
 
       This is the current setting.
 
