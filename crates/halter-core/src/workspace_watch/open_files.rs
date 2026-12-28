@@ -105,6 +105,7 @@ mod tests {
         fs::write(at("work/closed.txt"), "").unwrap();
         let open = [
             File::create(at("work/src/log.txt")),
+            File::options().append(true).open(at("work/src/log.txt")),
             File::create(at("work/removed.txt")),
             File::create(at("outside.txt")),
             File::open(at("work/read.txt")),
