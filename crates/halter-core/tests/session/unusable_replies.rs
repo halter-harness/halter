@@ -168,6 +168,20 @@ async fn after_the_finish_check_an_empty_reply_is_an_answer_and_a_typed_call_is_
 }
 
 #[tokio::test]
+async fn work_that_goes_on_in_a_typed_call_after_the_finish_check_is_not_done() {
+    let three_turns = Limits {
+        max_turns: 3,
+        ..limits()
+    };
+    for (typed_calls, limits) in [(3, limits()), (1, three_turns)] {
+        let first = vec![runs("call_1"), done("done")];
+        let script = [first, vec![typed(); typed_calls]].concat();
+        let (ended, _) = run_checked(script, limits).await;
+        assert_eq!(ended.end, EndReason::NoUsableReply, "{typed_calls}");
+    }
+}
+
+#[tokio::test]
 async fn a_session_stopped_after_any_line_resumes_with_one_reminder_for_each_such_reply() {
     let script = || vec![runs("call_1"), empty(), typed(), done("done")];
     let (whole, _scratch) = run(script(), limits()).await;

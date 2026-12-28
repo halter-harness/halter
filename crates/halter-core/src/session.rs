@@ -1637,6 +1637,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let choice = self.next_choice().await?;
             // The prompt's time starts again in each process, and the wait for the choice is not in it.
             self.prompt_started = self.clock.awake();
+            let step = self.left_to_the_check(step);
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
                 None => return Ok(()),
@@ -1732,9 +1733,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 self.prompt = prompt;
                 // A process stopped after the final reply can leave the user's check, the finish
                 // check or a reminder due, and this process sees to it.
-                let end = match end {
-                    EndReason::Completed => self.end_of_work().await?,
-                    end => (!self.remind_of_reply(&end).await?).then_some(end),
+                let end = if end == EndReason::Completed {
+                    self.end_of_work().await?
+                } else {
+                    self.end_or_go_on(end).await?
                 };
                 match end {
                     Some(end) => self.end_unless_checked(end).await,
@@ -1954,9 +1956,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return self.end_unless_checked(end).await;
             }
             let end = match self.run_turn(turn).await? {
-                Some(EndReason::Completed) if self.goes_on_for_a_job().await? => None,
-                Some(EndReason::Completed) => self.end_of_work().await?,
-                Some(end) => (!self.remind_of_reply(&end).await?).then_some(end),
+                Some(end) => self.end_or_go_on(end).await?,
                 None => None,
             };
             if let Some(end) = end {
@@ -1964,6 +1964,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             turn += 1;
         }
+    }
+
+    /// The reason a prompt ends whose last reply would end it for `end`, or none when it goes on.
+    async fn end_or_go_on(&mut self, end: EndReason) -> Result<Option<EndReason>, SessionError> {
+        if self.remind_of_reply(&end).await? {
+            return Ok(None);
+        }
+        let end = self.end_left_to_the_check(end);
+        if end != EndReason::Completed && end != EndReason::NoUsableReply {
+            return Ok(Some(end));
+        }
+        self.write_arrived().await?;
+        // No prompt ends here with a message the model has not seen.
+        if self.message_unseen() || self.goes_on_for_a_job().await? {
+            return Ok(None);
+        }
+        if end == EndReason::Completed {
+            return self.end_of_work().await;
+        }
+        Ok(Some(end))
     }
 
     /// Writes the finish check's message when it is due, and says whether it did, so the prompt
@@ -1987,16 +2007,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// What a prompt that would end for `reason` reminds the model of instead, so that it goes on:
     /// what is wrong with its last reply. None when that reply is not why the prompt ends, when it
-    /// has had its reminders, and when a cap is reached, since the model could not answer.
-    ///
-    /// Work that stands finished stays finished, but for a typed call, which says that the model
-    /// had more to do.
+    /// has had its reminders, when a cap is reached, since the model could not answer, and when the
+    /// work stands finished anyway.
     fn owed_reminder(&self, reason: &EndReason) -> Option<Unusable> {
         let unusable =
             Unusable::last_reply(&self.log.lines).filter(|unusable| unusable.end() == *reason)?;
-        let goes_on =
-            unusable == Unusable::TypedCall || self.end_or_checked(reason.clone()) == *reason;
-        let owed = goes_on
+        let owed = self.end_or_checked(reason.clone()) == *reason
             && !had_its_reminders(&self.log.lines, self.prompt)
             && self.limits.reached(&self.used()).is_none();
         owed.then_some(unusable)
@@ -2093,11 +2109,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return Ok(Some(end));
         }
         if calls.is_empty() {
-            self.write_arrived().await?;
-            // No prompt ends as completed with a message the model has not seen.
-            if self.message_unseen() {
-                return Ok(None);
-            }
             return Ok(Some(EndReason::Completed));
         }
         let calls = calls

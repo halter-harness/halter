@@ -32,7 +32,7 @@ use crate::policy::Policy;
 use crate::prompt::{ADDED_TOOLS_TEXT, EXPLORE_TEXT};
 use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
-use crate::reply_reminder::{Unusable, end_at_last_reply, is_told};
+use crate::reply_reminder::{Unusable, end_at_last_reply, had_its_reminders, is_told};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
 use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
@@ -928,22 +928,21 @@ fn step_in_prompt(
             turn: turn + 1,
         });
     }
-    if let Some(end) = end_at_last_reply(record) {
-        return Ok(Step::EndPrompt { prompt, end });
-    }
     let reply_calls = calls(blocks);
-    // As in the loop, no prompt ends as completed with a message the model has not seen.
-    if reply_calls.is_empty() && message_unseen {
+    let end = end_at_last_reply(record)
+        .or_else(|| reply_calls.is_empty().then_some(EndReason::Completed));
+    // As in the loop, no prompt ends with a message the model has not seen. A reminder that is still
+    // due comes before that message.
+    let is_last_word = end == Some(EndReason::Completed)
+        || end == Some(EndReason::NoUsableReply) && had_its_reminders(record, prompt);
+    if is_last_word && message_unseen {
         return Ok(Step::CallModel {
             prompt,
             turn: turn + 1,
         });
     }
-    if reply_calls.is_empty() {
-        return Ok(Step::EndPrompt {
-            prompt,
-            end: EndReason::Completed,
-        });
+    if let Some(end) = end {
+        return Ok(Step::EndPrompt { prompt, end });
     }
     pair_calls(prompt, turn, reply_calls, &turn_lines[reply_at + 1..])
 }
@@ -1919,6 +1918,26 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_message_beside_an_empty_reply_takes_another_turn_once_no_reminder_is_due() {
+        let empty = || reply(StopReason::EndTurn, &[]);
+        let reminder = || Entry::GuardMessage {
+            prompt: 1,
+            guard: crate::event::Guard::EmptyReply,
+            text: "go on".to_owned(),
+        };
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), message(), empty()]),
+            Step::EndPrompt {
+                end: EndReason::NoUsableReply,
+                ..
+            }
+        ));
+        let mut entries = vec![prompt(1), turn(1), empty(), reminder()];
+        entries.extend([turn(2), empty(), reminder(), turn(3), message(), empty()]);
+        assert!(matches!(step(entries), Step::CallModel { turn: 4, .. }));
     }
 
     fn guard_message() -> Entry {

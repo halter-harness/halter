@@ -955,7 +955,7 @@ async fn a_prompt_that_stopped_early_says_why() {
         Ok(reply(StopReason::OutputLimit, vec![text("Once upon")])),
         Ok(reply(StopReason::OutputLimit, vec![text("Once upon")])),
         Ok(done("")),
-        Ok(done("<tool_call><function=shell>")),
+        Ok(done("<function=shell></function>")),
         Ok(done("")),
     ]);
     let mut editor = editor(&scratch, model);

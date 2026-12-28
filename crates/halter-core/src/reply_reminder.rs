@@ -53,7 +53,7 @@ impl Unusable {
                 Some(Unusable::Empty)
             }
             StopReason::EndTurn | StopReason::ToolUse => {
-                holds_typed_call(blocks, &tool_names(lines)).then_some(Unusable::TypedCall)
+                is_typed_call(blocks, lines).then_some(Unusable::TypedCall)
             }
         }
     }
@@ -104,6 +104,11 @@ pub(crate) fn is_told(lines: &[Line]) -> bool {
         .rev()
         .take_while(|line| reply_of(line).is_none())
         .any(is_reminder)
+}
+
+/// Whether a reply of the session of `lines` has a call written as text in place of a call.
+pub(crate) fn is_typed_call(blocks: &[Block], lines: &[Line]) -> bool {
+    holds_typed_call(blocks, &tool_names(lines))
 }
 
 fn reply_of(line: &Line) -> Option<(StopReason, &[Block])> {
