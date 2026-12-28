@@ -94,8 +94,38 @@ def test_a_failed_try_says_what_failed_how_close_it_was_and_how_it_ended(tmp_pat
             ],
         },
         "solved_by_arm": {"halter-baseline in example-job": {"solved": 0, "graded": 1}},
+        "session_file": str(only_record(tmp_path)),
         "unread": [],
     }
+
+
+def only_record(folder: Path) -> Path:
+    (record,) = folder.glob("*/*/agent/halter/*/record.jsonl")
+    return record
+
+
+def test_the_session_file_of_another_agent_is_its_trace(tmp_path: Path) -> None:
+    trial = made_up_try(agent="mini-swe-agent")
+    job = write_job(tmp_path, [trial])
+    write_trace(job / trial.name, "ls")
+    (listed,) = failed_tries([job])["failed_tries"]
+    assert listed["session_file"] == str(job / trial.name / "agent" / "trajectory.json")
+
+
+def test_a_session_file_that_is_missing_doubled_or_a_link_out_is_not_named(tmp_path: Path) -> None:
+    trials = [made_up_try(number) for number in range(3)]
+    job = write_job(tmp_path, trials)
+    missing, doubled, linked = (job / trial.name / "agent" for trial in trials)
+    missing.mkdir(exist_ok=True)
+    for session in ("one", "two"):
+        (doubled / "halter" / session).mkdir(parents=True)
+        (doubled / "halter" / session / "record.jsonl").write_text("{}\n")
+    (linked / "halter" / "one").mkdir(parents=True)
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("{}\n")
+    (linked / "halter" / "one" / "record.jsonl").symlink_to(outside)
+    listed = failed_tries([job])["failed_tries"]
+    assert [one["session_file"] for one in listed] == [None, None, None]
 
 
 def test_a_name_that_any_call_held_counts_as_held(tmp_path: Path) -> None:

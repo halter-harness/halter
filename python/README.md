@@ -12,6 +12,7 @@ It holds:
 - `draw_tasks.py`: `halter-draw-tasks <tasks folder> <seed>`, which prints a dataset's tasks without a GPU in a fixed random order.
 - `check_experiments.py`: `halter-check-experiments`, which CI runs on `experiments/`.
 - `failed_tries.py`: `halter-failed-tries <job folder>...`, which lists every failed try of finished runs with the tests that failed, how it ended and which names from those tests its commands never held.
+- `failure_table.py`: `halter-failure-table <job folder>...`, which shows the same failed tries as tables: how close each task came to a pass, whether the same tests fail every time, and the session file of each try.
 - `second_grades.py`: `halter-second-grades <job folder> --tasks <tasks folder>`, which grades a job's tries again, at the first "done" and at the end.
 - `graded_twice.py`: `halter-graded-twice <experiment> <job folder>...`, which counts what an addition gained after the first "done" and writes the experiment's `graded-twice.json`.
 - `file_questions.py`: `halter-file-questions`, which asks two builds of Halter questions about pictures and documents and counts the right answers.
