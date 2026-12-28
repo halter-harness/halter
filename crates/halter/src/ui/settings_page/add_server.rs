@@ -86,7 +86,7 @@ pub(super) fn next_after(server: NewServer) -> Stepped {
                 let typed = String::new();
                 Stepped::Next(AddServer::Hosts { server, typed })
             }
-            ServerPlace::Hosted { .. } => Stepped::Add(server),
+            ServerPlace::Hosted { .. } | ServerPlace::GitHub { .. } => Stepped::Add(server),
         };
     }
     let typed = Hidden(String::new());

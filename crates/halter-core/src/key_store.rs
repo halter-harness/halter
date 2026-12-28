@@ -19,6 +19,9 @@ use crate::private_file::make_private_folder;
 /// The version of the stored form that this build reads and writes.
 const KEYS_VERSION: u32 = 1;
 
+/// An address-map key that can't be a server origin or an environment variable.
+const GITHUB_SIGN_IN: &str = "halter:github-sign-in";
+
 /// What a message calls the Keychain.
 #[cfg(target_os = "macos")]
 const KEYCHAIN: &str = "the macOS Keychain";
@@ -48,6 +51,8 @@ pub enum KeyOwner {
     /// Something that has no address, such as an MCP server that runs as a program, by the name
     /// the policy file gives its credential.
     Name(String),
+    /// Halter's own GitHub sign-in, never a named credential or a key for a model endpoint.
+    GitHub,
 }
 
 impl fmt::Display for KeyOwner {
@@ -55,6 +60,7 @@ impl fmt::Display for KeyOwner {
         match self {
             KeyOwner::Address(address) => address.fmt(formatter),
             KeyOwner::Name(name) => formatter.write_str(name),
+            KeyOwner::GitHub => formatter.write_str("GitHub sign-in"),
         }
     }
 }
@@ -65,6 +71,9 @@ pub enum KeyStoreError {
     /// The owner has another key already, which is still there.
     #[error("another key is already stored for {0}")]
     OtherKeyStored(KeyOwner),
+    /// The key changed or was removed before an update could be written.
+    #[error("the stored key for {0} changed while it was in use")]
+    Changed(KeyOwner),
     /// Another Halter is changing the store at this moment.
     #[error("another Halter is changing the stored keys, so try again in a moment")]
     InUse,
@@ -210,6 +219,29 @@ impl KeyStore {
         })
     }
 
+    /// Replaces or removes `owner`'s key only if it is still `previous`, or still absent when
+    /// `previous` is `None`. The comparison and write use one lock so a late refresh can't bring
+    /// back a forgotten sign-in or replace a newer one.
+    pub fn replace_if(
+        &self,
+        owner: &KeyOwner,
+        previous: Option<&StoredKey>,
+        key: Option<&str>,
+    ) -> Result<(), KeyStoreError> {
+        self.change(|keys| {
+            let previous = previous.map(StoredKey::expose);
+            if keys.of(owner).map(String::as_str) != previous {
+                return Err(KeyStoreError::Changed(owner.clone()));
+            }
+            if let Some(key) = key {
+                keys.put(owner, key);
+            } else {
+                keys.remove(owner);
+            }
+            Ok(())
+        })
+    }
+
     /// Reads the store, lets `make` change it, and writes it, while no other Halter does so.
     fn change(
         &self,
@@ -275,20 +307,41 @@ impl KeyStore {
     }
 }
 
-impl Keys {
-    fn of(&self, owner: &KeyOwner) -> Option<&String> {
-        match owner {
-            KeyOwner::Address(address) => self.addresses.get(address.as_str()),
-            KeyOwner::Name(name) => self.names.get(name),
+impl KeyOwner {
+    fn in_store(&self) -> (&str, bool) {
+        match self {
+            KeyOwner::Address(address) => (address.as_str(), false),
+            KeyOwner::Name(name) => (name, true),
+            // Older builds preserve unknown address entries, but only address owners look them up.
+            KeyOwner::GitHub => (GITHUB_SIGN_IN, false),
         }
     }
+}
 
-    fn put(&mut self, owner: &KeyOwner, key: &str) {
-        match owner {
-            KeyOwner::Address(address) => self
-                .addresses
-                .insert(address.as_str().to_owned(), key.to_owned()),
-            KeyOwner::Name(name) => self.names.insert(name.clone(), key.to_owned()),
+impl Keys {
+    fn of(&self, owner: &KeyOwner) -> Option<&String> {
+        let (key, named) = owner.in_store();
+        let entries = if named { &self.names } else { &self.addresses };
+        entries.get(key)
+    }
+
+    fn put(&mut self, owner: &KeyOwner, value: &str) {
+        let (entries, key) = self.entry_for(owner);
+        entries.insert(key.to_owned(), value.to_owned());
+    }
+
+    fn remove(&mut self, owner: &KeyOwner) {
+        let (entries, key) = self.entry_for(owner);
+        entries.remove(key);
+    }
+
+    fn entry_for<'a>(&mut self, owner: &'a KeyOwner) -> (&mut BTreeMap<String, String>, &'a str) {
+        let (key, named) = owner.in_store();
+        let entries = if named {
+            &mut self.names
+        } else {
+            &mut self.addresses
         };
+        (entries, key)
     }
 }

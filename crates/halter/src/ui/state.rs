@@ -491,6 +491,13 @@ pub(crate) enum SettingsAsk {
     /// Add this MCP server to the file and store its keys, those of the given names also in the
     /// place of other ones, and show the first step of its review.
     AddServer(Box<NewServer>, BTreeSet<String>),
+    /// Start or reuse the managed GitHub sign-in.
+    SignInGitHub,
+    OpenGitHubInstallation,
+    CheckGitHubRepositories(Box<settings_page::RepositoryStep>),
+    ReviewGitHub(Box<crate::github_setup::Connection>),
+    /// Activate the review the user was shown.
+    EnableGitHub(Box<crate::github_setup::Draft>),
     /// Keep the user's yes to this server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// Show this in the pager, which is all of what the page shows a part of.
@@ -2599,6 +2606,14 @@ impl State {
                 return None;
             }
             settings_page::Asked::Look(command) => return self.run_command(command),
+            settings_page::Asked::StartNewSession => {
+                if let Some(busy) = self.busy_with() {
+                    self.note = Some(busy.to_owned());
+                    return None;
+                }
+                self.page = None;
+                return self.start_new();
+            }
             settings_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
                 return None;
@@ -2623,6 +2638,13 @@ impl State {
             settings_page::Asked::AddServer(server, replace) => {
                 SettingsAsk::AddServer(server, replace)
             }
+            settings_page::Asked::SignInGitHub => SettingsAsk::SignInGitHub,
+            settings_page::Asked::OpenGitHubInstallation => SettingsAsk::OpenGitHubInstallation,
+            settings_page::Asked::CheckGitHubRepositories(step) => {
+                SettingsAsk::CheckGitHubRepositories(step)
+            }
+            settings_page::Asked::ReviewGitHub(connection) => SettingsAsk::ReviewGitHub(connection),
+            settings_page::Asked::EnableGitHub(draft) => SettingsAsk::EnableGitHub(draft),
             settings_page::Asked::Copy(text) => {
                 self.screen_action = Some(ScreenAction::Copy(text));
                 self.note = Some("Sent the install command to the clipboard.".to_owned());

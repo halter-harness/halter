@@ -246,6 +246,31 @@ pub enum ChangeError {
     },
 }
 
+/// An approval of a managed sign-in can't change or switch on a replacement with the same name.
+fn same_github_connection(change: &PolicyChange, shown: &Policy, current: &Policy) -> bool {
+    let name = match change {
+        PolicyChange::Tool { server, .. } | PolicyChange::Server { name: server, .. } => server,
+        _ => return true,
+    };
+    let before = shown
+        .extensions
+        .servers
+        .get(name)
+        .map(|server| &server.place);
+    let after = current
+        .extensions
+        .servers
+        .get(name)
+        .map(|server| &server.place);
+    if matches!(before, Some(ServerPlace::GitHub { .. }))
+        || matches!(after, Some(ServerPlace::GitHub { .. }))
+    {
+        before == after
+    } else {
+        true
+    }
+}
+
 /// Changes one setting in the policy file at `user_file`, and gives the policy a new session in
 /// `workspace` would read. A missing file is made, readable by the user alone.
 ///
@@ -307,6 +332,7 @@ pub async fn change_policy(
     if value != change.as_in(shown, workspace)
         || value.as_ref() == Some(change)
         || !(same_reviewer && same_advisor)
+        || !same_github_connection(change, shown, &current)
     {
         return Ok(ChangeOutcome::NotWritten(current));
     }

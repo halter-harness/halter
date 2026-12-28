@@ -14,14 +14,15 @@ use halter_core::grant::SHORTEST_MASKED;
 use halter_core::pinned_files::{PinnedEntry, PinnedFiles};
 use halter_core::pins::{ApprovedServer, Opening, Pin};
 use halter_core::policy::{
-    LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace, is_tool_name,
-    offered_tool_name,
+    GITHUB_MCP_URL, LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace,
+    is_tool_name, offered_tool_name,
 };
 use halter_core::tool_word::ToolWord;
-use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
+use halter_mcp::{NoOffer, Offer, ServerTool, StartServer, first_look};
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::github_sign_in::GitHubServer;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
 use crate::mcp_pages::{AddressPage, FilesPage, ToolRow, ToolsPage, tools_in_full};
@@ -113,7 +114,10 @@ pub(crate) enum Reachable {
         install: Box<ExtensionInstall>,
     },
     /// At its address, which Halter knows nothing more of.
-    Hosted { url: String, server: HostedServer },
+    Hosted {
+        url: String,
+        server: Box<dyn StartServer>,
+    },
 }
 
 impl Reviewed {
@@ -151,9 +155,16 @@ impl Reviewed {
                 })?;
                 Reachable::Hosted {
                     url: url.to_string(),
-                    server,
+                    server: Box::new(server),
                 }
             }
+            ServerPlace::GitHub { connection } => Reachable::Hosted {
+                url: GITHUB_MCP_URL.to_owned(),
+                server: Box::new(
+                    GitHubServer::new(connection, Arc::clone(&place.policy), credentials)
+                        .map_err(|why| cannot_approve(name, why.trim_end_matches('.')))?,
+                ),
+            },
         };
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
@@ -264,7 +275,7 @@ impl Reviewed {
         let (local, install) = match &self.place {
             Reachable::Local { settings, install } => (settings, install),
             Reachable::Hosted { server, .. } => {
-                return self.looked_at(first_look(server, &SystemClock).await);
+                return self.looked_at(first_look(server.as_ref(), &SystemClock).await);
             }
         };
         let place = ReviewPlace::new(self.open_in.as_deref())?;

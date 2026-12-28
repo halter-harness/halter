@@ -205,6 +205,9 @@ pub fn server_table(name: &str, place: &ServerPlace) -> String {
                 lines.push(format!("token = {}", Value::from(token)));
             }
         }
+        ServerPlace::GitHub { connection } => {
+            lines.push(format!("github_connection = {}", Value::from(connection)));
+        }
     }
     lines.join("\n") + "\n"
 }

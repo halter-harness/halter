@@ -52,6 +52,8 @@ use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
 use crate::credentials::Credentials;
+use crate::github_setup::{self, Before, Connection, Draft};
+use crate::github_sign_in::Pending;
 use crate::halter_home::ProfilePlace;
 use crate::halter_home::home_folder;
 use crate::held_prompts::HeldPrompts;
@@ -87,10 +89,11 @@ use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, ToReview,
-    hook_stays_off, hook_switched_here, new_sessions_only, own_tool_switched_here, saved,
-    search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
-    skill_switched_here, taken_back, words_for_a_tool, words_for_the_search,
+    BrokenFile, CHANGED_MEANWHILE, GitHubOutcome, InForce, NEW_ONES_RUN_IT, PolicyFile,
+    RepositoryStep, Reviewed, ToReview, hook_stays_off, hook_switched_here, new_sessions_only,
+    own_tool_switched_here, saved, search_switched_here, server_switched_here, set_here,
+    skill_not_shown, skill_not_switched, skill_switched_here, taken_back, words_for_a_tool,
+    words_for_the_search,
 };
 use crate::ui::state::{
     Action, Activity, Focus, Item, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
@@ -742,6 +745,9 @@ fn do_with_settings(
     let mut changed = None;
     let mut policy = None;
     let mut next = None;
+    let mut github = None;
+    let mut repositories = None;
+    let mut github_outcome = None;
     match ask {
         // A yes has become what is left to do after it.
         SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
@@ -816,6 +822,87 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = own_tool_switched_here(&change, &in_force);
         }
+        SettingsAsk::SignInGitHub => {
+            let mut waiting = GitHubWait {
+                screen,
+                state,
+                facts,
+                handover,
+                clock,
+            };
+            match waiting.connect(settings)? {
+                Ok(Some(connection)) => {
+                    if let Some(url) = crate::github_repositories::installation_url() {
+                        repositories = waiting
+                            .check_repositories(RepositoryStep::new(connection, url), settings)?;
+                    } else {
+                        github_outcome = Some(GitHubOutcome::SignInFailed(
+                            "This build does not have a GitHub App installation link.".to_owned(),
+                        ));
+                    }
+                }
+                Ok(None) => {
+                    said = Some("GitHub setup was cancelled. No settings changed.".to_owned())
+                }
+                Err(why) => github_outcome = Some(GitHubOutcome::SignInFailed(why)),
+            }
+        }
+        SettingsAsk::OpenGitHubInstallation => {
+            if let Some(url) = crate::github_repositories::installation_url() {
+                wait_here(open_github_browser(&url, clock)).map_err(io::Error::other)?;
+            }
+        }
+        SettingsAsk::CheckGitHubRepositories(step) => {
+            let mut waiting = GitHubWait {
+                screen,
+                state,
+                facts,
+                handover,
+                clock,
+            };
+            repositories = waiting.check_repositories(*step, settings)?;
+        }
+        SettingsAsk::ReviewGitHub(connection) => {
+            let mut waiting = GitHubWait {
+                screen,
+                state,
+                facts,
+                handover,
+                clock,
+            };
+            match waiting.review(*connection, settings)? {
+                Ok(draft) => github = draft,
+                Err(why) => github_outcome = Some(GitHubOutcome::SignInFailed(why)),
+            }
+        }
+        SettingsAsk::EnableGitHub(draft) => match draft.save(settings, clock) {
+            Ok(saved_policy) => {
+                let name = github_setup::NAME;
+                state.settings_changed = true;
+                state.server_approved(name);
+                handover.credentials.replace(Credentials::of_this_user());
+                in_force = in_force_now(state, facts, handover);
+                let switched = switch_server_here(name, true, state, &in_force);
+                in_force = in_force_now(state, facts, handover);
+                github_outcome = Some(match &switched {
+                    SwitchedHere::Failed(why) => GitHubOutcome::NeedsNewSession(Some(why.clone())),
+                    SwitchedHere::Told(_) => GitHubOutcome::Ready,
+                    SwitchedHere::AtTheNextPrompt => GitHubOutcome::NextPrompt,
+                    SwitchedHere::Not if in_force.uses(name) => GitHubOutcome::Ready,
+                    SwitchedHere::Not
+                        if in_force
+                            .joining
+                            .contains(&Addition::Server(name.to_owned())) =>
+                    {
+                        GitHubOutcome::NextPrompt
+                    }
+                    SwitchedHere::Not => GitHubOutcome::NeedsNewSession(None),
+                });
+                changed = switched.into_action();
+                policy = Some(saved_policy);
+            }
+            Err(why) => github_outcome = Some(GitHubOutcome::EnableFailed(why)),
+        },
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
@@ -827,6 +914,17 @@ fn do_with_settings(
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = page_file(policy, settings, facts, handover, &in_force);
     state.show_settings(file, in_force, said);
+    if let Some(page) = state.settings_page() {
+        if let Some(step) = repositories {
+            page.github_repositories(step);
+        }
+        if let Some(draft) = github {
+            page.github_review(draft);
+        }
+        if let Some(outcome) = github_outcome {
+            page.github_outcome(outcome);
+        }
+    }
     if let (Some(step), Some(page)) = (next, state.settings_page()) {
         match step {
             Step::Question(reviewed) => page.ask_about(reviewed),
@@ -1062,7 +1160,7 @@ fn started(
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
                 () = clock.sleep(FRAME) => match heard_meanwhile(state)? {
-                    Heard::Nothing => {}
+                    Heard::Nothing | Heard::CopyCode | Heard::CopyLink => {}
                     Heard::Something => show(state)?,
                     Heard::Stop => return Ok(None),
                 },
@@ -1073,11 +1171,176 @@ fn started(
     wait_here(starts).map_err(io::Error::other)?
 }
 
+/// Keeps the terminal responsive while a GitHub sign-in or discovery request is waiting.
+struct GitHubWait<'a, C> {
+    screen: &'a mut Screen,
+    state: &'a mut State,
+    facts: &'a Facts,
+    handover: &'a Handover,
+    clock: &'a C,
+}
+
+impl<C: Clock> GitHubWait<'_, C> {
+    fn connect(
+        &mut self,
+        settings: &PolicySettings,
+    ) -> io::Result<Result<Option<Connection>, String>> {
+        let credentials = self.handover.credentials.borrow().clone();
+        let mut before = match Before::read(settings, &credentials) {
+            Ok(before) => before,
+            Err(why) => return Ok(Err(why)),
+        };
+        let grant = match self.until(
+            "Looking for an existing GitHub sign-in.",
+            None,
+            before.reuse(&credentials),
+        )? {
+            Some(Some(grant)) => grant,
+            None => return Ok(Ok(None)),
+            Some(None) => match self.sign_in(&before.policy)? {
+                Ok(Some(grant)) => grant,
+                Ok(None) => return Ok(Ok(None)),
+                Err(why) => return Ok(Err(why)),
+            },
+        };
+        Ok(before.connected(grant).map(Some))
+    }
+
+    fn check_repositories(
+        &mut self,
+        mut step: RepositoryStep,
+        settings: &PolicySettings,
+    ) -> io::Result<Option<RepositoryStep>> {
+        if let Err(why) = step.connection.update_policy(settings) {
+            step.access = Err(why).into();
+            return Ok(Some(step));
+        }
+        let found = self.until(
+            "Checking repository access on GitHub.",
+            None,
+            step.connection.example_repository(),
+        )?;
+        Ok(found.map(|found| {
+            step.access = found.into();
+            step
+        }))
+    }
+
+    fn review(
+        &mut self,
+        mut connection: Connection,
+        settings: &PolicySettings,
+    ) -> io::Result<Result<Option<Draft>, String>> {
+        if let Err(why) = connection.update_policy(settings) {
+            return Ok(Err(why));
+        }
+        let clock = self.clock;
+        Ok(self
+            .until(
+                "Checking the tools GitHub offers.",
+                None,
+                connection.review(clock),
+            )?
+            .transpose())
+    }
+
+    fn sign_in(
+        &mut self,
+        policy: &Policy,
+    ) -> io::Result<Result<Option<crate::github_sign_in::Grant>, String>> {
+        let clock = self.clock;
+        let pending = match self.until(
+            "Getting a sign-in code from GitHub.",
+            None,
+            Pending::begin(policy, clock),
+        )? {
+            Some(Ok(pending)) => pending,
+            Some(Err(why)) => return Ok(Err(why)),
+            None => return Ok(Ok(None)),
+        };
+        let code = pending.code();
+        let url = pending.url();
+        let message =
+            format!("Enter {code} on GitHub.\n{url}\nWaiting for you to authorize Halter.");
+        Ok(self
+            .until(&message, Some((code, url)), async {
+                let opening = open_github_browser(url, clock);
+                let finishing = pending.finish(policy, clock);
+                let ((), result) = tokio::join!(opening, finishing);
+                result
+            })?
+            .transpose())
+    }
+
+    fn until<T>(
+        &mut self,
+        message: &str,
+        copy: Option<(&str, &str)>,
+        work: impl Future<Output = T>,
+    ) -> io::Result<Option<T>> {
+        if let Some(page) = self.state.settings_page() {
+            page.github_waiting(message, copy.is_some());
+        }
+        let keys = key_names::this_machine();
+        wait_here(async {
+            let mut work = pin!(work);
+            loop {
+                self.screen.draw(|frame| draw(frame, self.state, self.facts, &keys, self.clock.now()))?;
+                if self.handover.stop_picking.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                tokio::select! {
+                    done = &mut work => return Ok(Some(done)),
+                    () = self.clock.sleep(FRAME) => match heard_meanwhile(self.state)? {
+                        Heard::Stop => return Ok(None),
+                        choice @ (Heard::CopyCode | Heard::CopyLink) => {
+                            if let Some((code, url)) = copy {
+                                let text = if matches!(choice, Heard::CopyCode) { code } else { url };
+                                let copied = self.handover.clipboard.copy(text, self.screen.backend_mut())?;
+                                self.state.take_copied(copied);
+                            }
+                        }
+                        Heard::Nothing | Heard::Something => {}
+                    }
+                }
+            }
+        }).map_err(io::Error::other)?
+    }
+}
+
+async fn open_github_browser(url: &str, clock: &impl Clock) {
+    use std::process::Stdio;
+
+    if crate::ui::clipboard::is_over_ssh(|key| std::env::var(key).ok()) {
+        return;
+    }
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg(url)
+        .current_dir(crate::ui::foreground::OUTSIDE_ANY_PROJECT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // If there's no browser here, the waiting page offers the same verified link to copy.
+    tokio::select! {
+        _ = command.status() => (),
+        () = clock.sleep(Duration::from_secs(2)) => (),
+    }
+}
+
 /// What came from the terminal while the page waits.
 enum Heard {
     Nothing,
     /// Something that the screen may show.
     Something,
+    CopyCode,
+    CopyLink,
     /// A key that stops what the page waits for.
     Stop,
 }
@@ -1090,6 +1353,11 @@ fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
     while input_came()? {
         match event::read()? {
             TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
+            TerminalEvent::Key(key) if key.modifiers.is_empty() => match key.code {
+                KeyCode::Char('c') => heard = Heard::CopyCode,
+                KeyCode::Char('l') => heard = Heard::CopyLink,
+                _ => {}
+            },
             TerminalEvent::FocusGained => state.focus = Focus::In,
             TerminalEvent::FocusLost => state.focus = Focus::Out,
             TerminalEvent::Resize(..) => heard = Heard::Something,
@@ -1347,6 +1615,11 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::StartServer(..)
         | SettingsAsk::FindServer(_)
         | SettingsAsk::AddServer(..)
+        | SettingsAsk::SignInGitHub
+        | SettingsAsk::OpenGitHubInstallation
+        | SettingsAsk::CheckGitHubRepositories(_)
+        | SettingsAsk::ReviewGitHub(_)
+        | SettingsAsk::EnableGitHub(_)
         | SettingsAsk::ApproveServer(_)
         | SettingsAsk::ShowInFull(_)
         | SettingsAsk::SwitchHook(_, false)

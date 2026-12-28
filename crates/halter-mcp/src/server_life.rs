@@ -243,7 +243,23 @@ impl<C: Clock> ServerLife<C> {
         if let Some(why) = &state.left_out {
             return Err(why.clone());
         }
-        // A file that was hidden from it may be open to it now, and a new start hides it again.
+        if state.running.is_some()
+            && let Some(reuse) = self.starter.can_reuse()
+        {
+            let can_reuse = tokio::select! {
+                biased;
+                reuse = reuse => reuse,
+                _ = patience.run_out() => return Err(format!(
+                    "The call stopped before Halter could check {server}. The call was never sent."
+                )),
+            };
+            if !can_reuse && let Some(running) = state.running.take() {
+                state.network.add(running.take_network_use());
+                // A forgotten credential must not be sent again just to close the connection.
+                drop(running);
+            }
+        }
+        // Reopen to hide a file that has become visible.
         let opened = state
             .running
             .take_if(|running| running.first_opened_path().is_some());

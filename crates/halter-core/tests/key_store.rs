@@ -91,6 +91,45 @@ fn the_keys_stored_under_a_name_come_all_at_once_and_no_others() {
 }
 
 #[test]
+fn github_sign_in_is_neither_a_named_key_nor_an_endpoint_key() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mcp = at("https://api.githubcopilot.com/mcp/");
+    let named = KeyOwner::Name("GITHUB_TOKEN".to_owned());
+    store.add(&KeyOwner::GitHub, KEY).unwrap();
+    store.add(&mcp, OTHER_KEY).unwrap();
+
+    assert_eq!(stored(&store, &KeyOwner::GitHub).as_deref(), Some(KEY));
+    assert_eq!(stored(&store, &mcp).as_deref(), Some(OTHER_KEY));
+    assert_eq!(stored(&store, &named), None);
+    assert!(store.named_keys().unwrap().is_empty());
+}
+
+#[test]
+fn a_late_github_refresh_cannot_restore_a_forgotten_sign_in() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let owner = KeyOwner::GitHub;
+    store.replace_if(&owner, None, Some(KEY)).unwrap();
+    let before = store.key_of(&owner).unwrap().unwrap();
+    store.replace_if(&owner, Some(&before), None).unwrap();
+
+    let late = store.replace_if(&owner, Some(&before), Some(OTHER_KEY));
+    assert!(matches!(
+        late,
+        Err(KeyStoreError::Changed(KeyOwner::GitHub))
+    ));
+    assert_eq!(stored(&store, &owner), None);
+
+    store.replace_if(&owner, None, Some(OTHER_KEY)).unwrap();
+    assert!(matches!(
+        store.replace_if(&owner, Some(&before), None),
+        Err(KeyStoreError::Changed(KeyOwner::GitHub))
+    ));
+    assert_eq!(stored(&store, &owner).as_deref(), Some(OTHER_KEY));
+}
+
+#[test]
 fn the_owners_with_a_key_are_told_from_those_without_one() {
     let scratch = Scratch::new();
     let store = scratch.store();

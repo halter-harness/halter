@@ -35,8 +35,8 @@ use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, Ser
 
 pub use changed_text::server_table;
 pub use extension_settings::{
-    ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
-    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name, server_name_for,
+    ExtensionSettings, GITHUB_MCP_URL, HookSettings, LocalServer, NoteSettings, SearchSettings,
+    ServerPlace, ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name, server_name_for,
 };
 pub use project_extensions::ProjectExtensions;
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};

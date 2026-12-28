@@ -1,5 +1,7 @@
 //! `halter mcp`: lists the MCP servers of the policy file, and whether each can be used.
 
+use std::sync::Arc;
+
 use halter_core::pins::ApprovedServer;
 use halter_core::policy::{ServerPlace, ServerSettings};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -8,6 +10,7 @@ use jiff::tz::TimeZone;
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::github_sign_in::GitHubServer;
 use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::word;
 use crate::mcp_servers::{LeftOut, is_switched_off, reason, usable, with_credentials};
@@ -107,6 +110,10 @@ async fn state(
         ServerPlace::Hosted { url, token } => {
             hosted_server(url.as_str(), token.as_deref(), &place.policy, credentials)
                 .map_err(off)?;
+        }
+        ServerPlace::GitHub { connection } => {
+            GitHubServer::new(connection, Arc::clone(&place.policy), credentials)
+                .map_err(|why| off(LeftOut::GitHub(why)))?;
         }
     }
     let day = day(approved.approved_at, &TimeZone::system());

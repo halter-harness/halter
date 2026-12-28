@@ -1,11 +1,14 @@
 //! What the settings page shows of each MCP server in the policy file.
 
+use std::sync::Arc;
+
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::{Policy, ServerPlace, ServerSettings, offered_tool_name};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 
 use crate::credentials::Credentials;
+use crate::github_sign_in::GitHubServer;
 use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::first_line;
@@ -206,6 +209,7 @@ fn listed(
     let (host, hosts) = match &settings.place {
         ServerPlace::Local(local) => (None, local.hosts.clone()),
         ServerPlace::Hosted { url, .. } => (url.host_str().map(str::to_owned), Vec::new()),
+        ServerPlace::GitHub { .. } => (Some("api.githubcopilot.com".to_owned()), Vec::new()),
     };
     // A server that is off and was never approved is one that waits for its review.
     let waits_for_review = approved.is_none() && !is_on;
@@ -259,6 +263,11 @@ fn can_be_used(
         ServerPlace::Hosted { url, token } => {
             hosted_server(url.as_str(), token.as_deref(), policy, credentials).map(|_| ())
         }
+        ServerPlace::GitHub { connection } => {
+            GitHubServer::new(connection, Arc::new(policy.clone()), credentials)
+                .map(|_| ())
+                .map_err(LeftOut::GitHub)
+        }
     }
 }
 
@@ -267,7 +276,7 @@ fn kind(why: &LeftOut) -> ProblemKind {
         LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved | LeftOut::NoTools => {
             ProblemKind::NeedsReview
         }
-        LeftOut::Address(_) => ProblemKind::LeftOut,
+        LeftOut::Address(_) | LeftOut::GitHub(_) => ProblemKind::LeftOut,
         LeftOut::Credential(_) => ProblemKind::StopsSessions,
     }
 }

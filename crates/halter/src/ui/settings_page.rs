@@ -49,6 +49,7 @@ mod add_server;
 mod advisor;
 mod allowed_hosts;
 mod explorers;
+mod github;
 mod hooks;
 mod joining;
 mod local_models;
@@ -67,6 +68,8 @@ use add_server::{AddServer, Stepped};
 use advisor::advisor;
 pub(crate) use allowed_hosts::taken_back;
 use explorers::explorers;
+use github::RepositoryAccess;
+pub(crate) use github::{GitHubOutcome, RepositoryStep};
 use hooks::HookOff;
 #[cfg(test)]
 pub(crate) use hooks::tests as hook_examples;
@@ -293,7 +296,7 @@ impl InForce {
     }
 
     /// Whether the model can call the tools of the MCP server `name`.
-    fn uses(&self, name: &str) -> bool {
+    pub(crate) fn uses(&self, name: &str) -> bool {
         self.servers.iter().any(|server| server == name) && !self.servers_off.contains(name)
     }
 
@@ -386,6 +389,14 @@ pub(crate) enum Asked {
     /// To add this MCP server to the policy file and store its keys, those of the given names also
     /// in the place of other ones.
     AddServer(Box<NewServer>, BTreeSet<String>),
+    /// To start or reuse a GitHub sign-in.
+    SignInGitHub,
+    OpenGitHubInstallation,
+    CheckGitHubRepositories(Box<RepositoryStep>),
+    ReviewGitHub(Box<crate::github_setup::Connection>),
+    /// To keep approval of these GitHub tools and turn them on in this project.
+    EnableGitHub(Box<crate::github_setup::Draft>),
+    StartNewSession,
     /// To put this text on the clipboard.
     Copy(String),
     /// To keep the user's yes to a server and turn it on.
@@ -460,6 +471,14 @@ enum Sheet {
     Servers,
     /// A step in adding one.
     AddServer(Box<AddServer>),
+    /// The built-in servers and the manual setup path.
+    ServerCatalog,
+    /// A GitHub sign-in in progress, with a code and link that can be copied.
+    GitHubWaiting(String, bool),
+    GitHubRepositories(Box<RepositoryStep>),
+    /// A GitHub connection whose tools are not enabled until the user approves them.
+    GitHubReview(Box<crate::github_setup::Draft>),
+    GitHubOutcome(GitHubOutcome),
     /// One of them.
     Server(String),
     /// What a server is, before it is started for a review.
@@ -586,6 +605,13 @@ enum OnReturn {
     StartServer(Box<ReadServer>, bool),
     /// To add a server, whose keys of these names also take the place of other ones.
     AddServer(Box<NewServer>, BTreeSet<String>),
+    SignInGitHub,
+    OpenGitHubInstallation,
+    CheckGitHubRepositories,
+    ReviewGitHub,
+    EnableGitHub(Box<crate::github_setup::Draft>),
+    StartNewSession,
+    Back,
     /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
     SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
@@ -777,7 +803,7 @@ impl SettingsPage {
             }
             Sheet::ReadServer(read) => servers.iter().all(|server| server.name != read.name),
             // It is over once the page takes in the file again.
-            Sheet::StartingServer(_) => true,
+            Sheet::StartingServer(_) | Sheet::GitHubWaiting(..) => true,
             Sheet::OfferingServer(server) => {
                 servers.iter().all(|other| other.name != server.read.name)
             }
@@ -863,6 +889,7 @@ impl SettingsPage {
             Sheet::Question(_) => code != KeyCode::Esc,
             Sheet::ReadServer(_) => is_yes,
             Sheet::AddServer(step) => step.follows() && code == KeyCode::Enter,
+            Sheet::GitHubReview(_) | Sheet::GitHubOutcome(_) => code == KeyCode::Enter,
             _ => false,
         };
         !waits || settled(sheet.shown_at, SETTLE, now)
@@ -900,13 +927,17 @@ impl SettingsPage {
                 return self.step(stepped);
             }
             Sheet::ReadServer(_) => return self.key_in_a_review(code),
-            Sheet::StartingServer(_) => return Asked::Nothing,
+            Sheet::StartingServer(_) | Sheet::GitHubWaiting(..) => return Asked::Nothing,
             Sheet::OfferingServer(_) if matches!(code, KeyCode::Char(_)) => {
                 return self.key_in_a_review(code);
             }
             Sheet::Settings
             | Sheet::OfferingServer(_)
             | Sheet::Servers
+            | Sheet::ServerCatalog
+            | Sheet::GitHubRepositories(_)
+            | Sheet::GitHubReview(_)
+            | Sheet::GitHubOutcome(_)
             | Sheet::Server(_)
             | Sheet::Tool(..)
             | Sheet::Skills
@@ -918,6 +949,11 @@ impl SettingsPage {
             | Sheet::Approvals
             | Sheet::Appearance
             | Sheet::Look(_) => {}
+        }
+        if matches!(code, KeyCode::Char('c' | 'C'))
+            && let Sheet::GitHubRepositories(step) = &self.sheet().sheet
+        {
+            return Asked::Copy(step.installation_url.clone());
         }
         let rows = self.rows(look);
         let last = rows.len().saturating_sub(1);
@@ -1044,6 +1080,62 @@ impl SettingsPage {
         self.said = None;
     }
 
+    /// Shows a cancellable GitHub sign-in, outside the saved settings.
+    pub(crate) fn github_waiting(&mut self, message: &str, has_code: bool) {
+        if matches!(self.sheet().sheet, Sheet::GitHubWaiting(..)) {
+            self.open.pop();
+        }
+        self.open.push(OpenSheet::new(
+            Sheet::GitHubWaiting(message.to_owned(), has_code),
+            0,
+        ));
+        self.said = None;
+    }
+
+    pub(crate) fn github_repositories(&mut self, step: RepositoryStep) {
+        self.leave_github_repositories();
+        let chosen = step.next_row();
+        self.open.push(OpenSheet::new(
+            Sheet::GitHubRepositories(Box::new(step)),
+            chosen,
+        ));
+        self.said = None;
+    }
+
+    fn leave_github_repositories(&mut self) {
+        if matches!(self.sheet().sheet, Sheet::GitHubRepositories(_)) {
+            self.open.pop();
+        }
+    }
+
+    /// Offers the account and tools that the user can enable in this project.
+    pub(crate) fn github_review(&mut self, draft: crate::github_setup::Draft) {
+        self.open
+            .push(OpenSheet::new(Sheet::GitHubReview(Box::new(draft)), 0));
+        self.said = None;
+    }
+
+    pub(crate) fn github_outcome(&mut self, outcome: GitHubOutcome) {
+        if self.is_broken() {
+            return;
+        }
+        self.leave_github_repositories();
+        if !outcome.failed() && matches!(self.sheet().sheet, Sheet::ServerCatalog) {
+            self.open.pop();
+            if let Some(index) = self
+                .file
+                .servers
+                .iter()
+                .position(|server| server.name == crate::github_setup::NAME)
+            {
+                self.sheet_mut().chosen = index;
+            }
+        }
+        self.open
+            .push(OpenSheet::new(Sheet::GitHubOutcome(outcome), 0));
+        self.said = None;
+    }
+
     /// Shows what came of starting a server for its review.
     pub(crate) fn show_started(&mut self, started: Started) {
         let sheet = match started {
@@ -1073,6 +1165,7 @@ impl SettingsPage {
                 let hook = self.file.hooks.get(chosen);
                 hook.map(|hook| Asked::ShowScript(hook.command.clone()))
             }
+            Sheet::GitHubReview(ref draft) => Some(Asked::ShowInFull(draft.details())),
             _ => None,
         };
         shown.unwrap_or(Asked::Nothing)
@@ -1151,6 +1244,43 @@ impl SettingsPage {
                 Asked::StartServer(server, with_credentials)
             }
             Some(OnReturn::AddServer(server, replace)) => Asked::AddServer(server, replace),
+            Some(OnReturn::SignInGitHub) => {
+                if matches!(self.sheet().sheet, Sheet::GitHubOutcome(_)) {
+                    self.open.pop();
+                }
+                Asked::SignInGitHub
+            }
+            Some(OnReturn::OpenGitHubInstallation) => {
+                let sheet = self.sheet_mut();
+                if let Sheet::GitHubRepositories(step) = &mut sheet.sheet {
+                    step.access = RepositoryAccess::NotChecked;
+                    sheet.chosen = 1;
+                }
+                Asked::OpenGitHubInstallation
+            }
+            Some(OnReturn::CheckGitHubRepositories) => match &self.sheet().sheet {
+                Sheet::GitHubRepositories(step) => Asked::CheckGitHubRepositories(step.clone()),
+                _ => Asked::Nothing,
+            },
+            Some(OnReturn::ReviewGitHub) => match &self.sheet().sheet {
+                Sheet::GitHubRepositories(step)
+                    if matches!(step.access, RepositoryAccess::Verified(_)) =>
+                {
+                    Asked::ReviewGitHub(Box::new(step.connection.clone()))
+                }
+                _ => Asked::Nothing,
+            },
+            Some(OnReturn::EnableGitHub(draft)) => {
+                self.open.pop();
+                self.leave_github_repositories();
+                Asked::EnableGitHub(draft)
+            }
+            Some(OnReturn::StartNewSession) => Asked::StartNewSession,
+            Some(OnReturn::Back) => {
+                self.open.pop();
+                self.said = None;
+                Asked::Nothing
+            }
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
@@ -1181,6 +1311,10 @@ impl SettingsPage {
             Sheet::Question(question) => question.no(),
             Sheet::ReadServer(_) | Sheet::OfferingServer(_) => LEAVE_IT_OFF,
             Sheet::StartingServer(_) => "stop it",
+            Sheet::GitHubWaiting(..) | Sheet::GitHubRepositories(_) => "cancel",
+            Sheet::GitHubReview(_) => "go back",
+            Sheet::GitHubOutcome(outcome) if outcome.failed() => "back to the server picker",
+            Sheet::GitHubOutcome(_) => "back to MCP servers",
             Sheet::AddServer(_) => "cancel",
             _ if self.open.len() == 1 => "close",
             _ => "go back",
@@ -1201,6 +1335,25 @@ impl SettingsPage {
         }
         if let Sheet::AddServer(step) = &self.sheet().sheet {
             return step.keys(names);
+        }
+        if let Sheet::GitHubWaiting(_, has_code) = &self.sheet().sheet {
+            return if *has_code {
+                vec![
+                    KeyHint::new("c", "copy the code"),
+                    KeyHint::new("l", "copy the GitHub link"),
+                ]
+            } else {
+                Vec::new()
+            };
+        }
+        if let Sheet::GitHubOutcome(outcome) = &self.sheet().sheet {
+            return vec![KeyHint::new(names.send, outcome.action().does)];
+        }
+        if let Sheet::GitHubReview(_) = &self.sheet().sheet {
+            return vec![
+                KeyHint::new(names.send, "enable GitHub for this project"),
+                KeyHint::new("d", "show tool details"),
+            ];
         }
         if let Sheet::StartingServer(_) = &self.sheet().sheet {
             return Vec::new();
@@ -1242,6 +1395,10 @@ impl SettingsPage {
                     let again = "start it with its credentials, which can list more tools";
                     keys.push(KeyHint::new("c", again));
                 }
+            }
+            Sheet::GitHubRepositories(_) => {
+                keys.push(KeyHint::new("c", "copy the GitHub link"));
+                return keys;
             }
             Sheet::Skills => keys.push(KeyHint::new("d", "show SKILL.md")),
             Sheet::Hooks => keys.push(KeyHint::new("d", "show the script")),
@@ -1286,6 +1443,12 @@ impl SettingsPage {
             let end = lines.len();
             return PageLines::all_in_sight(lines, 0..end);
         }
+        if let Sheet::GitHubWaiting(message, _) = &sheet.sheet {
+            let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+            lines.extend(paragraph(message, room, theme.quiet));
+            let end = lines.len();
+            return PageLines::all_in_sight(lines, 0..end);
+        }
         if let Sheet::StartingServer(name) = &sheet.sheet {
             let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
             let words = server_steps::while_it_starts(name);
@@ -1316,7 +1479,18 @@ impl SettingsPage {
             return PageLines::all_in_sight(lines, field..end);
         }
         let tables = tables(&sheet.sheet, policy, &self.file, &self.in_force, look);
-        let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+        let heading = match &sheet.sheet {
+            Sheet::GitHubOutcome(outcome) => {
+                let (mark, colour) = if outcome.failed() {
+                    (marks::FAILED, theme.red)
+                } else {
+                    (marks::PASSED, theme.green)
+                };
+                title(&format!("{mark} {}", outcome.title())).style(Style::new().fg(colour))
+            }
+            _ => title(&sheet.sheet.title()),
+        };
+        let mut lines = vec![heading, Line::default()];
         if let Sheet::OfferingServer(server) = &sheet.sheet {
             lines.extend(server_steps::facts(&server.read, room, theme));
             lines.extend([Line::default(), Line::default()]);
@@ -1592,6 +1766,11 @@ impl Sheet {
             Sheet::StartingServer(name) => return format!("Starting MCP server {name}"),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
+            Sheet::ServerCatalog => "Add an MCP server",
+            Sheet::GitHubWaiting(..) => "Sign in with GitHub",
+            Sheet::GitHubRepositories(_) => "Choose GitHub repositories",
+            Sheet::GitHubReview(_) => "Enable GitHub",
+            Sheet::GitHubOutcome(outcome) => outcome.title(),
             Sheet::AddServer(_) => "Add an MCP server",
             Sheet::Skills => "Skills",
             Sheet::Hooks => "Hooks",
@@ -1659,7 +1838,14 @@ fn tables(
         Sheet::Servers => {
             let add = Table {
                 headings: Vec::new(),
-                rows: vec![add_server::add_row()],
+                rows: vec![if crate::github_sign_in::configured() {
+                    let mut add = add_server::add_row();
+                    add.about = vec!["Choose a server or add a custom one.".to_owned()];
+                    add.then = OnReturn::Open(Sheet::ServerCatalog);
+                    add
+                } else {
+                    add_server::add_row()
+                }],
             };
             if servers.is_empty() {
                 vec![add]
@@ -1667,11 +1853,46 @@ fn tables(
                 vec![servers::servers_table(servers, in_force), add]
             }
         }
+        Sheet::ServerCatalog => {
+            let mut custom = add_server::add_row();
+            custom.name = "Custom server".to_owned();
+            let github = github_picker_row(policy);
+            vec![Table {
+                headings: Vec::new(),
+                rows: vec![github, custom],
+            }]
+        }
+        Sheet::GitHubRepositories(step) => vec![Table {
+            headings: Vec::new(),
+            rows: step.rows(),
+        }],
+        Sheet::GitHubReview(draft) => vec![Table {
+            headings: Vec::new(),
+            rows: vec![github_review_row(draft, in_force)],
+        }],
+        Sheet::GitHubOutcome(outcome) => vec![Table {
+            headings: Vec::new(),
+            rows: vec![outcome.action()],
+        }],
         Sheet::Server(name) => {
             let server = servers.iter().find(|server| server.name == *name);
             server.map_or_else(
                 || vec![no_rows()],
-                |server| servers::server_tables(server, servers, in_force),
+                |server| {
+                    let mut tables = servers::server_tables(server, servers, in_force);
+                    if is_managed_github(policy, name)
+                        && let Some(url) = crate::github_repositories::installation_url()
+                    {
+                        tables.push(Table {
+                            headings: Vec::new(),
+                            rows: vec![github::repository_link_row(vec![
+                                "Manage the repositories the app can access on GitHub.".to_owned(),
+                                url,
+                            ])],
+                        });
+                    }
+                    tables
+                },
             )
         }
         Sheet::Tool(name, tool) => {
@@ -1719,7 +1940,77 @@ fn tables(
         | Sheet::AddServer(_)
         | Sheet::Question(_)
         | Sheet::ReadServer(_)
-        | Sheet::StartingServer(_) => vec![no_rows()],
+        | Sheet::StartingServer(_)
+        | Sheet::GitHubWaiting(..) => vec![no_rows()],
+    }
+}
+
+fn is_managed_github(policy: &Policy, name: &str) -> bool {
+    policy.extensions.servers.get(name).is_some_and(|server| {
+        matches!(
+            server.place,
+            halter_core::policy::ServerPlace::GitHub { .. }
+        )
+    })
+}
+
+fn github_picker_row(policy: &Policy) -> Row {
+    let name = crate::github_setup::NAME;
+    let enabled =
+        policy.extensions.project_servers.contains(name) && is_managed_github(policy, name);
+    let (value, about, does, then) = if enabled {
+        (
+            "Enabled",
+            "GitHub is already enabled for this project. Manage it under MCP servers.",
+            "manage GitHub",
+            OnReturn::Open(Sheet::Server(name.to_owned())),
+        )
+    } else {
+        (
+            "",
+            "Read and update issues and pull requests. Halter opens GitHub to sign in.",
+            "sign in with GitHub",
+            OnReturn::SignInGitHub,
+        )
+    };
+    Row {
+        name: "GitHub".to_owned(),
+        value: value.to_owned(),
+        more: Vec::new(),
+        about: vec![about.to_owned()],
+        does: does.to_owned(),
+        then,
+        removes: None,
+    }
+}
+
+fn github_review_row(draft: &crate::github_setup::Draft, in_force: &InForce) -> Row {
+    let mut words = vec![
+        format!(
+            "Signed in as @{}. GitHub controls which repositories and actions this account can access.",
+            draft.login()
+        ),
+        draft.summary(),
+        "Tool arguments go to GitHub. Tool results can be read by the model.".to_owned(),
+    ];
+    if in_force.when_asked == WhenAsked::Allow {
+        words.push("This session allows gated calls without asking you.".to_owned());
+    } else if in_force.when_asked == WhenAsked::Refuse {
+        words.push("This session refuses gated calls without asking you.".to_owned());
+    }
+    if let Some(cost) = &in_force.uncached_once {
+        words.push(format!(
+            "One model request may read the conversation without the cache: {cost}."
+        ));
+    }
+    Row {
+        name: "Enable for this project".to_owned(),
+        value: String::new(),
+        more: Vec::new(),
+        about: words,
+        does: "enable GitHub for this project".to_owned(),
+        then: OnReturn::EnableGitHub(Box::new(draft.clone())),
+        removes: None,
     }
 }
 
@@ -2195,6 +2486,172 @@ pub(crate) mod tests {
     use super::*;
     use crate::ui::key_names::MAC;
     use crate::ui::theme::DARK;
+
+    #[test]
+    fn github_device_sign_in_shows_a_copyable_code_until_cancelled() {
+        let mut page = SettingsPage::new(file(""), in_force());
+        page.github_waiting(
+            "Enter AB12-CD34 on GitHub.\nhttps://github.com/login/device",
+            true,
+        );
+
+        assert!(text(&page).contains("AB12-CD34"));
+        assert_eq!(
+            page.keys(&MAC, LOOK),
+            [
+                KeyHint::new("c", "copy the code"),
+                KeyHint::new("l", "copy the GitHub link"),
+            ]
+        );
+        assert_eq!(page.escape(), "cancel");
+        assert_eq!(press(&mut page, KeyCode::Esc), Asked::Nothing);
+        assert!(!text(&page).contains("AB12-CD34"));
+    }
+
+    fn github_picker() -> SettingsPage {
+        let mut page = SettingsPage::new(file(""), in_force());
+        page.open.extend([
+            OpenSheet::new(Sheet::Servers, 0),
+            OpenSheet::new(Sheet::ServerCatalog, 0),
+        ]);
+        page
+    }
+
+    fn repository_step() -> RepositoryStep {
+        let connection = crate::github_setup::tests::signed_in_for_test(Policy::default());
+        RepositoryStep::new(
+            connection,
+            "https://github.com/apps/example/installations/new".to_owned(),
+        )
+    }
+
+    #[test]
+    fn github_needs_a_verified_repository_before_project_review() {
+        let mut page = github_picker();
+        let mut step = repository_step();
+        step.access = RepositoryAccess::NotFound;
+        page.github_repositories(step.clone());
+
+        assert!(text(&page).contains("Choose repositories on GitHub"));
+        assert!(!text(&page).contains("Continue"));
+        assert_eq!(
+            press(&mut page, KeyCode::Char('c')),
+            Asked::Copy(step.installation_url.clone())
+        );
+        assert_eq!(press(&mut page, RETURN), Asked::OpenGitHubInstallation);
+        assert!(matches!(
+            press(&mut page, RETURN),
+            Asked::CheckGitHubRepositories(_)
+        ));
+
+        step.access = RepositoryAccess::CheckFailed("GitHub could not check access.".to_owned());
+        page.github_repositories(step.clone());
+        assert!(text(&page).contains("GitHub could not check access."));
+        assert!(!text(&page).contains("Continue"));
+
+        step.access = RepositoryAccess::Verified("example/private-test".to_owned());
+        page.github_repositories(step.clone());
+        assert!(text(&page).contains("example/private-test"));
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::ReviewGitHub(Box::new(step.connection))
+        );
+
+        assert_eq!(press(&mut page, KeyCode::Up), Asked::Nothing);
+        assert_eq!(press(&mut page, RETURN), Asked::OpenGitHubInstallation);
+        assert!(!text(&page).contains("Continue"));
+        assert_eq!(press(&mut page, KeyCode::Esc), Asked::Nothing);
+        assert!(matches!(page.sheet().sheet, Sheet::ServerCatalog));
+    }
+
+    #[test]
+    fn the_github_review_has_one_action_and_details_are_optional() {
+        let mut page = github_picker();
+        let draft = crate::github_setup::tests::draft_for_review();
+        page.github_review(draft.clone());
+
+        assert_eq!(page.rows(LOOK).len(), 1);
+        assert!(text(&page).contains("Signed in as @example"));
+        assert!(text(&page).contains("Always allow: 1"));
+        assert!(!text(&page).contains("issue_read"));
+        assert!(
+            page.keys(&MAC, LOOK)
+                .contains(&KeyHint::new("d", "show tool details"))
+        );
+        assert!(
+            matches!(press(&mut page, KeyCode::Char('d')), Asked::ShowInFull(details) if details.contains("issue_read"))
+        );
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::EnableGitHub(Box::new(draft))
+        );
+    }
+
+    #[test]
+    fn github_success_does_not_send_the_user_back_to_the_picker() {
+        let mut page = github_picker();
+        page.github_outcome(GitHubOutcome::NeedsNewSession(None));
+
+        assert!(text(&page).contains("✓ GitHub enabled"));
+        assert_eq!(
+            page.lines(LOOK, 100, &DARK).lines[0].style.fg,
+            Some(DARK.green)
+        );
+        assert_eq!(press(&mut page, RETURN), Asked::StartNewSession);
+        assert_eq!(press(&mut page, KeyCode::Esc), Asked::Nothing);
+        assert!(matches!(page.sheet().sheet, Sheet::Servers));
+
+        let mut page = github_picker();
+        page.github_outcome(GitHubOutcome::Ready);
+        assert!(text(&page).contains("ready to use in this session"));
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert!(matches!(page.sheet().sheet, Sheet::Servers));
+    }
+
+    #[test]
+    fn the_picker_manages_github_once_it_is_enabled_for_the_project() {
+        let mut page = github_picker();
+        let mut configured =
+            file("[mcp.github]\ngithub_connection = \"0123456789abcdef0123456789abcdef\"\n");
+        let policy = configured.policy.as_mut().unwrap();
+        policy
+            .extensions
+            .project_servers
+            .insert("github".to_owned());
+        configured
+            .servers
+            .push(server_examples::server("github", true));
+        page.file_is(configured, in_force(), None, LOOK);
+
+        assert_eq!(page.rows(LOOK)[0].value, "Enabled");
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert!(matches!(&page.sheet().sheet, Sheet::Server(name) if name == "github"));
+    }
+
+    #[test]
+    fn github_failures_explain_what_happened_and_allow_retry_or_back() {
+        let mut page = github_picker();
+        page.github_waiting("Waiting for GitHub", false);
+        page.file_is(file(""), in_force(), None, LOOK);
+        page.github_outcome(GitHubOutcome::SignInFailed("The code expired.".to_owned()));
+
+        assert!(text(&page).contains("✗ Could not connect to GitHub"));
+        assert!(text(&page).contains("The code expired."));
+        assert_eq!(
+            page.lines(LOOK, 100, &DARK).lines[0].style.fg,
+            Some(DARK.red)
+        );
+        assert_eq!(press(&mut page, RETURN), Asked::SignInGitHub);
+        assert!(matches!(page.sheet().sheet, Sheet::ServerCatalog));
+
+        page.github_outcome(GitHubOutcome::EnableFailed(
+            "Could not save policy.toml.".to_owned(),
+        ));
+        assert!(text(&page).contains("✗ Could not enable GitHub"));
+        assert!(text(&page).contains("Could not save policy.toml."));
+        assert_eq!(press(&mut page, KeyCode::Esc), Asked::Nothing);
+        assert!(matches!(page.sheet().sheet, Sheet::ServerCatalog));
+    }
 
     #[test]
     fn a_page_that_lacks_one_row_gives_up_an_empty_one_above_the_words() {

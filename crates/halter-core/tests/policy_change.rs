@@ -536,6 +536,20 @@ fn tracker(credentials: &[&str], hosts: &[&str]) -> LocalServer {
 }
 
 #[tokio::test]
+async fn a_managed_github_approval_cannot_change_a_replacement_server() {
+    let scratch =
+        Scratch::with("[mcp.github]\ngithub_connection = \"0123456789abcdef0123456789abcdef\"\n");
+    let shown = scratch.read();
+    let replacement = "[mcp.github]\nurl = \"https://mcp.example/\"\n";
+    fs::write(scratch.file(), replacement).unwrap();
+    for change in [server("github", true), tool("issue_read", ToolWord::Read)] {
+        let result = scratch.change_shown(&shown, &change).await.unwrap();
+        assert!(matches!(result, ChangeOutcome::NotWritten(_)));
+        assert_eq!(scratch.text(), replacement);
+    }
+}
+
+#[tokio::test]
 async fn a_new_server_goes_to_the_end_of_the_file_and_is_on_nowhere() {
     let before = "# mine\n[mcp.docs]\nurl = \"https://docs.example/\" # the manual\n";
     let command = "command = [\"/opt/tracker/serve\", \"--say\", \"a 'b'\"]\n";

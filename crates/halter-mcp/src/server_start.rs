@@ -14,6 +14,9 @@ use crate::hosted_server::HostedServer;
 pub type StartingServer<'a> =
     Pin<Box<dyn Future<Output = Result<StartedServer, NotStarted>> + Send + 'a>>;
 
+/// Checks whether a running server can still use the context it opened with.
+pub type ReuseServer<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// The end of a server's program under way.
 pub type EndingProgram = Pin<Box<dyn Future<Output = String> + Send>>;
 
@@ -26,6 +29,12 @@ pub trait StartServer: Debug + Send + Sync {
     /// Starts the program. It returns once the program runs, which says nothing yet of whether
     /// it speaks the protocol.
     fn start(&self) -> StartingServer<'_>;
+
+    /// Whether a running connection can be reused before the next call. A managed credential may
+    /// have been removed or renewed by another process; a new start checks the approved tools again.
+    fn can_reuse(&self) -> Option<ReuseServer<'_>> {
+        None
+    }
 }
 
 /// A server that was just started, and how to talk to it.
