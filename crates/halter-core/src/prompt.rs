@@ -176,7 +176,6 @@ mod tests {
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
-    use crate::cut_off_reply::CUT_OFF_REPLY_TEXT;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
@@ -198,6 +197,7 @@ mod tests {
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
     use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
+    use crate::reply_reminder::{CUT_OFF_REPLY_TEXT, EMPTY_REPLY_TEXT, TYPED_CALL_TEXT};
     use crate::reviewer::{ATTACHED_NAMES, REVIEWER_INSTRUCTIONS};
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
@@ -241,6 +241,17 @@ mod tests {
                 ERROR_LINES_LINE,
             ),
             ("Line after them", GOES_ON_LINE),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
+    }
+
+    /// The messages after a reply that nothing can be done with.
+    fn reply_reminders() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Message after a reply that was cut off", CUT_OFF_REPLY_TEXT),
+            ("Message after an empty reply", EMPTY_REPLY_TEXT),
+            ("Message after a call written as text", TYPED_CALL_TEXT),
         ]
         .into_iter()
         .map(|(name, text)| (name, text.as_bytes().to_vec()))
@@ -319,11 +330,8 @@ mod tests {
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
             ),
-            (
-                "Message after a reply that was cut off",
-                CUT_OFF_REPLY_TEXT.as_bytes().to_vec(),
-            ),
         ]);
+        texts.extend(reply_reminders());
         texts.extend(rewind_messages());
         texts.extend([
             (

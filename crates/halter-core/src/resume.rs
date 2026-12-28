@@ -16,7 +16,6 @@ use crate::call_gate::findings_text;
 use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
 use crate::compaction::can_shorten;
-use crate::cut_off_reply;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
 use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
@@ -26,13 +25,14 @@ use crate::hook::Hook;
 use crate::job_input::JOB;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
-use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
+use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest};
 use crate::more_tools::{MoreTools, manifest_now, system_prompt_now};
 use crate::person_at::PersonAt;
 use crate::policy::Policy;
 use crate::prompt::{ADDED_TOOLS_TEXT, EXPLORE_TEXT};
 use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
+use crate::reply_reminder::{Unusable, end_at_last_reply, is_told};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
 use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
@@ -914,27 +914,21 @@ fn step_in_prompt(
     };
     let turn_lines = &lines[turn_at + 1..];
     let reply = turn_lines.iter().enumerate().find_map(|(at, line)| {
-        let Entry::AssistantMessage { stop, blocks, .. } = &line.entry else {
+        let Entry::AssistantMessage { blocks, .. } = &line.entry else {
             return None;
         };
-        Some((at, *stop, blocks))
+        Some((at, blocks))
     });
-    let Some((reply_at, stop, blocks)) = reply else {
+    let Some((reply_at, blocks)) = reply else {
         return Ok(after_failures(prompt, turn, turn_lines, record));
     };
-    let cut_short = match stop {
-        StopReason::EndTurn | StopReason::ToolUse => None,
-        StopReason::OutputLimit => Some(EndReason::OutputLimit),
-        StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
-        StopReason::Refused => Some(EndReason::Refused),
-    };
-    if stop == StopReason::OutputLimit && cut_off_reply::is_told(record) {
+    if Unusable::last_reply(record).is_some() && is_told(record) {
         return Ok(Step::CallModel {
             prompt,
             turn: turn + 1,
         });
     }
-    if let Some(end) = cut_short {
+    if let Some(end) = end_at_last_reply(record) {
         return Ok(Step::EndPrompt { prompt, end });
     }
     let reply_calls = calls(blocks);
@@ -1238,7 +1232,7 @@ mod tests {
     use crate::event::{CompactionCause, SessionChange, ToolStatus, Totals};
     use crate::extensions::{HookEnding, HookTime};
     use crate::job_ending::JobEnding;
-    use crate::model::{Block, Provider, ProviderContent, Usage};
+    use crate::model::{Block, Provider, ProviderContent, StopReason, Usage};
     use crate::profile::ContextSettings;
 
     /// The lines of `entries` numbered from 0, each the child of the one before it. A record that
@@ -1289,7 +1283,7 @@ mod tests {
     }
 
     fn reply(stop: StopReason, call_ids: &[&str]) -> Entry {
-        let blocks = call_ids
+        let calls = call_ids
             .iter()
             .map(|id| Block::ToolCall {
                 id: (*id).to_owned(),
@@ -1297,6 +1291,15 @@ mod tests {
                 input: json!({"command": "ls"}),
             })
             .collect();
+        reply_of(stop, calls)
+    }
+
+    fn answer() -> Entry {
+        let text = "days_between returns whole days.".to_owned();
+        reply_of(StopReason::EndTurn, vec![Block::Text { text }])
+    }
+
+    fn reply_of(stop: StopReason, blocks: Vec<Block>) -> Entry {
         Entry::AssistantMessage {
             turn: 1,
             stop,
@@ -1877,12 +1880,12 @@ mod tests {
             (StopReason::Refused, EndReason::Refused),
             (StopReason::EndTurn, EndReason::Completed),
         ] {
-            let ids: &[&str] = if stop == StopReason::EndTurn {
-                &[]
+            let last = if stop == StopReason::EndTurn {
+                answer()
             } else {
-                &["a"]
+                reply(stop, &["a"])
             };
-            let got = step(vec![prompt(1), turn(1), reply(stop, ids)]);
+            let got = step(vec![prompt(1), turn(1), last]);
             assert!(
                 matches!(&got, Step::EndPrompt { end: got_end, .. } if *got_end == end),
                 "{stop:?} gave {got:?}"
@@ -1900,7 +1903,6 @@ mod tests {
 
     #[test]
     fn an_answer_with_a_message_it_has_not_seen_takes_another_turn() {
-        let answer = || reply(StopReason::EndTurn, &[]);
         assert!(matches!(
             step(vec![prompt(1), turn(1), message(), answer()]),
             Step::CallModel { turn: 2, .. }
@@ -1929,7 +1931,6 @@ mod tests {
 
     #[test]
     fn a_record_that_ends_right_after_a_guard_message_resumes_with_the_call_it_was_due() {
-        let answer = || reply(StopReason::EndTurn, &[]);
         assert!(matches!(
             step(vec![prompt(1), turn(1), answer(), guard_message()]),
             Step::CallModel { prompt: 1, turn: 2 }

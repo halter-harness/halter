@@ -1570,6 +1570,19 @@
               ]
             },
             {
+              "description": "The model's reply was empty or held a tool call written as text, so nobody knows whether\nthe work is done.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "no_usable_reply"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
               "description": "The conversation outgrew the model's context window, or the limit it is kept under.",
               "type": "object",
               "properties": {
@@ -1916,6 +1929,19 @@
             "reason": {
               "type": "string",
               "const": "output_limit"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model's reply was empty or held a tool call written as text, so nobody knows whether\nthe work is done.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "no_usable_reply"
             }
           },
           "required": [
@@ -3488,6 +3514,16 @@
           "description": "Tells the model that its reply was cut off at the output limit, so that it goes on.",
           "type": "string",
           "const": "cut_off_reply"
+        },
+        {
+          "description": "Tells the model that its reply was empty, so that it goes on.",
+          "type": "string",
+          "const": "empty_reply"
+        },
+        {
+          "description": "Tells the model that it wrote a tool call as text, so that it makes the call.",
+          "type": "string",
+          "const": "typed_call"
         }
       ]
     },

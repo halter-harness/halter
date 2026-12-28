@@ -954,6 +954,9 @@ async fn a_prompt_that_stopped_early_says_why() {
         Ok(reply(StopReason::OutputLimit, vec![text("Once upon")])),
         Ok(reply(StopReason::OutputLimit, vec![text("Once upon")])),
         Ok(reply(StopReason::OutputLimit, vec![text("Once upon")])),
+        Ok(done("")),
+        Ok(done("<tool_call><function=shell>")),
+        Ok(done("")),
     ]);
     let mut editor = editor(&scratch, model);
     editor.open(&scratch).await;
@@ -961,6 +964,11 @@ async fn a_prompt_that_stopped_early_says_why() {
         ("max_turn_requests", "Stopped at the cap on model calls."),
         ("end_turn", "The model declined to answer."),
         ("max_tokens", "The reply was cut off at its length limit."),
+        (
+            "end_turn",
+            "Stopped: the model gave an empty reply or wrote a tool call as text, so the work may \
+             not be done.",
+        ),
     ] {
         let (mut updates, answer) = editor.ask("session/prompt", prompt("s1", "Go on.")).await;
         assert_eq!(updates.pop(), Some(said(why)));

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::{
     DONE, Running, Scratch, clock, close, edit, finished, model, no_checkpoint, open, reply, said,
-    send, shell, start, started, stopped, within_3_seconds,
+    say, send, shell, start, started, stopped, within_3_seconds,
 };
 
 /// What a copy says after its first group, when more are to come.
@@ -463,7 +463,7 @@ async fn the_first_snapshot_waits_for_the_whole_copy_again_however_long_the_firs
     let checkpoints = scratch.store(&policy.checkpoints).await;
     let setup = scratch.setup(&clock, policy, checkpoints, WhenAsked::Refuse);
     let call = |id| shell(id, "true");
-    let end = reply(StopReason::EndTurn, Vec::new());
+    let end = reply(StopReason::EndTurn, vec![say("done")]);
     let replies = [vec![call("call_1")], vec![call("call_2"), call("call_3")]];
     let [first, second] = replies.map(|calls| reply(StopReason::ToolUse, calls));
     let replies = vec![first, end, second];

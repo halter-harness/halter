@@ -85,8 +85,8 @@ pub enum ContextError {
 ///   or `tool_use` with text or a tool call in it, becomes an assistant message, followed by
 ///   one message holding a result for every tool call it made, in the order of the calls. A
 ///   reply that was cut off or refused is left out, and so is one with no text and no call,
-///   which both API formats refuse in the middle of a history. Lines that are not messages,
-///   such as `turn_started`, are left out too.
+///   which both API formats refuse in the middle of a history. White space is no text. Lines
+///   that are not messages, such as `turn_started`, are left out too.
 /// - A reply of another model than the one in force keeps its text and its calls and loses that
 ///   model's own copy, with the reasoning in it. Its calls get ids made from their place in the
 ///   conversation, since some models use one id twice and some providers refuse the form of another's.
@@ -703,7 +703,15 @@ fn cleared_line(output_file: Option<&str>) -> String {
 /// Whether a reply goes back to the model: it was not cut off and holds a text or a call. One with
 /// nothing but reasoning does not.
 pub(crate) fn goes_back(stop: StopReason, blocks: &[Block]) -> bool {
-    is_complete(stop) && !blocks.is_empty()
+    is_complete(stop) && holds_something(blocks)
+}
+
+/// Whether a reply holds a call or a text that is more than white space.
+pub(crate) fn holds_something(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Text { text } => !text.trim().is_empty(),
+        Block::ToolCall { .. } | Block::MalformedToolCall { .. } => true,
+    })
 }
 
 /// Whether a reply was finished, so its tool calls run and it is sent back on later turns.

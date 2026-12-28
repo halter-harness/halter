@@ -17,16 +17,16 @@ const REMINDER: &str = "Your last reply was cut off at the output limit, so none
                         and none of its tool calls ran. Think briefly, then take the next step. \
                         Write a long file in several smaller calls.\n";
 
-fn cut_off() -> Result<ModelReply, ModelFailure> {
+pub(super) fn cut_off() -> Result<ModelReply, ModelFailure> {
     reply(StopReason::OutputLimit, vec![shell("cut", "touch ran")])
 }
 
-fn runs(id: &str) -> Result<ModelReply, ModelFailure> {
+pub(super) fn runs(id: &str) -> Result<ModelReply, ModelFailure> {
     let command = format!("echo {id} >> ledger");
     reply(StopReason::ToolUse, vec![shell(id, &command)])
 }
 
-fn user(text: &str) -> Message {
+pub(super) fn user(text: &str) -> Message {
     Message::User {
         text: text.to_owned(),
         pictures: Vec::new(),
@@ -51,7 +51,7 @@ fn reminders(lines: &[Line]) -> Vec<&str> {
 }
 
 /// The numbers of the turns, once for one that was started again.
-fn turns(lines: &[Line]) -> Vec<u32> {
+pub(super) fn turns(lines: &[Line]) -> Vec<u32> {
     let started = lines.iter().filter_map(|line| match line.entry {
         Entry::TurnStarted { turn, .. } => Some(turn),
         _ => None,
@@ -61,7 +61,7 @@ fn turns(lines: &[Line]) -> Vec<u32> {
     turns
 }
 
-fn write_record(scratch: &Scratch, lines: &[Line]) {
+pub(super) fn write_record(scratch: &Scratch, lines: &[Line]) {
     let text: String = lines
         .iter()
         .map(|line| serde_json::to_string(line).unwrap() + "\n")
@@ -237,7 +237,7 @@ async fn stopped_after_cut_off_replies(cut_offs: usize) -> Scratch {
 
 /// Opens a stopped session so that it stays open, long after its prompt's time would have run
 /// out, sends `command` and closes it once a prompt has ended.
-async fn answered(
+pub(super) async fn answered(
     scratch: &Scratch,
     command: Command,
     script: Vec<Result<ModelReply, ModelFailure>>,
@@ -266,7 +266,7 @@ async fn answered(
     (lines, model)
 }
 
-fn ends(lines: &[Line]) -> Vec<EndReason> {
+pub(super) fn ends(lines: &[Line]) -> Vec<EndReason> {
     let end = |line: &Line| match &line.entry {
         Entry::PromptEnded { end, .. } => Some(end.clone()),
         _ => None,

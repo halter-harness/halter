@@ -645,6 +645,12 @@ fn guard_message(guard: Guard, text: &str) -> String {
             "cut-off reply: the output limit was reached, so the model was asked to go on\n"
                 .to_owned()
         }
+        Guard::EmptyReply => "empty reply: the model was asked to go on\n".to_owned(),
+        Guard::TypedCall => {
+            "typed call: a tool call was written as text, so nothing ran and the model was asked to \
+             make it\n"
+                .to_owned()
+        }
     }
 }
 
@@ -1372,6 +1378,15 @@ mod tests {
         assert_eq!(
             guard_message(Guard::CutOffReply, "Go on."),
             "cut-off reply: the output limit was reached, so the model was asked to go on\n"
+        );
+        assert_eq!(
+            guard_message(Guard::EmptyReply, "Go on."),
+            "empty reply: the model was asked to go on\n"
+        );
+        assert_eq!(
+            guard_message(Guard::TypedCall, "Go on."),
+            "typed call: a tool call was written as text, so nothing ran and the model was asked \
+             to make it\n"
         );
     }
 
