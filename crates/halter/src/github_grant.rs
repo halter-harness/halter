@@ -611,13 +611,14 @@ pub(crate) mod tests {
         drop(lock);
         clock.advance(Duration::from_millis(20));
 
-        // The renewal lets go of the lock once it is done, and this waits for that.
-        let freed = wait_here(async {
-            while stored_token(&home).unwrap() != "ghu_anotheraccess" {
-                tokio::task::yield_now().await;
-            }
-        });
-        freed.unwrap();
+        // The renewal lets go of the lock once it is done with the folder, which goes with this test.
+        let is_free = || {
+            let lock = FileLock::try_take(&home.0.join(LOCK_FILE));
+            lock.unwrap().is_some()
+        };
+        while stored_token(&home).unwrap() != "ghu_anotheraccess" || !is_free() {
+            std::thread::yield_now();
+        }
         assert_eq!(github.asked().len(), 1);
     }
 
@@ -751,6 +752,8 @@ pub(crate) mod tests {
         let server = GitHubServer::of(sign_in).unwrap();
         let (started, ()) = tokio::join!(server.start(), clock.advance_through_sleep(SIGN_IN_WAIT));
         assert!(matches!(started, Err(NotStarted::OutOfReach(why)) if !why.is_empty()));
+        // The renewal waits for its next try, which never comes, so it leaves the folder alone.
+        clock.sleep_begins(Duration::from_millis(20)).await;
     }
 
     #[test]
@@ -802,6 +805,24 @@ pub(crate) mod tests {
         assert_eq!(stored.grant, None);
         grant_of(42).save(&store, Some(&stored.key)).unwrap();
         assert_eq!(stored_token(&home).unwrap(), "ghu_madeupaccess");
-        assert!(!format!("{:?}", grant_of(42)).contains("madeup"));
+        let shown = format!("{:?}", grant_of(42));
+        assert_eq!(shown, "GitHub sign-in (credentials hidden)");
+    }
+
+    #[test]
+    fn a_stored_sign_in_counts_only_when_each_part_of_it_makes_sense() {
+        assert!(grant_of(42).is_valid());
+        let wrong: [fn(&mut Grant); 5] = [
+            |grant| grant.access_token = "made up".to_owned(),
+            |grant| grant.refresh_token = "made up".to_owned(),
+            |grant| grant.connection = "0".repeat(31),
+            |grant| grant.connection = "g".repeat(32),
+            |grant| grant.account.login = "made up".to_owned(),
+        ];
+        for change in wrong {
+            let mut grant = grant_of(42);
+            change(&mut grant);
+            assert!(!grant.is_valid());
+        }
     }
 }
