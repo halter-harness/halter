@@ -37,7 +37,7 @@ def test_a_run_shows_each_task_its_failing_tests_and_the_files_to_open(tmp_path:
         tmp_path,
         one_try("far", 1, "a", "b", "c"),
         one_try("near", 1, "empty input", "sorting"),
-        one_try("near", 2, "empty input"),
+        one_try("near", 2, "sorting"),
         one_try("near", 3, reward=1),
     )
     first, second, far = (
@@ -61,8 +61,8 @@ Tries failed   Fewest tests failing   Failing every time   Task   Agent
 near by halter-baseline in example-job
 
 Fails in   Test
-2 of 2     empty input
-1 of 2     sorting
+2 of 2     sorting
+1 of 2     empty input
 
 Try       Tests failing   How it ended   Session file
 near__1   2 of 4          completed      {first}
@@ -91,9 +91,9 @@ def test_a_test_that_a_report_names_twice_counts_once_for_its_try(tmp_path: Path
 def test_a_try_that_broke_everything_shows_the_first_tests_and_how_many_more(
     tmp_path: Path,
 ) -> None:
-    names = [f"test {number:02}" for number in range(MOST_TESTS + 2)]
+    names = [f"test {number:02}" for number in range(MOST_TESTS + 12)]
     shown = failure_table([write_run(tmp_path, one_try("a", 1, *names))])
-    assert f"1 of 1     {names[MOST_TESTS - 1]}\n2 more\n" in shown
+    assert f"1 of 1     {names[MOST_TESTS - 1]}\n12 more\n" in shown
     assert names[MOST_TESTS] not in shown
 
 
