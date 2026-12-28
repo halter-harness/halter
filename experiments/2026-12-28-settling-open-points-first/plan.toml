@@ -1,0 +1,87 @@
+schema_version = 2
+kind = "measurement"
+title = "Settling a task's open points before the first change, asked of saved sessions"
+hypothesis = """
+When a DeepSWE try fails, the model has often seen the open point in its thinking, picked one
+reading and gone on. This asks whether it picks better when it has to list its open points and go
+over them before it writes any code. No code gets written here. Each saved session is cut right
+before its first change to the project, and its model answers from there, with the wording in ask.py:
+
+  two questions: list every place where you are about to pick one reading, do less than the task
+  says or skip something, then go over the list, check the other readings and settle on one.
+  plain question: list what is unclear in the task and what you will do about each point.
+
+The sessions come from 8 development tasks. Each has one point that decides a test and that failed
+tries of several models got wrong. points.toml gives the point, the pick that the test accepts and
+how often each model passed that test on its own. There are 6 conversations for each task and model,
+asked both ways, so 384 in all. The sessions were drawn with seed 20261228 without a look at whether
+they passed. DeepSeek and Qwen4 go on from Halter's sessions, GLM and Mistral from public ones of
+mini-swe-agent, 3 for each task and asked more than once. One public session was left out, since it
+had found someone else's finished work on the same task.
+
+An answer is read without its model, its wording or how the session ended. It scores 1 when it names
+the point and its pick is the right one, and 0 when it names it with another pick or with none. When
+it doesn't name the point, it scores the model's own pass rate on that test, since the model would
+have gone on as before. An answer that is cut off, empty or a tool call doesn't count, and the one
+before it is read, if there is one. A right pick also scores 0 when the session failed the test although it had
+made the same pick, since then the code was at fault. The gain is the mean score minus the mean of
+those pass rates, which is 46%, with every task and model weighing the same.
+
+The closest earlier run is 2026-12-21-finish-check-qwen4, where the model looked over its
+work once it was done, and no gain was proven. Here it looks before the work, at its own open points.
+
+The two questions pass when they gain 12 points or more over the four models, gain on at least 3 of
+them, and get the point named in at least 60% of the answers. If asking changed nothing, luck would
+pass them less than 1 time in 100, and with a true gain of 17 points they pass about 9 times in 10.
+Then the step gets designed for Halter, and a run on whole tasks shows what it is worth, which is
+less than the gain here, because a right pick can still be coded wrong. The plain question is used
+in its place when it passes too and gains no more than 5 points less. If the two questions don't
+pass, the step is not built and no other wording is tried.
+"""
+stop_rule = """
+The first 4 conversations of the list, one for each model, are asked both ways and read before the
+rest. The run stops there when a host refuses a conversation, when an answer is cut off or calls a
+tool instead of answering, or when those 8 cost more than $0.15, since the rest would then pass the
+cap. After that the program stops by itself near the cap, or once five calls in one run have failed.
+"""
+cost_cap_usd = 10.0
+
+[[counts]]
+count = "Answers that name the point and pick what the test accepts"
+over = ["conversations", "sessions", "points", "program", "models"]
+answers = "Whether a model picks better when it settles its open points first, and by how much on each model"
+
+[[counts]]
+count = "Answers that name the point at all"
+over = ["conversations", "sessions", "points", "program", "models"]
+answers = "Whether the question reaches the point that decides the test, or only others"
+
+[[counts]]
+count = "Wrong picks on the points that a model passes on its own at least 4 times in 5"
+over = ["conversations", "sessions", "points", "program", "models"]
+answers = "Whether the question talks a model out of a right pick"
+
+[[inputs]]
+name = "conversations"
+source = "conversations.jsonl in this folder: 192 conversations over 143 sessions, each with its model, its task and the sha256 of its session"
+pin = "sha256 815818b5c56544174cb48c09dd2bf72e06b1b3161e6b7570984081a9b2c1958c"
+
+[[inputs]]
+name = "sessions"
+source = "Halter's sessions of 2026-12-17-halter-against-itself, 2026-12-18-mini-swe-agent-against-halter, 2026-12-18-qwen4-against-itself and 2026-12-21-finish-check-qwen4, and the sessions of mini-swe-agent at high effort on the public harness leaderboard, development tasks only. The files hold the messages up to the first change and stay out of the repository"
+pin = "conversations.jsonl holds the sha256 of each file, and it is checked before anything is sent"
+
+[[inputs]]
+name = "points"
+source = "points.toml in this folder: the open point of each task, its right and wrong picks, and how often each model passed the test"
+pin = "sha256 c0b3cd22d9a7516be0c5e77795bf39c89dbcd8fe544afbf929690bbac8f2d832"
+
+[[inputs]]
+name = "program"
+source = "ask.py in this folder, run on the owner's Mac"
+pin = "The commit on main that notes.md names"
+
+[[inputs]]
+name = "models"
+source = "models.toml in this folder: DeepSeek V4.1 Flash, Qwen4 35B, GLM-5.3-Flash and Mistral 5 Nano, with their hosts and prices. DeepSeek is asked outside its peak hours"
+pin = "sha256 80e2a0b637c548e63c7790bf9453f7030b0e1f8a8939824c61069c465f916176, and the answers record the backend that each host names"
