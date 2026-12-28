@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::answer::{Answer, AnswerPart};
 use crate::client::{CallEnd, Client, ServerTool};
 use crate::fault::{Fault, ServerError};
+use crate::hosted_server::HostedServer;
 use crate::server_start::{NotStarted, ServerProgram, StartServer, StartedServer};
 
 /// How long a server gets from its start until it has listed its tools.
@@ -71,19 +72,50 @@ struct State {
 struct Running {
     // The field order matters on a drop: the server's input closes before the program is killed.
     client: Client,
-    /// None for a hosted server.
-    program: Option<Box<dyn ServerProgram>>,
+    secrets: Secrets,
+}
+
+/// What hides the secrets of a server in what it says.
+#[derive(Debug)]
+enum Secrets {
+    /// The program, which knows those it was given.
+    Program(Box<dyn ServerProgram>),
+    /// The hosted server, which knows the key it is sent.
+    Hosted(HostedServer),
+}
+
+impl Secrets {
+    fn hidden_in(&self, text: &str) -> String {
+        match self {
+            Secrets::Program(program) => without_secrets(program.as_ref(), text),
+            Secrets::Hosted(server) => server.without_key(text),
+        }
+    }
+
+    fn hidden_in_bytes(&self, bytes: Vec<u8>) -> Vec<u8> {
+        match (self, std::str::from_utf8(&bytes)) {
+            (Secrets::Program(program), _) => program.hide_secrets(&bytes),
+            (Secrets::Hosted(server), Ok(text)) => server.without_key(text).into_bytes(),
+            // A key is text, and bytes that are no text have to stay as they are.
+            (Secrets::Hosted(_), Err(_)) => bytes,
+        }
+    }
 }
 
 impl Running {
     /// The first path that may be open to the program and must not be.
     fn first_opened_path(&self) -> Option<&Path> {
-        self.program.as_ref()?.first_opened_path()
+        match &self.secrets {
+            Secrets::Program(program) => program.first_opened_path(),
+            Secrets::Hosted(_) => None,
+        }
     }
 
     fn take_network_use(&self) -> NetworkUse {
-        let program = self.program.as_ref();
-        program.map_or_else(NetworkUse::default, |program| program.take_network_use())
+        match &self.secrets {
+            Secrets::Program(program) => program.take_network_use(),
+            Secrets::Hosted(_) => NetworkUse::default(),
+        }
     }
 }
 
@@ -208,12 +240,9 @@ impl<C: Clock> ServerLife<C> {
             };
             let why = match sent {
                 Ok(CallEnd::Answered(answer)) => {
-                    // The session hides the key of a hosted server in whatever a tool answers,
-                    // and nobody else knows the secrets that only a program was given.
-                    return Ok(match &running.program {
-                        Some(program) => hide_secrets(program.as_ref(), answer),
-                        None => answer,
-                    });
+                    // Nobody else knows the secrets that only a program was given, or the key that
+                    // was renewed since the session began.
+                    return Ok(hide_secrets(&running.secrets, answer));
                 }
                 // It is gone since the last call, or has forgotten it.
                 Ok(CallEnd::NeverSent(fault)) => {
@@ -254,9 +283,7 @@ impl<C: Clock> ServerLife<C> {
                 )),
             };
             if !can_reuse && let Some(running) = state.running.take() {
-                state.network.add(running.take_network_use());
-                // A forgotten credential must not be sent again just to close the connection.
-                drop(running);
+                end(running, &mut state.network).await;
             }
         }
         // Reopen to hide a file that has become visible.
@@ -311,19 +338,26 @@ impl<C: Clock> ServerLife<C> {
             NotStarted::Failed(why) => {
                 NotReady::Failed(format!("{server} could not be started: {why}."))
             }
+            NotStarted::OutOfReach(why) => {
+                NotReady::NotTried(format!("{server} can't be used now. {why}"))
+            }
         })?;
         let known = self.opening;
         // Each is boxed as a plain type, since the compiler cannot see through the library's
         // future that it is `Send`.
-        let (opening, program): (Opened, _) = match started {
+        let (opening, secrets): (Opened, _) = match started {
             StartedServer::Program {
                 output,
                 input,
                 program,
-            } => (Box::pin(Client::open(output, input, known)), Some(program)),
+            } => (
+                Box::pin(Client::open(output, input, known)),
+                Secrets::Program(program),
+            ),
             StartedServer::Hosted(server) => {
-                let opening = async move { Client::open_hosted(&server, known).await };
-                (Box::pin(opening), None)
+                let hosted = server.clone();
+                let opening = async move { Client::open_hosted(&hosted, known).await };
+                (Box::pin(opening), Secrets::Hosted(server))
             }
         };
         let opened = tokio::select! {
@@ -332,13 +366,10 @@ impl<C: Clock> ServerLife<C> {
             cut = patience.run_out() => Err(self.cut_short(cut)),
             () = &mut too_slow => Err(NotReady::Failed(self.not_started_in(START_LIMIT))),
         };
-        let Some(program) = program else {
+        let Secrets::Program(program) = secrets else {
             return match opened {
-                Ok(client) => Ok(Running {
-                    client,
-                    program: None,
-                }),
-                Err(NotReady::Failed(why)) => Err(NotReady::NotTried(why)),
+                Ok(client) => Ok(Running { client, secrets }),
+                Err(NotReady::Failed(why)) => Err(NotReady::NotTried(secrets.hidden_in(&why))),
                 Err(problem) => Err(problem),
             };
         };
@@ -353,7 +384,7 @@ impl<C: Clock> ServerLife<C> {
         match opened {
             Ok(client) => Ok(Running {
                 client,
-                program: Some(program),
+                secrets: Secrets::Program(program),
             }),
             Err(problem) => {
                 // It can repeat what the server said.
@@ -424,7 +455,7 @@ impl<C: Clock> ServerLife<C> {
     async fn give_up(&self, state: &mut State, fault: Fault) -> String {
         let mut words = String::new();
         if let Some(running) = state.running.take() {
-            if running.program.is_some() {
+            if matches!(running.secrets, Secrets::Program(_)) {
                 self.count_a_failure(state);
             }
             words = end(running, &mut state.network).await;
@@ -457,7 +488,7 @@ impl<C: Clock> ServerLife<C> {
             state.running = Some(running);
             return why;
         }
-        if running.program.is_none() {
+        if matches!(running.secrets, Secrets::Hosted(_)) {
             end(running, &mut state.network).await;
             return format!("{why} Halter closed the connection, and opens a new one next time.");
         }
@@ -504,13 +535,13 @@ impl<C: Clock> ServerLife<C> {
     }
 }
 
-/// `answer` from `program`, with the secrets that it was given hidden.
-fn hide_secrets(program: &dyn ServerProgram, answer: Answer) -> Answer {
+/// `answer` from a server, with its secrets hidden.
+fn hide_secrets(secrets: &Secrets, answer: Answer) -> Answer {
     let hidden = |part| match part {
-        AnswerPart::Text(said) => AnswerPart::Text(without_secrets(program, &said)),
+        AnswerPart::Text(said) => AnswerPart::Text(secrets.hidden_in(&said)),
         AnswerPart::Binary { mime_type, bytes } => AnswerPart::Binary {
-            mime_type: without_secrets(program, &mime_type),
-            bytes: program.hide_secrets(&bytes),
+            mime_type: secrets.hidden_in(&mime_type),
+            bytes: secrets.hidden_in_bytes(bytes),
         },
     };
     Answer {
@@ -527,7 +558,7 @@ pub(crate) fn without_secrets(program: &dyn ServerProgram, text: &str) -> String
 /// Ends a server and returns its last words. The hosts it asked for go to `network`.
 async fn end(running: Running, network: &mut NetworkUse) -> String {
     network.add(running.take_network_use());
-    let Some(program) = running.program else {
+    let Secrets::Program(program) = running.secrets else {
         running.client.close().await;
         return String::new();
     };

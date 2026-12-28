@@ -30,8 +30,10 @@ pub trait StartServer: Debug + Send + Sync {
     /// it speaks the protocol.
     fn start(&self) -> StartingServer<'_>;
 
-    /// Whether a running connection can be reused before the next call. A managed credential may
-    /// have been removed or renewed by another process; a new start checks the approved tools again.
+    /// Tells before each call whether the server that runs can take it. When it can't, as after its
+    /// sign-in was renewed or forgotten, it is ended and [`start`](StartServer::start) is asked for
+    /// another, whose tools are compared with the approved ones again. None, as here, where one that
+    /// runs always can.
     fn can_reuse(&self) -> Option<ReuseServer<'_>> {
         None
     }
@@ -71,6 +73,9 @@ pub enum NotStarted {
     Changed(String),
     /// It could not be started this time, for the reason in the text.
     Failed(String),
+    /// Something it needs is out of reach at the moment, as the text says in whole sentences. That
+    /// says nothing about the server, so it doesn't count as a failure of it.
+    OutOfReach(String),
 }
 
 /// A server's program that runs. Dropping it kills the program.

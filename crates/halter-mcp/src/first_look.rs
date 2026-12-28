@@ -53,7 +53,9 @@ pub async fn first_look(starter: &dyn StartServer, clock: &impl Clock) -> Result
     .map_err(|problem| match problem {
         Problem::NotOpened(why) | Problem::Unusable(why) => NoOffer::Failed(why),
         Problem::NotRun(NotStarted::Changed(change)) => NoOffer::Changed(change),
-        Problem::NotRun(NotStarted::Failed(why)) => NoOffer::NotStarted(why),
+        Problem::NotRun(NotStarted::Failed(why) | NotStarted::OutOfReach(why)) => {
+            NoOffer::NotStarted(why)
+        }
     })
 }
 

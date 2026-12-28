@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines,
+};
 use tokio::net::TcpListener;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task::JoinHandle;
@@ -166,7 +168,10 @@ async fn hang_up_on_the_next(mut from_halter: BufReader<OwnedReadHalf>) {
     let _ = from_halter.read_u8().await;
 }
 
-async fn read_request(from_halter: &mut BufReader<OwnedReadHalf>) -> Option<(String, Vec<u8>)> {
+/// The first lines and headers of a request, in lower case, and its body.
+pub(crate) async fn read_request(
+    from_halter: &mut BufReader<impl AsyncRead + Unpin>,
+) -> Option<(String, Vec<u8>)> {
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
         if from_halter.read_line(&mut head).await.ok()? == 0 {

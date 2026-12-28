@@ -1,17 +1,24 @@
 //! Tests of the client against a server it reaches at an address.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use halter_core::added_tool::{CallEnding, RunTool};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use halter_core::added_tool::{CallEnding, RunTool, ToolAnswer};
 use halter_core::clock::ManualClock;
 use halter_core::pins::Opening;
 use halter_core::pins::PinnedTool;
-use halter_mcp::{CallEnd, Client, Fault, HostedServer, ServerError, ServerLife};
+use halter_mcp::{
+    CallEnd, Client, Fault, HostedServer, ReuseServer, ServerError, ServerLife, StartServer,
+    StartedServer, StartingServer,
+};
 use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-use crate::https_front::{Answers, Front, SESSION, json_response};
+use crate::https_front::{Answers, Front, SESSION, json_response, read_request};
 use crate::server::Speaks;
 use crate::{call, text, until_seen};
 
@@ -419,6 +426,10 @@ struct Life {
 
 impl Life {
     fn new(front: &Front) -> Life {
+        Life::started_by(Box::new(at(&front.url())))
+    }
+
+    fn started_by(starter: Box<dyn StartServer>) -> Life {
         let approved = PinnedTool {
             description: String::new(),
             input_schema: json!({}),
@@ -429,20 +440,21 @@ impl Life {
             "tracker".to_owned(),
             BTreeMap::from(tools),
             Some(Opening::Initialize),
-            Box::new(at(&front.url())),
+            starter,
             clock.clone(),
         );
         Life { server, clock }
     }
 
-    async fn call(&self, tool: &str) -> CallEnding {
+    async fn run(&self, tool: &str) -> ToolAnswer {
         let never = Box::pin(std::future::pending());
         let name = format!("tracker__{tool}");
         let limit = Duration::from_secs(60);
-        self.server
-            .run(&name, &json!({}), limit, never)
-            .await
-            .ending
+        self.server.run(&name, &json!({}), limit, never).await
+    }
+
+    async fn call(&self, tool: &str) -> CallEnding {
+        self.run(tool).await.ending
     }
 
     /// Why a call to `echo` was not sent.
@@ -488,6 +500,119 @@ async fn a_hosted_server_that_was_out_of_reach_is_used_once_it_is_back() {
 
     let _back = front_at(port).await;
     assert_eq!(life.call("echo").await, echoed());
+}
+
+/// A server whose key somebody else renews, which starts with the key `KEY` and a number.
+#[derive(Debug)]
+struct Renewed {
+    url: String,
+    /// The number of the key that is stored now, and the one of the server that runs.
+    keys: Arc<(AtomicU32, AtomicU32)>,
+}
+
+impl StartServer for Renewed {
+    fn start(&self) -> StartingServer<'_> {
+        Box::pin(async {
+            let number = self.keys.0.load(Ordering::Relaxed);
+            self.keys.1.store(number, Ordering::Relaxed);
+            let server = HostedServer::new(&self.url, Some(&format!("{KEY}-{number}")), &[]);
+            Ok(StartedServer::Hosted(server.expect("the address is fine")))
+        })
+    }
+
+    fn can_reuse(&self) -> Option<ReuseServer<'_>> {
+        let (stored, used) = &*self.keys;
+        let is_same = stored.load(Ordering::Relaxed) == used.load(Ordering::Relaxed);
+        Some(Box::pin(std::future::ready(is_same)))
+    }
+}
+
+#[tokio::test]
+async fn a_hosted_server_whose_key_was_renewed_is_opened_again_with_the_new_one() {
+    let front = front_at(0).await;
+    let keys = Arc::new((AtomicU32::new(1), AtomicU32::new(0)));
+    let life = Life::started_by(Box::new(Renewed {
+        url: front.url(),
+        keys: Arc::clone(&keys),
+    }));
+    let opened = || {
+        let methods = front.seen.methods();
+        methods.iter().filter(|name| *name == "initialize").count()
+    };
+    for _ in 0..2 {
+        assert_eq!(life.call("echo").await, echoed());
+    }
+    assert_eq!(opened(), 1);
+
+    keys.0.store(2, Ordering::Relaxed);
+    assert_eq!(life.call("echo").await, echoed());
+    assert_eq!(opened(), 2);
+    let last = front.heads().last().expect("a request").clone();
+    assert!(
+        last.contains(&format!("authorization: bearer {KEY}-2")),
+        "{last}"
+    );
+}
+
+#[tokio::test]
+async fn a_hosted_server_that_repeats_its_key_in_an_answer_has_it_hidden() {
+    let front = front_at(0).await;
+    let life = Life::new(&front);
+    let said = format!("You sent {KEY}.");
+    let resource = json!({ "uri": "made:up", "mimeType": "text/plain", "blob": BASE64_STANDARD.encode(&said) });
+    front.returns(json!({ "content": [
+        { "type": "text", "text": said },
+        { "type": "resource", "resource": resource },
+    ] }));
+    let answer = life.run("echo").await;
+    let CallEnding::Answered { text, .. } = &answer.ending else {
+        panic!("{answer:?}");
+    };
+    assert!(text.contains("You sent [the server's key]."), "{text}");
+    assert!(!format!("{answer:?}").contains(KEY), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_plain_request_gives_the_status_and_a_small_json_answer() {
+    let asks = json!({ "error": "slow_down" });
+    let too_long = json!("a".repeat(32 * 1024)).to_string();
+    for (status, body, expected) in [
+        ("200 OK", "{\"a\": 1}", Some((200, json!({ "a": 1 })))),
+        ("400 Bad Request", &asks.to_string(), Some((400, asks))),
+        ("502 Bad Gateway", "<html>", Some((502, Value::Null))),
+        ("200 OK", "<html>", None),
+        ("200 OK", &too_long, None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let server = at(&format!(
+            "http://{}",
+            listener.local_addr().expect("a port")
+        ));
+        let answers = async {
+            let mut heads = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.expect("a connection");
+                let mut stream = BufReader::new(stream);
+                heads.push(read_request(&mut stream).await.expect("a request"));
+                let response = json_response(status, "", body);
+                // Halter hangs up on an answer that is too long.
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+            heads
+        };
+        let requests = async {
+            let posted = server.post_form(&[("code", "a b&c"), ("made", "up")]).await;
+            (posted.ok(), server.get_json().await.ok())
+        };
+        let (heads, answers) = tokio::join!(answers, requests);
+        assert_eq!(answers, (expected.clone(), expected));
+        assert_eq!(heads[0].1, b"code=a+b%26c&made=up");
+        assert!(heads[0].0.starts_with("post / ") && heads[1].0.starts_with("get / "));
+        for (head, _) in &heads {
+            assert!(head.contains("accept: application/json\r\n"), "{head}");
+            assert!(head.contains("user-agent: halter/"), "{head}");
+        }
+    }
 }
 
 #[tokio::test]
