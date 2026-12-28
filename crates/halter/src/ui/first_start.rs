@@ -641,7 +641,8 @@ mod tests {
         let machine = Machine {
             find: || (with_downloads(), None),
             store: None,
-            setting: SandboxSetting::Os,
+            // With the sandbox it would read the stored keys of the user who runs the test.
+            setting: SandboxSetting::Outside,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
