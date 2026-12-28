@@ -68,6 +68,10 @@ pub enum Guard {
     Inspection,
     /// Tells the model that its reply was cut off at the output limit, so that it goes on.
     CutOffReply,
+    /// Tells the model that its reply was empty, so that it goes on.
+    EmptyReply,
+    /// Tells the model that it wrote a tool call as text, so that it makes the call.
+    TypedCall,
 }
 
 /// One line of the session record.
@@ -864,6 +868,9 @@ pub enum EndReason {
     Refused,
     /// The model's reply was cut off at its output limit.
     OutputLimit,
+    /// The model's reply was empty or held a tool call written as text, so nobody knows whether
+    /// the work is done.
+    NoUsableReply,
     /// The conversation outgrew the model's context window, or the limit it is kept under.
     ContextFull {
         /// The part of the next request that takes the most room, when a compaction could not bring

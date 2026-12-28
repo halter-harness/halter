@@ -27,6 +27,9 @@ LOOK_AGAIN_SECONDS = 0.1
 # How a reply that arrived whole ends, by Halter's names.
 WHOLE = ("end_turn", "tool_use")
 
+# The guards that tell the model that its last reply was no answer, so Halter goes on.
+NO_ANSWER = ("empty_reply", "typed_call")
+
 MOST_RECORD_BYTES = 1_000_000_000
 
 # How many characters of a failed command's output are kept.
@@ -94,8 +97,12 @@ class GrowingRecord:
         self._bytes_read = 0
         self._torn = b""
         self._ran_a_call_later = False
+        self._may_be_done: int | None = None
         self.done_seq: int | None = None
-        """The number of the first whole reply without a tool call, once there is one."""
+        """The number of the first whole reply without a tool call, once there is one.
+
+        It counts once the line after it is there, which tells whether Halter took it for an answer.
+        """
         self.started_a_job = False
         """Whether a background job ever started. It can go on after the first "done"."""
         self.later_helpers: set[int] = set()
@@ -138,13 +145,23 @@ class GrowingRecord:
 
     def _take(self, line: dict[str, Any]) -> None:
         self.started_a_job |= line["type"] == "job_started"
+        if self._may_be_done is not None:
+            if not _says_no_answer(line):
+                self.done_seq = self._may_be_done
+            self._may_be_done = None
         if self.done_seq is not None:
             self._ran_a_call_later |= line["type"] == "tool_call_started"
             if line["type"] == "helper_started":
                 self.later_helpers.add(int(line["helper"]))
         elif line["type"] == "assistant_message" and line["stop"] in WHOLE:
             if all(block["type"] == "text" for block in line["blocks"]):
-                self.done_seq = int(line["seq"])
+                self._may_be_done = int(line["seq"])
+
+
+def _says_no_answer(line: dict[str, Any]) -> bool:
+    if line["type"] == "prompt_ended":
+        return line.get("reason") == "no_usable_reply"
+    return line["type"] == "guard_message" and line["guard"] in NO_ANSWER
 
 
 class FirstDoneSaver:

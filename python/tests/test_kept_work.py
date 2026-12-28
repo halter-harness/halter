@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_first_done import CALL_STARTED, DONE, LocalSandbox, at_once
+from test_first_done import CALL_STARTED, DONE, GOES_ON, LocalSandbox, at_once
 
 from halter_harness import kept_work
 from halter_harness.first_done import FirstDoneSaver
@@ -101,7 +101,7 @@ def test_the_container_is_copied_at_the_first_done_and_at_the_end(
 ) -> None:
     async def run() -> None:
         sandbox.commit("first")
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         while sandbox.stands_still():
             await asyncio.sleep(0)
@@ -129,7 +129,7 @@ def test_a_container_in_which_nothing_ran_after_the_first_done_is_copied_once(
     sandbox: LocalSandbox, docker: Docker
 ) -> None:
     async def run() -> None:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         sandbox.write({"type": "prompt_ended"})
 
@@ -143,7 +143,7 @@ def test_a_container_with_a_background_job_is_copied_again(
 ) -> None:
     async def run() -> None:
         sandbox.write({"type": "job_started", "job": 1})
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
 
     run_beside(sandbox, docker, run)
@@ -155,7 +155,7 @@ def test_a_container_that_a_helper_may_have_changed_is_copied_again(
     sandbox: LocalSandbox, docker: Docker
 ) -> None:
     async def run() -> None:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         while sandbox.stands_still():
             await asyncio.sleep(0)
@@ -170,7 +170,7 @@ def test_a_record_that_turns_to_junk_after_the_first_done_has_its_end_copied_too
     sandbox: LocalSandbox, docker: Docker
 ) -> None:
     async def run() -> None:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
         while sandbox.stands_still():
             await asyncio.sleep(0)
@@ -241,7 +241,7 @@ def test_a_copy_that_fails_is_told_and_halter_goes_on(
     docker.fails, docker.says = fails, says
 
     async def run() -> None:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
 
     run_beside(sandbox, docker, run)
@@ -259,7 +259,7 @@ def test_a_copy_that_docker_refused_once_is_made_again(
     docker.fails, docker.failures = fails, 1
 
     async def run() -> None:
-        sandbox.write(DONE)
+        sandbox.write(DONE, GOES_ON)
         await sandbox.until_a_save_was_tried()
 
     run_beside(sandbox, docker, run)

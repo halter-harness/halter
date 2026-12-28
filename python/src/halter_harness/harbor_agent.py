@@ -79,6 +79,8 @@ ERROR_FOR_REASON: dict[str, type[NonZeroAgentExitCodeError] | None] = {
     # The user's check did not pass. The verifier says whether the work is right all the same.
     "check_failed": None,
     "check_not_run": None,
+    # The model gave an empty reply or typed a tool call as text, also after Halter told it so.
+    "no_usable_reply": None,
     "refused": AgentSafetyRefusalError,
     "output_limit": OutputTokenExceededError,
     "context_full": ContextWindowExceededError,

@@ -4345,6 +4345,12 @@ fn guard_words(guard: Guard) -> String {
         Guard::CutOffReply => {
             "The reply was cut off at the output limit. Asked the model to go on.".to_owned()
         }
+        Guard::EmptyReply => "The reply was empty. Asked the model to go on.".to_owned(),
+        Guard::TypedCall => {
+            "The reply held a tool call written as text, so nothing ran. Asked the model to make \
+             the call."
+                .to_owned()
+        }
     }
 }
 
@@ -6699,6 +6705,15 @@ mod tests {
         assert_eq!(
             guard_words(Guard::CutOffReply),
             "The reply was cut off at the output limit. Asked the model to go on."
+        );
+        assert_eq!(
+            guard_words(Guard::EmptyReply),
+            "The reply was empty. Asked the model to go on."
+        );
+        assert_eq!(
+            guard_words(Guard::TypedCall),
+            "The reply held a tool call written as text, so nothing ran. Asked the model to make \
+             the call."
         );
     }
 

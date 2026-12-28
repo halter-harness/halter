@@ -240,19 +240,22 @@ fn a_reply_that_was_cut_off_or_refused_is_left_out() {
 
 #[test]
 fn a_reply_with_no_text_and_no_call_is_left_out() {
-    let mut lines = first_prompt();
-    push(&mut lines, reply(StopReason::EndTurn, Vec::new()));
-    push(&mut lines, prompt(2, "try again"));
+    for blocks in [Vec::new(), vec![say("\n\n"), say(" ")]] {
+        let mut lines = first_prompt();
+        push(&mut lines, reply(StopReason::EndTurn, blocks.clone()));
+        push(&mut lines, prompt(2, "try again"));
 
-    let request = build_request(&lines).unwrap();
+        let request = build_request(&lines).unwrap();
 
-    assert_eq!(
-        request.messages,
-        [
-            user("make the failing test in tests/test_dates.py pass"),
-            user("try again")
-        ]
-    );
+        assert_eq!(
+            request.messages,
+            [
+                user("make the failing test in tests/test_dates.py pass"),
+                user("try again")
+            ],
+            "{blocks:?}"
+        );
+    }
 }
 
 #[test]
