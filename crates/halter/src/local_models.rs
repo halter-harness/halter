@@ -102,12 +102,14 @@ pub(crate) fn provider_on_this_machine(
             }),
         };
         ModelChoice {
+            inherits_key: false,
             profile: Profile {
                 model: ModelSettings {
                     provider: Provider::OpenaiCompatible,
                     id: model.id.clone(),
                     base_url: Some(server.base_url.clone()),
                     api_key_env: known.and_then(|known| known.api_key_env.clone()),
+                    key: None,
                     effort: None,
                     max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
                     window_tokens,

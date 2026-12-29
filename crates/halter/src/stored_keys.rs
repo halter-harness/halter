@@ -54,19 +54,33 @@ pub(crate) fn stored_keys(setting: SandboxSetting) -> Option<KeyStore> {
     }
 }
 
-/// The key for `model`, or none for a server that needs none. A variable that is set comes first,
-/// and then the key `stored` for exactly the address the profile names.
+/// What the provider lists say of its saved keys. A usable older credential need not be saved.
+pub(crate) fn saved_key_summary(accounts: &[String]) -> String {
+    if accounts.is_empty() {
+        "Not saved".to_owned()
+    } else {
+        accounts.join(", ")
+    }
+}
+
+/// The key for `model`, or none for a server that needs none.
+///
+/// When the profile has `key = "work"`, that named key is looked up in the store and never falls
+/// back to a variable or another key. When it has `api_key_env`, a set variable comes first and
+/// the stored default key is the fallback, as before. With neither selector, no key is used.
 ///
 /// No message quotes a key, so a mistake cannot print it.
 pub(crate) fn key_for(
     model: &ModelSettings,
     stored: Option<&KeyStore>,
 ) -> Result<Option<String>, NoKey> {
+    if let Some(key_name) = &model.key {
+        return named_key(model, stored, key_name);
+    }
     let Some(name) = &model.api_key_env else {
         return Ok(None);
     };
     match std::env::var(name) {
-        // An empty variable counts as unset, as a shell's `KEY= halter` means.
         Ok(key) if !key.is_empty() => return Ok(Some(key)),
         Ok(_) | Err(std::env::VarError::NotPresent) => {}
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -98,6 +112,44 @@ pub(crate) fn key_for(
     }
 }
 
+/// Looks up the named key `key_name` for `model` in `stored`. Fails when the key is not there,
+/// never falling back to a variable or another key.
+fn named_key(
+    model: &ModelSettings,
+    stored: Option<&KeyStore>,
+    key_name: &str,
+) -> Result<Option<String>, NoKey> {
+    let Some(address) = address(model) else {
+        return Err(NoKey::Missing(MissingKey {
+            model: model.id.clone(),
+            variable: format!("key = \"{key_name}\""),
+            why: "the profile names a stored key, but the model has no address".to_owned(),
+            can_be_added: false,
+        }));
+    };
+    let Some(stored) = stored else {
+        return Err(NoKey::Missing(MissingKey {
+            model: model.id.clone(),
+            variable: format!("key = \"{key_name}\""),
+            why: "the profile names a stored key, but stored keys are not used in this setting"
+                .to_owned(),
+            can_be_added: false,
+        }));
+    };
+    match stored.key_named(&address, key_name) {
+        Ok(Some(key)) => Ok(Some(key.expose().to_owned())),
+        Ok(None) => Err(NoKey::Missing(MissingKey {
+            model: model.id.clone(),
+            variable: format!("key = \"{key_name}\""),
+            why: format!("no key named {key_name} is stored for {address}"),
+            can_be_added: true,
+        })),
+        Err(error) => Err(NoKey::Unreadable(format!(
+            "cannot read the stored key named {key_name}: {error}"
+        ))),
+    }
+}
+
 /// Whether the page of models takes a key for `owner`: a provider Halter knows, none of whose own
 /// variables has a value, as `is_set` tells.
 fn can_be_added(owner: &KeyOwner, is_set: impl Fn(&str) -> bool) -> bool {
@@ -113,18 +165,26 @@ fn is_set(name: &str) -> bool {
 }
 
 /// The environment variable that the key of `model` comes from, when it comes from one.
+/// None when the profile uses a named stored key instead.
 pub(crate) fn variable_with_key(model: &ModelSettings) -> Option<&str> {
+    if model.key.is_some() {
+        return None;
+    }
     model.api_key_env.as_deref().filter(|name| is_set(name))
 }
 
-/// Whether a key stored for `owner` is the one that `model` gets, since no variable has one.
+/// Whether a key stored for `owner` is the one that `model` gets, since no variable has one
+/// and no named key is set.
 pub(crate) fn is_key_of(owner: &KeyOwner, model: &ModelSettings) -> bool {
+    if model.key.is_some() {
+        return false;
+    }
     model.api_key_env.as_ref().is_some_and(|name| !is_set(name))
         && address(model).is_some_and(|address| KeyOwner::Address(address) == *owner)
 }
 
 /// The address of the server `model` is reached at.
-fn address(model: &ModelSettings) -> Option<KeyAddress> {
+pub(crate) fn address(model: &ModelSettings) -> Option<KeyAddress> {
     let url = match model.provider {
         Provider::Anthropic => model.base_url.as_deref().unwrap_or(ANTHROPIC_BASE_URL),
         Provider::OpenaiResponses => model.base_url.as_deref().unwrap_or(OPENAI_BASE_URL),
@@ -132,6 +192,14 @@ fn address(model: &ModelSettings) -> Option<KeyAddress> {
         Provider::Local => return None,
     };
     KeyAddress::of(url).ok()
+}
+
+/// The selected store label, or none when no key is needed or the environment supplies it.
+pub(crate) fn saved_label(model: &ModelSettings) -> Option<&str> {
+    model.key.as_deref().or_else(|| {
+        model.api_key_env.as_deref().filter(|name| !is_set(name))?;
+        Some(halter_core::key_store::DEFAULT_NAME)
+    })
 }
 
 /// The warning before a session in `setting` whose commands could read the stored keys, or none.

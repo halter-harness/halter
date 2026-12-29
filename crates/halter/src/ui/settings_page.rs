@@ -5,11 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
+use crate::pasted_key::PastedKey;
 use halter_core::advisor::ASK_ADVISOR;
 use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::explorer::EXPLORE;
 use halter_core::host_rule::{HostReach, HostRule};
+use halter_core::key_address::KeyAddress;
+use halter_core::key_store::valid_account_name;
 use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{
     CheckpointSettings, GITHUB_SERVER, OnlyLocal, Policy, PolicyChange, PolicyError,
@@ -52,6 +55,7 @@ use crate::web_search_setup::SearchProblem;
 mod add_server;
 mod advisor;
 mod allowed_hosts;
+pub(crate) mod api_keys;
 mod explorers;
 mod github;
 mod hooks;
@@ -293,9 +297,30 @@ pub(crate) struct InForce {
     pub(crate) wait_for_model: WaitForModel,
     /// Whether it allows only models that run on this machine, and which files say so.
     pub(crate) only_local: OnlyLocal,
+    /// The stored API keys, by provider.
+    pub(crate) key_providers: Vec<api_keys::ProviderAccounts>,
+    /// Why the account list or provider checks are unavailable.
+    pub(crate) key_problem: Option<String>,
 }
 
 impl InForce {
+    /// Replaces the old credential snapshot, or shows why it cannot be read.
+    pub(crate) fn take_key_inventory(
+        &mut self,
+        inventory: Result<Vec<api_keys::ProviderAccounts>, String>,
+    ) {
+        match inventory {
+            Ok(providers) => {
+                self.key_providers = providers;
+                self.key_problem = None;
+            }
+            Err(why) => {
+                self.key_providers.clear();
+                self.key_problem = Some(why);
+            }
+        }
+    }
+
     /// How much of `host` the session's commands reach without a question.
     fn reach_of(&self, host: &str) -> HostReach {
         self.host_rule
@@ -427,6 +452,8 @@ pub(crate) enum Asked {
     NotRead,
     /// A yes to a question that the window has no room to show whole.
     NotInSight,
+    /// A request to the account manager.
+    ApiKey(api_keys::Ask),
 }
 
 /// The page: the sheets the user went through to the one in sight, and the policy file.
@@ -508,6 +535,32 @@ enum Sheet {
     WaitForModel,
     /// Who answers a call that needs approval.
     Approvals,
+    /// The API keys stored for model providers, by account name.
+    ApiKeys,
+    /// The accounts of one provider.
+    ApiKeysProvider(String),
+    /// The provider picker for adding a key.
+    ApiKeysAdd,
+    /// The text field for the name of a new key for this provider, and what has been typed.
+    ApiKeysAddName {
+        provider: String,
+        typed: String,
+    },
+    /// The paste field for the key itself, with the provider name, the key name, and what has been
+    /// typed.
+    ApiKeysAddKey {
+        provider: String,
+        name: String,
+        typed: PastedKey,
+        testing: bool,
+    },
+    /// The text field for renaming a key of this provider.
+    ApiKeysRename {
+        provider: String,
+        address: KeyAddress,
+        old_name: String,
+        typed: String,
+    },
     /// The three choices of how the screen looks.
     Appearance,
     /// The choices of one of them, listed as after this command.
@@ -535,6 +588,12 @@ enum Question {
     /// Whether the keys of these names may take the place of others that are stored, for a server
     /// that is being added. The last one is the one that the question is about.
     ReplaceKey(Box<NewServer>, Vec<String>),
+    /// Whether to retire an account name that earlier profiles may still select.
+    RetireAccount {
+        address: KeyAddress,
+        name: String,
+        rename: Option<String>,
+    },
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
     /// Whether models that run elsewhere may be used again.
@@ -549,6 +608,7 @@ enum Question {
 }
 
 /// Rows that stand together, under headings where they have any.
+#[derive(Default)]
 struct Table {
     headings: Vec<&'static str>,
     rows: Vec<Row>,
@@ -587,6 +647,8 @@ enum Removal {
     /// Something that is on and waits for a review, from what the policy file has on. This turns it
     /// off.
     Unreviewed(Box<OnReturn>),
+    /// A stored API key account for a provider.
+    ApiKeyAccount(KeyAddress, String),
 }
 
 /// What Return on a row does.
@@ -619,6 +681,12 @@ enum OnReturn {
     SwitchSearch(bool),
     /// To make this change in the open session alone, since the policy file has it that way already.
     SwitchHere(PolicyChange),
+    /// To confirm removing or renaming a saved account.
+    RetireAccount {
+        address: KeyAddress,
+        name: String,
+        rename: Option<String>,
+    },
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -637,6 +705,12 @@ impl Question {
             }
             Question::ReplaceKey(_, names) => {
                 return format!("Replace the stored {}?", last_of(names));
+            }
+            Question::RetireAccount { name, rename, .. } => {
+                return match rename {
+                    Some(new) => format!("Rename {name} to {new}?"),
+                    None => format!("Remove {name}?"),
+                };
             }
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
@@ -666,6 +740,9 @@ impl Question {
                  since it looks for that name.",
                 last_of(names),
                 server.name
+            ),
+            Question::RetireAccount { address, name, .. } => format!(
+                "This takes away {name} at {address}. Sessions and profiles that name it will need another account the next time they open. The old name can't be used for a different key."
             ),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
@@ -717,6 +794,25 @@ impl Question {
                 let does = OnReturn::AddServer(server.clone(), replace);
                 return ("replace it".to_owned(), does);
             }
+            Question::RetireAccount {
+                address,
+                name,
+                rename,
+            } => {
+                return (
+                    if rename.is_some() {
+                        "rename the account"
+                    } else {
+                        "remove the key"
+                    }
+                    .to_owned(),
+                    OnReturn::RetireAccount {
+                        address: address.clone(),
+                        name: name.clone(),
+                        rename: rename.clone(),
+                    },
+                );
+            }
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -743,7 +839,9 @@ impl Question {
     /// What Esc does.
     fn no(&self) -> &'static str {
         match self {
-            Question::AllowHost(_) | Question::ReplaceKey(..) => "go back",
+            Question::AllowHost(_) | Question::ReplaceKey(..) | Question::RetireAccount { .. } => {
+                "go back"
+            }
             Question::HookOff(_) => "keep it on",
             Question::Approve(reviewed) => reviewed.no(),
             Question::WithCredentials(..) => LEAVE_IT_OFF,
@@ -916,6 +1014,9 @@ impl SettingsPage {
             }
             Err(_) => return Asked::Nothing,
         };
+        if let Some(asked) = self.key_in_accounts(code, look) {
+            return asked;
+        }
         match &self.sheet().sheet {
             Sheet::Question(question) => {
                 let then = question.yes().1;
@@ -952,7 +1053,13 @@ impl SettingsPage {
             | Sheet::WaitForModel
             | Sheet::Approvals
             | Sheet::Appearance
-            | Sheet::Look(_) => {}
+            | Sheet::Look(_)
+            | Sheet::ApiKeys
+            | Sheet::ApiKeysProvider(_)
+            | Sheet::ApiKeysAdd
+            | Sheet::ApiKeysAddName { .. }
+            | Sheet::ApiKeysAddKey { .. }
+            | Sheet::ApiKeysRename { .. } => {}
         }
         if matches!(code, KeyCode::Char('c' | 'C'))
             && let Sheet::GitHubRepositories(step) = &self.sheet().sheet
@@ -966,18 +1073,7 @@ impl SettingsPage {
             KeyCode::Down => self.go_to((self.sheet().chosen + 1).min(last)),
             KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
             KeyCode::Char('d' | 'D') => return self.shows(),
-            KeyCode::Char('x' | 'X') => {
-                let row = rows.into_iter().nth(self.sheet().chosen);
-                return match row.and_then(|row| row.removes) {
-                    Some(Removal::ProjectHost(host)) => {
-                        let allowed = false;
-                        Asked::Change(Box::new(policy), PolicyChange::Host { host, allowed })
-                    }
-                    Some(Removal::SessionHost(host)) => Asked::TakeBack(host),
-                    Some(Removal::Unreviewed(off)) => self.enter(Some(*off), policy, look),
-                    None => Asked::Nothing,
-                };
-            }
+            KeyCode::Char('x' | 'X') => return self.remove_chosen(rows, policy, look),
             KeyCode::Enter => {
                 let row = rows.get(self.sheet().chosen);
                 return self.enter(row.map(|row| row.then.clone()), policy, look);
@@ -985,6 +1081,28 @@ impl SettingsPage {
             _ => {}
         }
         Asked::Nothing
+    }
+
+    fn remove_chosen(&mut self, rows: Vec<Row>, policy: Policy, look: Appearance) -> Asked {
+        let row = rows.into_iter().nth(self.sheet().chosen);
+        match row.and_then(|row| row.removes) {
+            Some(Removal::ProjectHost(host)) => {
+                let allowed = false;
+                Asked::Change(Box::new(policy), PolicyChange::Host { host, allowed })
+            }
+            Some(Removal::SessionHost(host)) => Asked::TakeBack(host),
+            Some(Removal::Unreviewed(off)) => self.enter(Some(*off), policy, look),
+            Some(Removal::ApiKeyAccount(address, name)) => {
+                let question = Question::RetireAccount {
+                    address,
+                    name,
+                    rename: None,
+                };
+                self.open.push(OpenSheet::new(Sheet::Question(question), 0));
+                Asked::Nothing
+            }
+            None => Asked::Nothing,
+        }
     }
 
     /// Takes a letter on a step of a server's review. A yes counts once the user could see all
@@ -1246,6 +1364,93 @@ impl SettingsPage {
             }
             self.said = None;
         }
+        match &mut self.sheet_mut().sheet {
+            Sheet::ApiKeysAddKey {
+                typed,
+                testing: false,
+                ..
+            } => {
+                *typed = PastedKey::pasted(text);
+                self.said = None;
+            }
+            Sheet::ApiKeysAddName { typed, .. } | Sheet::ApiKeysRename { typed, .. } => {
+                if valid_account_name(text.trim()) {
+                    text.trim().clone_into(typed);
+                    self.said = None;
+                } else {
+                    self.said = Some(api_keys::NAME_RULE.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the manager without passing through the main list of settings.
+    pub(crate) fn show_api_keys(&mut self) {
+        if !self.is_broken() {
+            self.open.truncate(1);
+            self.open.push(OpenSheet::new(Sheet::ApiKeys, 0));
+        }
+    }
+
+    /// Opens only the add form so Esc at the name field returns to the model picker.
+    pub(crate) fn add_key_for_model(&mut self, provider: &str) -> bool {
+        if self.is_broken()
+            || self.in_force.only_local.is_on()
+            || self.in_force.key_problem.is_some()
+        {
+            return false;
+        }
+        self.open.truncate(1);
+        self.open[0] = OpenSheet::new(
+            Sheet::ApiKeysAddName {
+                provider: provider.to_owned(),
+                typed: String::new(),
+            },
+            0,
+        );
+        true
+    }
+
+    /// Whether this form still waits for this account's check.
+    pub(crate) fn waits_for_key(&self, provider: &str, name: &str) -> bool {
+        matches!(&self.sheet().sheet, Sheet::ApiKeysAddKey {
+            provider: from, name: account, testing: true, ..
+        } if from == provider && account == name)
+    }
+
+    /// Refreshes the account list in place and shows the result of a management action.
+    pub(crate) fn refresh_key_accounts(
+        &mut self,
+        inventory: Result<Vec<api_keys::ProviderAccounts>, String>,
+        said: Option<String>,
+    ) {
+        self.in_force.take_key_inventory(inventory);
+        if self.in_force.key_problem.is_none()
+            && let Sheet::ApiKeysProvider(provider) = &self.sheet().sheet
+        {
+            if let Some(listed) = self
+                .in_force
+                .key_providers
+                .iter()
+                .find(|p| &p.name == provider)
+            {
+                let last = listed.accounts.len().saturating_sub(1);
+                self.sheet_mut().chosen = self.sheet().chosen.min(last);
+            } else {
+                self.open.pop();
+                let last = self.in_force.key_providers.len();
+                self.sheet_mut().chosen = self.sheet().chosen.min(last);
+            }
+        }
+        self.said = said;
+    }
+
+    /// Returns to the accounts after a rename, leaving the form open on failure.
+    pub(crate) fn finish_key_rename(&mut self) {
+        if matches!(self.sheet().sheet, Sheet::ApiKeysRename { .. }) {
+            self.open.pop();
+        }
     }
 
     /// Asks whether the user approves what they were just shown.
@@ -1292,6 +1497,18 @@ impl SettingsPage {
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
             Some(OnReturn::SwitchHere(change)) => Asked::SwitchHere(change),
+            Some(OnReturn::RetireAccount {
+                address,
+                name,
+                rename,
+            }) => match rename {
+                Some(new_name) => Asked::ApiKey(api_keys::Ask::Rename {
+                    address,
+                    old_name: name,
+                    new_name,
+                }),
+                None => Asked::ApiKey(api_keys::Ask::Remove { address, name }),
+            },
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
@@ -1318,6 +1535,7 @@ impl SettingsPage {
             Sheet::Question(question) => question.no(),
             Sheet::ReadServer(_) | Sheet::OfferingServer(_) => LEAVE_IT_OFF,
             Sheet::StartingServer(_) => "stop it",
+            Sheet::ApiKeysAddKey { testing: true, .. } => "cancel the check",
             Sheet::GitHubWaiting(..) | Sheet::GitHubRepositories(_) | Sheet::AddServer(_) => {
                 "cancel"
             }
@@ -1334,6 +1552,9 @@ impl SettingsPage {
         }
         if let Sheet::Question(question) = &self.sheet().sheet {
             return vec![KeyHint::new("y", question.yes().0)];
+        }
+        if let Some(keys) = self.account_form_keys(names) {
+            return keys;
         }
         if let Sheet::AddHost(_) = &self.sheet().sheet {
             return vec![KeyHint::new(names.send, "go on")];
@@ -1383,7 +1604,9 @@ impl SettingsPage {
                 Some(Removal::Unreviewed(_)) => {
                     keys.push(KeyHint::new("x", format!("turn {} off", row.name)));
                 }
-                Some(Removal::ProjectHost(_) | Removal::SessionHost(_)) => {
+                Some(
+                    Removal::ProjectHost(_) | Removal::SessionHost(_) | Removal::ApiKeyAccount(..),
+                ) => {
                     keys.push(KeyHint::new("x", "remove it"));
                 }
                 None => {}
@@ -1407,9 +1630,19 @@ impl SettingsPage {
             }
             Sheet::Skills => keys.push(KeyHint::new("d", "show SKILL.md")),
             Sheet::Hooks => keys.push(KeyHint::new("d", "show the script")),
+            Sheet::ApiKeysProvider(_) => {
+                Self::account_row_keys(rows.get(self.sheet().chosen), &mut keys);
+            }
             _ => {}
         }
-        if !matches!(self.sheet().sheet, Sheet::Appearance | Sheet::Look(_)) {
+        if !matches!(
+            self.sheet().sheet,
+            Sheet::Appearance
+                | Sheet::Look(_)
+                | Sheet::ApiKeys
+                | Sheet::ApiKeysProvider(_)
+                | Sheet::ApiKeysAdd
+        ) {
             keys.push(KeyHint::new("e", OPEN_THE_FILE));
         }
         keys
@@ -1475,6 +1708,9 @@ impl SettingsPage {
             let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
             let end = lines.len();
             return PageLines::all_in_sight(lines, field..end);
+        }
+        if let Some(lines) = self.account_form_lines(width, room, theme) {
+            return lines;
         }
         let tables = tables(&sheet.sheet, policy, &self.file, &self.in_force, look);
         let mut lines = vec![sheet.sheet.heading(theme), Line::default()];
@@ -1793,6 +2029,16 @@ impl Sheet {
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look("/bell") => "Bell",
             Sheet::Look(_) => "View",
+            Sheet::ApiKeys => "API keys",
+            Sheet::ApiKeysProvider(name) => return format!("API keys / {name}"),
+            Sheet::ApiKeysAdd => "Add a key",
+            Sheet::ApiKeysAddName { provider, .. } => return format!("Add a key for {provider}"),
+            Sheet::ApiKeysAddKey { provider, name, .. } => {
+                return format!("Add a key for {provider}, named {name}");
+            }
+            Sheet::ApiKeysRename {
+                provider, old_name, ..
+            } => return format!("Rename {old_name} for {provider}"),
         };
         title.to_owned()
     }
@@ -1822,10 +2068,6 @@ fn tables(
     let table = |headings: [&'static str; 2], rows| Table {
         headings: headings.to_vec(),
         rows,
-    };
-    let no_rows = || Table {
-        headings: Vec::new(),
-        rows: Vec::new(),
     };
     match sheet {
         Sheet::Settings => vec![
@@ -1866,7 +2108,7 @@ fn tables(
         Sheet::Server(name) => {
             let server = servers.iter().find(|server| server.name == *name);
             let mut tables = server.map_or_else(
-                || vec![no_rows()],
+                || vec![Table::default()],
                 |server| servers::server_tables(server, servers, in_force),
             );
             tables.extend(github::sign_in_table(
@@ -1878,7 +2120,7 @@ fn tables(
         }
         Sheet::Tool(name, tool) => {
             let server = servers.iter().find(|server| server.name == *name);
-            vec![server.map_or_else(no_rows, |server| {
+            vec![server.map_or_else(Table::default, |server| {
                 tool_permission::choices(server, tool, servers, in_force)
             })]
         }
@@ -1911,7 +2153,13 @@ fn tables(
         | Sheet::Question(_)
         | Sheet::ReadServer(_)
         | Sheet::StartingServer(_)
-        | Sheet::GitHubWaiting(..) => vec![no_rows()],
+        | Sheet::GitHubWaiting(..)
+        | Sheet::ApiKeysAddName { .. }
+        | Sheet::ApiKeysAddKey { .. }
+        | Sheet::ApiKeysRename { .. } => vec![Table::default()],
+        Sheet::ApiKeys | Sheet::ApiKeysProvider(_) | Sheet::ApiKeysAdd => {
+            vec![api_keys::table(sheet, in_force)]
+        }
     }
 }
 
@@ -1975,6 +2223,7 @@ fn settings_rows(
             more: Vec::new(),
             removes: None,
         },
+        api_keys::settings_row(&in_force.key_providers, in_force),
         Row {
             name: "Appearance".to_owned(),
             value: format!("{} theme, {spacing}", capitalized(look.theme.name())),
@@ -2731,6 +2980,8 @@ pub(crate) mod tests {
                 is_a_flag: false,
             },
             only_local: OnlyLocal::default(),
+            key_providers: Vec::new(),
+            key_problem: None,
         }
     }
 
@@ -2757,10 +3008,24 @@ pub(crate) mod tests {
         codes.iter().map(|code| press(page, *code)).last().unwrap()
     }
 
-    /// The page with its row for checkpoints chosen, which is the third under "All projects".
+    /// Moves to a row by name so tests of its action do not depend on unrelated settings.
+    pub(crate) fn choose_row(page: &mut SettingsPage, name: &str) {
+        let to = page
+            .rows(LOOK)
+            .iter()
+            .position(|row| row.name == name)
+            .unwrap_or_else(|| panic!("no setting named {name} in:\n{}", text(page)));
+        let from = page.sheet().chosen;
+        let code = if to < from { KeyCode::Up } else { DOWN };
+        for _ in 0..from.abs_diff(to) {
+            assert_eq!(press(page, code), Asked::Nothing);
+        }
+        assert_eq!(page.sheet().chosen, to);
+    }
+
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN; 6]);
+        choose_row(&mut page, "Checkpoints");
         page
     }
 
@@ -2773,6 +3038,126 @@ pub(crate) mod tests {
     const DOWN: KeyCode = KeyCode::Down;
     const RETURN: KeyCode = KeyCode::Enter;
     const Y: KeyCode = KeyCode::Char('y');
+
+    #[test]
+    fn the_account_manager_lists_set_up_providers_even_without_a_saved_key() {
+        let mut settings = in_force();
+        for (name, accounts) in [
+            ("Anthropic", vec!["personal", "work"]),
+            ("OpenAI", vec![]),
+            ("DeepSeek", vec![]),
+            ("Mistral", vec!["default"]),
+        ] {
+            let catalog = halter_models::KNOWN_PROVIDERS
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap();
+            settings.key_providers.push(api_keys::ProviderAccounts {
+                name: name.to_owned(),
+                address: KeyAddress::of(catalog.base_url).unwrap(),
+                catalog: Some(catalog),
+                accounts: accounts.into_iter().map(str::to_owned).collect(),
+                in_use: Vec::new(),
+            });
+        }
+        let row = api_keys::settings_row(&settings.key_providers, &settings);
+        assert_eq!(row.value, "Anthropic 2, Mistral 1");
+        let unsaved = api_keys::settings_row(&settings.key_providers[1..3], &settings);
+        assert_eq!(unsaved.value, "None");
+        let mut page = SettingsPage::new(file(""), settings);
+        page.show_api_keys();
+        let shown = text(&page);
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains("Anthropic") && line.contains("personal, work"))
+        );
+        for provider in ["OpenAI", "DeepSeek"] {
+            assert!(
+                shown
+                    .lines()
+                    .any(|line| line.contains(provider) && line.contains("Not saved"))
+            );
+        }
+        press_all(&mut page, &[DOWN, RETURN]);
+        assert!(text(&page).contains("API keys / OpenAI"));
+        assert!(text(&page).contains("Add a key"));
+    }
+
+    fn editing_a_key() -> SettingsPage {
+        let mut page = SettingsPage::new(file(""), in_force());
+        page.show_api_keys();
+        press(&mut page, RETURN);
+        assert!(text(&page).contains("Make a key at"));
+        press_all(&mut page, &[DOWN, KeyCode::Up, RETURN]);
+        page.take_paste("personal");
+        press(&mut page, RETURN);
+        page
+    }
+
+    #[test]
+    fn a_named_key_is_masked_replaces_a_paste_and_waits_for_its_own_result() {
+        let mut page = editing_a_key();
+        let first = "made-up-paste-one";
+        let second = "made-up-paste-two";
+        page.take_paste(first);
+        page.take_paste(second);
+        assert!(!text(&page).contains(second));
+        assert!(!format!("{page:?}").contains(second));
+        assert!(
+            matches!(press(&mut page, RETURN), Asked::ApiKey(api_keys::Ask::Add { provider_name, account_name, key })
+            if provider_name == "Anthropic" && account_name == "personal" && key.expose() == second)
+        );
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert!(text(&page).contains("Testing the key"));
+        assert_eq!(page.escape(), "cancel the check");
+        page.key_add_result(
+            "Anthropic",
+            "another",
+            Err("wrong form".to_owned()),
+            Ok(Vec::new()),
+        );
+        assert!(page.waits_for_key("Anthropic", "personal"));
+        page.key_add_result(
+            "Anthropic",
+            "personal",
+            Err("The provider rejected this key.".to_owned()),
+            Ok(Vec::new()),
+        );
+        assert!(text(&page).contains("The provider rejected this key."));
+        page.take_paste(first);
+        assert!(
+            matches!(press(&mut page, RETURN), Asked::ApiKey(api_keys::Ask::Add { key, .. }) if key.expose() == first)
+        );
+        press(&mut page, KeyCode::Esc);
+        assert!(!page.waits_for_key("Anthropic", "personal"));
+        assert!(text(&page).contains("personal"));
+    }
+
+    #[test]
+    fn a_saved_key_returns_to_the_selected_account_in_the_fresh_list() {
+        let mut page = editing_a_key();
+        page.take_paste("made-up-key");
+        press(&mut page, RETURN);
+        let provider = &halter_models::KNOWN_PROVIDERS[0];
+        let address = KeyAddress::of(provider.base_url).unwrap();
+        let accounts = api_keys::ProviderAccounts {
+            name: provider.name.to_owned(),
+            address,
+            catalog: Some(provider),
+            accounts: vec!["default".to_owned(), "personal".to_owned()],
+            in_use: vec!["default".to_owned()],
+        };
+        page.key_add_result("Anthropic", "personal", Ok(()), Ok(vec![accounts]));
+        assert!(text(&page).contains("Saved personal"));
+        assert!(text(&page).contains("default"));
+        assert_eq!(page.sheet().chosen, 1);
+        assert_eq!(press(&mut page, KeyCode::Char('x')), Asked::Nothing);
+        assert!(text(&page).contains("Remove personal?"));
+        press(&mut page, KeyCode::Esc);
+        assert_eq!(press(&mut page, KeyCode::Char('s')), Asked::Nothing);
+        assert_eq!(press(&mut page, KeyCode::Enter), Asked::Nothing);
+    }
 
     #[test]
     fn turning_checkpoints_off_needs_a_yes_on_a_second_screen_and_turning_them_on_does_not() {
@@ -2969,11 +3354,10 @@ pub(crate) mod tests {
             (2, SlashCommand::View(View::Folded)),
             (3, SlashCommand::Bell(Bell::On)),
         ] {
-            let mut page = on_checkpoints(file(""), in_force());
+            let mut page = SettingsPage::new(file(""), in_force());
+            choose_row(&mut page, "Appearance");
             let mut press = |code| page.take_key(code, compact);
-            for code in [DOWN, DOWN, RETURN] {
-                press(code);
-            }
+            press(RETURN);
             for _ in 0..row {
                 press(DOWN);
             }
@@ -3016,14 +3400,15 @@ pub(crate) mod tests {
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.opens_at_line = false;
         let policy = Err(broken);
-        let page = on_checkpoints(PolicyFile { policy, ..file("") }, in_force());
+        let page = SettingsPage::new(PolicyFile { policy, ..file("") }, in_force());
         assert_eq!(page.keys(&MAC, LOOK), [KeyHint::new("e", OPEN_THE_FILE)]);
     }
 
     #[test]
     fn a_choice_of_looks_asks_for_the_command_that_sets_it() {
-        let mut page = on_checkpoints(file(""), in_force());
-        let asked = press_all(&mut page, &[DOWN, DOWN, RETURN, RETURN, DOWN, RETURN]);
+        let mut page = SettingsPage::new(file(""), in_force());
+        choose_row(&mut page, "Appearance");
+        let asked = press_all(&mut page, &[RETURN, RETURN, DOWN, RETURN]);
         assert_eq!(asked, Asked::Look(SlashCommand::Theme(ThemeName::Light)));
     }
 
@@ -3060,7 +3445,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_error_shows_the_characters_that_would_turn_its_text_around() {
-        let page = on_checkpoints(file("\"a\u{202e}b\" = 1\n"), in_force());
+        let page = SettingsPage::new(file("\"a\u{202e}b\" = 1\n"), in_force());
         let shown = text(&page);
         assert!(shown.contains("unknown field"), "{shown}");
         assert!(!shown.contains('\u{202e}'), "{shown}");
@@ -3071,7 +3456,7 @@ pub(crate) mod tests {
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.is_own = false;
         let policy = Err(broken);
-        let mut page = on_checkpoints(PolicyFile { policy, ..file("") }, in_force());
+        let mut page = SettingsPage::new(PolicyFile { policy, ..file("") }, in_force());
         assert!(text(&page).contains("The project's .halter/policy.toml has an error on line 1"));
         assert_eq!(page.keys(&MAC, LOOK), []);
         assert_eq!(press(&mut page, KeyCode::Char('e')), Asked::Nothing);

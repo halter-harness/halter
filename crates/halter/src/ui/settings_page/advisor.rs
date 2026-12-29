@@ -48,7 +48,7 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use ratatui::crossterm::event::KeyCode;
 
-    use super::super::tests::{file, in_force, press, press_all, text};
+    use super::super::tests::{choose_row, file, in_force, press, text};
     use super::super::{Asked, SettingsPage, words_for_a_tool};
     use super::*;
 
@@ -59,7 +59,7 @@ mod tests {
     /// What the page shows of the row for a policy file with `written`, and what Return asks for.
     fn row(written: &str, session: InForce) -> (String, Asked) {
         let mut page = SettingsPage::new(file(written), session);
-        press_all(&mut page, &[KeyCode::Down; 12]);
+        choose_row(&mut page, "Advisor");
         let shown = text(&page);
         let shown: Vec<&str> = shown.split_whitespace().collect();
         (shown.join(" "), press(&mut page, KeyCode::Enter))

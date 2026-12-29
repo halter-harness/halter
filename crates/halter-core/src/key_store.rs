@@ -16,8 +16,16 @@ use crate::file_lock::FileLock;
 use crate::key_address::KeyAddress;
 use crate::private_file::make_private_folder;
 
-/// The version of the stored form that this build reads and writes.
+/// The flat store is also read and round-tripped by builds without named accounts.
 const KEYS_VERSION: u32 = 1;
+const NESTED_VERSION: u32 = 2;
+
+// Neither prefix can be a KeyAddress or an owner looked up by an older build.
+const ACCOUNT: &str = "halter:model-account:";
+const RETIRED: &str = "halter:retired-model-account:";
+
+/// The name of the key that an address has when none was given.
+pub const DEFAULT_NAME: &str = "default";
 
 /// An address-map key that can't be a server origin or an environment variable.
 const GITHUB_SIGN_IN: &str = "halter:github-sign-in";
@@ -71,9 +79,23 @@ pub enum KeyStoreError {
     /// The owner has another key already, which is still there.
     #[error("another key is already stored for {0}")]
     OtherKeyStored(KeyOwner),
+    /// The named key is not there.
+    #[error("no key named {name} is stored for {owner}")]
+    NoSuchKey {
+        /// The address or credential name.
+        owner: KeyOwner,
+        /// The account name.
+        name: String,
+    },
     /// The key changed or was removed before an update could be written.
     #[error("the stored key for {0} changed while it was in use")]
     Changed(KeyOwner),
+    /// The spelling is not available for a new account.
+    #[error("use 1 to 40 letters, digits or hyphens; default is reserved")]
+    InvalidAccountName,
+    /// An earlier account used this name. Recorded sessions must not pick up a different key.
+    #[error("this account name was used before; choose a different name")]
+    RetiredAccount,
     /// Another Halter is changing the store at this moment.
     #[error("another Halter is changing the stored keys, so try again in a moment")]
     InUse,
@@ -132,14 +154,92 @@ enum Place {
     Keychain,
 }
 
+/// Only the version field, read first so a malformed document never quotes a key in an error.
+#[derive(Deserialize)]
+struct VersionOnly {
+    version: u32,
+}
+
 /// Everything the store holds. It has no `Debug` output, which would show the keys.
 #[derive(Serialize, Deserialize)]
-// A field that this build does not know would be lost at the next write.
 #[serde(deny_unknown_fields)]
 struct Keys {
     version: u32,
-    addresses: BTreeMap<String, String>,
+    #[serde(
+        deserialize_with = "deserialize_addresses",
+        serialize_with = "serialize_addresses"
+    )]
+    addresses: BTreeMap<String, BTreeMap<String, String>>,
     names: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Addresses {
+    Flat(BTreeMap<String, String>),
+    Nested(BTreeMap<String, BTreeMap<String, String>>),
+}
+
+fn deserialize_addresses<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let flat = match Addresses::deserialize(deserializer)? {
+        Addresses::Flat(flat) => flat,
+        Addresses::Nested(nested) => return Ok(nested),
+    };
+    let mut addresses = BTreeMap::<String, BTreeMap<String, String>>::new();
+    for (id, key) in flat {
+        let (address, name) = match id.strip_prefix(ACCOUNT) {
+            Some(named) => named
+                .split_once('|')
+                .ok_or_else(|| serde::de::Error::custom("invalid stored account address"))?,
+            None => (id.as_str(), DEFAULT_NAME),
+        };
+        if addresses
+            .entry(address.to_owned())
+            .or_default()
+            .insert(name.to_owned(), key)
+            .is_some()
+        {
+            return Err(serde::de::Error::custom("duplicate stored account"));
+        }
+    }
+    Ok(addresses)
+}
+
+fn serialize_addresses<S>(
+    addresses: &BTreeMap<String, BTreeMap<String, String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    // Old readers preserve unknown address strings on write. Named keys must not go into `names`,
+    // which is also a source of credentials for tool servers.
+    let flat: BTreeMap<_, _> = addresses
+        .iter()
+        .flat_map(|(address, keys)| {
+            keys.iter().map(move |(name, key)| {
+                let id = if name == DEFAULT_NAME {
+                    address.clone()
+                } else {
+                    format!("{ACCOUNT}{address}|{name}")
+                };
+                (id, key)
+            })
+        })
+        .collect();
+    flat.serialize(serializer)
+}
+
+/// Whether `name` is available as the spelling of a new account, independent of the store.
+pub fn valid_account_name(name: &str) -> bool {
+    name != DEFAULT_NAME
+        && (1..=40).contains(&name.len())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 /// Each place that holds keys of the Halter whose home folder is `home`, named for a message.
@@ -242,6 +342,110 @@ impl KeyStore {
         })
     }
 
+    /// The key stored for `address` under `name`, or none.
+    pub fn key_named(
+        &self,
+        address: &KeyAddress,
+        name: &str,
+    ) -> Result<Option<StoredKey>, KeyStoreError> {
+        Ok(self.read()?.of_named(address, name).cloned().map(StoredKey))
+    }
+
+    /// Every stored account by exact address, from one read and with no key values.
+    pub fn accounts(&self) -> Result<Vec<(KeyAddress, Vec<String>)>, KeyStoreError> {
+        let keys = self.read()?;
+        Ok(keys
+            .addresses()
+            .into_iter()
+            .map(|address| {
+                let names = keys.names_at(&address).into_iter().cloned().collect();
+                (address, names)
+            })
+            .collect())
+    }
+
+    /// Every address that has at least one stored key.
+    pub fn addresses(&self) -> Result<Vec<KeyAddress>, KeyStoreError> {
+        Ok(self.read()?.addresses())
+    }
+
+    /// Every name that has a key for `address`.
+    pub fn names_at(&self, address: &KeyAddress) -> Result<Vec<String>, KeyStoreError> {
+        Ok(self
+            .read()?
+            .names_at(address)
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    /// Stores `key` for `address` under `name`, which must have no other key yet for that
+    /// address. One that is the same is fine.
+    ///
+    /// A kill part way or a full disk leaves the store as it was.
+    pub fn add_named(
+        &self,
+        address: &KeyAddress,
+        name: &str,
+        key: &str,
+    ) -> Result<(), KeyStoreError> {
+        self.change(|keys| match keys.of_named(address, name) {
+            Some(old) if old == key && name != DEFAULT_NAME => Ok(()),
+            Some(_) => Err(KeyStoreError::OtherKeyStored(KeyOwner::Address(
+                address.clone(),
+            ))),
+            None => {
+                keys.check_new_name(address, name)?;
+                keys.put_named(address, name, key);
+                Ok(())
+            }
+        })
+    }
+
+    /// Stores `key` for `address` under `name` in the place of any other. Call it once the user
+    /// has said yes to losing the old one.
+    ///
+    /// A kill part way or a full disk leaves the store as it was.
+    pub fn replace_named(
+        &self,
+        address: &KeyAddress,
+        name: &str,
+        key: &str,
+    ) -> Result<(), KeyStoreError> {
+        self.change(|keys| {
+            if name == DEFAULT_NAME || keys.of_named(address, name).is_none() {
+                keys.check_new_name(address, name)?;
+            }
+            keys.put_named(address, name, key);
+            Ok(())
+        })
+    }
+
+    /// Removes the key stored for `address` under `name`. When no key remains for that address,
+    /// the address is dropped from the store.
+    pub fn remove_key(&self, address: &KeyAddress, name: &str) -> Result<(), KeyStoreError> {
+        self.change(|keys| {
+            if name == DEFAULT_NAME {
+                return Err(KeyStoreError::InvalidAccountName);
+            }
+            if keys.of_named(address, name).is_some() {
+                keys.retire(address, name);
+                keys.remove_named(address, name);
+            }
+            Ok(())
+        })
+    }
+
+    /// Renames the key for `address` from `old` to `new`. Fails when `new` is already taken.
+    pub fn rename_key(
+        &self,
+        address: &KeyAddress,
+        old: &str,
+        new: &str,
+    ) -> Result<(), KeyStoreError> {
+        self.change(|keys| keys.rename_named(address, old, new))
+    }
+
     /// Reads the store, lets `make` change it, and writes it, while no other Halter does so.
     fn change(
         &self,
@@ -254,6 +458,7 @@ impl KeyStore {
             .ok_or(KeyStoreError::InUse)?;
         let mut keys = self.read()?;
         make(&mut keys)?;
+        keys.version = KEYS_VERSION;
         let bytes =
             serde_json::to_vec(&keys).map_err(|error| self.not_written(error.to_string()))?;
         match self.place {
@@ -283,10 +488,23 @@ impl KeyStore {
                 names: BTreeMap::new(),
             });
         };
-        // What serde says about a wrong value quotes it, and here a value is a key.
+        // Read the version first, so a malformed document never quotes a key in an error.
+        let version: Option<VersionOnly> = serde_json::from_slice(&bytes).ok();
+        let Some(version) = version else {
+            return Err(KeyStoreError::NotValid(self.place_name()));
+        };
+        if !Keys::has_known_version(version.version) {
+            return Err(KeyStoreError::NotValid(self.place_name()));
+        }
+        // The custom deserializer on `addresses` handles both v1 and v2 formats, regardless
+        // of the version field. What serde says about a wrong value quotes it, and here a
+        // value is a key.
         serde_json::from_slice::<Keys>(&bytes)
             .ok()
-            .filter(|keys| keys.version == KEYS_VERSION)
+            .map(|mut keys| {
+                keys.version = KEYS_VERSION;
+                keys
+            })
             .ok_or_else(|| KeyStoreError::NotValid(self.place_name()))
     }
 
@@ -326,27 +544,151 @@ impl KeyOwner {
 impl Keys {
     fn of(&self, owner: &KeyOwner) -> Option<&String> {
         let (key, named) = owner.in_store();
-        let entries = if named { &self.names } else { &self.addresses };
-        entries.get(key)
+        if named {
+            return self.names.get(key);
+        }
+        self.addresses
+            .get(key)
+            .and_then(|named| named.get(DEFAULT_NAME))
+    }
+
+    /// The key stored for `address` under `name`, or none.
+    fn of_named(&self, address: &KeyAddress, name: &str) -> Option<&String> {
+        self.addresses
+            .get(address.as_str())
+            .and_then(|named| named.get(name))
+    }
+
+    /// Every address that has at least one stored key.
+    fn addresses(&self) -> Vec<KeyAddress> {
+        self.addresses
+            .keys()
+            .filter_map(|s| KeyAddress::of(s).ok())
+            .collect()
+    }
+
+    /// Every name that has a key for `address`.
+    fn names_at(&self, address: &KeyAddress) -> Vec<&String> {
+        let Some(named) = self.addresses.get(address.as_str()) else {
+            return Vec::new();
+        };
+        named.keys().collect()
     }
 
     fn put(&mut self, owner: &KeyOwner, value: &str) {
-        let (entries, key) = self.entry_for(owner);
-        entries.insert(key.to_owned(), value.to_owned());
+        let (key, named) = owner.in_store();
+        if named {
+            self.names.insert(key.to_owned(), value.to_owned());
+        } else {
+            self.put_named_from_str(key, DEFAULT_NAME, value);
+        }
+    }
+
+    /// Stores `value` for `address` under `name`.
+    fn put_named(&mut self, address: &KeyAddress, name: &str, value: &str) {
+        self.put_named_from_str(address.as_str(), name, value);
+    }
+
+    fn put_named_from_str(&mut self, address: &str, name: &str, value: &str) {
+        self.addresses
+            .entry(address.to_owned())
+            .or_default()
+            .insert(name.to_owned(), value.to_owned());
     }
 
     fn remove(&mut self, owner: &KeyOwner) {
-        let (entries, key) = self.entry_for(owner);
-        entries.remove(key);
+        let (key, named) = owner.in_store();
+        if named {
+            self.names.remove(key);
+        } else {
+            self.remove_named_from_str(key, DEFAULT_NAME);
+        }
     }
 
-    fn entry_for<'a>(&mut self, owner: &'a KeyOwner) -> (&mut BTreeMap<String, String>, &'a str) {
-        let (key, named) = owner.in_store();
-        let entries = if named {
-            &mut self.names
-        } else {
-            &mut self.addresses
-        };
-        (entries, key)
+    /// Removes the key stored for `address` under `name`, and drops the address when no key
+    /// remains.
+    fn remove_named(&mut self, address: &KeyAddress, name: &str) {
+        self.remove_named_from_str(address.as_str(), name);
+    }
+
+    fn remove_named_from_str(&mut self, address: &str, name: &str) {
+        let had = self
+            .addresses
+            .get_mut(address)
+            .map(|named| named.remove(name))
+            .is_some_and(|removed| removed.is_some());
+        if had {
+            self.drop_if_empty(address);
+        }
+    }
+
+    /// Drops an address whose last key was removed, or that has no keys.
+    fn drop_if_empty(&mut self, address: &str) {
+        if self.addresses.get(address).is_some_and(BTreeMap::is_empty) {
+            self.addresses.remove(address);
+        }
+    }
+
+    fn retired_id(address: &KeyAddress, name: &str) -> String {
+        format!("{RETIRED}{address}|{name}")
+    }
+
+    fn check_new_name(&self, address: &KeyAddress, name: &str) -> Result<(), KeyStoreError> {
+        if !valid_account_name(name) {
+            return Err(KeyStoreError::InvalidAccountName);
+        }
+        if self
+            .addresses
+            .contains_key(&Self::retired_id(address, name))
+        {
+            return Err(KeyStoreError::RetiredAccount);
+        }
+        Ok(())
+    }
+
+    fn retire(&mut self, address: &KeyAddress, name: &str) {
+        self.put_named_from_str(&Self::retired_id(address, name), DEFAULT_NAME, "");
+    }
+
+    /// Renames the key for `address` from `old` to `new`. Fails when `new` is taken.
+    fn rename_named(
+        &mut self,
+        address: &KeyAddress,
+        old: &str,
+        new: &str,
+    ) -> Result<(), KeyStoreError> {
+        if old == DEFAULT_NAME {
+            return Err(KeyStoreError::InvalidAccountName);
+        }
+        if old != new {
+            self.check_new_name(address, new)?;
+        }
+        let named =
+            self.addresses
+                .get_mut(address.as_str())
+                .ok_or_else(|| KeyStoreError::NoSuchKey {
+                    owner: KeyOwner::Address(address.clone()),
+                    name: old.to_owned(),
+                })?;
+        if old == new && named.contains_key(old) {
+            return Ok(());
+        }
+        if named.contains_key(new) {
+            return Err(KeyStoreError::OtherKeyStored(KeyOwner::Address(
+                address.clone(),
+            )));
+        }
+        let value = named.remove(old).ok_or_else(|| KeyStoreError::NoSuchKey {
+            owner: KeyOwner::Address(address.clone()),
+            name: old.to_owned(),
+        })?;
+        named.insert(new.to_owned(), value);
+        self.retire(address, old);
+        Ok(())
+    }
+
+    /// Whether the version field asks for a format this build reads.
+    fn has_known_version(version: u32) -> bool {
+        version == KEYS_VERSION || version == NESTED_VERSION
     }
 }

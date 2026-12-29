@@ -7,7 +7,7 @@
 
    ❯  Add an API key
       return choose a provider
-      / search all   w what it found
+      / search all
 
    esc leave Halter
 --- fills

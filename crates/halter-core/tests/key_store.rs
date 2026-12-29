@@ -247,7 +247,7 @@ fn a_damaged_or_newer_file_is_refused_whole_and_never_quoted() {
         String::new(),
         format!("{{\"version\":1,\"addresses\":{{\"https://a.example:443\":\"{KEY}"),
         format!("{{\"version\":1,\"addresses\":\"{KEY}\",\"names\":{{}}}}"),
-        "{\"version\":2,\"addresses\":{},\"names\":{}}".to_owned(),
+        "{\"version\":99,\"addresses\":{},\"names\":{}}".to_owned(),
         "{\"version\":1,\"addresses\":{},\"names\":{},\"more\":{}}".to_owned(),
     ] {
         let scratch = Scratch::new();
@@ -447,4 +447,247 @@ fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
     );
     assert_eq!(stored(&store, &name).as_deref(), Some(OTHER_KEY));
     assert_eq!(places_with_keys(&scratch.home()), ["the macOS Keychain"]);
+}
+
+#[test]
+fn a_version_1_store_is_read_and_the_default_key_is_found() {
+    let scratch = Scratch::new();
+    let address = "https://api.example.com:443";
+    scratch.write_key_file(&format!(
+        "{{\"version\":1,\"addresses\":{{\"{address}\":\"{KEY}\"}},\"names\":{{}}}}"
+    ));
+    let store = scratch.store();
+
+    assert_eq!(
+        stored(&store, &at("https://api.example.com")).as_deref(),
+        Some(KEY)
+    );
+    let on_disk = fs::read_to_string(scratch.key_file()).unwrap();
+    assert!(on_disk.contains("\"version\":1"), "{on_disk}");
+    store
+        .add_named(
+            &KeyAddress::of("https://api.example.com").unwrap(),
+            "work",
+            OTHER_KEY,
+        )
+        .unwrap();
+    let on_disk = fs::read_to_string(scratch.key_file()).unwrap();
+    assert!(on_disk.contains("\"version\":1"), "{on_disk}");
+}
+
+#[test]
+fn a_version_2_store_with_named_keys_is_read() {
+    let scratch = Scratch::new();
+    scratch.write_key_file(
+        "{\"version\":2,\"addresses\":{\"https://a.example:443\":{\"default\":\"dk\",\"work\":\"wk\"}},\"names\":{}}",
+    );
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    assert_eq!(
+        stored(&store, &KeyOwner::Address(addr.clone())).as_deref(),
+        Some("dk")
+    );
+    assert_eq!(
+        store
+            .key_named(&addr, "default")
+            .unwrap()
+            .map(|k| k.expose().to_owned())
+            .as_deref(),
+        Some("dk")
+    );
+    assert_eq!(
+        store
+            .key_named(&addr, "work")
+            .unwrap()
+            .map(|k| k.expose().to_owned())
+            .as_deref(),
+        Some("wk")
+    );
+    assert_eq!(store.key_named(&addr, "personal").unwrap(), None);
+    store
+        .add_named(&addr, "personal", "made-up-personal-key")
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(scratch.key_file()).unwrap()).unwrap();
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["addresses"]["https://a.example:443"], "dk");
+    assert_eq!(
+        store.key_named(&addr, "work").unwrap().unwrap().expose(),
+        "wk"
+    );
+}
+
+#[test]
+fn a_legacy_reader_can_change_the_store_without_losing_named_keys() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyKeys {
+        version: u32,
+        addresses: std::collections::BTreeMap<String, String>,
+        names: std::collections::BTreeMap<String, String>,
+    }
+
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    store.add(&KeyOwner::Address(addr.clone()), KEY).unwrap();
+    let on_disk = fs::read_to_string(scratch.key_file()).unwrap();
+    assert!(on_disk.contains("\"version\":1"), "{on_disk}");
+
+    store.add_named(&addr, "work", OTHER_KEY).unwrap();
+    store
+        .add_named(&addr, "personal", "made-up-personal-key")
+        .unwrap();
+    let mut old: LegacyKeys =
+        serde_json::from_slice(&fs::read(scratch.key_file()).unwrap()).unwrap();
+    assert_eq!(old.version, 1);
+    assert_eq!(
+        old.addresses
+            .get("https://a.example:443")
+            .map(String::as_str),
+        Some(KEY)
+    );
+    old.names
+        .insert("MCP_TOKEN".to_owned(), "made-up-mcp-token".to_owned());
+    scratch.write_key_file(&serde_json::to_string(&old).unwrap());
+    assert_eq!(
+        store.names_at(&addr).unwrap(),
+        ["default", "personal", "work"]
+    );
+    assert_eq!(
+        store.key_named(&addr, "work").unwrap().unwrap().expose(),
+        OTHER_KEY
+    );
+    assert_eq!(store.named_keys().unwrap().len(), 1);
+    store.remove_key(&addr, "work").unwrap();
+    assert!(matches!(
+        store.add_named(&addr, "work", KEY),
+        Err(KeyStoreError::RetiredAccount)
+    ));
+    assert_eq!(store.names_at(&addr).unwrap(), ["default", "personal"]);
+}
+
+#[test]
+fn names_at_lists_every_name_for_an_address() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    assert_eq!(store.names_at(&addr).unwrap(), Vec::<String>::new());
+    store.add(&KeyOwner::Address(addr.clone()), KEY).unwrap();
+    assert_eq!(store.names_at(&addr).unwrap(), ["default"]);
+    store.add_named(&addr, "work", OTHER_KEY).unwrap();
+    let mut names = store.names_at(&addr).unwrap();
+    names.sort();
+    assert_eq!(names, ["default", "work"]);
+}
+
+#[test]
+fn a_named_key_can_be_renamed_and_removed() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    store.add_named(&addr, "work", KEY).unwrap();
+    store.rename_key(&addr, "work", "personal").unwrap();
+    assert_eq!(store.key_named(&addr, "work").unwrap(), None);
+    assert_eq!(
+        store
+            .key_named(&addr, "personal")
+            .unwrap()
+            .map(|k| k.expose().to_owned())
+            .as_deref(),
+        Some(KEY)
+    );
+
+    store.remove_key(&addr, "personal").unwrap();
+    assert_eq!(store.key_named(&addr, "personal").unwrap(), None);
+    assert_eq!(store.names_at(&addr).unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn renaming_to_an_existing_name_is_refused() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    store.add_named(&addr, "work", KEY).unwrap();
+    store.add_named(&addr, "personal", OTHER_KEY).unwrap();
+    let refused = store.rename_key(&addr, "work", "personal").unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("another key is already stored")
+    );
+}
+
+#[test]
+fn add_named_refuses_a_different_key_for_the_same_name() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    store.add_named(&addr, "work", KEY).unwrap();
+    store.add_named(&addr, "work", KEY).unwrap();
+    let refused = store.add_named(&addr, "work", OTHER_KEY).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("another key is already stored")
+    );
+}
+
+#[test]
+fn replace_named_overwrites_an_existing_key() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+
+    store.add_named(&addr, "work", KEY).unwrap();
+    store.replace_named(&addr, "work", OTHER_KEY).unwrap();
+    assert_eq!(
+        store
+            .key_named(&addr, "work")
+            .unwrap()
+            .map(|k| k.expose().to_owned())
+            .as_deref(),
+        Some(OTHER_KEY)
+    );
+}
+
+#[test]
+fn an_unknown_version_is_refused_and_the_store_is_untouched() {
+    let scratch = Scratch::new();
+    let text = "{\"version\":99,\"addresses\":{},\"names\":{}}";
+    scratch.write_key_file(text);
+    let store = scratch.store();
+
+    let refused = store.key_of(&at("https://a.example")).unwrap_err();
+    assert!(matches!(refused, KeyStoreError::NotValid(_)), "{refused:?}");
+    assert_eq!(fs::read_to_string(scratch.key_file()).unwrap(), text);
+}
+
+#[test]
+fn a_default_key_still_works_through_the_old_methods() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let addr = KeyAddress::of("https://a.example").unwrap();
+    let owner = KeyOwner::Address(addr.clone());
+
+    store.add(&owner, KEY).unwrap();
+    assert_eq!(stored(&store, &owner).as_deref(), Some(KEY));
+    assert_eq!(
+        store
+            .key_named(&addr, "default")
+            .unwrap()
+            .map(|k| k.expose().to_owned())
+            .as_deref(),
+        Some(KEY)
+    );
+
+    store.replace(&owner, OTHER_KEY).unwrap();
+    assert_eq!(stored(&store, &owner).as_deref(), Some(OTHER_KEY));
+    assert_eq!(store.with_a_key(vec![owner.clone()]).unwrap(), [owner]);
 }

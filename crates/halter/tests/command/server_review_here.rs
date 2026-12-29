@@ -254,7 +254,10 @@ fn a_server_in_a_folder_that_the_open_project_may_write_is_not_reviewed() {
     let mut halter = on_the_list_of_servers(&scratch);
     halter.press("\r");
     halter.written.wait_for_a_row("tracker can't be approved: ");
-    halter.written.wait_for_a_row("home/tracker,");
+    // The scratch path can wrap in the middle of a component; check why approval was refused.
+    halter
+        .written
+        .wait_for_a_row_with_any(&["the commands of a session", "could change it."]);
     leave(halter, &scratch);
 }
 

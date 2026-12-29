@@ -5,7 +5,7 @@
       Choose a model to start with
 
       Halter looked for API keys and local model servers. It found none. Add an API key, or start
-      a model server and look again.
+      a model server and press r to look again.
 
 
       Or add another
@@ -23,9 +23,9 @@
 
 
 
+
       return   choose a provider
       /        search all models
-      w        show what Halter looked at
 
    esc leave Halter
 --- fills

@@ -2,8 +2,9 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      Models in Ollama on this Mac
 
+      This session: deepseek-flash · Key unavailable
+      New sessions: deepseek-flash · Key unavailable
    ┃   Type part of a name
 
       Model                Size      Can Halter use it?
@@ -20,9 +21,9 @@
 
       Halter can't verify the files of models that Ollama runs.
 
-
    esc go back                           context ━━━━━━━━ 0.3%   cost $0.0041
 --- fills
+
 
 
 
@@ -37,7 +38,6 @@ wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 
 
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-
 
 
 

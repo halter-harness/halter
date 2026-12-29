@@ -119,7 +119,11 @@ pub async fn save_model(
         return Ok(Saved::AsItWas);
     }
     let saved = Profile::from_toml(&new).map_err(not_valid)?;
-    if !is_same_model(&saved, to) || saved.model.effort != to.model.effort {
+    if !is_same_model(&saved, to)
+        || saved.model.effort != to.model.effort
+        || saved.model.key != to.model.key
+        || saved.model.api_key_env != to.model.api_key_env
+    {
         return Err(SaveModelError::Layout(file.to_owned()));
     }
     let target = std::path::absolute(file)
@@ -156,7 +160,15 @@ fn with_model(
         return None;
     }
     let new = if now.is_some_and(|now| is_same_model(now, to)) {
-        with_keys(&plain, MODEL, &[("effort", to.model.effort.map(written))])?
+        with_keys(
+            &plain,
+            MODEL,
+            &[
+                ("effort", to.model.effort.map(written)),
+                ("api_key_env", to.model.api_key_env.as_ref().map(written)),
+                ("key", to.model.key.as_ref().map(written)),
+            ],
+        )?
     } else {
         with_another_model(&plain, to, window)?
     };
@@ -185,6 +197,7 @@ fn with_another_model(text: &str, to: &Profile, window: Option<u64>) -> Option<S
             ("id", Some(written(&model.id))),
             ("base_url", model.base_url.as_ref().map(written)),
             ("api_key_env", model.api_key_env.as_ref().map(written)),
+            ("key", model.key.as_ref().map(written)),
             ("file_sha256", model.file_sha256.as_ref().map(written)),
             ("effort", model.effort.map(written)),
             ("window_tokens", window_key.map(written)),
