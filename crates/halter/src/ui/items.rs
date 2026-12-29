@@ -242,6 +242,13 @@ impl Items {
             .saturating_sub(1)
     }
 
+    /// The item containing `row`, counting divider rows with the item immediately below them.
+    pub(crate) fn containing_row(&self, row: usize) -> usize {
+        self.places
+            .partition_point(|place| place.top <= row)
+            .saturating_sub(1)
+    }
+
     /// The rows of all items.
     fn rows_of_items(&self) -> usize {
         self.places.last().map_or(0, |place| place.top + place.rows)

@@ -3579,6 +3579,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_deferred_close_preserves_the_divider_before_the_next_step() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 80, 24, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo);
+        let start = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
+            0,
+        );
+        let open = screen(&mut state);
+        let at = row_with(&open, "▾ $  printf bravo");
+        click_step(&mut state, (7, at), 100);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, at), at_ms(200));
+        let scrolled = screen(&mut state);
+        let top = state.top_line();
+        assert_eq!(top, state.items.first_row(3).unwrap() - 1);
+        assert_eq!(scrolled.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
+        assert!(state.time_passed(at_ms(700)));
+        let closed = screen(&mut state);
+        assert_eq!(state.top_line(), top - 1);
+        assert_eq!(closed.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
+    }
+
+    #[test]
     fn a_step_can_open_from_outline_and_close_from_full_without_changing_its_neighbours() {
         let mut state = three_steps();
         let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));

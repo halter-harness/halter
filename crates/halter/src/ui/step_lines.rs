@@ -524,10 +524,10 @@ pub(crate) fn job_result(
         _ => "job".to_owned(),
     };
     let ending = details
-        .map_or(state.as_str(), |(_, ending)| ending)
-        .trim_end_matches('.');
+        .and_then(|(_, ending)| ending)
+        .map(|ending| ending.trim_end_matches('.'));
     let code = end.exit_code.or_else(|| {
-        ending
+        ending?
             .strip_prefix("ended")?
             .rsplit_once(" with exit code ")?
             .1
@@ -541,6 +541,9 @@ pub(crate) fn job_result(
             theme.red,
         ));
     }
+    let Some(ending) = ending else {
+        return Some(("", format!("{name} status unclear"), theme.amber));
+    };
     if let Some(signal) = ending.strip_prefix("was ended by signal ") {
         return Some((
             marks::FAILED,
@@ -568,19 +571,15 @@ pub(crate) fn job_result(
     if code == Some(0) {
         return Some((marks::PASSED, format!("{name} finished"), theme.green));
     }
-    let words = if details.is_none() {
-        state
-    } else {
-        format!("{name} {ending}")
-    };
-    Some(("", words, theme.quiet))
+    Some(("", format!("{name} {ending}"), theme.quiet))
 }
 
-/// Halter writes the state after a bounded command name. Keep that name out of the short result.
-fn job_ending(state: &str) -> Option<(u32, &str)> {
+/// Halter writes the state after a bounded command name. Without a unique boundary, the state
+/// is unknown: both the command name and a failure's file path can contain state-like text.
+fn job_ending(state: &str) -> Option<(u32, Option<&str>)> {
     let (number, named) = state.strip_prefix("Job ")?.split_once(" (")?;
     let number = number.parse().ok()?;
-    let ending = named.rmatch_indices(") ").find_map(|(at, separator)| {
+    let mut endings = named.match_indices(") ").filter_map(|(at, separator)| {
         let ending = &named[at + separator.len()..];
         [
             "ended",
@@ -593,7 +592,8 @@ fn job_ending(state: &str) -> Option<(u32, &str)> {
         .iter()
         .any(|prefix| ending.starts_with(prefix))
         .then_some(ending)
-    })?;
+    });
+    let ending = endings.next().filter(|_| endings.next().is_none());
     Some((number, ending))
 }
 
@@ -1135,6 +1135,25 @@ mod tests {
                 Some((mark, words.to_owned(), colour))
             );
         }
+    }
+
+    #[test]
+    fn a_state_like_path_cannot_make_a_failed_job_look_successful() {
+        let mut end = ended(
+            ToolStatus::Completed,
+            None,
+            "Job 2 (make) was stopped because report (draft) is running, notes.txt is a new file now.\n\"ready\" appeared.",
+        );
+        end.passed = true;
+        assert_eq!(
+            job_result(
+                "Wait for job 2 to print \"ready\"",
+                marks::TOOL,
+                &end,
+                &DARK
+            ),
+            Some(("", "job status unclear".to_owned(), DARK.amber))
+        );
     }
 
     #[test]

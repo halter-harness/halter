@@ -4172,12 +4172,11 @@ impl State {
         // Do not pull the window back to it, or shift the text the reader just scrolled to.
         if first < top {
             if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
-                let anchor = self.items.item_at(top);
-                let within = self
-                    .items
-                    .first_row(anchor)
-                    .map_or(0, |first| top.saturating_sub(first));
-                self.keep_step_in_sight = Some((anchor, within.cast_signed()));
+                let anchor = self.items.containing_row(top);
+                let within = self.items.first_row(anchor).map_or(0, |first| {
+                    top.cast_signed().saturating_sub(first.cast_signed())
+                });
+                self.keep_step_in_sight = Some((anchor, within));
             }
             return;
         }
