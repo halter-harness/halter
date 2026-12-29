@@ -3439,6 +3439,184 @@ pub(crate) mod tests {
         assert!(open.contains("JOB-OUTPUT-DETAIL"), "{open}");
     }
 
+    fn three_steps() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "Check all three steps"));
+        for (seq, name, output) in [
+            (2, "alpha", "ALPHA-FIRST\nALPHA-SECOND"),
+            (4, "bravo", "BRAVO-DETAIL"),
+            (6, "charlie", "CHARLIE-DETAIL"),
+        ] {
+            state.take_event(command_started(
+                seq,
+                "00:01.000",
+                name,
+                &format!("printf {name}"),
+            ));
+            state.take_event(call_finished(
+                seq + 1,
+                "00:02.000",
+                name,
+                "completed",
+                &format!("exit code 0\n{output}"),
+                Some(0),
+                None,
+            ));
+        }
+        state.take_event(prompt_ended(8, "00:03.000"));
+        state
+    }
+
+    #[test]
+    fn reflow_between_press_and_release_does_not_open_a_different_step() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
+        let before = screen(&mut state);
+        click_step(&mut state, (7, row_with(&before, "printf alpha")), 0);
+        let at = row_with(&before, "printf charlie");
+        let left = MouseButton::Left;
+        state.take_mouse(
+            mouse(MouseEventKind::Down(left), DISCLOSURE_COLUMN, at),
+            at_ms(510),
+        );
+        assert!(state.time_passed(at_ms(530)));
+        let shifted = screen(&mut state);
+        assert_eq!(row_with(&shifted, "printf bravo"), at, "{shifted}");
+        state.take_mouse(
+            mouse(MouseEventKind::Up(left), DISCLOSURE_COLUMN, at),
+            at_ms(540),
+        );
+        let after = screen(&mut state);
+        assert!(after.contains("ALPHA-FIRST"), "{after}");
+        assert!(
+            !after.contains("BRAVO-DETAIL") && !after.contains("CHARLIE-DETAIL"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_heading_click_survives_a_scroll_at_the_bottom_of_a_short_window() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:04.000"));
+        let before = screen(&mut state);
+        let row = row_with(&before, "printf charlie");
+        click_step(&mut state, (7, row), 0);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
+        assert!(state.time_passed(at_ms(600)));
+        let opened = screen(&mut state);
+        assert!(
+            opened.contains("▾ $  printf charlie") && opened.contains("CHARLIE-DETAIL"),
+            "{opened}"
+        );
+        assert!(!opened.contains("BRAVO-DETAIL"), "{opened}");
+    }
+
+    fn three_steps_with_scroll_room() -> State {
+        let mut state = three_steps();
+        state.take_event(prompt_started(9, "00:04.000", "Continue"));
+        state.take_event(reply(10, "00:05.000", &"Later text.\n\n".repeat(15), 0));
+        state.take_event(prompt_ended(11, "00:06.000"));
+        state
+    }
+
+    #[test]
+    fn a_deferred_click_preserves_the_exact_row_after_scrolling_away() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo - 2);
+        let start = screen(&mut state);
+        let row = row_with(&start, "printf alpha");
+        click_step(&mut state, (7, row), 0);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
+        let scrolled = screen(&mut state);
+        let top = state.top_line();
+        assert_eq!(top, bravo + 1);
+        assert!(!scrolled.contains("printf alpha"), "{scrolled}");
+        assert!(state.time_passed(at_ms(600)));
+        let reflowed = screen(&mut state);
+        assert_eq!(
+            state.top_line(),
+            top + 2,
+            "two Alpha rows opened above the window"
+        );
+        assert_eq!(
+            reflowed.lines().nth(usize::from(HEADER_ROWS)),
+            scrolled.lines().nth(usize::from(HEADER_ROWS))
+        );
+    }
+
+    #[test]
+    fn a_deferred_close_keeps_the_status_row_at_the_top() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo - 2);
+        let start = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
+            0,
+        );
+        let open = screen(&mut state);
+        let row = row_with(&open, "▾ $  printf bravo");
+        click_step(&mut state, (7, row), 100);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(200));
+        let scrolled = screen(&mut state);
+        assert!(scrolled.contains("BRAVO-DETAIL"), "{scrolled}");
+        assert_eq!(state.top_line(), bravo + 1);
+        assert!(state.time_passed(at_ms(700)));
+        let closed = screen(&mut state);
+        assert!(!closed.contains("BRAVO-DETAIL"), "{closed}");
+        assert_eq!(state.top_line(), bravo + 1);
+        assert_eq!(
+            closed.lines().nth(usize::from(HEADER_ROWS)),
+            scrolled.lines().nth(usize::from(HEADER_ROWS))
+        );
+    }
+
+    #[test]
+    fn a_step_can_open_from_outline_and_close_from_full_without_changing_its_neighbours() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
+        state.take_key(control('o'));
+        state.take_key(control('o'));
+        let outline = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&outline, "printf bravo")),
+            0,
+        );
+        let one = screen(&mut state);
+        assert_eq!(state.view, View::Outline);
+        assert!(
+            one.contains("BRAVO-DETAIL") && !one.contains("CHARLIE-DETAIL"),
+            "{one}"
+        );
+        state.take_key(control('o'));
+        assert!(!screen(&mut state).contains("BRAVO-DETAIL"));
+        state.take_key(control('o'));
+        let full = screen(&mut state);
+        assert!(
+            full.contains("BRAVO-DETAIL") && full.contains("CHARLIE-DETAIL"),
+            "{full}"
+        );
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&full, "printf bravo")),
+            100,
+        );
+        let two = screen(&mut state);
+        assert_eq!(state.view, View::Full);
+        assert!(
+            !two.contains("BRAVO-DETAIL") && two.contains("CHARLIE-DETAIL"),
+            "{two}"
+        );
+    }
+
     #[test]
     fn a_double_click_on_a_step_selects_a_word_instead_of_opening_it() {
         let mut state = helper_and_job();

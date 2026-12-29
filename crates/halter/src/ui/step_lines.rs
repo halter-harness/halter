@@ -401,19 +401,13 @@ fn cut_off_row(theme: &Theme) -> Line<'static> {
 
 /// Shell and check results start with an exit summary already shown in the status row.
 fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
-    let body = if matches!(mark, marks::COMMAND | marks::CHECK) {
-        match output.split_once('\n') {
-            Some((head, body)) if head.starts_with("exit code ") => body,
-            _ => output,
-        }
-    } else {
-        output
-    };
-    if body.trim_end_matches(['\r', '\n']) == "(no output)" {
-        ""
-    } else {
-        body
+    if matches!(mark, marks::COMMAND | marks::CHECK)
+        && let Some((head, body)) = output.split_once('\n')
+        && head.starts_with("exit code ")
+    {
+        return body;
     }
+    output
 }
 
 /// Preserve the lines of the retained result and break long ones to fit the rail.
@@ -522,21 +516,115 @@ pub(crate) fn job_result(
     {
         return None;
     }
-    let state = reason(&end.output);
-    let code = state
-        .strip_prefix("Job ")
-        .and_then(|line| line.rsplit_once(") ended"))
-        .and_then(|(_, ending)| ending.rsplit_once(" with exit code "))
-        .and_then(|(_, code)| code.strip_suffix('.'))
-        .and_then(|code| code.parse::<i32>().ok());
-    Some(match code {
-        Some(0) => (marks::PASSED, "job finished".to_owned(), theme.green),
-        Some(code) => (
+    let mut lines = end.output.lines();
+    let state = plain(lines.next().unwrap_or_default());
+    let details = job_ending(&state);
+    let name = match details {
+        Some((number, _)) if command.starts_with("Start job:") => format!("job {number}"),
+        _ => "job".to_owned(),
+    };
+    let ending = details
+        .map_or(state.as_str(), |(_, ending)| ending)
+        .trim_end_matches('.');
+    let code = end.exit_code.or_else(|| {
+        ending
+            .strip_prefix("ended")?
+            .rsplit_once(" with exit code ")?
+            .1
+            .parse()
+            .ok()
+    });
+    if let Some(code) = code.filter(|code| *code != 0) {
+        return Some((
             marks::FAILED,
-            format!("job exited with code {code}"),
+            format!("{name} exited with code {code}"),
+            theme.red,
+        ));
+    }
+    if let Some(signal) = ending.strip_prefix("was ended by signal ") {
+        return Some((
+            marks::FAILED,
+            format!(
+                "{name} ended by {}",
+                signal.split_whitespace().next().unwrap_or("a signal")
+            ),
+            theme.red,
+        ));
+    }
+    if ending.starts_with("was cut off") {
+        return Some((marks::FAILED, format!("{name} was cut off"), theme.red));
+    }
+    if ending.starts_with("could not start:")
+        || ending.starts_with("was stopped") && ending.contains(" because ")
+    {
+        return Some((marks::FAILED, format!("{name} {ending}"), theme.red));
+    }
+    if ending.starts_with("was stopped") {
+        return Some(("", format!("{name} {ending}"), theme.amber));
+    }
+    if let Some(wait) = wait_result(command, lines.next(), theme) {
+        return Some(wait);
+    }
+    if code == Some(0) {
+        return Some((marks::PASSED, format!("{name} finished"), theme.green));
+    }
+    let words = if details.is_none() {
+        state
+    } else {
+        format!("{name} {ending}")
+    };
+    Some(("", words, theme.quiet))
+}
+
+/// Halter writes the state after a bounded command name. Keep that name out of the short result.
+fn job_ending(state: &str) -> Option<(u32, &str)> {
+    let (number, named) = state.strip_prefix("Job ")?.split_once(" (")?;
+    let number = number.parse().ok()?;
+    let ending = named.rmatch_indices(") ").find_map(|(at, separator)| {
+        let ending = &named[at + separator.len()..];
+        [
+            "ended",
+            "was ended by signal ",
+            "was stopped",
+            "was cut off",
+            "could not start:",
+            "is running,",
+        ]
+        .iter()
+        .any(|prefix| ending.starts_with(prefix))
+        .then_some(ending)
+    })?;
+    Some((number, ending))
+}
+
+/// A wait for text can miss it even when the command exits zero. The second line of a job
+/// result says whether the text appeared; only match the note about the exact requested text.
+fn wait_result(
+    command: &str,
+    note: Option<&str>,
+    theme: &Theme,
+) -> Option<(&'static str, String, ratatui::style::Color)> {
+    let target = command.strip_prefix("Wait for job ")?;
+    if note == Some("The user sent a message, so this returned early.") {
+        return Some(("", "wait ended early".to_owned(), theme.amber));
+    }
+    let (_, expected) = target.split_once(" to print ")?;
+    let outcome = note.and_then(|note| note.strip_prefix(expected));
+    Some(match outcome {
+        Some(" appeared.") => (
+            marks::PASSED,
+            "expected output appeared".to_owned(),
+            theme.green,
+        ),
+        Some(
+            " did not appear."
+            | " did not appear again. It is in output from before the last result.",
+        ) => (
+            marks::FAILED,
+            "expected output missing".to_owned(),
             theme.red,
         ),
-        None => ("", state, theme.quiet),
+        _ => ("", "output not confirmed".to_owned(), theme.quiet),
     })
 }
 
@@ -839,7 +927,7 @@ mod tests {
         );
         assert_eq!(
             command_output("exit code 0\n(no output)", marks::COMMAND),
-            ""
+            "(no output)"
         );
         assert_eq!(
             command_output("exit code 0\n(no output) \n", marks::COMMAND),
@@ -1000,6 +1088,141 @@ mod tests {
             ["   ◇  Wait for job 17", "   │  ✗ job exited with code 101"]
         );
         assert!(view(View::Full).last().unwrap().ends_with("test results"));
+    }
+
+    #[test]
+    fn zero_exit_does_not_turn_a_missing_or_unconfirmed_wait_green() {
+        let command = "Wait for job 2 to print \"ready\"";
+        for (note, mark, words, colour) in [
+            (
+                "\"ready\" did not appear.",
+                marks::FAILED,
+                "expected output missing",
+                DARK.red,
+            ),
+            (
+                "\"ready\" did not appear again. It is in output from before the last result.",
+                marks::FAILED,
+                "expected output missing",
+                DARK.red,
+            ),
+            (
+                "\"ready\" appeared.",
+                marks::PASSED,
+                "expected output appeared",
+                DARK.green,
+            ),
+            (
+                "The user sent a message, so this returned early.",
+                "",
+                "wait ended early",
+                DARK.amber,
+            ),
+            (
+                "Output so far, all of it in a file:\n\"ready\" appeared.",
+                "",
+                "output not confirmed",
+                DARK.quiet,
+            ),
+        ] {
+            let end = ended(
+                ToolStatus::Completed,
+                Some(0),
+                &format!("Job 2 (make) ended with exit code 0.\n{note}"),
+            );
+            assert_eq!(
+                job_result(command, marks::TOOL, &end, &DARK),
+                Some((mark, words.to_owned(), colour))
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_wait_reports_the_cutoff_even_when_there_is_no_output_note() {
+        let mut end = ended(
+            ToolStatus::Completed,
+            None,
+            "Job 17 (make) was cut off when Halter stopped.",
+        );
+        end.passed = true;
+        assert_eq!(
+            job_result(
+                "Wait for job 17 to print \"ready\"",
+                marks::TOOL,
+                &end,
+                &DARK
+            ),
+            Some((marks::FAILED, "job was cut off".to_owned(), DARK.red))
+        );
+    }
+
+    #[test]
+    fn a_signal_is_visible_after_a_long_job_name_even_in_outline() {
+        let at = Timestamp::UNIX_EPOCH;
+        let long = "a".repeat(80);
+        let mut end = ended(
+            ToolStatus::Completed,
+            None,
+            &format!("Job 17 ({long}) was ended by signal SIGKILL after 9s."),
+        );
+        end.passed = true;
+        let run = Run {
+            mark: marks::TOOL,
+            started: at,
+            live: "",
+            unended: Unended::CutOff,
+        };
+        let folded = command_lines("Wait for job 17", &run, Some(&end), View::Folded, 40, &DARK);
+        let outline = crate::ui::outline_lines::command_line(
+            marks::TOOL,
+            "Wait for job 17",
+            at,
+            Some(&end),
+            Unended::CutOff,
+            40,
+            &DARK,
+        );
+        for row in [&folded[1], &outline] {
+            assert!(row.spans.iter().any(|span| span.style.fg == Some(DARK.red) && span.content.contains("SIGKILL")), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_started_job_still_names_its_job_number() {
+        let mut end = ended(
+            ToolStatus::Completed,
+            None,
+            "Job 17 (make) is running, 2s so far.",
+        );
+        end.passed = true;
+        assert_eq!(
+            job_result("Start job: make", marks::TOOL, &end, &DARK),
+            Some(("", "job 17 is running, 2s so far".to_owned(), DARK.quiet))
+        );
+    }
+
+    #[test]
+    fn opened_output_keeps_a_literal_no_output_line_and_the_blank_line_after_it() {
+        let run = Run {
+            mark: marks::COMMAND,
+            started: Timestamp::UNIX_EPOCH,
+            live: "",
+            unended: Unended::CutOff,
+        };
+        let end = ended(
+            ToolStatus::Completed,
+            Some(0),
+            "exit code 0\n(no output)\n\n",
+        );
+        let open = shown_rows(&command_lines(
+            "make",
+            &run,
+            Some(&end),
+            View::Full,
+            40,
+            &DARK,
+        ));
+        assert_eq!(&open[2..], ["   │  (no output)", "   │  "]);
     }
 
     #[test]

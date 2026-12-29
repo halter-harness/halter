@@ -228,6 +228,12 @@ impl Items {
         Some(place.top + place.above)
     }
 
+    /// The last row of the item at `index`, or none before layout.
+    pub(crate) fn last_row(&self, index: usize) -> Option<usize> {
+        let place = self.places.get(index)?;
+        Some(place.top + place.rows.saturating_sub(1))
+    }
+
     /// The item that row number `row` belongs to, where the empty row above an item is the last one
     /// of the item before.
     pub(crate) fn item_at(&self, row: usize) -> usize {

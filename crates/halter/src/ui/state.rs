@@ -816,8 +816,8 @@ pub(crate) struct State {
     clicked_steps: VecDeque<(usize, Timestamp)>,
     // The screen rows that open steps, as last drawn.
     step_rows: Vec<StepRow>,
-    // The clicked item's distance from the top of the conversation window after reflow.
-    keep_step_in_sight: Option<(usize, usize)>,
+    // An item's index and the signed offset from its heading to the viewport top after reflow.
+    keep_step_in_sight: Option<(usize, isize)>,
     // The screen rows of each picture at the last draw.
     picture_rows: Vec<PictureRow>,
     /// Whether a picture can be opened in a viewer here.
@@ -3240,7 +3240,6 @@ impl State {
 
     /// Shows the newest lines, wherever the user had scrolled to.
     fn follow_the_newest(&mut self) {
-        self.clicked_steps.clear();
         self.keep_step_in_sight = None;
         self.scrolled_to = None;
         self.keep_at_top = None;
@@ -3846,10 +3845,7 @@ impl State {
                 return;
             }
             MouseEventKind::Up(MouseButton::Left) => return self.release(spot, now),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                self.selection = None;
-                self.clicked_steps.clear();
-            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => return,
         }
         if self.page.is_some() {
@@ -4024,9 +4020,11 @@ impl State {
             self.scrolled_to = self.items.first_row(item).or(self.scrolled_to);
         }
         if let Some((item, offset)) = self.keep_step_in_sight.take()
-            && let Some(first) = self.items.first_row(item)
+            && let (Some(first), Some(last)) =
+                (self.items.first_row(item), self.items.last_row(item))
         {
-            self.scrolled_to = Some(first.saturating_sub(offset));
+            // If this step closed, the detail row may be gone, but its status row is still there.
+            self.scrolled_to = Some(first.saturating_add_signed(offset).min(last));
         }
         self.set_view(ConversationView { lines, rows });
         let top = self.top_line();
@@ -4046,21 +4044,22 @@ impl State {
     }
 
     fn scroll_up(&mut self, rows: usize) {
-        self.clicked_steps.clear();
-        self.keep_step_in_sight = None;
-        self.keep_at_top = None;
-        let top = self.top_line().saturating_sub(rows);
-        self.scrolled_to = (top < self.newest_top()).then_some(top);
+        self.scroll_to(self.top_line().saturating_sub(rows));
     }
 
     fn scroll_down(&mut self, rows: usize) {
-        self.clicked_steps.clear();
+        self.scroll_to(self.top_line().saturating_add(rows));
+    }
+
+    fn scroll_to(&mut self, top: usize) {
+        let newest = self.newest_top();
+        let top = top.min(newest);
+        if top == self.top_line() {
+            return;
+        }
         self.keep_step_in_sight = None;
         self.keep_at_top = None;
-        if let Some(top) = self.scrolled_to {
-            let top = top + rows;
-            self.scrolled_to = (top < self.newest_top()).then_some(top);
-        }
+        self.scrolled_to = (top < newest).then_some(top);
     }
 
     /// Takes in pasted text as it is, line breaks included.
@@ -4118,12 +4117,25 @@ impl State {
 
     /// Takes in the screen rows where a click opens a step.
     pub(crate) fn set_step_rows(&mut self, rows: Vec<StepRow>) {
+        if self.dragging
+            && let Some((spot, _, _, pressed)) = self.last_press
+            && pressed
+                != rows
+                    .iter()
+                    .find(|step| step.row == spot.row)
+                    .map(|step| step.item)
+        {
+            // A reflow may have put a different step underneath the pointer since mouse-down.
+            self.dragging = false;
+            self.selection = None;
+            self.last_press = None;
+        }
         self.step_rows = rows;
     }
 
     /// Removes targets when the conversation is hidden for a page or rewind.
     pub(crate) fn hide_step_rows(&mut self) {
-        self.step_rows.clear();
+        self.set_step_rows(Vec::new());
         self.clicked_steps.clear();
     }
 
@@ -4154,15 +4166,32 @@ impl State {
         let Some(first) = self.items.first_row(item) else {
             return;
         };
-        let offset = first.saturating_sub(self.top_line());
+        let top = self.top_line();
         let view = self.items.turn(item, self.view);
+        // A deferred heading click still opens the step if the reader scrolls away first.
+        // Do not pull the window back to it, or shift the text the reader just scrolled to.
+        if first < top {
+            if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
+                let anchor = self.items.item_at(top);
+                let within = self
+                    .items
+                    .first_row(anchor)
+                    .map_or(0, |first| top.saturating_sub(first));
+                self.keep_step_in_sight = Some((anchor, within.cast_signed()));
+            }
+            return;
+        }
+        let offset = first - top;
+        if offset >= self.last_view.rows {
+            return;
+        }
         let offset = if view == View::Full {
             // Leave at least one row of detail on screen even when opening the last step.
             offset.min(self.last_view.rows.saturating_sub(3))
         } else {
             offset
         };
-        self.keep_step_in_sight = Some((item, offset));
+        self.keep_step_in_sight = Some((item, offset.cast_signed().saturating_neg()));
     }
 
     /// Takes in what time has passed and handles a single click after its selection window.
