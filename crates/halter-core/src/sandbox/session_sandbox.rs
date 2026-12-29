@@ -22,7 +22,7 @@ use crate::grant_use::GrantUse;
 use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
-use crate::manifest::PromptFacts;
+use crate::manifest::{Credit, PromptFacts};
 use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerWorkspace};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
@@ -408,11 +408,12 @@ impl SessionSandbox {
     }
 
     /// What the session's prompt says about the grants and the workspace, with no word on added
-    /// tools, which the sandbox does not know of.
+    /// tools and on crediting Halter, which the sandbox does not know of.
     pub(crate) fn prompt_facts(&self) -> PromptFacts {
         PromptFacts {
             granted: self.grants.names(),
             workspace_access: self.rules.workspace_access,
+            credit: Credit::Nobody,
             has_added_tools: false,
             has_explorer: false,
             has_job_tool: false,

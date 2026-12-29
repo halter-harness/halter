@@ -32,7 +32,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the report says what was left out and why.
 4. Run `/code-review high`, which reviews the change with fresh eyes. The review follows `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
 5. Run `/security-review` too when the change runs commands, writes files, talks to the network or handles keys.
-6. Open the pull request with a one-line title and a description of one line at most.
+6. Open the pull request with a one-line title and a description of one line at most, with the line that credits Halter under it when Halter did the work.
 7. Report to the owner where the task came from, never in the pull request. The report has:
    - what the change does, in two or three sentences
    - the pasted last lines of `scripts/check.sh` and the result line of `scripts/mutants.sh`, with what was done about each missed break
@@ -44,7 +44,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 
 - Tests never wait on real time and never reach the network or a real model.
 - No secret, real personal data or real trace goes into code, a test, a fixture or a pull request. Use made-up data.
-- A commit message is one line with no body and no trailers. A pull request description is one line at most. `.claude/rules/writing.md` has the form.
+- A commit message is one line with no body. A pull request description is one line at most. Both credit Halter when it did the work. `.claude/rules/writing.md` has the form.
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
 - Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the report.
 - `.github/workflows/ci.yml` runs on `main` after a merge and holds no pull request up. A failure there is fixed the same day. Nothing new goes into it or into `scripts/check.sh` without the owner's go-ahead.
