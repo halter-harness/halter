@@ -9,8 +9,10 @@ use jiff::Timestamp;
 use ratatui::text::Line;
 
 use crate::ui::item_lines::{
-    Copyable, ItemLook, ItemRows, item_rows, newest_with_a_picture, unended, waiting_rows,
+    Copyable, ItemLook, ItemRows, conversation_with, item_rows, newest_with_a_picture, unended,
+    waiting_rows,
 };
+use crate::ui::layout::View;
 use crate::ui::state::{Activity, Item, newest_picture};
 
 /// The items of a conversation, oldest first. They read as a slice. Only the methods here change
@@ -18,6 +20,8 @@ use crate::ui::state::{Activity, Item, newest_picture};
 #[derive(Debug, Default)]
 pub(crate) struct Items {
     all: Vec<Item>,
+    /// Which steps are shown differently from the global view.
+    turned: BTreeSet<usize>,
     /// What the rows below were laid out for, or none before the first frame.
     look: Option<ItemLook>,
     /// The place of each item that has been laid out, which is every one up to some item.
@@ -47,6 +51,8 @@ pub(crate) struct RowsInSight {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) copies: Vec<Copyable>,
     pub(crate) pictures: Vec<(usize, SavedPicture)>,
+    /// The visible heading rows, with their item indexes and views.
+    pub(crate) disclosures: Vec<(usize, usize, View)>,
 }
 
 impl Deref for Items {
@@ -68,6 +74,7 @@ impl Items {
         let left = self.all.len();
         self.places.truncate(left);
         self.stale.remove(&left);
+        self.turned.remove(&left);
         self.in_sight.remove(&left);
         if self.newest_picture == Some(left) {
             self.newest_picture = newest_with_a_picture(&self.all);
@@ -84,6 +91,43 @@ impl Items {
     pub(crate) fn change(&mut self, index: usize) -> &mut Item {
         self.stale.insert(index);
         &mut self.all[index]
+    }
+
+    /// Opens or closes just this item, and returns its new view.
+    pub(crate) fn turn(&mut self, index: usize, view: View) -> View {
+        self.stale.insert(index);
+        if !self.turned.remove(&index) {
+            self.turned.insert(index);
+        }
+        self.view_of(index, view)
+    }
+
+    /// Clears the per-step choices when the user switches the whole view.
+    pub(crate) fn reset_turns(&mut self) {
+        self.stale.append(&mut self.turned);
+    }
+
+    fn view_of(&self, index: usize, view: View) -> View {
+        if self.turned.contains(&index) {
+            match view {
+                View::Folded | View::Outline => View::Full,
+                View::Full => View::Folded,
+            }
+        } else {
+            view
+        }
+    }
+
+    /// The print of all items, including the ones the reader opened individually.
+    pub(crate) fn printed_lines(
+        &self,
+        activity: Activity,
+        now: Timestamp,
+        look: &ItemLook,
+    ) -> Vec<Line<'static>> {
+        conversation_with(&self.all, activity, now, look, |index| {
+            self.view_of(index, look.layout.view)
+        })
     }
 
     /// Lays out what changed since the last frame, or everything when `look` did, and returns how
@@ -105,13 +149,17 @@ impl Items {
             self.newest_picture = newest;
         }
         self.places.resize(self.all.len(), Place::default());
+        let mut moved = None;
         for &index in &changed {
             let rows = self.rows_of(index, activity, now, look);
             self.places[index].above = rows.above;
+            if index >= laid_out || self.places[index].rows != rows.lines.len() {
+                moved = moved.or(Some(index));
+            }
             self.places[index].rows = rows.lines.len();
             self.keep(index, rows);
         }
-        if let Some(&first) = changed.first() {
+        if let Some(first) = moved {
             let before = first.checked_sub(1).map(|index| self.places[index]);
             let mut top = before.map_or(0, |place| place.top + place.rows);
             for place in &mut self.places[first..] {
@@ -159,6 +207,11 @@ impl Items {
             let pictures =
                 pictures.filter_map(|(line, picture)| Some((row(*line)?, picture.clone())));
             sight.pictures.extend(pictures);
+            if let Some(line) = item.disclosure.and_then(row) {
+                sight
+                    .disclosures
+                    .push((line, index, self.view_of(index, look.layout.view)));
+            }
             self.keep(index, item);
         }
         let below = top.saturating_sub(self.rows_of_items());
@@ -206,7 +259,8 @@ impl Items {
     ) -> ItemRows {
         let has_newest_picture = self.newest_picture == Some(index);
         let unended = unended(activity, now);
-        item_rows(&self.all[index], index, has_newest_picture, unended, look)
+        let look = look.with_view(self.view_of(index, look.layout.view));
+        item_rows(&self.all[index], index, has_newest_picture, unended, &look)
     }
 
     /// Keeps the rows of an item for the next frame. Those of one that runs change with the time, and

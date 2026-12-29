@@ -14,15 +14,6 @@ use crate::ui::rewind_receipt::{self, Tense};
 use crate::ui::state::{SentFile, StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
 
-/// Output lines kept from the start of a command that passed.
-const HEAD_LINES: usize = 2;
-
-/// Output lines kept from the end of a command that passed.
-const TAIL_LINES: usize = 5;
-
-/// Output lines kept from the end of a command that failed, where its error usually is.
-const FAILED_TAIL_LINES: usize = 10;
-
 /// The most rows of a diff shown before the rest is folded.
 const DIFF_ROWS: usize = 30;
 
@@ -56,8 +47,8 @@ pub(crate) enum Unended {
 /// What a step that never ended shows for its result.
 pub(crate) const CUT_OFF: &str = "cut off";
 
-/// A shell command or a call to another tool: its text, then its newest output and how long it
-/// has run, or its output and how it ended. The full view shows all of the output, and the others fold it.
+/// A shell command or tool call: a short heading and status, with the invocation and output
+/// beneath them when opened.
 pub(crate) fn command_lines(
     command: &str,
     run: &Run<'_>,
@@ -66,47 +57,69 @@ pub(crate) fn command_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = header(run.mark, command_spans(command, width), theme);
-    match end {
-        None => {
-            for text in newest_lines(run.live) {
-                lines.push(live_row(&text, width, theme));
-            }
-            lines.push(match run.unended {
-                Unended::Running(now) => running_row(seconds_between(run.started, now), theme),
-                Unended::CutOff => cut_off_row(theme),
-            });
+    let room = text_width(width);
+    let label = command_label(command, room);
+    let detail = match end {
+        None => unfinished(run.unended, run.started, theme),
+        Some(end) => command_result(command, run.mark, end, width, theme),
+    };
+    let mut lines = vec![step_heading(run.mark, &label, theme), detail];
+    if view == View::Full {
+        if command != label {
+            lines.extend(detail_lines(command, width, theme));
         }
-        Some(end) => {
-            let body = command_output(&end.output);
-            match view {
-                // Every line, and every long line whole, broken across rows.
-                View::Full => {
-                    for line in &body {
-                        for piece in pieces(line, text_width(width)) {
-                            lines.push(output_row(Folded::Shown(&piece), width, theme));
-                        }
-                    }
-                }
-                View::Folded | View::Outline => {
-                    for row in folded(&body, !end.passed) {
-                        lines.push(output_row(row, width, theme));
-                    }
-                }
-            }
-            let finished = if run.mark == marks::PICTURE {
-                what_was_sent(command, &end.output)
-            } else {
-                "finished".to_owned()
-            };
-            lines.extend(command_result(end, finished, width, theme));
+        if let Some(end) = end {
+            lines.extend(detail_lines(
+                command_output(&end.output, run.mark),
+                width,
+                theme,
+            ));
+        } else {
+            lines.extend(
+                newest_lines(run.live)
+                    .iter()
+                    .map(|text| live_row(text, width, theme)),
+            );
         }
     }
     lines
 }
 
-/// A file edit: the path, the lines added and removed, and the diff, or why it failed. The
-/// full view shows the whole diff, and the others fold a long one.
+/// A label from the recorded invocation, not a guess about what it did.
+fn command_label(command: &str, room: usize) -> String {
+    let command = command.trim();
+    let first = command.lines().next().unwrap_or_default();
+    let multiline = first.len() < command.len();
+    let room = room.min(72);
+    // There is no need to sanitize the whole question or script to draw a short heading.
+    let bound = first
+        .char_indices()
+        .nth(room)
+        .map_or(first.len(), |(at, _)| at);
+    let mut words = plain(&first[..bound]);
+    if multiline || bound < first.len() {
+        words.push_str(marks::FOLDED);
+    }
+    cut(&words, room)
+}
+
+fn step_heading(mark: &'static str, label: &str, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(mark, Style::new().fg(mark_colour(mark, theme))),
+        Span::raw("  "),
+        Span::styled(label.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
+    ])
+}
+
+fn unfinished(unended: Unended, started: Timestamp, theme: &Theme) -> Line<'static> {
+    match unended {
+        Unended::Running(now) => running_row(seconds_between(started, now), theme),
+        Unended::CutOff => cut_off_row(theme),
+    }
+}
+
+/// A file and the size of its edit, with the diff underneath when opened.
 pub(crate) fn edit_lines(
     path: &str,
     diff: Option<&EditDiff>,
@@ -116,73 +129,75 @@ pub(crate) fn edit_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut title = vec![Span::styled(
-        cut(&plain(path), text_width(width)),
-        Style::new().add_modifier(Modifier::BOLD),
-    )];
-    if let Some(diff) = diff {
-        title.push(Span::raw("  "));
-        title.push(Span::styled(
-            format!("{}{}", marks::ADDED, diff.added),
-            Style::new().fg(theme.green),
-        ));
-        title.push(Span::raw(" "));
-        title.push(Span::styled(
-            format!("{}{}", marks::REMOVED, diff.removed),
-            Style::new().fg(theme.red),
-        ));
-    }
-    let mut lines = header(marks::EDIT, vec![title], theme);
-    match (end, diff) {
-        (None, _) => lines.push(match unended {
-            Unended::Running(_) => running_row(0, theme),
-            Unended::CutOff => cut_off_row(theme),
-        }),
-        (Some(_), Some(diff)) => lines.extend(diff_lines(diff, view, width, theme)),
-        (Some(end), None) => {
-            let failure = plain(&end.output);
-            let mut words = wrap(&failure, text_width(width).saturating_sub(2)).into_iter();
-            let first = words.next().unwrap_or_default();
-            lines.push(rail_spans(
-                vec![
-                    Span::styled(format!("{} ", marks::FAILED), Style::new().fg(theme.red)),
-                    Span::styled(first, Style::new().fg(theme.quiet)),
-                ],
+    let label = cut_front(&plain(path), text_width(width));
+    let status = match (end, diff) {
+        (_, Some(diff)) => edit_counts(diff, theme),
+        (Some(end), None) => command_result(path, marks::EDIT, end, width, theme),
+        (None, None) => match unended {
+            Unended::Running(_) => rail_spans(
+                vec![Span::styled("editing", Style::new().fg(theme.teal))],
                 theme,
-            ));
-            for rest in words {
-                lines.push(rail_spans(
-                    vec![Span::styled(
-                        format!("  {rest}"),
-                        Style::new().fg(theme.quiet),
-                    )],
-                    theme,
-                ));
-            }
+            ),
+            Unended::CutOff => cut_off_row(theme),
+        },
+    };
+    let mut lines = vec![step_heading(marks::EDIT, &label, theme), status];
+    if view == View::Full {
+        if label != path {
+            lines.extend(detail_lines(path, width, theme));
+        }
+        match (end, diff) {
+            (_, Some(diff)) => lines.extend(diff_lines(diff, view, width, theme)),
+            (Some(end), None) => lines.extend(detail_lines(&end.output, width, theme)),
+            (None, None) => {}
         }
     }
     lines
 }
 
-/// A tool call that never ran: the tool and input the model wrote, and why.
+fn edit_counts(diff: &EditDiff, theme: &Theme) -> Line<'static> {
+    rail_spans(
+        vec![
+            Span::styled(
+                format!("{}{}", marks::ADDED, diff.added),
+                Style::new().fg(theme.green),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("{}{}", marks::REMOVED, diff.removed),
+                Style::new().fg(theme.red),
+            ),
+        ],
+        theme,
+    )
+}
+
+/// A tool call that never ran, with its exact inputs and reason when opened.
 pub(crate) fn not_run_lines(
     name: &str,
     input: &str,
     reason: &str,
+    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let call = cut(&plain(&format!("{name} {input}")), text_width(width));
-    let mut lines = header(
-        marks::NOTICE,
-        vec![vec![Span::styled(call, Style::new().fg(theme.text))]],
-        theme,
-    );
-    for words in wrap(&plain(reason), text_width(width)) {
-        lines.push(rail_spans(
-            vec![Span::styled(words, Style::new().fg(theme.faint))],
+    let label = cut(&plain(name), text_width(width));
+    let detail = plain(reason.lines().next().unwrap_or("Not run"));
+    let mut lines = vec![
+        step_heading(marks::NOTICE, &label, theme),
+        rail_spans(
+            vec![Span::styled(
+                cut(&detail, text_width(width)),
+                Style::new().fg(theme.amber),
+            )],
             theme,
-        ));
+        ),
+    ];
+    if view == View::Full {
+        lines.extend(detail_lines(&format!("{name} {input}"), width, theme));
+        if detail != reason || display_width(&detail) > text_width(width) {
+            lines.extend(detail_lines(reason, width, theme));
+        }
     }
     lines
 }
@@ -287,19 +302,6 @@ pub(crate) fn picture_hint_rows(
 }
 
 /// The command's text, bold, wrapped to the space beside the rail.
-fn command_spans(command: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    wrap(&plain(command), text_width(width))
-        .into_iter()
-        .map(|words| {
-            vec![Span::styled(
-                words,
-                Style::new().add_modifier(Modifier::BOLD),
-            )]
-        })
-        .collect()
-}
-
-/// Rows with the step's mark beside the first and the rail beside the rest.
 fn header(mark: &'static str, rows: Vec<Vec<Span<'static>>>, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for (index, spans) in rows.into_iter().enumerate() {
@@ -397,58 +399,35 @@ fn cut_off_row(theme: &Theme) -> Line<'static> {
     )
 }
 
-/// What a command printed, without the first line, which says how it ended and is shown as
-/// the result instead.
-fn command_output(output: &str) -> Vec<String> {
-    let body: Vec<String> = plain(output).lines().skip(1).map(str::to_owned).collect();
-    if body == ["(no output)"] {
-        return Vec::new();
-    }
-    body
-}
-
-/// One row of a folded output: a line, or a note of how many lines are left out there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Folded<'a> {
-    Shown(&'a str),
-    LeftOut(usize),
-}
-
-/// The output's first and last lines for a command that passed, or its last lines for one
-/// that failed, with a note where lines are left out.
-fn folded(lines: &[String], failed: bool) -> Vec<Folded<'_>> {
-    let (head, tail) = if failed {
-        (0, FAILED_TAIL_LINES)
+/// Shell and check results start with an exit summary already shown in the status row.
+fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
+    let body = if matches!(mark, marks::COMMAND | marks::CHECK) {
+        match output.split_once('\n') {
+            Some((head, body)) if head.starts_with("exit code ") => body,
+            _ => output,
+        }
     } else {
-        (HEAD_LINES, TAIL_LINES)
+        output
     };
-    if lines.len() <= head + tail {
-        return lines.iter().map(|line| Folded::Shown(line)).collect();
+    if body.trim_end_matches(['\r', '\n']) == "(no output)" {
+        ""
+    } else {
+        body
     }
-    let mut rows: Vec<Folded<'_>> = lines[..head]
-        .iter()
-        .map(|line| Folded::Shown(line))
-        .collect();
-    rows.push(Folded::LeftOut(lines.len() - head - tail));
-    rows.extend(
-        lines[lines.len() - tail..]
-            .iter()
-            .map(|line| Folded::Shown(line)),
-    );
-    rows
 }
 
-fn output_row(row: Folded<'_>, width: usize, theme: &Theme) -> Line<'static> {
-    match row {
-        Folded::Shown(text) => rail_spans(
-            vec![Span::styled(
-                cut(text, text_width(width)),
-                Style::new().fg(theme.quiet),
-            )],
-            theme,
-        ),
-        Folded::LeftOut(count) => left_out_row(count, theme),
-    }
+/// Preserve the lines of the retained result and break long ones to fit the rail.
+fn detail_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let text = plain(text);
+    text.lines()
+        .flat_map(|line| pieces(line, text_width(width)))
+        .map(|line| {
+            rail_spans(
+                vec![Span::styled(line, Style::new().fg(theme.quiet))],
+                theme,
+            )
+        })
+        .collect()
 }
 
 fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
@@ -473,47 +452,92 @@ fn what_was_sent(command: &str, output: &str) -> String {
     sent.trim_end_matches('.').to_owned()
 }
 
-/// How a command ended: in the words of `finished` when it went well, or failed with its exit code, or
-/// the first line of its output when it did not exit on its own, and how long it ran. A long reason
-/// goes on in the next rows.
+/// The outcome of a command, or what a successful background job call reported. A
+/// completed wait does not say whether the job itself succeeded.
 fn command_result(
+    command: &str,
+    tool: &str,
     end: &StepEnd,
-    finished: String,
     width: usize,
     theme: &Theme,
-) -> Vec<Line<'static>> {
-    let (mark, words, colour) = match (end.status, end.exit_code) {
-        _ if end.passed => (marks::PASSED, finished, theme.green),
-        (ToolStatus::Completed, Some(code)) => (
+) -> Line<'static> {
+    let job_outcome = job_result(command, tool, end, theme);
+    let job_call = job_outcome.is_some();
+    let (mark, words, colour) = if let Some(outcome) = job_outcome {
+        outcome
+    } else {
+        match (end.status, end.exit_code) {
+            _ if end.passed && tool == marks::PICTURE => (
+                marks::PASSED,
+                what_was_sent(command, &end.output),
+                theme.green,
+            ),
+            _ if end.passed => (marks::PASSED, "finished".to_owned(), theme.green),
+            (ToolStatus::Completed, Some(code)) => (
+                marks::FAILED,
+                format!("failed with exit code {code}"),
+                theme.red,
+            ),
+            _ => (marks::FAILED, reason(&end.output), theme.red),
+        }
+    };
+    let words = if mark.is_empty() {
+        words
+    } else {
+        format!("{mark} {words}")
+    };
+    let room = text_width(width);
+    let elapsed = if job_call {
+        String::new()
+    } else {
+        took(end, &words)
+    };
+    let elapsed = if display_width(&words) + display_width(&elapsed) <= room {
+        elapsed
+    } else {
+        String::new()
+    };
+    rail_spans(
+        vec![
+            Span::styled(cut(&words, room), Style::new().fg(colour)),
+            Span::styled(elapsed, Style::new().fg(theme.faint)),
+        ],
+        theme,
+    )
+}
+
+/// A job result starts with Halter's job state line before any process output. Use the
+/// child's exit code when the line has one; a successful wait alone is not a pass.
+pub(crate) fn job_result(
+    command: &str,
+    tool: &str,
+    end: &StepEnd,
+    theme: &Theme,
+) -> Option<(&'static str, String, ratatui::style::Color)> {
+    if tool != marks::TOOL
+        || !end.passed
+        || !["Start job:", "Wait for job ", "Stop job "]
+            .iter()
+            .any(|prefix| command.starts_with(prefix))
+    {
+        return None;
+    }
+    let state = reason(&end.output);
+    let code = state
+        .strip_prefix("Job ")
+        .and_then(|line| line.rsplit_once(") ended"))
+        .and_then(|(_, ending)| ending.rsplit_once(" with exit code "))
+        .and_then(|(_, code)| code.strip_suffix('.'))
+        .and_then(|code| code.parse::<i32>().ok());
+    Some(match code {
+        Some(0) => (marks::PASSED, "job finished".to_owned(), theme.green),
+        Some(code) => (
             marks::FAILED,
-            format!("failed with exit code {code}"),
+            format!("job exited with code {code}"),
             theme.red,
         ),
-        _ => (marks::FAILED, reason(&end.output), theme.red),
-    };
-    let took = took(end, &words);
-    let room = text_width(width).saturating_sub(2);
-    let mut rows = wrap(&words, room);
-    let last = rows.last().map_or(0, |row| display_width(row));
-    let took_fits = last + display_width(&took) <= room;
-    if !took_fits {
-        rows.push(String::new());
-    }
-    let count = rows.len();
-    let mut lines = Vec::with_capacity(count);
-    for (index, row) in rows.into_iter().enumerate() {
-        let side = if index == 0 { mark } else { " " };
-        let mut spans = vec![Span::styled(
-            format!("{side} {row}"),
-            Style::new().fg(colour),
-        )];
-        if index + 1 == count {
-            let took = if took_fits { &took } else { took.trim_start() };
-            spans.push(Span::styled(took.to_owned(), Style::new().fg(theme.faint)));
-        }
-        lines.push(rail_spans(spans, theme));
-    }
-    lines
+        None => ("", state, theme.quiet),
+    })
 }
 
 /// Why a command did not exit on its own, from the first line of its `output`, with a time
@@ -714,7 +738,7 @@ mod tests {
         ));
 
         assert_eq!(rows.len(), 42, "the command, 40 lines and the result");
-        assert_eq!(rows[1], "   │  line 1");
+        assert_eq!(rows[2], "   │  line 1");
         assert!(rows.iter().all(|row| !row.contains("more line")));
         let rows: Vec<DiffRow> = (1..=40)
             .map(|number| DiffRow {
@@ -736,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn the_full_view_breaks_a_long_line_across_rows_and_the_folded_view_cuts_it() {
+    fn the_full_view_wraps_long_output_and_folded_hides_it() {
         let long = "e".repeat(200);
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let run = Run {
@@ -766,9 +790,8 @@ mod tests {
 
         // 200 columns beside the rail, which has 91 in a window of 100: three rows.
         assert_eq!(full.len(), 5, "{full:#?}");
-        assert_eq!(full[1..4].concat().matches('e').count(), 200);
-        assert_eq!(folded.len(), 3, "{folded:#?}");
-        assert!(folded[1].ends_with(marks::FOLDED));
+        assert_eq!(full[2..].concat().matches('e').count(), 200);
+        assert_eq!(folded, full[..2]);
         let diff = EditDiff {
             added: 1,
             removed: 0,
@@ -788,45 +811,43 @@ mod tests {
     }
 
     #[test]
-    fn a_passed_command_keeps_its_first_two_and_last_five_lines() {
-        let output = lines(20);
-        assert_eq!(
-            folded(&output, false),
-            [
-                Folded::Shown("line 1"),
-                Folded::Shown("line 2"),
-                Folded::LeftOut(13),
-                Folded::Shown("line 16"),
-                Folded::Shown("line 17"),
-                Folded::Shown("line 18"),
-                Folded::Shown("line 19"),
-                Folded::Shown("line 20"),
-            ]
+    fn a_shell_script_keeps_its_label_while_opening_its_source_and_live_output() {
+        let run = Run {
+            mark: marks::COMMAND,
+            started: Timestamp::UNIX_EPOCH,
+            live: "running checks",
+            unended: Unended::Running(Timestamp::UNIX_EPOCH),
+        };
+        let command = "python3 - <<'PY'\nprint('running checks')\nPY";
+        let drawn = |view| shown_rows(&command_lines(command, &run, None, view, 80, &DARK));
+        let folded = drawn(View::Folded);
+        let full = drawn(View::Full);
+        assert_eq!(folded, ["   $  python3 - <<'PY'…", "   ┆  running for 0s"]);
+        assert_eq!(folded, full[..2]);
+        assert!(
+            full.iter()
+                .any(|row| row.ends_with("print('running checks')"))
         );
-        assert_eq!(folded(&lines(7), false).len(), 7);
-        assert_eq!(folded(&lines(8), false)[2], Folded::LeftOut(1));
+        assert!(full.last().unwrap().ends_with("running checks"));
     }
 
     #[test]
-    fn a_failed_command_keeps_its_last_ten_lines() {
-        let output = lines(12);
-        let rows = folded(&output, true);
-        assert_eq!(rows[0], Folded::LeftOut(2));
-        assert_eq!(rows[1], Folded::Shown("line 3"));
-        assert_eq!(rows.len(), 11);
-        assert_eq!(folded(&lines(10), true).len(), 10);
-    }
-
-    #[test]
-    fn the_first_output_line_is_the_result_and_no_output_is_nothing() {
-        assert_eq!(command_output("exit code 0\nF.\nok"), ["F.", "ok"]);
+    fn a_shell_exit_summary_is_not_repeated_and_other_tools_keep_their_first_line() {
         assert_eq!(
-            command_output("exit code 0\n(no output)"),
-            Vec::<String>::new()
+            command_output("exit code 0\nF.\nok", marks::COMMAND),
+            "F.\nok"
         );
         assert_eq!(
-            command_output("the command could not start: no bash"),
-            Vec::<String>::new()
+            command_output("exit code 0\n(no output)", marks::COMMAND),
+            ""
+        );
+        assert_eq!(
+            command_output("exit code 0\n(no output) \n", marks::COMMAND),
+            "(no output) \n"
+        );
+        assert_eq!(
+            command_output("The first line\nThe second", marks::TOOL),
+            "The first line\nThe second"
         );
     }
 
@@ -914,101 +935,71 @@ mod tests {
     }
 
     #[test]
-    fn a_long_reason_goes_on_in_the_next_rows_with_the_time_after_it() {
+    fn failed_calls_keep_their_status_visible_and_their_full_reason_when_opened() {
         let run = Run {
             mark: marks::TOOL,
             started: Timestamp::UNIX_EPOCH,
             live: "",
             unended: Unended::CutOff,
         };
-        let rows = |output: &str| {
-            let end = ended(ToolStatus::TimedOut, None, output);
-            shown_rows(&command_lines(
-                "wiki find {}",
-                &run,
-                Some(&end),
-                View::Folded,
-                40,
-                &crate::ui::theme::DARK,
-            ))
-        };
+        let why = "wiki did not answer in time.\nThe call may have been done.";
+        let end = ended(ToolStatus::TimedOut, None, why);
+        let brief = shown_rows(&command_lines(
+            "wiki find {}",
+            &run,
+            Some(&end),
+            View::Folded,
+            40,
+            &DARK,
+        ));
+        let full = shown_rows(&command_lines(
+            "wiki find {}",
+            &run,
+            Some(&end),
+            View::Full,
+            40,
+            &DARK,
+        ));
         assert_eq!(
-            rows("wiki did not answer in time. The call may have been done."),
-            [
-                "   ◇  wiki find {}",
-                "   │  ✗ wiki did not answer in time.",
-                "   │    The call may have been done.",
-                "   │    It took 0.8s.",
-            ]
+            brief,
+            ["   ◇  wiki find {}", "   │  ✗ wiki did not answer in time."]
         );
-        assert_eq!(
-            rows("wiki is gone.").last().unwrap(),
-            "   │  ✗ wiki is gone. It took 0.8s."
+        assert!(
+            full.last()
+                .unwrap()
+                .ends_with("The call may have been done.")
         );
     }
 
     #[test]
-    fn a_command_that_exits_with_0_keeps_its_first_lines_and_one_that_does_not_drops_them() {
-        let output = format!("exit code 0\n{}", lines(20).join("\n"));
-        let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
-        let rows = |end: &StepEnd| {
-            let run = Run {
-                mark: marks::COMMAND,
-                started: at,
-                live: "",
-                unended: Unended::Running(at),
-            };
-            shown_rows(&command_lines(
-                "make",
-                &run,
-                Some(end),
-                View::Folded,
-                100,
-                &crate::ui::theme::DARK,
-            ))
-        };
-
-        let passed = rows(&ended(ToolStatus::Completed, Some(0), &output));
-        assert_eq!(passed[1], "   │  line 1");
-        assert_eq!(passed.last().unwrap(), "   │  ✓ finished in 0.8s");
-
-        let failed = rows(&ended(ToolStatus::Completed, Some(2), &output));
-        assert_eq!(failed[1], "   │  … 10 more lines");
-        assert_eq!(
-            failed.last().unwrap(),
-            "   │  ✗ failed with exit code 2 after 0.8s"
-        );
-
-        let timed_out = rows(&ended(
-            ToolStatus::TimedOut,
-            None,
-            "timed out after 30 s and was stopped\nslow",
-        ));
-        assert_eq!(timed_out[1], "   │  slow");
-        assert_eq!(
-            timed_out.last().unwrap(),
-            "   │  ✗ timed out after 30s and was stopped"
-        );
-
-        let out_of_time = rows(&ended(
-            ToolStatus::TimedOut,
-            None,
-            "stopped after 0.5 s because the prompt's time ran out\n(no output)",
-        ));
-        assert_eq!(
-            out_of_time.last().unwrap(),
-            "   │  ✗ stopped after 0.5s because the prompt's time ran out"
-        );
-
-        let killed = rows(&ended(
+    fn a_completed_wait_reports_the_childs_exit_not_the_waits_success() {
+        let command = "Wait for job 17";
+        let mut end = ended(
             ToolStatus::Completed,
             None,
-            "stopped by signal SIGKILL",
-        ));
-        assert_eq!(
-            killed.last().unwrap(),
-            "   │  ✗ stopped by signal SIGKILL after 0.8s"
+            "Job 17 (scripts/check.sh) ended after 19s with exit code 101.\ntest results",
         );
+        end.passed = true;
+        let view = |view| {
+            shown_rows(&command_lines(
+                command,
+                &Run {
+                    mark: marks::TOOL,
+                    started: Timestamp::UNIX_EPOCH,
+                    live: "",
+                    unended: Unended::CutOff,
+                },
+                Some(&end),
+                view,
+                40,
+                &DARK,
+            ))
+        };
+        assert_eq!(
+            view(View::Folded),
+            ["   ◇  Wait for job 17", "   │  ✗ job exited with code 101"]
+        );
+        assert!(view(View::Full).last().unwrap().ends_with("test results"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::ui::ansi_text::ansi_text;
-use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration, token_count};
+use crate::ui::item_lines::{ItemLook, MARGIN, dollars, duration, token_count};
 use crate::ui::layout::{Layout, Spacing};
 use crate::ui::short_id::short_id;
 use crate::ui::state::{Activity, State};
@@ -44,7 +44,12 @@ pub(crate) fn exit_print(
         spacing: Spacing::Roomy,
         picture_hint: None,
     };
-    let mut lines = conversation_lines(&state.items, Activity::Idle, now, width, layout, theme);
+    let look = ItemLook {
+        width,
+        layout,
+        theme: *theme,
+    };
+    let mut lines = state.items.printed_lines(Activity::Idle, now, &look);
     lines.push(Line::default());
     lines.extend(summary_lines(state, session, theme));
     state.glyphs.text(ansi_text(&lines, theme))
@@ -131,6 +136,7 @@ fn grouped(number: u64) -> String {
 mod tests {
     use super::*;
     use crate::ui::glyphs::Glyphs;
+    use crate::ui::item_lines::conversation_lines;
     use crate::ui::layout::View;
     use crate::ui::sample::{prompt_ended, prompt_started, session_started, turn_started};
     use crate::ui::theme::DARK;
@@ -304,6 +310,35 @@ mod tests {
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(counted(1, "turn"), "1 turn");
         assert_eq!(counted(1_000, "turn"), "1,000 turns");
+    }
+
+    #[test]
+    fn the_print_keeps_the_output_of_a_step_opened_by_itself() {
+        let mut state = State::new();
+        for event in crate::ui::sample::session_of(2) {
+            state.take_event(event);
+        }
+        let step = state
+            .items
+            .iter()
+            .position(|item| matches!(item, crate::ui::state::Item::Command { .. }))
+            .unwrap();
+        let session = Session {
+            id: "0193f2a1",
+            resume_command: "halter resume 0193f2a1",
+        };
+        let print = |state: &State| {
+            without_escapes(&exit_print(
+                state,
+                &session,
+                Timestamp::UNIX_EPOCH,
+                100,
+                &DARK,
+            ))
+        };
+        assert!(!print(&state).contains("test month_04"));
+        state.items.turn(step, View::Folded);
+        assert_eq!(print(&state).matches("test month_04").count(), 1);
     }
 
     #[test]

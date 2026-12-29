@@ -10,7 +10,7 @@ use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::reply_text::unmarked;
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, Unended, cut, reason, took};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, reason, took};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -51,7 +51,21 @@ pub(crate) fn command_line(
             ),
         ],
         (None, Unended::CutOff) => vec![cut_off(theme)],
-        (Some(end), _) => command_result(end, theme),
+        (Some(end), _) => match job_result(command, mark, end, theme) {
+            Some((mark, words, colour)) => {
+                let words = cut(
+                    &words,
+                    width
+                        .saturating_sub(TEXT_START + MARGIN + 3)
+                        .min(REASON_WIDTH),
+                );
+                vec![Span::styled(
+                    format!("{mark} {words}"),
+                    Style::new().fg(colour),
+                )]
+            }
+            None => command_result(end, theme),
+        },
     };
     step_line(mark, theme.teal, &first_line(command), result, width, theme)
 }

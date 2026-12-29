@@ -68,6 +68,16 @@ impl ItemLook {
     fn has_gaps(&self) -> bool {
         self.layout.view != View::Outline && self.layout.spacing == Spacing::Roomy
     }
+
+    /// Uses a step's own view without adding spacing to an outline.
+    pub(crate) fn with_view(self, view: View) -> Self {
+        let mut look = self;
+        if look.layout.view == View::Outline {
+            look.layout.spacing = Spacing::Compact;
+        }
+        look.layout.view = view;
+        look
+    }
 }
 
 /// One item laid out. The numbers of its rows count from the first of its lines.
@@ -82,6 +92,8 @@ pub(crate) struct ItemRows {
     pub(crate) copies: Vec<Copyable>,
     /// Each line that shows a picture or its step, with the picture that a click on it opens.
     pub(crate) pictures: Vec<(usize, SavedPicture)>,
+    /// The heading row for a step that opens, if this item has one.
+    pub(crate) disclosure: Option<usize>,
 }
 
 /// The whole conversation's lines, oldest first, for a window `width` columns wide, in the view and
@@ -101,6 +113,17 @@ pub(crate) fn conversation_lines(
         layout,
         theme: *theme,
     };
+    conversation_with(items, activity, now, &look, |_| layout.view)
+}
+
+/// Draws the whole conversation, using `view_of` for each individual item.
+pub(crate) fn conversation_with(
+    items: &[Item],
+    activity: Activity,
+    now: Timestamp,
+    look: &ItemLook,
+    view_of: impl Fn(usize) -> View,
+) -> Vec<Line<'static>> {
     let newest = newest_with_a_picture(items);
     let mut lines = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -110,11 +133,11 @@ pub(crate) fn conversation_lines(
             index,
             has_newest_picture,
             unended(activity, now),
-            &look,
+            &look.with_view(view_of(index)),
         );
         lines.extend(rows.lines);
     }
-    lines.extend(waiting_rows(activity, now, &look));
+    lines.extend(waiting_rows(activity, now, look));
     lines
 }
 
@@ -204,11 +227,17 @@ pub(crate) fn item_rows(
         }
     }
     let pictures = pictures_of(item, layout, above..lines.len());
+    let disclosure = matches!(
+        item,
+        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. }
+    )
+    .then_some(above);
     ItemRows {
         above,
         lines,
         copies,
         pictures,
+        disclosure,
     }
 }
 
@@ -325,7 +354,7 @@ fn item_lines(
             name,
             input,
             reason,
-        } => not_run_lines(name, input, reason, width, theme),
+        } => not_run_lines(name, input, reason, layout.view, width, theme),
         Item::Notice { text } => notice_lines(text, width, theme),
         Item::Rewound {
             place,

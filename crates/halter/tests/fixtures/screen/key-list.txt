@@ -8,30 +8,30 @@
 
       return         send your prompt              ⌃O             show more or less of each
       ⌃J             start a new line                             step
-      ⇧return        start a new line, if your     trackpad       scroll
-                     terminal supports it          fn↑ fn↓        scroll by a page
-      ↑ ↓            recall an earlier prompt      fn→            go to the newest line
-      ⌃G             write in your editor          ⌃T             open the conversation in
-      /              list the commands                            your pager
-      @              add a file, such as a         return         read the digest, if nothing
-                     picture or a PDF                             is typed
-      ⌃V             add the picture on the        ⌃Y             copy the latest reply
-                     clipboard                     ⌃S             open the newest picture
-      tab            complete a command or a       drag           select and copy text
-                     file's name                   ⧉              click it to copy the text
-      esc esc        rewind, if nothing is typed                  beside it
-                                                   ⌃L             redraw the screen
+      ⇧return        start a new line, if your     ▸              click to open or close just
+                     terminal supports it                         that step
+      ↑ ↓            recall an earlier prompt      trackpad       scroll
+      ⌃G             write in your editor          fn↑ fn↓        scroll by a page
+      /              list the commands             fn→            go to the newest line
+      @              add a file, such as a         ⌃T             open the conversation in
+                     picture or a PDF                             your pager
+      ⌃V             add the picture on the        return         read the digest, if nothing
+                     clipboard                                    is typed
+      tab            complete a command or a       ⌃Y             copy the latest reply
+                     file's name                   ⌃S             open the newest picture
+      esc esc        rewind, if nothing is typed   drag           select and copy text
+                                                   ⧉              click it to copy the text
+                                                                  beside it
+      While Halter works                           ⌃L             redraw the screen
                                                    ?              show this list
-      While Halter works
-
-      return         add a message                 Leaving
+      return         add a message
       esc esc        stop the run
-      ⌃C             stop the run with one press   ⌃D             quit, if nothing is typed
+      ⌃C             stop the run with one press   Leaving
+
+                                                   ⌃D             quit, if nothing is typed
                                                    ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
-
-
 
 
 

@@ -227,7 +227,7 @@ static VIEWS: [Choice; 3] = [
     },
     Choice {
         label: Cow::Borrowed("folded"),
-        about: Cow::Borrowed("each step, with long output and diffs cut short"),
+        about: Cow::Borrowed("each step and its result, with details closed"),
         then: Then::Run(SlashCommand::View(View::Folded)),
     },
     Choice {
