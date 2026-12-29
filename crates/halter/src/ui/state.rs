@@ -1951,7 +1951,13 @@ impl State {
             Item::Command { call_id: id, .. } | Item::Edit { call_id: id, .. } => {
                 item.runs() && id == call_id
             }
-            _ => false,
+            Item::Prompt { .. }
+            | Item::Reply { .. }
+            | Item::NotRun { .. }
+            | Item::Notice { .. }
+            | Item::Rewound { .. }
+            | Item::Message { .. }
+            | Item::End { .. } => false,
         });
         let step = running.and_then(|index| match self.items.change(index) {
             Item::Command { mark, end, .. } => {
@@ -3884,8 +3890,9 @@ impl State {
     }
 
     /// Lays out the conversation for a window that shows `rows` rows of it, and returns those. `now`
-    /// times a model call that has sent nothing back yet. The work does not grow with the conversation,
-    /// unless `look` is another one than in the last frame.
+    /// times a model call that has sent nothing back yet and the steps that run. The work does not grow
+    /// with the conversation, except in the first frame, after a rewind and when `look` is another one
+    /// than in the last frame.
     pub(crate) fn conversation_in_sight(
         &mut self,
         rows: usize,

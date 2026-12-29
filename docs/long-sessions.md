@@ -1,14 +1,14 @@
 # Keeping the terminal fast in long sessions
 
-Halter's screen got slower with every model call. At 335 calls, the length of the session that was reported as slow, one key press cost 25 ms of work. With longer command output it cost 85 ms. A new session needed 0.4 ms.
+Halter's screen got slower with every model call. At 335 calls, one key press cost 25 ms of work. With longer command output it cost 85 ms. A new session needed 0.4 ms.
 
 The cause was simple. Every frame laid out the whole conversation again, from the first prompt on, and then threw away all of it but the 30 or so rows that fit in the window.
 
-Now a frame lays out what changed or came into sight, and nothing else. A key press costs 0.12 ms at 3 calls, at 335 and at 899. No feature was removed to get there.
+Now a frame lays out what changed or came into sight, and nothing else. A key press costs 0.12 to 0.13 ms at 3 calls, at 335 and at 899. No feature was removed to get there.
 
 ## What was measured
 
-There was no real record to work from, so these are made-up sessions. Each model call has a reply and one step. Seven steps in eight are commands that print 60 lines, about 3 KB. The eighth is an edit. "Long output" is the same session with 12 KB per command.
+These are made-up sessions. Each model call has a reply and one step. Seven steps in eight are commands that print 60 lines, about 3 KB. The eighth is an edit. "Long output" is the same session with 12 KB per command.
 
 The window was 120x40 on an Apple silicon Mac, with a release build. Each number is the median of 40 tries, or of 20 window sizes for the resize. A change of view shows the slowest of 40, since the three views differ a lot. All of it covers Halter's own work: taking the key, then drawing the frame into memory.
 
@@ -50,9 +50,9 @@ The terminal never saw any of this. Halter already sent only the cells that chan
 
 Anthropic documents the design. The [fullscreen renderer](https://code.claude.com/docs/en/fullscreen) draws on the alternate screen, sends only the cells that changed, and keeps only visible messages in its render tree, "so memory stays constant regardless of conversation length" [2]. It came out on April 1, 2026 as ["virtualized scrollback"](https://code.claude.com/docs/en/changelog) in 2.1.89 [3]. The docs still call it a research preview.
 
-An engineer on the team described the pipeline as closer to ["a small game engine"](https://x.com/trq212/status/2014051499798831291) than to a text interface: build the scene, lay it out, turn it into a grid of cells, compare that with the last grid [4]. A [later article](https://community.benhalpern.com/gabrielanhaia/why-claude-code-flickered-dec-mode-2026-cell-diffs-and-a-16-ms-frame-budget-5abd) gives the budget as about 16 ms a frame, 5 of them for the last steps [5]. I couldn't open the original post for those two figures, so treat them as second-hand.
+An engineer on the team described the pipeline as closer to ["a small game engine"](https://x.com/trq212/status/2014051499798831291) than to a text interface: build the scene, lay it out, turn it into a grid of cells, compare that with the last grid [4]. A [later article](https://community.benhalpern.com/gabrielanhaia/why-claude-code-flickered-dec-mode-2026-cell-diffs-and-a-16-ms-frame-budget-5abd) gives the budget as about 16 ms a frame, 5 of them for the last steps [5]. Those two figures are second-hand.
 
-The changelog taught me more than the design did. Virtual scrolling shipped in April, and the fixes for long sessions kept coming for seven more months [3]:
+The changelog says more than the design does. Virtual scrolling shipped in April, and the fixes for long sessions kept coming for seven more months [3]:
 
 | Version | Date | What was fixed |
 |---|---|---|
@@ -81,15 +81,15 @@ Some users asked for the shortcut, [a cap on how much history is kept](https://g
 
 ## What Halter does now
 
-**It remembers heights and forgets rows.** Each item of the conversation keeps two numbers, its height and where it starts. A binary search finds the items in the window. Rows are kept for those alone, so what the screen holds of them depends on the window and not on the session.
+**It remembers heights and forgets rows.** Each item of the conversation keeps its height, the empty rows above it and where it starts. A binary search finds the items in the window. Rows are kept for those alone, so what the screen holds of them depends on the window and not on the session.
 
 **It can't miss a change.** The usual bug with kept rows is a stale one. The conversation is now a type of its own, in `crates/halter/src/ui/items.rs`, and the only way to change an item marks it for a new layout. Code that tries to change one behind its back doesn't compile. A step that runs is never kept, because its seconds counter moves.
 
-**It counts jobs and helpers when they change.** The status line reads two stored values. A frame no longer opens the record.
+**It counts jobs and helpers when they change.** The status line reads two stored values, so a frame of the conversation no longer reads the record.
 
 **It measures text faster.** A new window size or view does need every height again. Plain ASCII text now takes a short path, and cleaning a text no longer allocates for each character. That brought a resize at 335 calls from 24 ms to 3.2 ms.
 
-Heights are exact and not estimated. That costs a full pass after a resize, and in return the scroll position is always right. At 899 calls the pass takes 8.4 ms, which nobody will notice.
+Heights are exact and not estimated. That costs a full pass after a resize, and in return the scroll position is always right. At 899 calls the pass takes 8.4 ms, once for each new size.
 
 ## What stops it coming back
 
@@ -105,12 +105,12 @@ Putting the old behaviour back makes the first one fail.
 
 ## What is still open
 
-These are in the order I'd take them.
+The most pressing comes first.
 
-1. **The terminal's size is asked for on every frame.** Halter's drawing library opens `/dev/tty` each time to do it. Codex traced [stalls of up to 9 seconds](https://github.com/openai/codex/issues/24527) to that call when the machine or the terminal was busy, in new sessions too [17]. I found the same call in Halter's path and have not seen it stall. The remedy is to ask only when the window reports a new size.
+1. **The terminal's size is asked for on every frame.** Halter's drawing library opens `/dev/tty` each time to do it. Codex traced [stalls of up to 9 seconds](https://github.com/openai/codex/issues/24527) to that call when the machine or the terminal was busy, in new sessions too [17]. Halter makes the same call, and no stall has been seen in it so far. The remedy is to ask only when the window reports a new size.
 2. **A letter can wait for a full frame.** After a frame, the loop sleeps up to 33 ms and not just for what is left of the 33. Fast typists get the worst of it. In a [study with 31 people](https://dl.acm.org/doi/fullHtml/10.1145/3626705.3627784), 200 ms of delay instead of 20 ms made correcting text measurably harder, and fast typists seemed likelier to notice [18]. Dan Luu cites work where people notice [as little as 2 ms](https://danluu.com/keyboard-latency) in simple tasks [19].
 3. **A very long reply is read again for each piece that streams in.** This grows with the reply and not with the session. Claude Code needed two fixes for it, in 2.1.207 and 2.1.257.
-4. **A resize still visits every item.** At several thousand calls it would pass 33 ms. Codex avoids that by [tying the scroll position to an entry](https://github.com/openai/codex/blob/main/codex-rs/tui/src/transcript_view.rs) and not to a row number, so it can lay out from the window outwards [20].
+4. **A resize still visits every item.** At that rate it would pass 33 ms near 3,500 calls. A change of view with long output already takes 18.2 ms at 335 calls, so it would get there near 600. Codex avoids that by [tying the scroll position to an entry](https://github.com/openai/codex/blob/main/codex-rs/tui/src/transcript_view.rs) and not to a row number, so it can lay out from the window outwards [20].
 5. **Some work per model call still grows.** The meter reads the whole record after each reply, 0.04 ms at 899 calls. The status page took 0.7 ms a frame there. Neither can be felt.
 
 The next measurement worth making is with a camera or a tool like [Typometer](https://github.com/pavelfatin/typometer) [21], on Halter and Claude Code in the same terminal with sessions of the same length. That would settle how close the two are.
