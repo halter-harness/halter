@@ -427,8 +427,8 @@ fn whole_conversation(
         spacing: Spacing::Roomy,
         picture_hint: None,
     };
-    let conversation = conversation_lines(items, activity, now, width, everything, &theme);
-    state.glyphs.text(ansi_text(&conversation.lines, &theme))
+    let lines = conversation_lines(items, activity, now, width, everything, &theme);
+    state.glyphs.text(ansi_text(&lines, &theme))
 }
 
 /// The conversation of the session's helper number `helper`, read from its own record, or why it

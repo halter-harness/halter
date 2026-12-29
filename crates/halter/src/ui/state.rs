@@ -32,6 +32,7 @@ use halter_core::event::{
 };
 use halter_core::explorer::EXPLORE;
 use halter_core::extensions::{OfferedSkill, SetHook};
+use halter_core::helper_run::HelperRole;
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
@@ -104,10 +105,12 @@ use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, 
 use crate::ui::glyphs::Glyphs;
 use crate::ui::helpers_page::HelpersPage;
 use crate::ui::inspection_page::InspectionPage;
-use crate::ui::item_lines::{plain, token_count};
+use crate::ui::item_lines::{ItemLook, plain, token_count};
+use crate::ui::items::{Items, RowsInSight};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
@@ -219,6 +222,16 @@ pub(crate) enum Item {
         /// How long the prompt ran, from its first line to its last.
         seconds: u64,
     },
+}
+
+impl Item {
+    /// Whether it is a step that has not ended.
+    pub(crate) fn runs(&self) -> bool {
+        matches!(
+            self,
+            Item::Command { end: None, .. } | Item::Edit { end: None, .. }
+        )
+    }
 }
 
 /// How long the conversation was and how many rows showed it, at the last draw.
@@ -633,7 +646,7 @@ const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores prog
 )]
 pub(crate) struct State {
     /// The conversation so far.
-    pub(crate) items: Vec<Item>,
+    pub(crate) items: Items,
     /// The skills the user can call by typing their names.
     pub(crate) skills: Vec<SkillCommand>,
     /// The text being written.
@@ -786,8 +799,6 @@ pub(crate) struct State {
     // Each line of the record that the conversation shows, by its `seq`, with the newest item once it
     // was shown.
     newest_items: Vec<(u64, usize)>,
-    // Where each item started among the lines at the last draw.
-    item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
     copy_rows: Vec<CopyRow>,
     /// The text the user selected with the mouse, shown highlighted until the next key, click
@@ -820,6 +831,10 @@ pub(crate) struct State {
     lines: Vec<Line>,
     // How many of them were there before this Halter opened the session.
     earlier_lines: usize,
+    /// How many background jobs run.
+    pub(crate) jobs_running: usize,
+    /// The roles of the helpers that run now, one for each.
+    pub(crate) helpers_running: Vec<HelperRole>,
     // The notices from before the session started, which no line of the record holds.
     opening_notices: Vec<String>,
     // When the running prompt began, for its time at the end.
@@ -912,7 +927,7 @@ impl State {
     )]
     pub(crate) fn new() -> State {
         State {
-            items: Vec::new(),
+            items: Items::default(),
             skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
@@ -995,7 +1010,6 @@ impl State {
             picture_rows: Vec::new(),
             has_viewer: false,
             newest_items: Vec::new(),
-            item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
             dragging: false,
@@ -1009,6 +1023,8 @@ impl State {
             notes_sent: 0,
             streaming: false,
             lines: Vec::new(),
+            jobs_running: 0,
+            helpers_running: Vec::new(),
             earlier_lines: 0,
             opening_notices: Vec::new(),
             prompt_started: None,
@@ -1174,6 +1190,7 @@ impl State {
             }
         }
         self.lines = lines.to_vec();
+        self.count_what_runs();
         self.earlier_lines = lines.len();
         self.meter = meter_now(&self.lines);
         // What the screen says of an opened session is read from its whole record.
@@ -1370,8 +1387,19 @@ impl State {
         }
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
+        let changes_what_runs = matches!(
+            line.entry,
+            Entry::JobStarted { .. }
+                | Entry::JobEnded { .. }
+                | Entry::HelperStarted { .. }
+                | Entry::HelperEnded { .. }
+                | Entry::SessionResumed { .. }
+        );
         lines.push(line);
         self.lines = lines;
+        if changes_what_runs {
+            self.count_what_runs();
+        }
         self.job_recorded();
         self.helper_recorded();
         if changes_model {
@@ -1380,6 +1408,13 @@ impl State {
         if ends_a_call || changes_model {
             self.meter = meter_now(&self.lines);
         }
+    }
+
+    /// Counts the jobs and helpers that run. Every frame shows them, and the record is too long to
+    /// read for each.
+    fn count_what_runs(&mut self) {
+        self.jobs_running = running_jobs(&self.lines).len();
+        self.helpers_running = running_helpers(&self.lines);
     }
 
     /// Shows the conversation as a rewind to the line `target` left it, which the last of the
@@ -1912,13 +1947,20 @@ impl State {
         let running_edit = self.running_edit.take();
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
-        let step = self.items.iter_mut().rev().find_map(|item| match item {
-            Item::Command {
-                mark,
-                call_id: id,
-                end: end @ None,
-                ..
-            } if id == call_id => {
+        let running = self.items.iter().rposition(|item| match item {
+            Item::Command { call_id: id, .. } | Item::Edit { call_id: id, .. } => {
+                item.runs() && id == call_id
+            }
+            Item::Prompt { .. }
+            | Item::Reply { .. }
+            | Item::NotRun { .. }
+            | Item::Notice { .. }
+            | Item::Rewound { .. }
+            | Item::Message { .. }
+            | Item::End { .. } => false,
+        });
+        let step = running.and_then(|index| match self.items.change(index) {
+            Item::Command { mark, end, .. } => {
                 // Only a command has an exit code, and the check is one.
                 if ![marks::COMMAND, marks::CHECK].contains(mark) {
                     ended.passed = ended.status == ToolStatus::Completed;
@@ -1929,11 +1971,8 @@ impl State {
                 Some((end, None))
             }
             Item::Edit {
-                call_id: id,
-                path,
-                diff,
-                end: end @ None,
-            } if id == call_id => Some((end, Some((path.as_str(), diff)))),
+                path, diff, end, ..
+            } => Some((end, Some((path.as_str(), diff)))),
             _ => None,
         });
         let Some((end, edit)) = step else {
@@ -1963,16 +2002,12 @@ impl State {
     /// Output dropped before the piece is marked on a line of its own, so the pieces either
     /// side of the gap are never joined into a line the command didn't print.
     fn take_output(&mut self, call_seq: u64, text: &str, bytes_skipped: u64) {
-        let running = self.items.iter_mut().rev().find_map(|item| match item {
-            Item::Command {
-                seq,
-                live,
-                end: None,
-                ..
-            } if *seq == call_seq => Some(live),
-            _ => None,
-        });
-        if let Some(live) = running {
+        let running = self.items.iter().rposition(
+            |item| matches!(item, Item::Command { seq, end: None, .. } if *seq == call_seq),
+        );
+        if let Some(index) = running
+            && let Item::Command { live, .. } = self.items.change(index)
+        {
             if bytes_skipped > 0 {
                 // Writing to a String never fails.
                 let _ = write!(live, "\n… {bytes_skipped} bytes skipped\n");
@@ -2044,8 +2079,13 @@ impl State {
     fn text_arrived(&mut self, text: String) {
         self.activity = Activity::Working;
         self.model_wait = None;
-        match self.items.last_mut() {
-            Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
+        match self.items.last() {
+            Some(Item::Reply { .. }) if self.streaming => {
+                let newest = self.items.len() - 1;
+                if let Item::Reply { text: so_far } = self.items.change(newest) {
+                    so_far.push_str(&text);
+                }
+            }
             _ => self.items.push(Item::Reply { text }),
         }
         self.streaming = true;
@@ -3583,7 +3623,7 @@ impl State {
         let next = if self.picked.is_some() && self.cut_off.is_none() {
             Some(ReplacedBy::ThisOneWithAnotherModel)
         } else {
-            let opens = self.has_new_key && self.jobs_running() == 0;
+            let opens = self.has_new_key && self.jobs_running == 0;
             opens.then_some(ReplacedBy::ThisOneWithItsKey)
         };
         self.replaced_by
@@ -3746,11 +3786,7 @@ impl State {
     /// once the screen has drawn the new view.
     fn change_view(&mut self, view: View) {
         self.view = view;
-        self.keep_at_top = self.scrolled_to.map(|top| {
-            self.item_starts
-                .partition_point(|start| *start <= top)
-                .saturating_sub(1)
-        });
+        self.keep_at_top = self.scrolled_to.map(|top| self.items.item_at(top));
     }
 
     /// Takes in the screen rows a click copies from, as just drawn.
@@ -3853,12 +3889,24 @@ impl State {
         true
     }
 
-    /// Takes in where each item starts among the lines about to be drawn, before `set_view`.
-    pub(crate) fn set_item_starts(&mut self, item_starts: Vec<usize>) {
+    /// Lays out the conversation for a window that shows `rows` rows of it, and returns those. `now`
+    /// times a model call that has sent nothing back yet and the steps that run. The work does not grow
+    /// with the conversation, except in the first frame, after a rewind and when `look` is another one
+    /// than in the last frame.
+    pub(crate) fn conversation_in_sight(
+        &mut self,
+        rows: usize,
+        now: Timestamp,
+        look: &ItemLook,
+    ) -> RowsInSight {
+        let lines = self.items.lay_out(self.activity, now, look);
         if let Some(item) = self.keep_at_top.take() {
-            self.scrolled_to = item_starts.get(item).copied().or(self.scrolled_to);
+            self.scrolled_to = self.items.first_row(item).or(self.scrolled_to);
         }
-        self.item_starts = item_starts;
+        self.set_view(ConversationView { lines, rows });
+        let top = self.top_line();
+        self.items
+            .rows_in_sight(top, rows, self.activity, now, look)
     }
 
     /// The first line the screen shows: where the user scrolled to, or the start of the newest
@@ -4245,11 +4293,12 @@ impl State {
             .into_iter()
             .partition(|message| message.recorded);
         self.waiting = unread;
-        self.items
-            .extend(read.into_iter().map(|message| Item::Message {
+        for message in read {
+            self.items.push(Item::Message {
                 text: without_called_skill(&message.text).to_owned(),
                 files: message.files,
-            }));
+            });
+        }
     }
 
     /// Shows each of `notices`, such as a warning found before the session started.
@@ -4604,9 +4653,25 @@ mod tests {
 
     use super::*;
     use crate::stored_keys::MissingKey;
-    use crate::ui::item_lines::conversation_lines;
     use crate::ui::layout::Layout;
     use crate::ui::note_words::made_up_notes;
+
+    fn two_seconds_in() -> Timestamp {
+        "2027-01-10T09:00:02Z".parse().unwrap()
+    }
+
+    fn look_of(layout: Layout) -> ItemLook {
+        ItemLook {
+            width: 80,
+            layout,
+            theme: DARK,
+        }
+    }
+
+    /// The whole conversation of `state`.
+    fn all_rows(state: &mut State, layout: Layout) -> RowsInSight {
+        state.conversation_in_sight(usize::MAX, two_seconds_in(), &look_of(layout))
+    }
 
     #[test]
     fn an_unexpected_status_is_named_with_its_number() {
@@ -5469,52 +5534,108 @@ mod tests {
         assert_eq!(written(&state), "fix the dates\nand the times.");
     }
 
+    /// Has `state` show ten rows of its conversation, in its own view.
+    fn show_ten_rows(state: &mut State) {
+        let look = look_of(Layout {
+            view: state.view,
+            spacing: Spacing::Roomy,
+            picture_hint: None,
+        });
+        state.conversation_in_sight(10, two_seconds_in(), &look);
+    }
+
+    /// A session with four long commands, which shows ten rows.
+    fn four_long_commands() -> State {
+        let mut state = State::new();
+        for event in crate::ui::sample::session_of(4) {
+            state.take_event(event);
+        }
+        show_ten_rows(&mut state);
+        state
+    }
+
+    #[test]
+    fn a_frame_shows_the_same_without_reading_the_record() {
+        use crate::ui::sample::{inspection, job_started, line, session_of, turn_started};
+        let mut state = State::new();
+        for event in session_of(30) {
+            state.take_event(event);
+        }
+        let seq = state.lines.len() as u64;
+        let [helper, ..] = inspection(seq + 1, "completed", &serde_json::json!([]));
+        state.take_event(job_started(seq, "02:10.000", 1, "npm run dev", &[]));
+        state.take_event(helper);
+        state.take_event(turn_started(seq + 2, "02:11.000"));
+        let drawn = |state: &mut State| {
+            let backend = ratatui::backend::TestBackend::new(100, 38);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let facts = crate::ui::screen::tests::facts();
+            let keys = crate::ui::key_names::MAC;
+            let now = "2027-01-10T09:02:12Z".parse().unwrap();
+            terminal
+                .draw(|frame| crate::ui::screen::draw(frame, state, &facts, &keys, now))
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let shown = drawn(&mut state);
+
+        let lines = std::mem::take(&mut state.lines);
+
+        assert_eq!(drawn(&mut state), shown);
+        assert_eq!(state.jobs_running, 1);
+        assert_eq!(state.helpers_running, [HelperRole::Inspector]);
+
+        let mut again = State::new();
+        again.show_earlier(&lines);
+        assert_eq!(again.jobs_running, 1);
+        assert_eq!(again.helpers_running, [HelperRole::Inspector]);
+
+        state.lines = lines;
+        let resumed = serde_json::json!({
+            "bytes_cut": 0,
+            "calls_in_doubt": [],
+            "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
+            "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null},
+        });
+        state.take_event(line(seq + 3, "02:13.000", "session_resumed", resumed));
+        assert_eq!(state.jobs_running, 0, "no job outlives its process");
+    }
+
     #[test]
     fn a_reader_scrolled_up_keeps_the_same_item_at_the_top_when_the_view_changes() {
-        let mut state = working();
-        state.set_item_starts(vec![0, 5, 10, 20]);
-        state.set_view(ConversationView {
-            lines: 30,
-            rows: 10,
-        });
-        // Line 12 is inside the third item, which starts at line 10.
-        state.scrolled_to = Some(12);
+        let mut state = four_long_commands();
+        // The prompt, a reply, a command and a reply come before it.
+        let second_command = 4;
+        let start = state.items.first_row(second_command).unwrap();
+        state.scrolled_to = Some(start + 2);
 
         state.take_key(control('o'));
-        state.set_item_starts(vec![0, 3, 6, 9]);
-        state.set_view(ConversationView {
-            lines: 40,
-            rows: 10,
-        });
+        show_ten_rows(&mut state);
 
         assert_eq!(state.view, View::Full);
-        assert_eq!(state.top_line(), 6);
+        let start_in_full = state.items.first_row(second_command).unwrap();
+        assert!(start_in_full > start + 40, "the first command shows whole");
+        assert_eq!(state.top_line(), start_in_full);
     }
 
     #[test]
     fn a_key_that_moves_the_view_before_the_next_draw_wins_over_the_kept_item() {
-        let mut state = working();
-        state.set_item_starts(vec![0, 5, 10, 20]);
-        state.set_view(ConversationView {
-            lines: 30,
-            rows: 10,
-        });
+        let mut state = four_long_commands();
         state.scrolled_to = Some(12);
 
         state.take_key(control('o'));
         state.take_key(press(KeyCode::End));
-        state.set_item_starts(vec![0, 3, 6, 9]);
+        show_ten_rows(&mut state);
 
         assert_eq!(state.scrolled_to, None);
     }
 
     #[test]
     fn a_view_changed_at_the_newest_line_keeps_following_it() {
-        let mut state = working();
-        state.set_item_starts(vec![0, 5]);
+        let mut state = four_long_commands();
 
         state.take_key(control('o'));
-        state.set_item_starts(vec![0, 1]);
+        show_ten_rows(&mut state);
 
         assert_eq!(state.scrolled_to, None);
     }
@@ -5676,14 +5797,7 @@ mod tests {
                     spacing: Spacing::Compact,
                     picture_hint: None,
                 };
-                let shown = conversation_lines(
-                    &state.items,
-                    state.activity,
-                    "2027-01-10T09:00:02Z".parse().unwrap(),
-                    80,
-                    layout,
-                    &DARK,
-                );
+                let shown = all_rows(&mut state, layout);
                 let copied = shown.copies.last().unwrap();
                 assert_eq!(copied.what, "the call");
                 assert_eq!(copied.text, "tracker look {\"issue\":12}");
@@ -6575,18 +6689,12 @@ mod tests {
             assert_eq!((*mark, command.as_str()), (marks::CHECK, "check make test"));
             assert_eq!(end.passed, verdict == Verdict::Passed);
             assert_eq!(end.output, "2 of 9 tests ran");
-            let shown = conversation_lines(
-                &state.items,
-                state.activity,
-                "2027-01-10T09:00:02Z".parse().unwrap(),
-                80,
-                Layout {
-                    view: View::Folded,
-                    spacing: Spacing::Compact,
-                    picture_hint: None,
-                },
-                &DARK,
-            );
+            let layout = Layout {
+                view: View::Folded,
+                spacing: Spacing::Compact,
+                picture_hint: None,
+            };
+            let shown = all_rows(&mut state, layout);
             let copied = shown.copies.last().unwrap();
             assert_eq!(
                 (copied.what, copied.text.as_str()),
@@ -9996,7 +10104,7 @@ mod tests {
     #[test]
     fn a_rewind_of_the_files_alone_keeps_the_conversation() {
         let mut state = before_the_rewind(&[]);
-        let shown = state.items.clone();
+        let shown = state.items.to_vec();
         let mut line = rewound_line();
         line.parent = Some(18);
         let Entry::Rewound { kind, .. } = &mut line.entry else {

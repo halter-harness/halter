@@ -31,6 +31,7 @@ mod helpers_page;
 mod inline_text;
 mod inspection_page;
 pub(crate) mod item_lines;
+mod items;
 mod job_output;
 mod job_words;
 mod jobs_page;
