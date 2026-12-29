@@ -39,8 +39,8 @@ pub(crate) struct OpensWith<'a> {
 }
 
 /// Checks that the open session `session_id` can change to the model of `to`, and returns the
-/// change with what the newest catalog says of the model. For the model it goes by already only the
-/// effort changes.
+/// change with what the newest catalog says of the model. On the same model and address, effort
+/// and the credential selector can change without refitting the conversation.
 ///
 /// It can take seconds. The session itself stays as it is, and when this fails nothing is left
 /// behind.
@@ -108,7 +108,17 @@ pub(crate) fn words_on_the_same_model(
     before: &ModelSettings,
 ) -> Option<String> {
     let now = &change.settings.model;
-    let effort = now.effort.filter(|_| is_one_model(now, before))?;
+    if !is_one_model(now, before) {
+        return None;
+    }
+    if now.key != before.key || now.api_key_env != before.api_key_env {
+        let source = now.key.as_deref().or(now.api_key_env.as_deref());
+        return Some(source.map_or_else(
+            || "This session changed its API key source.".to_owned(),
+            |source| format!("This session uses the API key {source} now."),
+        ));
+    }
+    let effort = now.effort?;
     Some(format!("The reasoning effort is {} now.", effort.name()))
 }
 
@@ -127,9 +137,14 @@ pub(crate) fn make_change(
 /// The change to `to` for the session that goes by `manifest`.
 fn filled(to: &Profile, manifest: &Manifest, now: Timestamp) -> ChangedProfile {
     let mut settings = to.clone();
-    if is_one_model(&to.model, &manifest.profile.model) {
+    if is_one_model(&to.model, &manifest.profile.model)
+        && crate::stored_keys::address(&to.model)
+            == crate::stored_keys::address(&manifest.profile.model)
+    {
         settings.clone_from(&manifest.profile);
         settings.model.effort = to.model.effort;
+        settings.model.key.clone_from(&to.model.key);
+        settings.model.api_key_env.clone_from(&to.model.api_key_env);
         return ChangedProfile::new(settings, manifest.profile_defaults.clone());
     }
     if settings.model.provider == Provider::Local {
@@ -217,6 +232,22 @@ mod tests {
         assert_eq!(change.settings, wanted);
         let words = words_on_the_same_model(&change, &manifest.profile.model);
         assert_eq!(words.as_deref(), Some("The reasoning effort is low now."));
+    }
+
+    #[test]
+    fn selecting_a_stored_account_replaces_the_variable_without_changing_the_model() {
+        let mut manifest = manifest();
+        manifest.profile.model.api_key_env = Some("EXAMPLE_API_KEY".to_owned());
+        let mut to = manifest.profile.clone();
+        to.model.api_key_env = None;
+        to.model.key = Some("work".to_owned());
+        let change = filled(&to, &manifest, at_noon());
+        assert_eq!(change.settings, to);
+        change.settings.check().unwrap();
+        assert_eq!(
+            words_on_the_same_model(&change, &manifest.profile.model).as_deref(),
+            Some("This session uses the API key work now.")
+        );
     }
 
     #[test]

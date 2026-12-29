@@ -163,7 +163,7 @@ impl FirstStart {
         }
         match asked {
             // There is no profile file yet that the user could open.
-            Asked::Nothing | Asked::Edit => {}
+            Asked::Nothing | Asked::Edit | Asked::ManageKeys | Asked::AddAccount(_) => {}
             Asked::Close => return Some(Ends::WithNothing),
             Asked::Use(picked) if machine.has_cost_cap && picked.prices.is_none() => {
                 self.note = Some(format!(
@@ -173,10 +173,6 @@ impl FirstStart {
             }
             Asked::Use(picked) => return Some(Ends::With(picked)),
             Asked::FindAgain => self.look_again(machine),
-            Asked::LookAgain => {
-                self.look_again(machine);
-                self.page = self.page.clone().with_looked();
-            }
             Asked::TestKey(of, key) => {
                 self.key_test = Some(KeyTest::start(machine.runtime, of, key));
             }
@@ -379,15 +375,6 @@ mod tests {
         with_every_key.keys_to_add.providers.clear();
         let screen = text(&drawn(&mut started(with_every_key), 100, 30, at(0)));
         assert!(screen.contains("see its models"), "{screen}");
-        // The narrowest window with room for whole sentences.
-        for (width, is_whole) in [(75, false), (76, true)] {
-            let screen = text(&drawn(&mut started(found()), width, 30, at(0)));
-            assert_eq!(
-                screen.contains("show what Halter looked at"),
-                is_whole,
-                "{screen}"
-            );
-        }
         let screen = text(&drawn(&mut started(found()), 39, 12, at(0)));
         assert!(screen.contains("Make the window bigger"), "{screen}");
     }
@@ -506,19 +493,11 @@ mod tests {
             runtime: runtime.handle(),
         };
         let mut start = started(ModelChoices::default());
-        press(
-            &mut start,
-            &machine,
-            &[KeyCode::Char('w'), KeyCode::Char('r')],
-        );
+        press(&mut start, &machine, &[KeyCode::Char('r')]);
         assert_eq!(looks.get(), 1);
         let screen = text(&drawn(&mut start, 100, 30, at(5)));
-        assert!(screen.contains("What Halter looked at"), "{screen}");
-        assert!(screen.contains("can't be used."), "{screen}");
-        press(&mut start, &machine, &[KeyCode::Esc]);
-        let screen = text(&drawn(&mut start, 100, 30, at(5)));
         assert!(screen.contains("Anthropic"), "{screen}");
-        assert!(!screen.contains("can't be used."), "{screen}");
+        assert!(screen.contains("can't be used."), "{screen}");
     }
 
     #[test]

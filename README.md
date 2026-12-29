@@ -109,7 +109,9 @@ A model server that runs on your machine stands on the page too: Ollama, LM Stud
 
 `Add an API key` on the page takes a key for one of 16 providers. You paste it, Halter tests it with one free request to that provider, and saves it only when the provider takes it: in the macOS Keychain, or on Linux in `~/.halter/keys.json`, which only you can read. The key never shows on the screen or in the session record, and commands can't read it. An environment variable such as `OPENAI_API_KEY` comes before a saved key. With `--sandbox outside` Halter saves no key, since a command could read it there.
 
-From hosted providers the page shows only models with tool calling, since Halter needs it. `w` shows what Halter looked at: your environment variables, the keys Halter stored and those ports. Nothing it finds leaves your machine. `~/.halter/models.toml` holds which models you used last, and never a key.
+To save another key for the same provider, open **Settings → API keys**. In `/model`, press `a` on a model to choose its saved key. `s` uses the choice in this session only; Return uses it here and for new sessions when your profile is not set by a flag. A profile can name a saved key with `key = "work"` instead of `api_key_env`. A missing named key never falls back to another account. The `default` slot is the original replaceable key, not a separate named account.
+
+From hosted providers the page shows only models with tool calling, since Halter needs it. Press `r` on the main model list to look again after starting or changing a local model server. Discovery stays on your machine. `~/.halter/models.toml` holds which models you used last, and never a key.
 
 ## In an editor
 

@@ -147,3 +147,108 @@ fn a_session_carried_on_with_the_sandbox_outside_is_warned_of_stored_keys_too() 
     let said = String::from_utf8_lossy(&second.stderr);
     assert!(said.contains("commands can read the API keys"), "{said}");
 }
+
+/// Changing only the account must rebuild the adapter, even when the environment has a key.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_model_picker_switches_the_next_request_to_the_chosen_named_key() {
+    use std::fs;
+
+    use crate::model_change::start;
+    use crate::scratch::KEY;
+    use crate::screen::{Last, wait_for_the_prompts_end};
+
+    let work = "made-up-work-key";
+    let personal = "made-up-personal-key";
+    let server = ModelServer::start(vec![text("First reply."), text("Second reply.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let store = KeyStore::in_a_file(&scratch.path().join("home/.halter"));
+    let address = KeyAddress::of(&server.base_url).unwrap();
+    store.add_named(&address, "work", work).unwrap();
+    store.add_named(&address, "personal", personal).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let text = fs::read_to_string(&profile)
+        .unwrap()
+        .replace("api_key_env = \"EXAMPLE_API_KEY\"", "key = \"work\"");
+    fs::write(&profile, text).unwrap();
+
+    let mut halter = start(&scratch, &[], &[("EXAMPLE_API_KEY", KEY)]);
+    halter.press("First prompt.\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("/model\r");
+    halter
+        .written
+        .wait_for_a_row("This session: example-model-1 · work");
+    halter.press("a");
+    halter.written.wait_for_a_row("Choose an API key");
+    halter.written.wait_for_a_row("work (model key)");
+    halter.press("\u{1b}[As");
+    halter
+        .written
+        .wait_until("the key change was recorded", || {
+            scratch.record().contains("\"key\":\"personal\"")
+        });
+    halter.press("Second prompt.\r");
+    halter.written.wait_for_a_row("Second reply.");
+    halter.written.wait_until("the second prompt ended", || {
+        scratch.record().matches("\"prompt_ended\"").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].authorization.as_deref() == Some(&format!("Bearer {work}")));
+    assert!(sent[1].authorization.as_deref() == Some(&format!("Bearer {personal}")));
+    let record = scratch.record();
+    assert!(record.contains("\"key\":\"personal\""));
+    for secret in [work, personal, KEY] {
+        assert!(
+            !record.contains(secret) && !written.contains(secret),
+            "secret was exposed"
+        );
+    }
+    let saved = fs::read_to_string(scratch.path().join("home/.halter/profile.toml")).unwrap();
+    assert!(saved.contains("key = \"work\""));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_with_a_profile_flag_protects_the_key_used_by_the_default_profile() {
+    use std::fs;
+
+    use crate::screen::{Last, OnTerminal};
+
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::on_disk(&server.base_url);
+    let home = scratch.path().join("home/.halter");
+    let store = KeyStore::in_a_file(&home);
+    let address = KeyAddress::of(&server.base_url).unwrap();
+    store
+        .add_named(&address, "personal", "fake-personal-key")
+        .unwrap();
+    store.add_named(&address, "work", "fake-work-key").unwrap();
+    let flagged = scratch.path().join("profile.toml");
+    let template = fs::read_to_string(&flagged).unwrap();
+    let selector = r#"api_key_env = "EXAMPLE_API_KEY""#;
+    fs::write(&flagged, template.replace(selector, r#"key = "personal""#)).unwrap();
+    fs::write(
+        home.join("profile.toml"),
+        template.replace(selector, r#"key = "work""#),
+    )
+    .unwrap();
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("API keys");
+    halter.press(&"\u{1b}[B".repeat(8));
+    halter.press("\r");
+    halter.written.wait_for_a_row("Saved keys");
+    halter.press("\r\u{1b}[B");
+    halter.written.wait_for_a_row("This saved key is in use.");
+    halter.press("x");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!written.contains("Remove work?"));
+    assert!(store.key_named(&address, "work").unwrap().is_some());
+}

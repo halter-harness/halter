@@ -11,25 +11,35 @@ use crate::totals::RunningCost;
 pub struct ModelCost {
     /// The name its profile gives it.
     pub model: String,
+    /// The saved account named by the profile, when the record identifies it.
+    pub account: Option<String>,
     /// What its calls cost in US dollars, or none when that isn't known.
     pub cost_usd: Option<f64>,
 }
 
+type ModelAccount<'a> = (&'a str, Option<&'a str>);
+
 /// What each model that answered in the session of `lines` cost, the reviewer model and the
 /// helpers' models included. The costs add up to the session's.
 pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
-    let mut costs: Vec<(&str, RunningCost, bool)> = Vec::new();
-    let mut in_force = "";
+    let mut costs: Vec<(ModelAccount<'_>, RunningCost, bool)> = Vec::new();
+    let mut in_force = ("", None);
     let mut helpers = BTreeMap::new();
     for line in lines {
         let (model, has_answered) = match &line.entry {
             Entry::SessionStarted(manifest) => {
-                in_force = &manifest.profile.model.id;
+                in_force = (
+                    &manifest.profile.model.id,
+                    manifest.profile.model.key.as_deref(),
+                );
                 continue;
             }
             Entry::SessionChanged(change) => {
                 if let Some(profile) = &change.profile {
-                    in_force = &profile.settings.model.id;
+                    in_force = (
+                        &profile.settings.model.id,
+                        profile.settings.model.key.as_deref(),
+                    );
                 }
                 continue;
             }
@@ -37,14 +47,17 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
             Entry::ModelCallFailed { usage, .. } | Entry::ModelCallStopped { usage, .. } => {
                 (in_force, usage.is_some())
             }
-            Entry::NotesWritten { model, usage, .. } => (model.as_str(), usage.is_some()),
-            Entry::ApprovalReviewed { model, .. } => (model.as_str(), true),
+            Entry::NotesWritten { model, usage, .. } => ((model.as_str(), None), usage.is_some()),
+            Entry::ApprovalReviewed { model, .. } => ((model.as_str(), None), true),
             Entry::HelperStarted { helper, model, .. } => {
                 helpers.insert(*helper, model.as_str());
                 continue;
             }
             Entry::HelperEnded { helper, used, .. } => {
-                let model = helpers.get(helper).copied().unwrap_or(in_force);
+                let model = helpers
+                    .get(helper)
+                    .copied()
+                    .map_or(in_force, |model| (model, None));
                 (model, used.turns > 0 || used.usage != Usage::default())
             }
             _ => continue,
@@ -60,8 +73,9 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
     }
     let answered = costs.into_iter().filter(|(.., answered)| *answered);
     answered
-        .map(|(model, cost, _)| ModelCost {
+        .map(|((model, account), cost, _)| ModelCost {
             model: model.to_owned(),
+            account: account.map(str::to_owned),
             cost_usd: cost.usd(false),
         })
         .collect()

@@ -144,7 +144,7 @@ fn the_advisor_is_switched_on_in_an_open_session() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(12));
+    halter.press(&"\u{1b}[B".repeat(13));
     halter
         .written
         .wait_for_a_row("gets it from the next prompt on");

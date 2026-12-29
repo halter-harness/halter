@@ -4086,7 +4086,7 @@ pub(crate) mod tests {
             "settings-approvals",
             &drawn(&mut state, 80, 24, "00:50.000"),
         );
-        press(&mut state, &[KeyCode::Esc, DOWN, ENTER, ENTER]);
+        press(&mut state, &[KeyCode::Esc, DOWN, DOWN, ENTER, ENTER]);
         assert_fixture("settings-theme", &drawn(&mut state, 80, 24, "00:50.000"));
     }
 
@@ -4548,11 +4548,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
+        use crate::ui::settings_page::tests::choose_row;
+
         let mut state = on_the_settings_page("");
-        press(
-            &mut state,
-            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, DOWN],
-        );
+        choose_row(state.settings_page().unwrap(), "Approvals");
+        press(&mut state, &[ENTER, DOWN]);
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);
         press(&mut state, &[ENTER]);
@@ -4563,7 +4563,9 @@ pub(crate) mod tests {
                 PolicyChange::WhenAsked(halter_core::when_asked::WhenAsked::Refuse)
             )))
         ));
-        press(&mut state, &[KeyCode::Esc, DOWN, ENTER, ENTER, DOWN, ENTER]);
+        press(&mut state, &[KeyCode::Esc]);
+        choose_row(state.settings_page().unwrap(), "Appearance");
+        press(&mut state, &[ENTER, ENTER, DOWN, ENTER]);
         assert!(matches!(
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::Theme(_)))
@@ -4962,25 +4964,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_server_on_this_machine_has_its_list_its_question_and_what_was_looked_at() {
+    fn a_server_on_this_machine_has_its_list_and_question() {
         let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
         let mut state = on_the_page_of(made_up_choices_with_servers(), "/model");
-        state.take_key(KeyEvent::from(KeyCode::Char('w')));
-        for (size, columns, rows) in sizes {
-            let name = format!("model-looked{size}");
-            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
-        }
-        // All of it can be read in a small window, and no further.
-        for _ in 0..60 {
-            state.take_key(KeyEvent::from(KeyCode::Down));
-            drawn(&mut state, 40, 12, "00:55.000");
-        }
-        let end = text(&drawn(&mut state, 40, 12, "00:55.000"));
-        assert!(end.contains("12434."), "{end}");
-        state.take_key(KeyEvent::from(KeyCode::Up));
-        let above = text(&drawn(&mut state, 40, 12, "00:55.000"));
-        assert_ne!(above, end);
-        state.take_key(KeyEvent::from(KeyCode::Esc));
         for _ in 0..6 {
             state.take_key(KeyEvent::from(KeyCode::Down));
         }

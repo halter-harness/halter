@@ -34,7 +34,7 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use ratatui::crossterm::event::KeyCode;
 
-    use super::super::tests::{file, in_force, press, press_all, text};
+    use super::super::tests::{choose_row, file, in_force, press, text};
     use super::super::{Asked, SettingsPage, words_for_a_tool};
     use super::*;
 
@@ -86,7 +86,7 @@ mod tests {
             ),
         ] {
             let mut page = SettingsPage::new(file(written), session);
-            press_all(&mut page, &[KeyCode::Down; 11]);
+            choose_row(&mut page, "Explorers");
 
             let shown = text(&page);
             let shown: Vec<&str> = shown.split_whitespace().collect();

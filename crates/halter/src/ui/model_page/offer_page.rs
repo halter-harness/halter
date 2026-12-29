@@ -20,7 +20,6 @@ use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{TEXT_START, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::model_page::get_model::Around;
-use crate::ui::model_page::looked::Place;
 use crate::ui::model_page::{Drawn, column, window_words};
 use crate::ui::theme::{DARK, Theme, marks};
 
@@ -40,6 +39,15 @@ pub(super) struct Reviewed {
     place: Place,
     /// Since when its end is in sight.
     whole_since: Option<Timestamp>,
+}
+
+/// How far down the user is on the page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Place {
+    /// The line at the top of the window.
+    top: usize,
+    /// Whether the last draw had the page's end in sight.
+    at_the_end: bool,
 }
 
 /// Which of its pages is shown.

@@ -4,6 +4,8 @@
 
       Models in Ollama on this Mac
 
+      This session: deepseek-flash · Key unavailable
+      New sessions: deepseek-flash · Key unavailable
    ┃   Type part of a name
 
       Model                Size      Context   Can Halter use it?
@@ -25,10 +27,10 @@
 
 
 
-
-
    esc go back                                               context ━━━━━━━━ 0.3%   cost $0.0041
 --- fills
+
+
 
 
 
@@ -43,8 +45,6 @@ wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 
 
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-
-
 
 
 

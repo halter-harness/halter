@@ -25,6 +25,7 @@ use halter_core::explorer::EXPLORE;
 use halter_core::extensions::OfferedSkill;
 use halter_core::helper_run::read_helper_lines;
 use halter_core::hook::Hook;
+use halter_core::key_store::KeyOwner;
 use halter_core::key_store::KeyStore;
 use halter_core::notes::NoteAnswer;
 use halter_core::notes::PROPOSE_NOTE;
@@ -41,6 +42,7 @@ use halter_core::session_list::sessions_of;
 use halter_core::skills::Skill;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::tool_word::ToolWord;
+use halter_models::KNOWN_PROVIDERS;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -62,6 +64,7 @@ use crate::hook_scripts;
 use crate::hub_work::DownloadAsk;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
+use crate::key_test::owner_of;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
@@ -386,18 +389,9 @@ fn do_screen_action(
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
         }
-        ScreenAction::Settings(ask) => match &handover.policy {
-            Some(policy) => {
-                let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
-                ask_the_session(actions, changed);
-            }
-            None => {
-                state.note = Some(
-                    "Halter has no settings to show: neither HALTER_HOME nor HOME is set."
-                        .to_owned(),
-                );
-            }
-        },
+        ScreenAction::Settings(ask) => {
+            settings_action(screen, state, facts, handover, clock, actions, ask)?;
+        }
         ScreenAction::Sessions => {
             if let Some(session_id) = pick_session(screen, state, facts, handover, clock)? {
                 ask_the_session(actions, state.open_session(session_id));
@@ -407,6 +401,37 @@ fn do_screen_action(
             let out = screen.backend_mut();
             out.write_all(BELL)?;
             out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn settings_action(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    clock: &(impl Clock + Clone + 'static),
+    actions: &Sender<Action>,
+    ask: SettingsAsk,
+) -> io::Result<()> {
+    match &handover.policy {
+        Some(policy) => {
+            let named_keys = matches!(ask, SettingsAsk::NamedKeys);
+            if let SettingsAsk::ApiKey(ask) = ask {
+                do_with_api_keys(state, facts, handover, ask);
+            } else {
+                let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
+                ask_the_session(actions, changed);
+            }
+            if named_keys && let Some(page) = state.settings_page() {
+                page.show_api_keys();
+            }
+        }
+        None => {
+            state.note = Some(
+                "Halter has no settings to show: neither HALTER_HOME nor HOME is set.".to_owned(),
+            );
         }
     }
     Ok(())
@@ -483,6 +508,7 @@ fn do_with_models(
                 }
             }
         }
+        ModelsAsk::AddAccount(provider) => add_model_key(state, facts, handover, provider),
         ModelsAsk::TestKey(of, key) => {
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
@@ -515,6 +541,20 @@ fn do_with_models(
     Ok(None)
 }
 
+fn add_model_key(state: &mut State, facts: &Facts, handover: &Handover, provider: &str) {
+    let Some(settings) = &handover.policy else {
+        state.note = Some("Halter has no settings or key store here.".to_owned());
+        return;
+    };
+    let mut in_force = in_force_now(state, facts, handover);
+    in_force.take_key_inventory(key_providers_for_settings(state, in_force.sandbox));
+    let file = page_file(settings.read(), settings, facts, handover, &in_force);
+    if !state.show_model_key_form(SettingsPage::new(file, in_force), provider) {
+        state.note =
+            Some("Halter cannot open the add-key form with the current settings.".to_owned());
+    }
+}
+
 /// Stores the key that its provider has answered about, when it takes it, and shows that
 /// provider's models. When something else came onto the screen meanwhile, a note says what became
 /// of the key. Returns whether the screen changed.
@@ -522,6 +562,31 @@ fn take_tested_key(state: &mut State, facts: &Facts, handover: &Handover, now: T
     let Some(test) = state.key_test.take_if(|test| test.is_done()) else {
         return false;
     };
+    if let Some(account) = test.account().map(str::to_owned) {
+        let provider = test.provider().name;
+        let setting = facts.in_force.sandbox;
+        if !state
+            .settings_page()
+            .is_some_and(|page| page.waits_for_key(provider, &account))
+        {
+            return true;
+        }
+        let saved = stored_keys(setting)
+            .ok_or_else(|| "Halter has no place to save a key in this session.".to_owned())
+            .and_then(|store| test.finish(&handover.runtime, &store));
+        state.settings_changed |= saved.is_ok();
+        if saved.is_ok() && state.return_to_key_picker(Some(&account)) {
+            state.note = Some(format!(
+                "Saved {account}. This session's key did not change."
+            ));
+            return true;
+        }
+        let providers = key_providers_for_settings(state, setting);
+        if let Some(page) = state.settings_page() {
+            page.key_add_result(provider, &account, saved, providers);
+        }
+        return true;
+    }
     let provider = test.provider();
     let saved = stored_keys(facts.in_force.sandbox)
         .ok_or_else(|| "Halter has no place to save a key in this session.".to_owned())
@@ -748,7 +813,11 @@ fn do_with_settings(
     let mut github = None;
     match ask {
         // A yes has become what is left to do after it.
-        SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
+        SettingsAsk::Show
+        | SettingsAsk::Approve(_)
+        | SettingsAsk::ApproveServer(_)
+        | SettingsAsk::NamedKeys
+        | SettingsAsk::ApiKey(_) => {}
         ask @ (SettingsAsk::Review(_)
         | SettingsAsk::ReadServer(_)
         | SettingsAsk::StartServer(..)
@@ -830,16 +899,139 @@ fn do_with_settings(
     if let Some(approved) = approved {
         said = Some(approved.said_with(said.as_deref()));
     }
-    let policy = policy.map_or_else(|| settings.read(), Ok);
-    let file = page_file(policy, settings, facts, handover, &in_force);
-    state.show_settings(file, in_force, said);
+    redraw_policy(state, facts, handover, settings, in_force, policy, said);
+    finish_policy_page(state, github, next);
+    Ok(changed)
+}
+
+fn finish_policy_page(
+    state: &mut State,
+    github: Option<crate::ui::settings_page::GitHubStep>,
+    next: Option<Step>,
+) {
     if let (Some(step), Some(page)) = (github, state.settings_page()) {
         page.show_github(step);
     }
     if let (Some(step), Some(page)) = (next, state.settings_page()) {
         step.show_on(page);
     }
-    Ok(changed)
+}
+
+fn redraw_policy(
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    settings: &PolicySettings,
+    mut in_force: InForce,
+    policy: Option<Policy>,
+    said: Option<String>,
+) {
+    in_force.take_key_inventory(key_providers_for_settings(state, settings.sandbox));
+    let policy = policy.map_or_else(|| settings.read(), Ok);
+    let file = page_file(policy, settings, facts, handover, &in_force);
+    state.show_settings(file, in_force, said);
+}
+
+fn start_account_check(
+    state: &mut State,
+    handover: &Handover,
+    in_force: &InForce,
+    provider_name: &str,
+    account_name: String,
+    key: crate::pasted_key::PastedKey,
+) {
+    let sandbox = in_force.sandbox;
+    let inventory = key_providers_for_settings(state, sandbox);
+    let result = if in_force.only_local.is_on() {
+        Err("Local only is on, so Halter did not ask the provider or save the key.".to_owned())
+    } else {
+        inventory.as_ref().map_err(Clone::clone).and_then(|_| {
+            KNOWN_PROVIDERS
+                .iter()
+                .find(|provider| provider.name == provider_name)
+                .ok_or_else(|| "Halter cannot check keys for this address.".to_owned())
+        })
+    };
+    match result {
+        Ok(provider) => {
+            state.key_test = Some(KeyTest::start_named(
+                &handover.runtime,
+                provider,
+                account_name,
+                key,
+            ));
+        }
+        Err(why) => {
+            if let Some(page) = state.settings_page() {
+                page.key_add_result(provider_name, &account_name, Err(why), inventory);
+            }
+        }
+    }
+}
+
+fn do_with_api_keys(
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    ask: crate::ui::settings_page::api_keys::Ask,
+) {
+    use crate::ui::settings_page::api_keys::Ask;
+    let in_force = in_force_now(state, facts, handover);
+    let sandbox = in_force.sandbox;
+    let said = match ask {
+        Ask::Remove { address, name } => {
+            let done = store_to_manage(state, sandbox, &address, &name).and_then(|store| {
+                store
+                    .remove_key(&address, &name)
+                    .map_err(|why| why.to_string())
+            });
+            state.settings_changed |= done.is_ok();
+            Some(done.map_or_else(
+                |why| format!("Cannot remove {name}: {why}"),
+                |()| format!("Removed {name}."),
+            ))
+        }
+        Ask::Add {
+            provider_name,
+            account_name,
+            key,
+        } => {
+            start_account_check(
+                state,
+                handover,
+                &in_force,
+                &provider_name,
+                account_name,
+                key,
+            );
+            return;
+        }
+        Ask::Rename {
+            address,
+            old_name,
+            new_name,
+        } => {
+            let done = store_to_manage(state, sandbox, &address, &old_name).and_then(|store| {
+                store
+                    .rename_key(&address, &old_name, &new_name)
+                    .map_err(|why| why.to_string())
+            });
+            state.settings_changed |= done.is_ok();
+            if done.is_ok()
+                && let Some(page) = state.settings_page()
+            {
+                page.finish_key_rename();
+            }
+            Some(done.map_or_else(
+                |why| format!("Cannot rename {old_name}: {why}"),
+                |()| format!("Renamed {old_name} to {new_name}."),
+            ))
+        }
+    };
+    let inventory = key_providers_for_settings(state, sandbox);
+    if let Some(page) = state.settings_page() {
+        page.refresh_key_accounts(inventory, said);
+    }
 }
 
 fn told_of_a_host_taken_back(host: String) -> Action {
@@ -1384,7 +1576,9 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::SetToolHere(..)
         | SettingsAsk::SwitchSearch(_)
         | SettingsAsk::SwitchHere(_)
-        | SettingsAsk::OpenFile(_) => None,
+        | SettingsAsk::OpenFile(_)
+        | SettingsAsk::ApiKey(_)
+        | SettingsAsk::NamedKeys => None,
     };
     let hook = turned_on.and_then(|key| hooks.iter().find(|hook| hook.settings_sha256 == key));
     match hook.map(|hook| (hook, hook.runner.check())) {
@@ -1710,6 +1904,93 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
         in_force.session_hosts = hosts.allowed_in_session();
     }
     in_force
+}
+
+/// Rechecks that the account isn't in use, even if Settings was open before the choice changed.
+fn store_to_manage(
+    state: &State,
+    sandbox: halter_core::sandbox_setting::SandboxSetting,
+    address: &halter_core::key_address::KeyAddress,
+    name: &str,
+) -> Result<KeyStore, String> {
+    let store =
+        stored_keys(sandbox).ok_or_else(|| "stored API keys are not available here".to_owned())?;
+    let uses = |model: &halter_core::profile::ModelSettings| {
+        model.key.as_deref() == Some(name)
+            && crate::stored_keys::address(model).as_ref() == Some(address)
+    };
+    let saved = new_sessions_profile();
+    if models_with_keys(state, saved.as_ref()).any(uses) {
+        return Err("that account is in use here or in the new-sessions profile".to_owned());
+    }
+    Ok(store)
+}
+
+fn new_sessions_profile() -> Option<halter_core::profile::Profile> {
+    let path = crate::halter_home::profile_path(None).ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    halter_core::profile::Profile::from_toml(&text).ok()
+}
+
+fn models_with_keys<'a>(
+    state: &'a State,
+    saved: Option<&'a halter_core::profile::Profile>,
+) -> impl Iterator<Item = &'a halter_core::profile::ModelSettings> {
+    profile_now(state.lines())
+        .into_iter()
+        .chain(saved)
+        .map(|profile| &profile.model)
+        .chain(state.queued_models())
+}
+
+/// The stored API keys as a list of providers and their accounts, for the settings page.
+fn key_providers_for_settings(
+    state: &State,
+    sandbox: halter_core::sandbox_setting::SandboxSetting,
+) -> Result<Vec<crate::ui::settings_page::api_keys::ProviderAccounts>, String> {
+    use crate::stored_keys::address;
+
+    let store = stored_keys(sandbox)
+        .ok_or_else(|| "Stored API keys are not available in this session.".to_owned())?;
+    let new = new_sessions_profile();
+    let accounts = store.accounts().map_err(|why| why.to_string())?;
+    let configured = crate::models_here::configured_providers(&accounts, |name| {
+        std::env::var(name).is_ok_and(|key| !key.is_empty())
+    });
+    let unsaved: Vec<_> = configured
+        .filter_map(|(provider, key)| {
+            if !matches!(key, crate::model_choices::KeyPlace::Variable(_)) {
+                return None;
+            }
+            let KeyOwner::Address(at) = owner_of(provider)? else {
+                return None;
+            };
+            Some((at, Vec::new()))
+        })
+        .collect();
+    let mut providers: Vec<_> = accounts
+        .into_iter()
+        .chain(unsaved)
+        .map(|(at, accounts)| {
+            let catalog = KNOWN_PROVIDERS
+                .iter()
+                .find(|p| owner_of(p).as_ref() == Some(&KeyOwner::Address(at.clone())));
+            let name = catalog.map_or_else(|| at.to_string(), |p| p.name.to_owned());
+            let in_use = models_with_keys(state, new.as_ref())
+                .filter(|model| address(model).as_ref() == Some(&at))
+                .filter_map(|model| model.key.clone())
+                .collect();
+            crate::ui::settings_page::api_keys::ProviderAccounts {
+                name,
+                catalog,
+                in_use,
+                address: at,
+                accounts,
+            }
+        })
+        .collect();
+    providers.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(providers)
 }
 
 /// What a model call costs more that reads the conversation without the cache, whose tokens each

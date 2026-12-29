@@ -74,7 +74,8 @@ pub(super) fn says(choice: &ModelChoice, here: &OnThisMachine) -> Vec<String> {
         )),
         Some(WhyNot::NotLoaded) => says.push(format!(
             "{program} says how large the context window of {id} is only once the model is loaded. \
-             Halter needs at least {smallest}, so load it in {program}. Then go back, and w and r look again."
+             Halter needs at least {smallest}, so load it in {program}. Then go back and press r \
+             to look again."
         )),
         Some(WhyNot::OnlyLocal) => says.push(format!(
             "{id} runs on {program}'s servers, and only local models are allowed."

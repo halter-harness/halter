@@ -323,7 +323,13 @@ fn a_server_that_changed_is_off_until_the_user_has_seen_the_change() {
     let mut dialog = review(&scratch);
     let page = flat(&dialog.page());
     assert!(page.contains("The MCP server tracker has changed since you approved it on "));
-    assert!(page.contains("/tracker/serve has changed "), "{page}");
+    // A long scratch path can wrap in the middle of a component.
+    let changed_path = "/tracker/serve has changed";
+    assert!(
+        page.replace(' ', "")
+            .contains(&changed_path.replace(' ', "")),
+        "{page}"
+    );
     let page = dialog.answer("y");
     assert!(page.contains("- the tool fetch has changed\n"), "{page}");
     let page = dialog.answer("d");

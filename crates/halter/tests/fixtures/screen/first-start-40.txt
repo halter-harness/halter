@@ -7,7 +7,7 @@
 
    ❯  Anthropic   1
       return see its models
-      / search all   w what it found
+      / search all
 
    esc leave Halter
 --- fills

@@ -25,6 +25,7 @@ pub(crate) struct KeyToAdd {
 pub(crate) struct KeyTest {
     of: KeyToAdd,
     key: PastedKey,
+    account: Option<String>,
     test: JoinHandle<Result<KeyVerdict, String>>,
 }
 
@@ -47,6 +48,7 @@ impl KeyTest {
         KeyTest {
             of,
             key,
+            account: None,
             test: runtime.spawn(test),
         }
     }
@@ -98,49 +100,85 @@ impl KeyTest {
         self.test.is_finished()
     }
 
-    /// Waits for the provider's answer, and puts a key that it takes in `store`. Fails with
-    /// sentences for the user, and then nothing was stored. It waits on `runtime`, so it can't be
-    /// called from there.
+    /// Asks the provider to check a new account without replacing any key.
+    pub(crate) fn start_named(
+        runtime: &Handle,
+        provider: &'static KnownProvider,
+        account: String,
+        key: PastedKey,
+    ) -> KeyTest {
+        let mut test = Self::start(
+            runtime,
+            KeyToAdd {
+                provider,
+                is_stored: false,
+            },
+            key,
+        );
+        test.account = Some(account);
+        test
+    }
+
+    /// The account this check belongs to, or none for the unnamed key.
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    /// Waits for the provider and saves only an accepted key. Does not run on `runtime`.
     pub(crate) fn finish(mut self, runtime: &Handle, store: &KeyStore) -> Result<(), String> {
+        let verdict = self
+            .verdict(runtime)
+            .map_err(|why| format!("The key could not be tested, so it was not saved: {why}."))?;
+        match verdict {
+            KeyVerdict::Accepted => match &self.account {
+                Some(account) => self.store_named(store, account),
+                None => self.store_default(store),
+            },
+            other => Err(self.refusal_message(other)),
+        }
+    }
+
+    /// Waits for the verdict.
+    fn verdict(&mut self, runtime: &Handle) -> Result<KeyVerdict, String> {
+        runtime
+            .block_on(&mut self.test)
+            .unwrap_or_else(|stopped| Err(stopped.to_string()))
+    }
+
+    /// The message for a verdict that is not `Accepted`.
+    fn refusal_message(&self, verdict: KeyVerdict) -> String {
         let KnownProvider {
             name,
             key_page,
             key_names,
             ..
         } = self.of.provider;
-        let verdict = runtime
-            .block_on(&mut self.test)
-            .unwrap_or_else(|stopped| Err(stopped.to_string()));
-        let why = match verdict {
-            Ok(KeyVerdict::Accepted) => return self.store(store),
-            Ok(KeyVerdict::Refused) => format!(
+        match verdict {
+            KeyVerdict::Refused => format!(
                 "{name} rejected this key, so it was not saved. Check that you copied all of it."
             ),
-            Ok(KeyVerdict::MayNotCallModels) => format!(
+            KeyVerdict::MayNotCallModels => format!(
                 "This key is not allowed to call models, so it was not saved. Allow it at \
                  {key_page}, or make another."
             ),
-            // A key with few rights may call models and not list them, and another try changes
-            // nothing.
-            Ok(KeyVerdict::Unclear { status: 403 }) => format!(
+            KeyVerdict::Unclear { status: 403 } => format!(
                 "{name} answered with status 403, so it was not saved: the key may lack a right \
                  that the test needs, such as listing models. Allow that at {key_page}, or put the \
                  key in {}.",
                 key_names.first().unwrap_or(&"an environment variable")
             ),
-            Ok(KeyVerdict::Unclear { status }) => format!(
+            KeyVerdict::Unclear { status } => format!(
                 "{name} answered with status {status}, which says nothing about the key, so it was \
                  not saved. Try again in a moment."
             ),
-            Ok(KeyVerdict::NoAnswer(failure)) => {
+            KeyVerdict::NoAnswer(failure) => {
                 format!("{name} could not be asked, so the key was not saved: {failure}.")
             }
-            Err(why) => format!("The key could not be tested, so it was not saved: {why}."),
-        };
-        Err(why)
+            KeyVerdict::Accepted => unreachable!(),
+        }
     }
 
-    fn store(&self, store: &KeyStore) -> Result<(), String> {
+    fn store_default(&self, store: &KeyStore) -> Result<(), String> {
         let stored = owner_of(self.of.provider)
             .ok_or_else(|| "its address can't be read".to_owned())
             .and_then(|owner| {
@@ -155,6 +193,21 @@ impl KeyTest {
             let name = self.of.provider.name;
             format!("{name} takes this key, but it was not saved: {why}.")
         })
+    }
+
+    fn store_named(&self, store: &KeyStore, account_name: &str) -> Result<(), String> {
+        let address = owner_of(self.of.provider)
+            .ok_or_else(|| "its address can't be read".to_owned())
+            .and_then(|owner| match owner {
+                KeyOwner::Address(addr) => Ok(addr),
+                _ => Err("its address can't be read".to_owned()),
+            })?;
+        store
+            .add_named(&address, account_name, self.key.expose())
+            .map_err(|error| {
+                let name = self.of.provider.name;
+                format!("{name} takes this key, but it was not saved: {error}.")
+            })
     }
 }
 
@@ -245,6 +298,24 @@ mod tests {
         let home = Home::new("accepted");
         assert_eq!(finished(&home, false, Ok(KeyVerdict::Accepted)), Ok(()));
         assert_eq!(home.key().as_deref(), Some("made-up-key"));
+    }
+
+    #[test]
+    fn an_accepted_named_check_never_replaces_the_unnamed_key() {
+        let home = Home::new("named");
+        let store = home.store();
+        store.add(&owner(), "made-up-default").unwrap();
+        let runtime = runtime();
+        let mut test = KeyTest::accepted(&runtime, &KNOWN_PROVIDERS[0]);
+        test.account = Some("work".to_owned());
+        test.finish(runtime.handle(), &store).unwrap();
+        let address = KeyAddress::of(KNOWN_PROVIDERS[0].base_url).unwrap();
+        assert_eq!(store.names_at(&address).unwrap(), ["default", "work"]);
+        assert_eq!(home.key().as_deref(), Some("made-up-default"));
+        assert_eq!(
+            store.key_named(&address, "work").unwrap().unwrap().expose(),
+            "made-up-key"
+        );
     }
 
     #[test]

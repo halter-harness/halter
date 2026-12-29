@@ -20,7 +20,7 @@ use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::local_run::fill_local;
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
-use crate::models_here::{Looked, MACHINE};
+use crate::models_here::MACHINE;
 use crate::only_local::is_reached_here;
 use crate::open_models::DownloadsHere;
 
@@ -29,8 +29,23 @@ use crate::open_models::DownloadsHere;
 pub(crate) enum KeyPlace {
     /// The environment variable of this name.
     Variable(&'static str),
-    /// Halter's store. The profile names this variable, which comes first once it is set.
-    Stored(&'static str),
+    /// Halter's store. The variable name is the fallback when the stored key is missing;
+    /// `accounts` names every stored key for this provider.
+    Stored {
+        /// The environment variable, for profiles that use one.
+        variable: &'static str,
+        /// Every account name stored for this provider, the default one first.
+        accounts: Vec<String>,
+    },
+    /// Stored accounts that can be chosen even when a variable is set.
+    Accounts {
+        /// The exact address of the accounts, even when the provider catalog has no models.
+        address: halter_core::key_address::KeyAddress,
+        /// The provider variable in the environment, if one is set.
+        variable: Option<&'static str>,
+        /// The accounts at this exact address.
+        names: Vec<String>,
+    },
     /// No key is needed, or the user named its variable for the server.
     NotNeeded,
 }
@@ -49,6 +64,8 @@ pub(crate) enum LastUsed {
 pub(crate) struct ModelChoice {
     /// What the session would go by. It lacks what the newest catalog fills in.
     pub(crate) profile: Profile,
+    /// A hosted catalog row can inherit an account; a row from a profile has its own selector.
+    pub(crate) inherits_key: bool,
     /// Who serves it, as a screen names them.
     pub(crate) runs_on: String,
     /// What it costs, as far as it is known without asking anyone.
@@ -85,12 +102,14 @@ pub(crate) struct ModelChoices {
     pub(crate) used: Vec<ModelChoice>,
     /// The providers with a key, and then the servers on this machine.
     pub(crate) providers: Vec<ProviderChoice>,
-    /// What Halter looked at to find them.
-    pub(crate) looked: Looked,
     /// The model that new sessions start with.
     pub(crate) of_new_sessions: OfNewSessions,
     /// The keys that the user can give Halter.
     pub(crate) keys_to_add: KeysToAdd,
+    /// Saved account labels by exact endpoint, without credentials.
+    pub(crate) accounts: Vec<(halter_core::key_address::KeyAddress, Vec<String>)>,
+    /// Whether an open session can use the account manager.
+    pub(crate) may_manage_keys: bool,
     /// What there is to know before a model is downloaded, or none where Halter runs no models.
     pub(crate) downloads: Option<DownloadsHere>,
     /// Whether only models that run on this machine are among them, and who asked for that.
@@ -194,6 +213,7 @@ impl ModelChoices {
             return self;
         }
         self.keys_to_add = KeysToAdd::default();
+        self.may_manage_keys = false;
         self.providers.retain(|it| it.key == KeyPlace::NotNeeded);
         self.used
             .retain(|choice| is_reached_here(&choice.profile.model));
@@ -276,7 +296,8 @@ impl KeyPlace {
     /// The variable that a profile names for the key.
     fn variable(&self) -> Option<&'static str> {
         match self {
-            KeyPlace::Variable(name) | KeyPlace::Stored(name) => Some(name),
+            KeyPlace::Variable(name) | KeyPlace::Stored { variable: name, .. } => Some(name),
+            KeyPlace::Accounts { variable, .. } => *variable,
             KeyPlace::NotNeeded => None,
         }
     }
@@ -380,9 +401,10 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
     ModelChoices {
         used: lately,
         providers,
-        looked: Looked::default(),
         of_new_sessions: OfNewSessions::default(),
         keys_to_add: KeysToAdd::default(),
+        accounts: Vec::new(),
+        may_manage_keys: false,
         downloads: None,
         only_local: OnlyLocal::default(),
     }
@@ -414,6 +436,7 @@ fn provider_choice(
         provider.format != Provider::Anthropic || model.efforts.contains(&Effort::Max)
     });
     let models = usable.map(|model| ModelChoice {
+        inherits_key: true,
         profile: Profile {
             model: ModelSettings {
                 max_turns: first.model.max_turns,
@@ -449,6 +472,7 @@ fn local_choice(model: &LocalModel, first: &Profile, machine: &'static str) -> O
         id: model.id.clone(),
         base_url: None,
         api_key_env: None,
+        key: None,
         effort: None,
         max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
         window_tokens: Some(model.window_tokens),
@@ -466,6 +490,7 @@ fn local_choice(model: &LocalModel, first: &Profile, machine: &'static str) -> O
     };
     fill_local(&mut profile);
     Some(ModelChoice {
+        inherits_key: false,
         prices: profile.price_usd_per_million_tokens.take(),
         profile,
         runs_on: machine.to_owned(),
@@ -502,6 +527,7 @@ fn settings_of(
         id: model.id.clone(),
         base_url,
         api_key_env: key.variable().map(str::to_owned),
+        key: None,
         effort: known_effort(effort, &model.efforts).or(own_default),
         max_output_tokens: most_output.min(DEFAULT_MAX_OUTPUT_TOKENS),
         window_tokens: None,
@@ -526,6 +552,7 @@ fn of_a_profile(
     let window_here = here.and_then(|here| here.window_tokens);
     written.model.window_tokens = window_here.or(written.model.window_tokens);
     ModelChoice {
+        inherits_key: false,
         profile: written,
         runs_on: here.map_or_else(|| server_name(&profile.model), |here| here.runs_on.clone()),
         prices: prices
@@ -636,8 +663,6 @@ pub(crate) mod tests {
 
     use halter_core::model_list::{LocalFile, LocalModel as RunByHalter};
 
-    use crate::models_here::FoundServer;
-
     use super::*;
 
     pub(crate) const TODAY: &str = "2026-12-22";
@@ -691,7 +716,14 @@ pub(crate) mod tests {
                 KeyPlace::Variable("ANTHROPIC_API_KEY"),
                 anthropic,
             ),
-            with_key("DeepSeek", KeyPlace::Stored("DEEPSEEK_API_KEY"), deepseek),
+            with_key(
+                "DeepSeek",
+                KeyPlace::Stored {
+                    variable: "DEEPSEEK_API_KEY",
+                    accounts: Vec::new(),
+                },
+                deepseek,
+            ),
         ]
     }
 
@@ -803,30 +835,7 @@ pub(crate) mod tests {
 
     /// The same choices, with two servers on this machine that the user has not agreed to.
     pub(crate) fn made_up_choices_with_servers() -> ModelChoices {
-        ModelChoices {
-            looked: Looked {
-                set: vec!["ANTHROPIC_API_KEY"],
-                stored: vec!["DeepSeek"],
-                providers: 16,
-                servers: vec![
-                    FoundServer {
-                        program: Some("Ollama"),
-                        port: 11434,
-                        usable: 2,
-                        models: 5,
-                    },
-                    FoundServer {
-                        program: None,
-                        port: 8000,
-                        usable: 1,
-                        models: 1,
-                    },
-                ],
-                silent: vec![1234, 8080, 12434],
-                machine: "this Mac",
-            },
-            ..choices_with(&servers(), &[])
-        }
+        choices_with(&servers(), &[])
     }
 
     fn choices_with(servers: &[LocalServer], agreed: &[AddedServer]) -> ModelChoices {

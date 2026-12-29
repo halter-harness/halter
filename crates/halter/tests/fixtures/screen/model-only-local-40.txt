@@ -4,10 +4,10 @@
       Model
 
    ❯  example-local
+      API key: No key needed
       return use it
       s in this session
-      / search all   w what it found
-      e open profile
+      / search all   e open profile
 
    esc close             cost $0.0041
 --- fills
