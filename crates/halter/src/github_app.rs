@@ -4,11 +4,17 @@ use halter_core::policy::GITHUB_MCP_URL;
 use halter_mcp::HostedServer;
 use serde_json::Value;
 
-/// The public ID of the app, which a build sets. It is no secret.
-const CLIENT_ID: Option<&str> = option_env!("HALTER_GITHUB_CLIENT_ID");
+/// The public ID of Halter's own app. It is no secret.
+const CLIENT_ID: &str = "Iv23liOdYuzp0WHT2Cae";
 
-/// The app's name in the address of its page on GitHub, which a build sets.
-const SLUG: Option<&str> = option_env!("HALTER_GITHUB_APP_SLUG");
+/// The name of Halter's own app in the address of its page on GitHub.
+const SLUG: &str = "halter-harness";
+
+/// The ID and the name of another app, for a build that signs in through that one.
+const OTHER_APP: (Option<&str>, Option<&str>) = (
+    option_env!("HALTER_GITHUB_CLIENT_ID"),
+    option_env!("HALTER_GITHUB_APP_SLUG"),
+);
 
 const SITE: &str = "https://github.com";
 const API: &str = "https://api.github.com";
@@ -27,9 +33,20 @@ pub(crate) struct GitHubApp {
 pub(crate) struct NoAnswer;
 
 impl GitHubApp {
-    /// The app this build was made with, or none when it names none that can be used.
+    /// The app this build signs in through, or none when it was made with another one that can't be
+    /// used.
     pub(crate) fn of_this_build() -> Option<GitHubApp> {
-        GitHubApp::at(CLIENT_ID?, SLUG?, SITE, API)
+        GitHubApp::of_a_build(OTHER_APP)
+    }
+
+    /// The `other` app where a build names one, and else Halter's own. An ID without its name, or a
+    /// name without its ID, is no app: the two would belong to different ones.
+    fn of_a_build(other: (Option<&str>, Option<&str>)) -> Option<GitHubApp> {
+        let (client_id, slug) = match other {
+            (None, None) => (CLIENT_ID, SLUG),
+            (client_id, slug) => (client_id?, slug?),
+        };
+        GitHubApp::at(client_id, slug, SITE, API)
     }
 
     /// The app at the GitHub whose pages are at `site` and whose API is at `api`.
@@ -46,6 +63,16 @@ impl GitHubApp {
             site: site.to_owned(),
             api: api.to_owned(),
         })
+    }
+
+    /// The public ID of Halter's own app.
+    pub(crate) fn own_client_id() -> String {
+        CLIENT_ID.to_owned()
+    }
+
+    /// The public ID of this app.
+    pub(crate) fn client_id(&self) -> &str {
+        &self.client_id
     }
 
     /// The page where a user chooses the repositories the app may reach.
@@ -188,6 +215,24 @@ pub(crate) mod tests {
             assert_eq!(page(slug), None, "{slug}");
         }
         assert_eq!(GitHubApp::at("made up", "halter-test", SITE, API), None);
+    }
+
+    #[test]
+    fn a_build_signs_in_through_halters_own_app_unless_it_names_another() {
+        let own = GitHubApp::of_a_build((None, None)).unwrap();
+        assert_eq!(
+            own.installation_url(),
+            "https://github.com/apps/halter-harness/installations/new"
+        );
+        let other = GitHubApp::of_a_build((Some("made-up-app"), Some("halter-test")));
+        assert_eq!(
+            other,
+            GitHubApp::at("made-up-app", "halter-test", SITE, API)
+        );
+        assert_ne!(other, Some(own));
+        for half in [(Some("made-up-app"), None), (None, Some("halter-test"))] {
+            assert_eq!(GitHubApp::of_a_build(half), None);
+        }
     }
 
     #[tokio::test]

@@ -817,7 +817,12 @@ impl SettingsPage {
             _ => false,
         };
         if let Some(place) = self.open.iter().position(is_gone) {
+            let was_added = matches!(self.open[place].sheet, Sheet::AddServer(_));
             self.open.truncate(place);
+            // The new server is in the list below the servers that can be added.
+            if was_added && matches!(self.sheet().sheet, Sheet::ServerCatalog) {
+                self.open.pop();
+            }
         }
         let rows = self.rows(look);
         let is_it = |row: &Row| Some(&row.name) == name.as_ref();

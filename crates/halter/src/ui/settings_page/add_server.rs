@@ -403,7 +403,7 @@ fn what_to_install(config: &ServerConfig) -> String {
 mod tests {
     use super::super::servers::tests::{here, server, with};
     use super::super::tests::{LOOK, at, file, press, press_all, text};
-    use super::super::{Asked, PolicyFile, SettingsPage};
+    use super::super::{Asked, OpenSheet, PolicyFile, SettingsPage};
     use super::*;
     use crate::server_config::tests::hidden;
     use crate::server_setup::tests::new_server;
@@ -697,6 +697,24 @@ mod tests {
             page.file_is(tracker(), here(), None, LOOK);
             assert!(text(&page).contains("Tool definitions"), "back on the list");
         }
+    }
+
+    #[test]
+    fn a_custom_server_picked_from_the_catalog_ends_in_the_list_once_it_is_added() {
+        let mut page = adding("");
+        let below = page.open.len() - 1;
+        page.open
+            .insert(below, OpenSheet::new(Sheet::ServerCatalog, 1));
+        typed(&mut page, "npx tracker");
+        let config = config_of(&press(&mut page, RETURN)).clone();
+        page.show_found(config, Found::NotInstalled("npm".to_owned()));
+        let tracker = PolicyFile {
+            servers: vec![server("tracker", false)],
+            ..file("[mcp.tracker]\nurl = \"https://tracker.example\"\n")
+        };
+        page.file_is(tracker, here(), None, LOOK);
+        assert!(matches!(page.sheet().sheet, Sheet::Servers));
+        assert!(text(&page).contains("tracker"));
     }
 
     #[test]

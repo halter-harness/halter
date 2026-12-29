@@ -24,9 +24,9 @@ What GitHub returns goes to your model, and the arguments of each call go to Git
 
 A `policy.toml` with GitHub in it has a line `github_connection`, which only this page writes. A Halter from before this feature doesn't know the line and stops with "unknown field".
 
-## Builds of your own
+## An app of your own
 
-A build offers GitHub only when it knows a GitHub App with read and write access to issues and pull requests, and with the device flow and expiring user tokens turned on. Give it the app's public client ID and the name in the app's address. Neither is a secret.
+Halter signs in through its own GitHub App, [Halter Harness](https://github.com/apps/halter-harness). To use another, register a GitHub App with read and write access to issues and pull requests, and turn on the device flow and expiring user tokens. Then build Halter with the app's public client ID and the name in the app's address. Neither is a secret, and a build needs both.
 
 ```sh
 HALTER_GITHUB_CLIENT_ID=<client ID> HALTER_GITHUB_APP_SLUG=<name> cargo build --release

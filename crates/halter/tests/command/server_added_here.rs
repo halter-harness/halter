@@ -25,6 +25,8 @@ fn on_the_page_with(scratch: &Scratch, env: &[(&str, &str)]) -> OnTerminal {
     halter.press("\r");
     halter.written.wait_for_a_row("add a server");
     halter.press("\r");
+    halter.written.wait_for_a_row("sign in with GitHub");
+    halter.press("\u{1b}[B\r");
     halter.written.wait_for_a_row("Paste the JSON config");
     halter
 }
