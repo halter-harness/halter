@@ -44,8 +44,7 @@ pub(crate) fn exit_print(
         spacing: Spacing::Roomy,
         picture_hint: None,
     };
-    let mut lines =
-        conversation_lines(&state.items, Activity::Idle, now, width, layout, theme).lines;
+    let mut lines = conversation_lines(&state.items, Activity::Idle, now, width, layout, theme);
     lines.push(Line::default());
     lines.extend(summary_lines(state, session, theme));
     state.glyphs.text(ansi_text(&lines, theme))
@@ -253,7 +252,6 @@ mod tests {
             },
             &DARK,
         )
-        .lines
         .iter()
         .map(|line| line.to_string().trim_end().to_owned())
         .collect();

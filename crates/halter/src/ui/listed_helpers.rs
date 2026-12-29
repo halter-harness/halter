@@ -87,6 +87,15 @@ pub(crate) fn listed_helpers(lines: &[Line]) -> Vec<ListedHelper> {
     helpers
 }
 
+/// The roles of the helpers that run, one for each.
+pub(crate) fn running_helpers(lines: &[Line]) -> Vec<HelperRole> {
+    let running = listed_helpers(lines).into_iter();
+    running
+        .filter(|helper| helper.end.is_none())
+        .map(|helper| helper.role)
+        .collect()
+}
+
 /// The id of the call in `block`, and the question in it.
 fn asked_in(block: &Block) -> Option<(&str, &str)> {
     let Block::ToolCall { id, input, .. } = block else {
