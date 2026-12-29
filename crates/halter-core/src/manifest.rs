@@ -94,6 +94,16 @@ pub struct ProfileDefaults {
     pub download_failed: Option<String>,
 }
 
+/// Whom the model is told to credit in commits and pull requests, beside the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Credit {
+    /// Nobody: the prompt says nothing of it.
+    #[default]
+    Nobody,
+    /// Halter, as a co-author.
+    Halter,
+}
+
 /// What the prompt in the `os` setting says about a session beyond the sandbox itself. The
 /// `outside` setting's prompt ignores it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,6 +112,9 @@ pub struct PromptFacts {
     pub granted: Vec<String>,
     /// Whether commands and edits may change the workspace.
     pub workspace_access: WorkspaceAccess,
+    /// Whom commits and pull requests credit beside the user. A read-only session is not told,
+    /// since it makes no commit.
+    pub credit: Credit,
     /// Whether the session has tools beyond the shell, the edit tool, the job tool and the one that
     /// asks an explorer.
     pub has_added_tools: bool,

@@ -472,6 +472,26 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it() {
 }
 
 #[test]
+fn the_model_is_told_to_credit_halter_unless_the_policy_says_no() {
+    for (policy, credits) in [("", true), ("credit = false\n", false)] {
+        let server = ModelServer::start(vec![text("Done.")]);
+        let scratch = Scratch::new(&server.base_url);
+        let file = scratch.path().join("home/.halter/policy.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, policy).unwrap();
+
+        let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+        assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+        let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+            panic!("line 0 is not the manifest");
+        };
+        let told = manifest.prompt.text.contains("Co-Authored-By: Halter <");
+        assert_eq!(told, credits, "{policy}");
+    }
+}
+
+#[test]
 fn a_granted_value_is_masked_in_every_result() {
     let server = ModelServer::start(vec![
         tool_call(

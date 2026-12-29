@@ -691,10 +691,9 @@ fn create<C: Clock, M>(
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
-        has_added_tools: added_tools.iter().any(|tool| tool.spec.name != EXPLORE),
-        has_explorer: added_tools.iter().any(|tool| tool.spec.name == EXPLORE),
+        credit: setup.policy.credit(),
         has_job_tool: offers_jobs,
-        ..sandbox_facts.unwrap_or_default()
+        ..with_added_tools(sandbox_facts.unwrap_or_default(), &added_tools)
     };
     let mut manifest = Manifest::new(
         setup.session_id.clone(),
@@ -770,6 +769,15 @@ fn create<C: Clock, M>(
         started_by: None,
     };
     Ok((parts, first_line))
+}
+
+/// `facts` with what the prompt says of `added_tools`.
+fn with_added_tools(facts: PromptFacts, added_tools: &[AddedTool]) -> PromptFacts {
+    PromptFacts {
+        has_added_tools: added_tools.iter().any(|tool| tool.spec.name != EXPLORE),
+        has_explorer: added_tools.iter().any(|tool| tool.spec.name == EXPLORE),
+        ..facts
+    }
 }
 
 /// Whether the profile turns the finish check on.

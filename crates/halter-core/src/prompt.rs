@@ -1,7 +1,7 @@
 //! The system prompt, compiled into the binary so every session a build starts in the same
 //! sandbox setting, on the same platform, gets the same text.
 
-use crate::manifest::{PromptCopy, PromptFacts};
+use crate::manifest::{Credit, PromptCopy, PromptFacts};
 use crate::sandbox::file_rules::WorkspaceAccess;
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
@@ -30,6 +30,10 @@ const SANDBOX_TEXT: &str = include_str!("prompt/sandbox.md");
 /// The line the paragraph gains on macOS, where the sandbox closes the machine's own ports.
 /// On Linux a command has a loopback of its own, so there is nothing to say.
 const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
+
+/// The paragraph the prompt gains when commits and pull requests credit Halter. The address is that
+/// of the bot of Halter's own GitHub App, by which GitHub shows it as a co-author.
+const CREDIT_TEXT: &str = include_str!("prompt/credit.md");
 
 /// The line the paragraph gains when the user granted credentials to the session. `{names}`
 /// is filled in with their names, joined by ", ".
@@ -127,13 +131,18 @@ fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
 }
 
 /// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a
-/// writable or a read-only workspace, the `platform`'s line, the line that names the grants when
-/// there are any, the paragraph about the job tool with the platform's lines when the session has
-/// it, and the paragraph about added tools when there are any.
+/// writable or a read-only workspace, the `platform`'s line, the paragraph about crediting Halter
+/// where a commit can be made and the user left it on, the line that names the grants when there
+/// are any, the paragraph about the job tool with the platform's lines when the session has it,
+/// and the paragraph about added tools when there are any.
 fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
         WorkspaceAccess::ReadOnly => SANDBOX_READ_ONLY_TEXT,
+    };
+    let credit = match (facts.workspace_access, facts.credit) {
+        (WorkspaceAccess::Writable, Credit::Halter) => CREDIT_TEXT,
+        (WorkspaceAccess::Writable, Credit::Nobody) | (WorkspaceAccess::ReadOnly, _) => "",
     };
     let grants_line = if facts.granted.is_empty() {
         String::new()
@@ -151,7 +160,7 @@ fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
         ("", "")
     };
     let platform_line = platform.sandbox;
-    format!("{paragraph}{platform_line}{grants_line}{jobs}{platform_jobs}{added_tools}")
+    format!("{paragraph}{platform_line}{credit}{grants_line}{jobs}{platform_jobs}{added_tools}")
 }
 
 #[cfg(test)]
@@ -298,6 +307,10 @@ mod tests {
             (
                 "Sandbox line on macOS",
                 SANDBOX_MACOS_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Paragraph about crediting Halter",
+                CREDIT_TEXT.as_bytes().to_vec(),
             ),
             ("Line naming the grants", GRANTS_TEXT.as_bytes().to_vec()),
             (
@@ -818,12 +831,19 @@ mod tests {
             has_job_tool: true,
             ..PromptFacts::default()
         };
-        let longest = sandbox_prompt(MACOS_LINES, &read_only);
-        assert!(
-            longest.len() <= 2 * 1024,
-            "system prompt in the sandbox is {} bytes",
-            longest.len()
-        );
+        let writable = PromptFacts {
+            workspace_access: WorkspaceAccess::Writable,
+            credit: Credit::Halter,
+            ..read_only.clone()
+        };
+        for facts in [read_only, writable] {
+            let prompt = sandbox_prompt(MACOS_LINES, &facts);
+            assert!(
+                prompt.len() <= 2 * 1024,
+                "system prompt in the sandbox is {} bytes",
+                prompt.len()
+            );
+        }
         for specs in [tool_specs(SandboxSetting::Os), tool_specs_with_jobs()] {
             let specs = serde_json::to_vec(&specs).unwrap();
             assert!(
@@ -889,6 +909,24 @@ mod tests {
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
         let outside = system_prompt(SandboxSetting::Outside, &facts);
         assert!(!outside.text.contains("CI_TOKEN"));
+    }
+
+    #[test]
+    fn the_prompt_credits_halter_only_where_a_commit_can_be_made_and_it_is_on() {
+        let on = PromptFacts {
+            credit: Credit::Halter,
+            ..PromptFacts::default()
+        };
+        let read_only = PromptFacts {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            ..on.clone()
+        };
+        let without = system_prompt(SandboxSetting::Os, &PromptFacts::default()).text;
+        assert!(!without.contains("Co-Authored-By"));
+        let with = system_prompt(SandboxSetting::Os, &on).text;
+        assert_eq!(with, format!("{without}{CREDIT_TEXT}"));
+        let nowhere = system_prompt(SandboxSetting::Os, &read_only).text;
+        assert!(!nowhere.contains("Co-Authored-By"));
     }
 
     #[test]

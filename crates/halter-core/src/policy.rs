@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 
 use crate::grant_use::GrantUse;
 use crate::host_rule::{check_host, is_public_host};
+use crate::manifest::Credit;
 use crate::profile::{is_variable_name, type_problem};
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::sandbox::stand_in::is_left_stand_in;
@@ -92,6 +93,8 @@ pub struct Policy {
     /// How many minutes a session with a person at it waits for a model that can't be reached, or
     /// none when the user's file doesn't say.
     pub wait_for_model_minutes: Option<u32>,
+    /// Whether commits and pull requests credit Halter, or none when the user's file doesn't say.
+    pub credits_halter: Option<bool>,
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
@@ -139,6 +142,16 @@ impl Policy {
     pub fn wait_for_model(&self) -> u32 {
         self.wait_for_model_minutes
             .unwrap_or(WAIT_FOR_MODEL_MINUTES)
+    }
+
+    /// Whom the model is told to credit in commits and pull requests: Halter, unless the user's file
+    /// says no.
+    pub fn credit(&self) -> Credit {
+        if self.credits_halter.unwrap_or(true) {
+            Credit::Halter
+        } else {
+            Credit::Nobody
+        }
     }
 
     /// Every host commands may reach, as written.
@@ -323,6 +336,7 @@ struct UserFile {
     advisor: Option<AdvisorTable>,
     inspect: Option<InspectTable>,
     wait_for_model_minutes: Option<u32>,
+    credit: Option<bool>,
     #[serde(default)]
     checkpoints: CheckpointsTable,
     #[serde(default)]
@@ -677,6 +691,7 @@ fn apply_user_file(
         .explore
         .is_some_and(|table| table.enabled.unwrap_or(true));
     policy.wait_for_model_minutes = file.wait_for_model_minutes;
+    policy.credits_halter = file.credit;
     policy.checkpoints =
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")

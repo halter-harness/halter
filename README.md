@@ -373,6 +373,7 @@ Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `o
 ```toml
 when_asked = "ask"                    # who answers a command the gate stops: ask, wait, refuse or review
 wait_for_model_minutes = 60           # how long a prompt waits for a model that is down, not under halter run
+credit = true                         # name Halter in commits and pull requests
 
 [network]
 allowed_hosts = ["pypi.org", "files.pythonhosted.org", "*.githubusercontent.com"]
@@ -407,6 +408,8 @@ keep_days = 30                        # drop the snapshots of sessions older tha
 ```
 
 In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, the explorers, the advisor, who answers, the checkpoints, whether only local models are allowed, how long to wait for a model that can't be reached, how the screen looks and whether the bell rings. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search, the proposed notes, the explorers or the advisor counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+
+In the sandbox the model is told to end its commit messages with a `Co-Authored-By` line for Halter, which GitHub shows as a co-author, and the pull requests it opens with a line that links to Halter. Rules of your own for either come first, such as those in `AGENTS.md`. `credit = false` turns both off for new sessions. A session keeps what it was told when it started.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

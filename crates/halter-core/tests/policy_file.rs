@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::grant_use::GrantUse;
+use halter_core::manifest::Credit;
 use halter_core::policy::{
     CheckpointSettings, OnlyLocal, Policy, PolicyError, PolicyRule, ReviewSettings, read_policy,
 };
@@ -804,6 +805,19 @@ fn the_users_file_says_how_long_to_wait_for_a_model_and_an_hour_is_the_rule() {
     ] {
         scratch.write_user(text);
         assert_eq!(scratch.read().unwrap().wait_for_model(), minutes, "{text}");
+    }
+}
+
+#[test]
+fn commits_credit_halter_unless_the_users_file_says_no() {
+    let scratch = Scratch::new();
+    for (text, credits) in [
+        ("when_asked = \"ask\"\n", Credit::Halter),
+        ("credit = true\n", Credit::Halter),
+        ("credit = false\n", Credit::Nobody),
+    ] {
+        scratch.write_user(text);
+        assert_eq!(scratch.read().unwrap().credit(), credits, "{text}");
     }
 }
 
