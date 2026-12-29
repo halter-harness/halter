@@ -68,11 +68,6 @@ impl State {
         }
     }
 
-    /// How many background jobs run.
-    pub(crate) fn jobs_running(&self) -> usize {
-        running_jobs(&self.lines).len()
-    }
-
     fn jobs_that_run(&self) -> Vec<ListedJob> {
         let mut jobs = listed_jobs(&self.lines);
         jobs.retain(|job| job.end.is_none());
@@ -155,7 +150,7 @@ impl State {
     /// Whether the session can open again now as far as its jobs go. The user is asked when one
     /// runs, but not in the middle of a text.
     pub(super) fn jobs_let_it_open_again(&mut self) -> bool {
-        if self.jobs_running() == 0 {
+        if self.jobs_running == 0 {
             self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
             return true;
         }

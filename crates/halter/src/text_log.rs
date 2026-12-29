@@ -658,15 +658,21 @@ fn guard_message(guard: Guard, text: &str) -> String {
 /// other than newline and tab are written as escapes, so output cannot move the cursor, clear
 /// the screen or set the clipboard.
 pub(crate) fn shown(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' {
-                format!("\\u{{{:x}}}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    let is_escaped = |c: char| c.is_control() && c != '\n' && c != '\t';
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(is_escaped) {
+        let (before, from) = rest.split_at(at);
+        shown.push_str(before);
+        let mut characters = from.chars();
+        if let Some(control) = characters.next() {
+            // Writing to a String never fails.
+            let _ = write!(shown, "\\u{{{:x}}}", u32::from(control));
+        }
+        rest = characters.as_str();
+    }
+    shown.push_str(rest);
+    shown
 }
 
 /// `text` with each character that a screen shows nothing for written out, line breaks and tabs

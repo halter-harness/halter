@@ -50,8 +50,9 @@ impl Role {
 /// One line of code as runs of one role each.
 pub(crate) type ColouredLine = Vec<(Role, String)>;
 
-/// The most code blocks kept coloured, far more than a session holds. The screen lays the
-/// whole conversation out on every draw, so each block is coloured once and kept.
+/// The most code blocks kept coloured, far more than a session holds. A reply is laid out again for
+/// each piece of it that streams in and for each new size of the window, so each block is coloured
+/// once and kept.
 const KEPT_BLOCKS: usize = 4096;
 
 thread_local! {

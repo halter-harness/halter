@@ -32,9 +32,10 @@ use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::helpers_page::HelpersPage;
 use crate::ui::inspection_page::InspectionPage;
 use crate::ui::item_lines::{
-    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, most_columns, pieces,
-    plain, wrap,
+    ItemLook, MARGIN, TEXT_START, display_width, dollars, duration, most_columns, pieces, plain,
+    wrap,
 };
+use crate::ui::items::RowsInSight;
 use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
@@ -208,32 +209,14 @@ fn draw_everything(
     let unread_top = draw_loading(buffer, state, unread_top, pad, theme);
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
-    let (lines, copies, pictures) = if state.has_conversation() {
-        let layout = Layout {
-            view: state.view,
-            spacing,
-            picture_hint: state.has_viewer.then_some(PictureHint {
-                key: look.keys.open_picture,
-                clicks: state.clicks,
-            }),
-        };
-        let drawn = conversation_lines(&state.items, state.activity, now, width, layout, theme);
-        state.set_item_starts(drawn.item_starts);
-        (drawn.lines, drawn.copies, drawn.pictures)
-    } else {
-        let lines = start_lines(facts, state, width, look);
-        (lines, Vec::new(), Vec::new())
-    };
-    state.set_view(ConversationView {
-        lines: lines.len(),
-        rows: usize::from(conversation.height),
-    });
-    let top = state.top_line();
-    put_lines(buffer, conversation, &lines, top);
-    let copy_rows = copies
+    let rows = usize::from(conversation.height);
+    let sight = rows_in_sight(state, facts, (width, rows), spacing, now, look);
+    put_lines(buffer, conversation, &sight.lines, 0);
+    let copy_rows = sight
+        .copies
         .into_iter()
         .filter_map(|copy| {
-            let row = shown_row(conversation, top, copy.row)?;
+            let row = shown_row(conversation, 0, copy.row)?;
             let column = copy.column.and_then(|column| u16::try_from(column).ok());
             if state.clicks
                 && let Some(column) = column
@@ -256,8 +239,8 @@ fn draw_everything(
         })
         .collect();
     state.set_copy_rows(copy_rows);
-    let picture_rows = pictures.into_iter().filter_map(|(line, picture)| {
-        let row = shown_row(conversation, top, line)?;
+    let picture_rows = sight.pictures.into_iter().filter_map(|(line, picture)| {
+        let row = shown_row(conversation, 0, line)?;
         Some(PictureRow { row, picture })
     });
     state.set_picture_rows(picture_rows.collect());
@@ -266,6 +249,44 @@ fn draw_everything(
     let status = status_line(state, facts, now, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
+}
+
+/// The rows of the conversation, or of the start page before there is one, that a place of `width`
+/// columns and `rows` rows shows.
+fn rows_in_sight(
+    state: &mut State,
+    facts: &Facts,
+    (width, rows): (usize, usize),
+    spacing: Spacing,
+    now: Timestamp,
+    look: &Look,
+) -> RowsInSight {
+    if state.has_conversation() {
+        let picture_hint = state.has_viewer.then_some(PictureHint {
+            key: look.keys.open_picture,
+            clicks: state.clicks,
+        });
+        let look = ItemLook {
+            width,
+            layout: Layout {
+                view: state.view,
+                spacing,
+                picture_hint,
+            },
+            theme: look.theme,
+        };
+        return state.conversation_in_sight(rows, now, &look);
+    }
+    let mut lines = start_lines(facts, state, width, look);
+    state.set_view(ConversationView {
+        lines: lines.len(),
+        rows,
+    });
+    lines.drain(..state.top_line().min(lines.len()));
+    RowsInSight {
+        lines,
+        ..RowsInSight::default()
+    }
 }
 
 /// Draws the messages waiting to be read, `pad` rows above the row `below`, and gives the row that
@@ -1707,10 +1728,10 @@ fn status_line(
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
     let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
-    if let Some(jobs) = jobs_part(state.jobs_running(), theme) {
+    if let Some(jobs) = jobs_part(state.jobs_running, theme) {
         parts.insert(0, jobs);
     }
-    if let Some(helpers) = helpers_part(&state.helpers_running(), theme) {
+    if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
     if let Some(verdict) = state.check_verdict {
@@ -1967,6 +1988,7 @@ pub(crate) mod tests {
     use crate::stored_keys::MissingKey;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
+    use crate::ui::item_lines::tests::LAID_OUT;
     use crate::ui::key_names::MAC;
     use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::named_files::{Answer, NamedFile};
@@ -1974,7 +1996,7 @@ pub(crate) mod tests {
     use crate::ui::sample::{
         a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
         inspection, job_ended, job_exit, job_started, line, own_call_started, prompt_ended,
-        prompt_started, reply, reply_with_calls, search_started, session_started,
+        prompt_started, reply, reply_with_calls, search_started, session_of, session_started,
         session_started_in, turn_started, two_faults,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
@@ -6837,5 +6859,78 @@ pub(crate) mod tests {
             state.note.as_deref(),
             Some("There is no picture to open yet.")
         );
+    }
+
+    /// Something that a user or the session does.
+    type Step = (&'static str, Box<dyn Fn(&mut State)>);
+
+    /// The steps that a session goes through all day.
+    fn steps() -> Vec<Step> {
+        fn press(code: KeyCode) -> Box<dyn Fn(&mut State)> {
+            Box::new(move |state| {
+                state.take_key(KeyEvent::from(code));
+            })
+        }
+        fn turn(kind: MouseEventKind) -> Box<dyn Fn(&mut State)> {
+            let wheel = MouseEvent {
+                kind,
+                column: 5,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            };
+            Box::new(move |state| state.take_mouse(wheel, at("59:59.000")))
+        }
+        fn hear(event: fn() -> Event) -> Box<dyn Fn(&mut State)> {
+            Box::new(move |state| state.take_event(event()))
+        }
+        let mut steps: Vec<Step> = vec![("a tick", Box::new(|_| {}))];
+        steps.push(("a letter", press(KeyCode::Char('a'))));
+        steps.extend((0..8).map(|_| ("the wheel up", turn(MouseEventKind::ScrollUp))));
+        steps.push(("the wheel down", turn(MouseEventKind::ScrollDown)));
+        steps.push(("a page up", press(KeyCode::PageUp)));
+        steps.push(("the end", press(KeyCode::End)));
+        steps.push((
+            "a model call",
+            hear(|| turn_started(1_000_000, "59:00.000")),
+        ));
+        steps.push(("the first words", hear(|| delta("Now "))));
+        steps.push(("more words", hear(|| delta("I look."))));
+        let command = || command_started(1_000_001, "59:01.000", "next", "make");
+        steps.push(("a command", hear(command)));
+        steps
+    }
+
+    /// How many items are laid out for the frame after each of the `steps`, in a session with `calls`
+    /// model calls.
+    fn laid_out_after_each_step(calls: u64) -> Vec<(&'static str, usize)> {
+        let mut state = State::new();
+        for event in session_of(calls) {
+            state.take_event(event);
+        }
+        drawn(&mut state, 100, 38, "59:59.000");
+        let steps = steps().into_iter();
+        steps
+            .map(|(what, step)| {
+                step(&mut state);
+                let before = LAID_OUT.get();
+                drawn(&mut state, 100, 38, "59:59.000");
+                (what, LAID_OUT.get() - before)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_of_a_long_session_lays_out_no_more_than_one_of_a_short_session() {
+        let long = laid_out_after_each_step(335);
+        // Their numbers of calls are a multiple of 40 apart, so that both end in the same way.
+        assert_eq!(long, laid_out_after_each_step(15));
+        for (what, laid_out) in long {
+            // A key that jumps brings a whole window of items into sight.
+            let most = match what {
+                "a page up" | "the end" => 12,
+                _ => 4,
+            };
+            assert!(laid_out <= most, "{laid_out} items are laid out for {what}");
+        }
     }
 }

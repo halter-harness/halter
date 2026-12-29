@@ -51,6 +51,65 @@ pub(crate) fn a_long_conversation() -> Vec<Event> {
     prompts.flatten().collect()
 }
 
+/// A session at work with `calls` model calls, up to 899. Each has a reply and the step that it asks
+/// for: every eighth an edit, and the others a command with 60 lines of output. Every tenth reply
+/// has a block of code. A new prompt starts every 25 calls, and the last one still runs.
+pub(crate) fn session_of(calls: u64) -> Vec<Event> {
+    let rows =
+        (0..60).map(|row| format!("test month_{row:02}::has_the_right_number_of_days ... ok\n"));
+    let output = format!("exit code 0\n{}", rows.collect::<String>());
+    let edit = json!({
+        "path": "dates.py",
+        "old_text": "def valid(month, day):\n    return day <= 31\n",
+        "new_text": "def valid(month, day):\n    return day <= days(month)\n",
+    });
+    let mut events = vec![session_started()];
+    for call in 0..calls {
+        let at = format!("{:02}:{:02}.000", 4 * call / 60, 4 * call % 60);
+        if call % 25 == 0 {
+            if call > 0 {
+                events.push(prompt_ended(events.len() as u64, &at));
+            }
+            let text = "check the next month of the calendar";
+            events.push(prompt_started(events.len() as u64, &at, text));
+        }
+        let code = "\n\n```rust\nfn days(month: u8) -> u8 {\n    30 + (month % 2)\n}\n```";
+        let text = format!(
+            "Step {call}: the month of **February** still lets day 30 through, since `valid` only \
+             compares the day with 31. I look at how the other months are checked first.{}",
+            if call % 10 == 0 { code } else { "" }
+        );
+        let (id, seq) = (format!("call-{call}"), events.len() as u64);
+        events.push(turn_started(seq, &at));
+        if call % 8 == 7 {
+            let calls = [(id.as_str(), "edit", edit.clone())];
+            events.push(reply_with_calls(seq + 1, &at, &text, &calls));
+            events.push(edit_started(seq + 2, &at, &id, &edit, (Some("0"), "1")));
+            let said = "Edited dates.py.";
+            events.push(call_finished(
+                seq + 3,
+                &at,
+                &id,
+                "completed",
+                said,
+                None,
+                Some(5),
+            ));
+        } else {
+            let calls = [(
+                id.as_str(),
+                "shell",
+                json!({"command": "cargo test calendar"}),
+            )];
+            events.push(reply_with_calls(seq + 1, &at, &text, &calls));
+            events.push(command_started(seq + 2, &at, &id, "cargo test calendar"));
+            let ended = call_finished(seq + 3, &at, &id, "completed", &output, Some(0), Some(900));
+            events.push(ended);
+        }
+    }
+    events
+}
+
 pub(crate) fn prompt_started(seq: u64, at: &str, text: &str) -> Event {
     line(
         seq,

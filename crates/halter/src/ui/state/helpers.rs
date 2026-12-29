@@ -12,15 +12,6 @@ use crate::ui::helpers_page::{self, HelpersPage};
 use crate::ui::listed_helpers::{ListedHelper, listed_helpers};
 
 impl State {
-    /// The roles of the helpers that run now, one for each.
-    pub(crate) fn helpers_running(&self) -> Vec<HelperRole> {
-        let running = listed_helpers(&self.lines).into_iter();
-        running
-            .filter(|helper| helper.end.is_none())
-            .map(|helper| helper.role)
-            .collect()
-    }
-
     /// Whether the helper number `number` runs now.
     pub(crate) fn helper_runs(&self, number: u32) -> bool {
         let helpers = listed_helpers(&self.lines);
@@ -84,12 +75,12 @@ mod tests {
             state.take_event(Event::Recorded(line));
         }
         state.open_helpers();
-        assert_eq!(state.helpers_running(), []);
+        assert_eq!(state.helpers_running, []);
 
         for (running, ended) in [(vec![HelperRole::Explorer], 0), (Vec::new(), 1)] {
             state.take_event(Event::Recorded(lines.next().unwrap()));
 
-            assert_eq!(state.helpers_running(), running);
+            assert_eq!(state.helpers_running, running);
             assert_eq!(state.helper_runs(1), !running.is_empty());
             assert!(!state.helper_runs(2));
             assert_eq!(state.helpers_that_ended().len(), ended);

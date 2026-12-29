@@ -37,19 +37,6 @@ const REPLY_WIDTH: usize = 88;
 /// Tabs are drawn as spaces up to the next multiple of this.
 const TAB_STOP: usize = 8;
 
-/// The conversation drawn as lines, with where each item starts among them.
-pub(crate) struct Conversation {
-    /// The lines, oldest first.
-    pub(crate) lines: Vec<Line<'static>>,
-    /// For each item, the index of its first line.
-    pub(crate) item_starts: Vec<usize>,
-    /// Each piece of text a click copies: every prompt, reply and command, and each closed
-    /// code block in a reply.
-    pub(crate) copies: Vec<Copyable>,
-    /// Each line that shows a picture or its step, with the picture that a click on it opens.
-    pub(crate) pictures: Vec<(usize, SavedPicture)>,
-}
-
 /// Text in the conversation that a click on its copy icon copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Copyable {
@@ -64,8 +51,43 @@ pub(crate) struct Copyable {
     pub(crate) what: &'static str,
 }
 
-/// The conversation's lines, oldest first, for a window `width` columns wide, in the view and
+/// What the items of a conversation are laid out for. With the same look an item that has ended keeps
+/// its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ItemLook {
+    /// The window's columns.
+    pub(crate) width: usize,
+    /// The view and the spacing.
+    pub(crate) layout: Layout,
+    /// The colours.
+    pub(crate) theme: Theme,
+}
+
+impl ItemLook {
+    /// Whether an empty row with the rail parts the steps. The outline and compact spacing have none.
+    fn has_gaps(&self) -> bool {
+        self.layout.view != View::Outline && self.layout.spacing == Spacing::Roomy
+    }
+}
+
+/// One item laid out. The numbers of its rows count from the first of its lines.
+#[derive(Debug)]
+pub(crate) struct ItemRows {
+    /// How many of the lines are empty ones that part it from the item before.
+    pub(crate) above: usize,
+    /// Its lines.
+    pub(crate) lines: Vec<Line<'static>>,
+    /// The text in it that a click copies: a prompt, a reply or a command, and each closed code block
+    /// in a reply.
+    pub(crate) copies: Vec<Copyable>,
+    /// Each line that shows a picture or its step, with the picture that a click on it opens.
+    pub(crate) pictures: Vec<(usize, SavedPicture)>,
+}
+
+/// The whole conversation's lines, oldest first, for a window `width` columns wide, in the view and
 /// spacing given. `now` times a model call that has sent nothing back yet.
+///
+/// The work grows with the conversation. A frame shows `Items::rows_in_sight` instead.
 pub(crate) fn conversation_lines(
     items: &[Item],
     activity: Activity,
@@ -73,68 +95,118 @@ pub(crate) fn conversation_lines(
     width: usize,
     layout: Layout,
     theme: &Theme,
-) -> Conversation {
-    let unended = match activity {
+) -> Vec<Line<'static>> {
+    let look = ItemLook {
+        width,
+        layout,
+        theme: *theme,
+    };
+    let newest = newest_with_a_picture(items);
+    let mut lines = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let has_newest_picture = newest == Some(index);
+        let rows = item_rows(
+            item,
+            index,
+            has_newest_picture,
+            unended(activity, now),
+            &look,
+        );
+        lines.extend(rows.lines);
+    }
+    lines.extend(waiting_rows(activity, now, &look));
+    lines
+}
+
+/// The newest of `items` that has a picture.
+pub(crate) fn newest_with_a_picture(items: &[Item]) -> Option<usize> {
+    items
+        .iter()
+        .rposition(|item| newest_picture(item).is_some())
+}
+
+/// How a step with no end stands at `now`, while the session does `activity`.
+pub(crate) fn unended(activity: Activity, now: Timestamp) -> Unended {
+    match activity {
         Activity::Waiting(..) | Activity::Working => Unended::Running(now),
         Activity::Idle | Activity::CutOff => Unended::CutOff,
+    }
+}
+
+/// The rows below the last item while the model has sent nothing back yet, or none.
+pub(crate) fn waiting_rows(
+    activity: Activity,
+    now: Timestamp,
+    look: &ItemLook,
+) -> Vec<Line<'static>> {
+    let Activity::Waiting(since, progress) = activity else {
+        return Vec::new();
     };
     let mut lines = Vec::new();
-    let mut item_starts = Vec::with_capacity(items.len());
+    if look.has_gaps() {
+        lines.push(rail_row(&look.theme));
+    }
+    let seconds = seconds_between(since, now);
+    lines.push(waiting_row(progress, seconds, &look.theme));
+    lines
+}
+
+/// Lays out `item`, the one at `index` in the conversation, with the empty row above it.
+pub(crate) fn item_rows(
+    item: &Item,
+    index: usize,
+    has_newest_picture: bool,
+    unended: Unended,
+    look: &ItemLook,
+) -> ItemRows {
+    #[cfg(test)]
+    tests::LAID_OUT.with(|count| count.set(count.get() + 1));
+    let ItemLook {
+        width,
+        layout,
+        ref theme,
+    } = *look;
+    let mut lines = Vec::new();
+    if let Item::Prompt { .. } = item {
+        if index > 0 {
+            lines.push(Line::default());
+        }
+    } else if look.has_gaps() {
+        lines.push(rail_row(theme));
+    }
+    let above = lines.len();
     let mut copies = Vec::new();
-    let mut pictures = Vec::new();
-    let newest = items
-        .iter()
-        .rposition(|item| newest_picture(item).is_some());
-    // The outline and compact spacing leave out the empty rail rows between steps.
-    let gap = layout.view != View::Outline && layout.spacing == Spacing::Roomy;
-    for (index, item) in items.iter().enumerate() {
-        if let Item::Prompt { .. } = item {
-            if index > 0 {
-                lines.push(Line::default());
-            }
-        } else if gap {
-            lines.push(rail_row(theme));
-        }
-        let first = lines.len();
-        item_starts.push(first);
-        if let Some((text, what, below)) = copy_of(item, layout) {
-            copies.push(Copyable {
-                row: first + below,
-                column: (width > MARGIN).then(|| icon_column(item, layout.view, width)),
-                text: text.to_owned(),
-                what,
-            });
-        }
-        match (layout.view, item) {
-            (View::Outline, _) => lines.push(outline_line(item, unended, width, theme)),
-            (View::Folded | View::Full, Item::Reply { text }) => {
-                let (reply_lines, reply_copies) = reply(text, width, theme);
-                copies.extend(reply_copies.into_iter().map(|block| Copyable {
-                    row: first + block.row,
-                    ..block
-                }));
-                lines.extend(reply_lines);
-            }
-            (View::Folded | View::Full, _) => {
-                lines.extend(item_lines(item, unended, width, layout, theme));
-                if let (Some(hint), Item::Command { .. }) = (layout.picture_hint, item)
-                    && newest == Some(index)
-                {
-                    lines.extend(picture_hint_rows(hint, width, theme));
-                }
-            }
-        }
-        pictures.extend(pictures_of(item, layout, first..lines.len()));
+    if let Some((text, what, below)) = copy_of(item, layout) {
+        copies.push(Copyable {
+            row: above + below,
+            column: (width > MARGIN).then(|| icon_column(item, layout.view, width)),
+            text: text.to_owned(),
+            what,
+        });
     }
-    if let Activity::Waiting(since, progress) = activity {
-        if gap {
-            lines.push(rail_row(theme));
+    match (layout.view, item) {
+        (View::Outline, _) => lines.push(outline_line(item, unended, width, theme)),
+        (View::Folded | View::Full, Item::Reply { text }) => {
+            let (reply_lines, reply_copies) = reply(text, width, theme);
+            copies.extend(reply_copies.into_iter().map(|block| Copyable {
+                row: above + block.row,
+                ..block
+            }));
+            lines.extend(reply_lines);
         }
-        lines.push(waiting_row(progress, seconds_between(since, now), theme));
+        (View::Folded | View::Full, _) => {
+            lines.extend(item_lines(item, unended, width, layout, theme));
+            if let (Some(hint), Item::Command { .. }) = (layout.picture_hint, item)
+                && has_newest_picture
+            {
+                lines.extend(picture_hint_rows(hint, width, theme));
+            }
+        }
     }
-    Conversation {
+    let pictures = pictures_of(item, layout, above..lines.len());
+    ItemRows {
+        above,
         lines,
-        item_starts,
         copies,
         pictures,
     }
@@ -565,6 +637,9 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 fn spaces_for_tabs(line: &str) -> String {
+    if !line.contains('\t') {
+        return line.to_owned();
+    }
     let mut out = String::with_capacity(line.len());
     let mut column = 0;
     for character in line.chars() {
@@ -628,6 +703,9 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 
 /// Text cut into pieces of at most `width` columns, as a word too long for a line is.
 pub(crate) fn pieces(word: &str, width: usize) -> Vec<String> {
+    if columns_of_plain_ascii(word).is_some_and(|columns| columns <= width) {
+        return vec![word.to_owned()];
+    }
     let mut pieces = vec![String::new()];
     for character in word.chars() {
         let piece = pieces.last_mut().expect("pieces always holds one piece");
@@ -644,6 +722,9 @@ pub(crate) fn pieces(word: &str, width: usize) -> Vec<String> {
 /// Khmer or an Arabic pair, and others draw each one in columns of its own, which must not push
 /// a row past its end.
 pub(crate) fn most_columns(text: &str) -> usize {
+    if let Some(columns) = columns_of_plain_ascii(text) {
+        return columns;
+    }
     let one_by_one = text.chars().map(|character| {
         let mut bytes = [0; 4];
         display_width(character.encode_utf8(&mut bytes))
@@ -653,13 +734,57 @@ pub(crate) fn most_columns(text: &str) -> usize {
 
 /// How many columns text takes on screen.
 pub(crate) fn display_width(text: &str) -> usize {
-    Span::raw(text).width()
+    columns_of_plain_ascii(text).unwrap_or_else(|| Span::raw(text).width())
+}
+
+/// How many columns `text` takes when every character is one of ASCII that prints, each in a column of
+/// its own, or none for any other text. Most output is such text, and a new window size has all of it
+/// measured again.
+fn columns_of_plain_ascii(text: &str) -> Option<usize> {
+    let prints = |byte: &u8| matches!(byte, b' '..=b'~');
+    text.as_bytes().iter().all(prints).then_some(text.len())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::ui::theme::DARK;
+
+    thread_local! {
+        /// How many items this thread has laid out.
+        pub(crate) static LAID_OUT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn text_of_ascii_alone_is_measured_and_cut_as_any_other() {
+        let ascii: Vec<String> = (0..128_u8)
+            .map(|byte| char::from(byte).to_string())
+            .collect();
+        let words = [
+            "",
+            "a",
+            "two words",
+            "day <= 31",
+            "tab\there",
+            "e\u{301}",
+            "\u{1b}[1m",
+        ];
+        for text in ascii.iter().map(String::as_str).chain(words) {
+            let columns = Span::raw(text).width();
+            assert_eq!(display_width(text), columns, "{text:?}");
+            let one_by_one = text.chars().map(|it| Span::raw(it.to_string()).width());
+            assert_eq!(
+                most_columns(text),
+                columns.max(one_by_one.sum()),
+                "{text:?}"
+            );
+        }
+        assert_eq!(pieces("abcdef", 6), ["abcdef"]);
+        assert_eq!(pieces("abcdefg", 6), ["abcdef", "g"]);
+        assert_eq!(pieces("", 6), [""]);
+    }
 
     #[test]
     fn a_prompt_that_the_check_or_its_size_ended_says_what_became_of_it() {
@@ -800,9 +925,8 @@ mod tests {
                 100,
                 layout,
                 theme,
-            )
-            .lines[0]
-                .to_string()
+            )[0]
+            .to_string()
         };
         // A window of 100 leaves 88 columns for the words, between the margins, the bar and
         // the space at the band's end.
@@ -832,7 +956,7 @@ mod tests {
             };
             let now = Timestamp::UNIX_EPOCH;
             let drawn = conversation_lines(&items, Activity::Idle, now, 60, layout, &DARK);
-            let rows = drawn.lines.iter().map(ToString::to_string);
+            let rows = drawn.iter().map(ToString::to_string);
             rows.collect::<Vec<_>>()
         };
         assert_eq!(
