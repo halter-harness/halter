@@ -105,6 +105,13 @@ pub struct ModelSettings {
     /// The environment variable that holds the API key, or none for a server that needs none.
     /// The key itself is never stored.
     pub api_key_env: Option<String>,
+    /// The name of a key stored with Halter, such as `work` or `personal`. When set, the key
+    /// is looked up in the store for this model's address. It may not be set together with
+    /// `api_key_env`.
+    // Left out of the JSON when absent, for the same reasons as the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub key: Option<String>,
     /// How hard the model is asked to think, or none for the provider's default.
     pub effort: Option<Effort>,
     /// The most tokens one reply may hold, thinking included.
@@ -185,6 +192,15 @@ pub enum ProfileError {
         "api_key_env must name an environment variable, such as EXAMPLE_API_KEY: capital letters, digits and '_', not starting with a digit"
     )]
     BadKeyVariable,
+    /// Both `key` and `api_key_env` are set.
+    #[error("a profile may name a stored key or a key variable, but not both")]
+    KeyAndVariable,
+    /// The stored selector is not a label.
+    #[error("a stored key selector must be a short account name, not an API key")]
+    BadAccountName,
+    /// A local profile names a stored key.
+    #[error("a local profile takes no stored key, since Halter runs the model")]
+    LocalKey,
     /// A local profile without the checksum of a file, or with something else in its place.
     #[error("a local profile must give the SHA-256 checksum of its model's file in file_sha256")]
     NoFileChecksum,
@@ -289,6 +305,20 @@ impl Profile {
             .is_some_and(|name| !is_variable_name(name))
         {
             return Err(ProfileError::BadKeyVariable);
+        }
+        if model.key.is_some() && model.api_key_env.is_some() {
+            return Err(ProfileError::KeyAndVariable);
+        }
+        if model.key.as_deref().is_some_and(|name| {
+            !(1..=40).contains(&name.len())
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        }) {
+            return Err(ProfileError::BadAccountName);
+        }
+        if model.provider == Provider::Local && model.key.is_some() {
+            return Err(ProfileError::LocalKey);
         }
         check_file(model)?;
         if model.max_output_tokens == 0 {

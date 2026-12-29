@@ -10,15 +10,12 @@ use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{
-    KNOWN_PROVIDERS, KnownProvider, LocalServer, Machine, USUAL_PORTS, local_servers,
-};
+use halter_models::{KNOWN_PROVIDERS, KnownProvider, Machine, USUAL_PORTS, local_servers};
 use jiff::Timestamp;
 use tokio::runtime::Handle;
 
 use crate::halter_home::{ProfilePlace, halter_home};
 use crate::key_test::{KeyToAdd, owner_of};
-use crate::local_models::program_name;
 use crate::local_run::{ready_here, runs_models};
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
@@ -31,34 +28,6 @@ use crate::stored_keys::stored_keys;
 
 /// How long the servers on this machine get to answer.
 const WAIT: Duration = Duration::from_millis(300);
-
-/// What was found on this machine.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Looked {
-    /// The key variables that are set, each the first one of its provider.
-    pub(crate) set: Vec<&'static str>,
-    /// The providers whose key Halter stored, where no variable is set.
-    pub(crate) stored: Vec<&'static str>,
-    /// How many providers were looked for.
-    pub(crate) providers: usize,
-    /// The servers that answered.
-    pub(crate) servers: Vec<FoundServer>,
-    /// The ports where none did.
-    pub(crate) silent: Vec<u16>,
-    /// What a screen calls this machine.
-    pub(crate) machine: &'static str,
-}
-
-/// A model server that answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FoundServer {
-    /// The program it says it is, or none when that can't be told.
-    pub(crate) program: Option<&'static str>,
-    pub(crate) port: u16,
-    /// How many of its models Halter can work with.
-    pub(crate) usable: usize,
-    pub(crate) models: usize,
-}
 
 /// What the session of `lines` can change to, and a sentence on what could not be read, if
 /// anything. `setting` is its sandbox, and `profile` is where new sessions have theirs from.
@@ -93,7 +62,8 @@ pub(crate) fn models_here(
             problem = Some(format!("Halter can't look for model servers: {why}."));
             Vec::new()
         });
-    let stored = stored_keys(setting).map(|store| store.with_a_key(owners()));
+    let stored = stored_keys(setting).map(|store| store.accounts());
+    let may_manage_keys = matches!(&stored, Some(Ok(_)));
     let is_set = |name: &str| std::env::var(name).is_ok_and(|key| !key.is_empty());
     let mut keys_to_add = KeysToAdd {
         providers: Vec::new(),
@@ -102,7 +72,12 @@ pub(crate) fn models_here(
     let stored = match stored {
         None => Vec::new(),
         Some(Ok(stored)) => {
-            keys_to_add.providers = providers_to_add(is_set, &stored);
+            let unnamed: Vec<_> = stored
+                .iter()
+                .filter(|(_, names)| names.iter().any(|name| name == "default"))
+                .map(|(address, _)| KeyOwner::Address(address.clone()))
+                .collect();
+            keys_to_add.providers = providers_to_add(is_set, &unnamed);
             stored
         }
         Some(Err(why)) => {
@@ -110,14 +85,13 @@ pub(crate) fn models_here(
             Vec::new()
         }
     };
-    let providers = KNOWN_PROVIDERS.iter().filter_map(|provider| {
-        Some(WithKey {
-            key: key_place(provider, is_set, &stored)?,
+    let providers: Vec<_> = configured_providers(&stored, is_set)
+        .map(|(provider, key)| WithKey {
+            key,
             list: price_list::at_hand_in_home(provider.catalog_id),
             provider,
         })
-    });
-    let providers: Vec<WithKey> = providers.collect();
+        .collect();
     // One that can't be read stops the next new session, which says what is wrong with it.
     let of_new_sessions = profile
         .and_then(|place| std::fs::read_to_string(place.path()).ok())
@@ -138,8 +112,9 @@ pub(crate) fn models_here(
     };
     let mut choices = model_choices(&sources, &today);
     choices.keys_to_add = keys_to_add;
+    choices.may_manage_keys = may_manage_keys;
+    choices.accounts = stored;
     choices.downloads = downloads_here(runtime, &list, setting);
-    choices.looked = looked(&providers, &servers, &choices, &ports);
     if let Some(flag) = profile.and_then(ProfilePlace::flag) {
         choices = choices.with_nothing_saved(flag);
     } else {
@@ -235,46 +210,8 @@ fn ports_to_ask(usual: Vec<u16>, added: &[AddedServer]) -> Vec<u16> {
     ports
 }
 
-/// What was found, from the `providers` with a key, the `servers` that answered on one of `ports`
-/// and the `choices` that came of them.
-fn looked(
-    providers: &[WithKey],
-    servers: &[LocalServer],
-    choices: &ModelChoices,
-    ports: &[u16],
-) -> Looked {
-    let mut looked = Looked {
-        providers: KNOWN_PROVIDERS.len(),
-        machine: MACHINE,
-        ..Looked::default()
-    };
-    for with_key in providers {
-        match with_key.key {
-            KeyPlace::Variable(name) => looked.set.push(name),
-            KeyPlace::Stored(_) => looked.stored.push(with_key.provider.name),
-            KeyPlace::NotNeeded => {}
-        }
-    }
-    // The servers stand last among the choices, in the order they were found.
-    let listed = choices.providers.iter().skip(providers.len());
-    for (server, listed) in servers.iter().zip(listed) {
-        looked.servers.push(FoundServer {
-            program: server.kind.map(program_name),
-            port: server.port,
-            usable: listed.usable().count(),
-            models: listed.models.len(),
-        });
-    }
-    let answered = |port: &u16| servers.iter().any(|server| server.port == *port);
-    looked.silent = ports
-        .iter()
-        .copied()
-        .filter(|port| !answered(port))
-        .collect();
-    looked
-}
-
 /// Where each provider's key is stored when it is.
+#[cfg(test)]
 fn owners() -> Vec<KeyOwner> {
     KNOWN_PROVIDERS.iter().filter_map(owner_of).collect()
 }
@@ -291,7 +228,53 @@ fn key_place(
         return Some(KeyPlace::Variable(name));
     }
     let is_stored = owner_of(provider).is_some_and(|owner| stored.contains(&owner));
-    names.next().filter(|_| is_stored).map(KeyPlace::Stored)
+    let variable = names.next()?;
+    if is_stored {
+        Some(KeyPlace::Stored {
+            variable,
+            accounts: vec!["default".to_owned()],
+        })
+    } else {
+        None
+    }
+}
+
+/// The catalog providers with a saved key or a credential from an older setup.
+pub(crate) fn configured_providers(
+    stored: &[(halter_core::key_address::KeyAddress, Vec<String>)],
+    is_set: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = (&'static KnownProvider, KeyPlace)> {
+    KNOWN_PROVIDERS.iter().filter_map(move |provider| {
+        let KeyOwner::Address(address) = owner_of(provider)? else {
+            return None;
+        };
+        let accounts = stored
+            .iter()
+            .find(|(at, _)| at == &address)
+            .map_or(&[][..], |(_, accounts)| accounts.as_slice());
+        Some((provider, account_place(provider, &is_set, accounts)?))
+    })
+}
+
+fn account_place(
+    provider: &KnownProvider,
+    is_set: impl Fn(&str) -> bool,
+    accounts: &[String],
+) -> Option<KeyPlace> {
+    let variable = provider.key_names.iter().copied().find(|name| is_set(name));
+    if accounts.iter().any(|name| name != "default") || (!accounts.is_empty() && variable.is_some())
+    {
+        let KeyOwner::Address(address) = owner_of(provider)? else {
+            return None;
+        };
+        return Some(KeyPlace::Accounts {
+            address,
+            variable,
+            names: accounts.to_vec(),
+        });
+    }
+    let owner = owner_of(provider).filter(|_| !accounts.is_empty());
+    key_place(provider, is_set, owner.as_slice())
 }
 
 /// The providers whose key would come from the store: those with no variable that `is_set`.
@@ -299,8 +282,8 @@ fn providers_to_add(is_set: impl Fn(&str) -> bool, stored: &[KeyOwner]) -> Vec<K
     let providers = KNOWN_PROVIDERS.iter().filter_map(|provider| {
         let is_stored = match key_place(provider, &is_set, stored) {
             Some(KeyPlace::Variable(_)) => return None,
-            Some(KeyPlace::Stored(_)) => true,
-            Some(KeyPlace::NotNeeded) | None => false,
+            Some(KeyPlace::Stored { .. }) => true,
+            Some(KeyPlace::NotNeeded | KeyPlace::Accounts { .. }) | None => false,
         };
         Some(KeyToAdd {
             provider,
@@ -316,7 +299,30 @@ mod tests {
     use halter_core::server_url::ServerUrl;
 
     use super::*;
-    use crate::model_choices::tests::{made_up_choices_with_servers, providers, servers};
+
+    #[test]
+    fn configured_providers_include_both_saved_and_unsaved_keys() {
+        let KeyOwner::Address(at) = owner_of(&KNOWN_PROVIDERS[0]).unwrap() else {
+            panic!("Anthropic has no catalog address");
+        };
+        let accounts = [(at, vec!["personal".to_owned(), "work".to_owned()])];
+        let providers: Vec<_> = configured_providers(&accounts, |name| {
+            matches!(
+                name,
+                "ANTHROPIC_API_KEY" | "OPENAI_API_KEY" | "DEEPSEEK_API_KEY"
+            )
+        })
+        .collect();
+        let names: Vec<_> = providers
+            .iter()
+            .map(|(provider, _)| provider.name)
+            .collect();
+        assert_eq!(names, ["Anthropic", "OpenAI", "DeepSeek"]);
+        assert!(matches!(&providers[0].1, KeyPlace::Accounts { names, .. }
+            if names == &["personal", "work"]));
+        assert!(matches!(providers[1].1, KeyPlace::Variable(_)));
+        assert!(matches!(providers[2].1, KeyPlace::Variable(_)));
+    }
 
     #[test]
     fn an_added_server_on_this_machine_is_asked_too_and_one_elsewhere_is_not() {
@@ -353,22 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_found_names_the_keys_the_servers_and_the_silent_ports() {
-        let choices = made_up_choices_with_servers();
-        let looked = looked(&providers(), &servers(), &choices, &[11434, 1234, 8000]);
-        assert_eq!(looked.providers, KNOWN_PROVIDERS.len());
-        assert_eq!(looked.machine, MACHINE);
-        assert_eq!(looked.set, ["ANTHROPIC_API_KEY"]);
-        assert_eq!(looked.stored, ["DeepSeek"]);
-        assert_eq!(looked.silent, [1234]);
-        let found = looked.servers.iter();
-        let found: Vec<_> = found
-            .map(|it| (it.program, it.port, it.usable, it.models))
-            .collect();
-        assert_eq!(found, [(Some("Ollama"), 11434, 2, 5), (None, 8000, 1, 1)]);
-    }
-
-    #[test]
     fn a_stored_key_is_looked_for_at_the_address_of_every_provider() {
         let owners = owners();
         assert_eq!(owners.len(), KNOWN_PROVIDERS.len());
@@ -397,7 +387,13 @@ mod tests {
         let place = |set: &str, stored: &[KeyOwner]| key_place(google, |name| name == set, stored);
 
         assert_eq!(place(second, &stored), Some(KeyPlace::Variable(second)));
-        assert_eq!(place("OTHER", &stored), Some(KeyPlace::Stored(first)));
+        assert_eq!(
+            place("OTHER", &stored),
+            Some(KeyPlace::Stored {
+                variable: first,
+                accounts: vec!["default".to_owned()]
+            })
+        );
         assert_eq!(place("OTHER", &[]), None);
         let another = owner_of(&KNOWN_PROVIDERS[0]).unwrap();
         assert_eq!(place("OTHER", &[another]), None);

@@ -13,12 +13,12 @@
       Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
+      API keys        None
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off
-      Advisor         Off
-
+      …
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.

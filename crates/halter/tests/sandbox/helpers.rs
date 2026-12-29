@@ -211,7 +211,7 @@ async fn an_explorer_can_change_nothing_in_the_workspace() {
 
 #[tokio::test]
 async fn no_command_gets_the_key_of_a_helpers_model_that_the_policy_passes_on() {
-    while_it_goes_on(async {
+    Box::pin(while_it_goes_on(async {
         // Cargo sets this one for each test.
         let key = "CARGO_PKG_VERSION";
         let policy = Policy {
@@ -238,7 +238,7 @@ async fn no_command_gets_the_key_of_a_helpers_model_that_the_policy_passes_on() 
                 assert_eq!(is_empty, expected, "{}", result.output);
             }
         }
-    })
+    }))
     .await;
 }
 

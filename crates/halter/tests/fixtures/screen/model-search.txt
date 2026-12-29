@@ -4,19 +4,19 @@
 
       All models
 
+      This session: deepseek-flash · Key unavailable
+      New sessions: deepseek-flash · Key unavailable
    ┃  deep
 
                                              Price per 1M tokens
       Model            Runs on    Effort     Input     Output    Context
 
    ❯  deepseek-flash   DeepSeek   ‹ high ›   $0.25     $1.25     1M
+      API key: Key unavailable
       deepseek-chat    DeepSeek              $0.125    $0.625    128K
       deepseek-new     DeepSeek              unknown   unknown
 
       3 models match. Models without tool calling are hidden, because Halter needs it.
-
-
-
 
 
 
@@ -35,14 +35,14 @@
 
 
 
+
+
 wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 
 
 
 
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-
-
 
 
 

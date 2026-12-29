@@ -1,11 +1,11 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
-   ┃  deep
 
       Model            Runs on
 
    ❯  deepseek-flash   DeepSeek
+      API key: Key unavailable
       return use it
       ↓ go to the list   ← → effort
 
@@ -14,11 +14,11 @@
 
 
 
-wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 
 
 
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 

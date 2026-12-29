@@ -4,10 +4,10 @@
       Model
 
    ❯  deepseek-flash
+      API key: Key unavailable
       return use it
       s in this session   ← → effort
-      / search all   w what it found
-      e open profile
+      / search all   e open profile
 
    esc close             cost $0.0041
 --- fills

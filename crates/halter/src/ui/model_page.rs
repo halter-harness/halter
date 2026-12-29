@@ -3,7 +3,6 @@
 mod add_key;
 mod get_model;
 mod local_list;
-mod looked;
 pub(crate) mod offer_page;
 mod question;
 pub(crate) mod switch;
@@ -56,10 +55,9 @@ pub(crate) struct ModelPage {
     chosen: usize,
     /// The list that is searched, when one is.
     search: Option<Search>,
-    /// Where the user is on what Halter looked at, when that stands in place of the lists.
-    looked: Option<looked::Place>,
     /// Where the user gives Halter a key, when that stands in place of the lists.
     add_key: Option<AddKey>,
+    account: Option<AccountPick>,
     /// Where the user finds a model to download, when that stands in place of the lists.
     get_model: Option<GetModel>,
     /// The download that runs, as it was last looked at.
@@ -70,6 +68,16 @@ pub(crate) struct ModelPage {
     question: Option<Question>,
     /// Why the session takes no prompt, in a sentence or two, when it takes none.
     pub(super) held: Option<String>,
+}
+
+/// The credential to use for a model the user chose.
+#[derive(Debug, Clone, PartialEq)]
+struct AccountPick {
+    choice: Box<ModelChoice>,
+    counts: PickedFor,
+    accounts: Vec<String>,
+    add: Option<&'static str>,
+    chosen: usize,
 }
 
 /// A list of models with what the user typed to make it shorter.
@@ -108,11 +116,9 @@ pub(crate) enum Asked {
     Close,
     /// To go on with this model.
     Use(Box<Picked>),
-    /// To look for models again.
-    LookAgain,
     /// To test this key for this provider, and to store it when it works.
     TestKey(KeyToAdd, PastedKey),
-    /// To make the page anew, since a model came.
+    /// To refresh the model list.
     FindAgain,
     /// To ask this of Hugging Face, and to give the answer to `take_hub_answer`.
     Hub(HubAsk),
@@ -122,6 +128,10 @@ pub(crate) enum Asked {
     NotInSight,
     /// To open the profile file.
     Edit,
+    /// To open the named API keys in Settings.
+    ManageKeys,
+    /// To open the named-key form for this provider and return to the picker.
+    AddAccount(&'static str),
 }
 
 /// What typing a model's name after the command comes to.
@@ -159,25 +169,14 @@ impl ModelPage {
             choices,
             chosen: 0,
             search: None,
-            looked: None,
             add_key: None,
+            account: None,
             get_model: None,
             loading: None,
             lacks_a_model: false,
             question: None,
             held: None,
         }
-    }
-
-    /// The page with what Halter looked at.
-    pub(crate) fn with_looked(mut self) -> ModelPage {
-        self.looked = Some(looked::Place::default());
-        self
-    }
-
-    /// Whether the page shows what Halter looked at.
-    pub(crate) fn shows_looked(&self) -> bool {
-        self.looked.is_some()
     }
 
     /// The model that `name` stands for, or the page with a search for it.
@@ -189,11 +188,12 @@ impl ModelPage {
             .collect();
         let part: Vec<_> = all.iter().filter(|choice| has(choice, name)).collect();
         if let ([one], _) | (_, [one]) = (&exact[..], &part[..]) {
-            self.question = Question::about(one, self.now.as_ref(), self.by_return());
-            if self.question.is_none() {
-                return Named::One(Box::new(one.picked(self.by_return())));
+            let one: ModelChoice = (**one).clone();
+            match self.use_choice(&one, self.by_return(), false) {
+                Asked::Use(picked) => return Named::One(picked),
+                _ if self.is_in_use() => return Named::Page(Box::new(self)),
+                _ => {}
             }
-            return Named::Page(Box::new(self));
         }
         self.search_all();
         if let Some(search) = &mut self.search {
@@ -226,6 +226,9 @@ impl ModelPage {
     }
 
     fn key_taken(&mut self, code: KeyCode) -> Asked {
+        if self.account.is_some() {
+            return self.key_in_account(code);
+        }
         if let Some(question) = &self.question {
             return match code {
                 KeyCode::Char('y' | 'Y') => question.yes(),
@@ -235,16 +238,6 @@ impl ModelPage {
                 }
                 _ => Asked::Nothing,
             };
-        }
-        if let Some(place) = &mut self.looked {
-            match code {
-                KeyCode::Esc | KeyCode::Char('q') => self.looked = None,
-                KeyCode::Up => place.top = place.top.saturating_sub(1),
-                KeyCode::Down if !place.at_the_end => place.top += 1,
-                KeyCode::Char('r') => return Asked::LookAgain,
-                _ => {}
-            }
-            return Asked::Nothing;
         }
         if let Some(add_key) = &mut self.add_key {
             let asked = add_key.take_key(code);
@@ -274,9 +267,11 @@ impl ModelPage {
             KeyCode::Left => self.step_effort(-1),
             KeyCode::Right => self.step_effort(1),
             KeyCode::Char('/') => self.search_all(),
-            KeyCode::Char('w') => self.looked = Some(looked::Place::default()),
+            KeyCode::Char('r') => return Asked::FindAgain,
             KeyCode::Char('e') if self.saves() => return Asked::Edit,
+            KeyCode::Char('k') if self.manages_keys() => return Asked::ManageKeys,
             KeyCode::Char('s') if self.saves() => return self.use_chosen(PickedFor::ThisSession),
+            KeyCode::Char('a') if self.can_choose_account() => return self.choose_account(),
             KeyCode::Enter if self.on().is_some() => {
                 return self.use_chosen(self.by_return());
             }
@@ -290,6 +285,10 @@ impl ModelPage {
     fn has_rows(&self) -> bool {
         let choices = &self.choices;
         !(self.ways().is_empty() && choices.used.is_empty() && choices.providers.is_empty())
+    }
+
+    fn manages_keys(&self) -> bool {
+        self.now.is_some() && self.choices.may_manage_keys
     }
 
     fn can_add_a_key(&self) -> bool {
@@ -386,8 +385,8 @@ impl ModelPage {
         let get_model = self.get_model.as_ref();
         self.add_key.is_some()
             || self.question.is_some()
+            || self.account.is_some()
             || self.search.is_some()
-            || self.looked.is_some()
             || get_model.is_some_and(|get_model| !get_model.is_at_the_start())
     }
 
@@ -419,6 +418,7 @@ impl ModelPage {
 
     fn key_in_search(&mut self, code: KeyCode) -> Asked {
         let saves = self.saves();
+        let has_accounts = self.can_choose_account();
         let Some(search) = &mut self.search else {
             return Asked::Nothing;
         };
@@ -440,6 +440,7 @@ impl ModelPage {
             KeyCode::Char('s') if search.in_list && saves => {
                 return self.use_chosen(PickedFor::ThisSession);
             }
+            KeyCode::Char('a') if search.in_list && has_accounts => return self.choose_account(),
             KeyCode::Left => self.step_effort(-1),
             KeyCode::Right => self.step_effort(1),
             KeyCode::Backspace => {
@@ -461,24 +462,198 @@ impl ModelPage {
     /// Goes on with the model the user is on, which `counts` there, or asks first where they have
     /// to agree.
     fn use_chosen(&mut self, counts: PickedFor) -> Asked {
-        let Some(choice) = self.on().filter(|choice| choice.cannot().is_none()) else {
+        let Some(choice) = self
+            .on()
+            .filter(|choice| choice.cannot().is_none())
+            .cloned()
+        else {
             return Asked::Nothing;
         };
-        let picked = choice.picked(counts);
-        self.question = Question::about(choice, self.now.as_ref(), counts);
-        if self.question.is_some() {
+        self.use_choice(&choice, counts, false)
+    }
+
+    fn key_in_account(&mut self, code: KeyCode) -> Asked {
+        let Some(page) = &mut self.account else {
+            return Asked::Nothing;
+        };
+        let can_use_here = self.now.is_some();
+        match code {
+            KeyCode::Esc => self.account = None,
+            KeyCode::Up => page.chosen = page.chosen.saturating_sub(1),
+            KeyCode::Down => {
+                let len = page.accounts.len() + usize::from(page.add.is_some());
+                page.chosen = (page.chosen + 1).min(len.saturating_sub(1));
+            }
+            KeyCode::Enter | KeyCode::Char('s') if code == KeyCode::Enter || can_use_here => {
+                let Some(name) = page.accounts.get(page.chosen) else {
+                    return match (code, page.add) {
+                        (KeyCode::Enter, Some(provider)) => Asked::AddAccount(provider),
+                        _ => Asked::Nothing,
+                    };
+                };
+                let mut choice = (*page.choice).clone();
+                choice.profile.model.key = Some(name.clone());
+                choice.profile.model.api_key_env = None;
+                let counts = if code == KeyCode::Enter {
+                    page.counts
+                } else {
+                    PickedFor::ThisSession
+                };
+                self.account = None;
+                return self.pick_choice(&choice, counts);
+            }
+            _ => {}
+        }
+        Asked::Nothing
+    }
+
+    fn account_choices(&self, model: &ModelSettings) -> &[String] {
+        let Some(at) = crate::stored_keys::address(model) else {
+            return &[];
+        };
+        self.choices
+            .accounts
+            .iter()
+            .find_map(|(address, names)| (*address == at).then_some(names.as_slice()))
+            .unwrap_or_default()
+    }
+
+    fn provider_to_add(&self, model: &ModelSettings) -> Option<&'static str> {
+        if !self.manages_keys() || self.choices.only_local.is_on() {
+            return None;
+        }
+        key_provider(model)
+    }
+
+    fn can_choose_account(&self) -> bool {
+        self.on().is_some_and(|choice| {
+            let model = &choice.profile.model;
+            choice.cannot().is_none()
+                && (!self.account_choices(model).is_empty()
+                    || self.provider_to_add(model).is_some())
+        })
+    }
+
+    fn choose_account(&mut self) -> Asked {
+        let Some(choice) = self.on().cloned() else {
+            return Asked::Nothing;
+        };
+        self.use_choice(&choice, self.by_return(), true)
+    }
+
+    /// The selector for a catalog row, only inherited from the same endpoint. Rows from
+    /// explicit profiles keep their own selectors, even at that same endpoint.
+    fn selector_for<'a>(&'a self, choice: &'a ModelChoice) -> &'a ModelSettings {
+        let model = &choice.profile.model;
+        let Some(address) = crate::stored_keys::address(model).filter(|_| choice.inherits_key)
+        else {
+            return model;
+        };
+        let matches = |other: &&ModelSettings| {
+            crate::stored_keys::address(other).as_ref() == Some(&address)
+                && (other.key.is_some() || other.api_key_env.is_some())
+        };
+        let current = self
+            .now
+            .as_ref()
+            .map(|profile| &profile.model)
+            .filter(matches);
+        let saved = match &self.choices.of_new_sessions {
+            OfNewSessions::Saved(Some(saved)) => Some(saved).filter(matches),
+            _ => None,
+        };
+        current.or(saved).unwrap_or(model)
+    }
+
+    /// Whether a model has a known credential without choosing another one.
+    fn known_key(&self, model: &ModelSettings, from_catalog: bool) -> bool {
+        if model.key.is_none() && crate::stored_keys::variable_with_key(model).is_some() {
+            return true;
+        }
+        let accounts = self.account_choices(model);
+        if model.key.is_none() && model.api_key_env.is_none() {
+            return !from_catalog && model.provider != Provider::Anthropic;
+        }
+        crate::stored_keys::saved_label(model)
+            .is_some_and(|name| accounts.iter().any(|saved| saved == name))
+    }
+
+    fn use_choice(&mut self, choice: &ModelChoice, counts: PickedFor, ask_account: bool) -> Asked {
+        let mut choice = choice.clone();
+        let model = &choice.profile.model;
+        let source = self.selector_for(&choice);
+        let accounts = self.account_choices(model);
+        let add = self.provider_to_add(model);
+        if (!accounts.is_empty() || add.is_some())
+            && (ask_account || !self.known_key(source, choice.inherits_key))
+        {
+            let chosen = crate::stored_keys::saved_label(source)
+                .and_then(|selected| accounts.iter().position(|name| name == selected))
+                .unwrap_or_default();
+            let counts = choice.picked(counts).counts;
+            self.account = Some(AccountPick {
+                choice: Box::new(choice),
+                counts,
+                accounts: accounts.to_vec(),
+                chosen,
+                add,
+            });
             return Asked::Nothing;
         }
-        Asked::Use(Box::new(picked))
+        if source.key.is_some() && !self.known_key(source, choice.inherits_key) {
+            return Asked::Nothing;
+        }
+        let key = source.key.clone();
+        let variable = source.api_key_env.clone();
+        choice.profile.model.key = key;
+        choice.profile.model.api_key_env = variable;
+        self.pick_choice(&choice, counts)
+    }
+
+    fn pick_choice(&mut self, choice: &ModelChoice, counts: PickedFor) -> Asked {
+        self.question = Question::about(choice, self.now.as_ref(), counts);
+        if self.question.is_some() {
+            Asked::Nothing
+        } else {
+            Asked::Use(Box::new(choice.picked(counts)))
+        }
+    }
+
+    /// Shows a just-saved account in the same picker without switching to it.
+    pub(crate) fn account_added(&mut self, name: &str) {
+        let Some(picker) = &mut self.account else {
+            return;
+        };
+        let Some(address) = crate::stored_keys::address(&picker.choice.profile.model) else {
+            return;
+        };
+        if !picker.accounts.iter().any(|saved| saved == name) {
+            picker.accounts.push(name.to_owned());
+            picker.accounts.sort();
+        }
+        picker.chosen = picker
+            .accounts
+            .iter()
+            .position(|saved| saved == name)
+            .unwrap_or_default();
+        if let Some((_, names)) = self
+            .choices
+            .accounts
+            .iter_mut()
+            .find(|(at, _)| *at == address)
+        {
+            names.clone_from(&picker.accounts);
+        } else {
+            self.choices
+                .accounts
+                .push((address, picker.accounts.clone()));
+        }
     }
 
     /// Notes that the page is drawn at `now`, and whether all that counts was in sight.
     pub(crate) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
         if let Some(question) = &mut self.question {
             question.drawn_at(now, whole_in_sight);
-        }
-        if let Some(place) = &mut self.looked {
-            place.at_the_end = whole_in_sight;
         }
         if let Some(get_model) = &mut self.get_model {
             get_model.drawn_at(now, whole_in_sight);
@@ -497,6 +672,9 @@ impl ModelPage {
 
     /// Takes a pasted key, or pasted text into a search. A model's name is one line.
     pub(crate) fn take_paste(&mut self, text: &str) {
+        if self.account.is_some() {
+            return;
+        }
         if let Some(add_key) = &mut self.add_key {
             add_key.take_paste(text);
         } else if let Some(get_model) = &mut self.get_model {
@@ -572,11 +750,30 @@ impl ModelPage {
     /// The keys that act on the page now, each with what it does, in fewer words where the window
     /// is `narrow`.
     pub(crate) fn keys(&self, send: &str, narrow: bool) -> Vec<KeyHint> {
+        if let Some(account) = &self.account {
+            let mut keys = vec![KeyHint::new("↑ ↓", "choose a key")];
+            if account.chosen == account.accounts.len() {
+                keys.push(KeyHint::new(send, "add a key"));
+            } else if account.counts == PickedFor::NewSessionsToo && self.now.is_some() {
+                let scope = if narrow {
+                    "use here + new sessions"
+                } else {
+                    "use here and in new sessions"
+                };
+                keys.push(KeyHint::new(send, scope));
+                keys.push(KeyHint::new("s", "use here only"));
+            } else {
+                let scope = if self.now.is_some() {
+                    "use in this session only"
+                } else {
+                    "start with this key"
+                };
+                keys.push(KeyHint::new(send, scope));
+            }
+            return keys;
+        }
         if self.question.is_some() {
             return vec![KeyHint::new("y", "send it there")];
-        }
-        if self.looked.is_some() {
-            return vec![KeyHint::new("r", "look again")];
         }
         if let Some(add_key) = &self.add_key {
             return add_key.keys(send, narrow);
@@ -594,8 +791,20 @@ impl ModelPage {
                 (false, false) => "use this model in this session",
                 (false, true) => "use this model",
             };
-            keys.push(KeyHint::new(send, uses));
-            keys.extend(self.key_for_this_session(narrow));
+            if let Some(choice) = on {
+                let model = self.selector_for(choice);
+                let known = self.known_key(model, choice.inherits_key);
+                if self.can_choose_account() && !known {
+                    keys.push(KeyHint::new(send, "choose a key"));
+                } else if model.key.is_none() || known {
+                    keys.push(KeyHint::new(send, uses));
+                    keys.extend(self.key_for_this_session(narrow));
+                }
+            }
+            if self.can_choose_account() && self.search.as_ref().is_none_or(|search| search.in_list)
+            {
+                keys.push(KeyHint::new("a", "change API key"));
+            }
         } else if on.is_none() && self.search.is_none() && self.has_rows() {
             let opens = match self.on_way() {
                 Some(Way::AddKey) => "choose a provider",
@@ -613,13 +822,15 @@ impl ModelPage {
             keys.push(KeyHint::new("← →", changes));
         }
         if self.search.is_none() {
-            let (searches, looked) = if narrow {
-                ("search all", "what it found")
+            let searches = if narrow {
+                "search all"
             } else {
-                ("search all models", "show what Halter looked at")
+                "search all models"
             };
             keys.push(KeyHint::new("/", searches));
-            keys.push(KeyHint::new("w", looked));
+            if self.manages_keys() {
+                keys.push(KeyHint::new("k", "manage API keys"));
+            }
             if self.saves() {
                 let opens = if narrow {
                     "open profile"
@@ -651,7 +862,7 @@ impl ModelPage {
 
     /// What the escape key does.
     pub(crate) fn escape(&self) -> &'static str {
-        if self.question.is_some() || self.looked.is_some() {
+        if self.question.is_some() || self.account.is_some() {
             return "go back";
         }
         if let Some(add_key) = &self.add_key {
@@ -683,14 +894,38 @@ impl ModelPage {
             width,
             theme,
         };
+        if let Some(account) = &self.account {
+            page.title("Choose an API key");
+            let model = &account.choice.profile.model;
+            page.sentence(&format!(
+                "For {} on {}.",
+                plain(&model.id),
+                plain(&account.choice.runs_on)
+            ));
+            page.gap(1);
+            let selected = crate::stored_keys::saved_label(self.selector_for(&account.choice));
+            let mut rows: Vec<_> = account
+                .accounts
+                .iter()
+                .map(|name| {
+                    let label = if selected == Some(name) {
+                        format!("{name} (model key)")
+                    } else {
+                        name.clone()
+                    };
+                    vec![(label, theme.text)]
+                })
+                .collect();
+            if account.add.is_some() {
+                rows.push(vec![("Add an API key".to_owned(), theme.text)]);
+            }
+            page.table(&[column("Saved key", 0)], &rows, Some(account.chosen));
+            let heading = page.chosen.start.saturating_sub(account.chosen);
+            return (page.lines, page.chosen, heading);
+        }
         if let Some(question) = &self.question {
             question.draw(&mut page);
             return (page.lines, page.chosen, 0);
-        }
-        if let Some(place) = &self.looked {
-            looked::draw(&self.choices.looked, &mut page);
-            let end = page.lines.len();
-            return (page.lines, place.top.min(end)..end, 0);
         }
         if let Some(add_key) = &self.add_key {
             add_key.draw(&mut page);
@@ -702,7 +937,7 @@ impl ModelPage {
             return (page.lines, page.chosen, heading);
         }
         match &self.search {
-            Some(search) => search.draw(&mut page),
+            Some(search) => search.draw(self, &mut page),
             None => self.draw_list(now, time_zone, &mut page),
         }
         let heading = match &self.search {
@@ -715,43 +950,58 @@ impl ModelPage {
         (page.lines, page.chosen, heading)
     }
 
-    /// Which model this session uses and which one new sessions do.
-    fn which_models(&self, session: &ModelSettings) -> String {
-        let now = plain(&session.id);
-        match &self.choices.of_new_sessions {
-            OfNewSessions::Saved(Some(new)) if is_one_model(new, session) => {
-                format!("This session uses {now}, and so do new ones.")
+    fn key_words(&self, model: &ModelSettings, from_catalog: bool, can_choose: bool) -> String {
+        let key = if !self.known_key(model, from_catalog) {
+            return if can_choose {
+                "Choose a key"
+            } else {
+                "Key unavailable"
             }
-            OfNewSessions::Saved(Some(new)) => {
-                format!("This session uses {now}. New ones use {}.", plain(&new.id))
+            .to_owned();
+        } else if crate::stored_keys::variable_with_key(model).is_some() {
+            "Configured key"
+        } else if let Some(name) = crate::stored_keys::saved_label(model) {
+            name
+        } else {
+            return "No key needed".to_owned();
+        };
+        let key = plain(key);
+        key_provider(model).map_or_else(|| key.clone(), |provider| format!("{provider} / {key}"))
+    }
+
+    /// The model and key used here and those used by new sessions.
+    fn draw_selection(&self, page: &mut Drawn) {
+        if let Some(now) = &self.now {
+            let now = &now.model;
+            page.sentence(&format!(
+                "This session: {} · {}",
+                plain(&now.id),
+                self.key_words(now, false, false)
+            ));
+            match &self.choices.of_new_sessions {
+                OfNewSessions::Saved(Some(new)) => page.sentence(&format!(
+                    "New sessions: {} · {}",
+                    plain(&new.id),
+                    self.key_words(new, false, false)
+                )),
+                OfNewSessions::Saved(None) => {}
+                OfNewSessions::FromFlag(flag) => page.sentence(&format!(
+                    "Changes are for this session only because Halter started with {flag}."
+                )),
             }
-            OfNewSessions::Saved(None) => format!("This session uses {now}."),
-            OfNewSessions::FromFlag(flag) => format!(
-                "This session uses {now}. Halter was started with {flag}, so a change holds in \
-                 this session only."
-            ),
         }
     }
 
-    /// What the page says under its title.
-    fn says(&self) -> String {
-        let Some(now) = &self.now else {
-            return self.what_was_found();
+    fn highlighted_key(&self) -> Option<String> {
+        let choice = self.on().filter(|it| it.cannot().is_none())?;
+        let can_choose = self.can_choose_account();
+        let key = self.key_words(self.selector_for(choice), choice.inherits_key, can_choose);
+        let action = if can_choose && self.search.as_ref().is_some_and(|search| !search.in_list) {
+            " (↓ then a to change)"
+        } else {
+            ""
         };
-        let mut says = self.which_models(&now.model);
-        if self.choices.only_local.is_on() {
-            says = format!("{} {says}", self.only_local());
-        }
-        if let Some(held) = &self.held {
-            says = format!("{held} {says}");
-        }
-        if self.on().is_some_and(|choice| {
-            is_one_model(&choice.profile.model, &now.model)
-                && choice.profile.model.effort != now.model.effort
-        }) {
-            says = format!("{says} {EFFORT_COSTS}");
-        }
-        says
+        Some(format!("API key: {key}{action}"))
     }
 
     /// That only local models are allowed, and which file says so.
@@ -770,7 +1020,7 @@ impl ModelPage {
         if self.choices.only_local.is_on() {
             let found = if self.choices.all().is_empty() {
                 "Halter found none that is ready. Start a model server, or load a model in it, \
-                 and look again."
+                 and press r to look again."
             } else {
                 "These are ready to use."
             };
@@ -786,11 +1036,13 @@ impl ModelPage {
             "It found no model that can be used yet, and a server's list says why."
         };
         if self.can_add_a_key() {
-            format!("{looked} {found} Add an API key, or start a model server and look again.")
+            format!(
+                "{looked} {found} Add an API key, or start a model server and press r to look again."
+            )
         } else {
             format!(
                 "{looked} {found} Set an environment variable such as OPENAI_API_KEY and start \
-                 Halter again, or start a model server and look again."
+                 Halter again, or start a model server and press r to look again."
             )
         }
     }
@@ -801,7 +1053,26 @@ impl ModelPage {
             Some(_) => "Choose a model",
             None => "Choose a model to start with",
         });
-        page.sentence(&self.says());
+        self.draw_selection(page);
+        if self.now.is_none() {
+            page.sentence(&self.what_was_found());
+        }
+        if let Some(held) = &self.held {
+            page.sentence(held);
+        }
+        if self.now.is_some() && self.choices.only_local.is_on() {
+            page.sentence(self.only_local());
+        }
+        if self
+            .on()
+            .zip(self.now.as_ref())
+            .is_some_and(|(choice, now)| {
+                is_one_model(&choice.profile.model, &now.model)
+                    && choice.profile.model.effort != now.model.effort
+            })
+        {
+            page.sentence(EFFORT_COSTS);
+        }
         let on = self.on();
         if let Some((choice, here)) = on.and_then(|on| Some((on, on.on_this_machine.as_ref()?)))
             && choice.cannot().is_some()
@@ -836,6 +1107,9 @@ impl ModelPage {
         if !rows.is_empty() {
             page.gap(1);
             page.table(&columns, &rows, Some(self.chosen));
+            if let Some(key) = self.highlighted_key() {
+                page.detail_for_choice(&key);
+            }
         }
         if !self.choices.providers.is_empty() {
             page.gap(if rows.is_empty() { 1 } else { 2 });
@@ -845,11 +1119,7 @@ impl ModelPage {
                 .iter()
                 .map(|provider| provider_row(provider, theme))
                 .collect();
-            let columns = [
-                column("Provider", 0),
-                column("Models", 1),
-                column("API key", 2),
-            ];
+            let columns = [column("Provider", 0), column("Models", 1)];
             let chosen = self.chosen.checked_sub(self.choices.used.len());
             page.table(&columns, &rows, chosen);
         }
@@ -933,11 +1203,12 @@ impl Search {
         self.chosen = 0;
     }
 
-    fn draw(&self, page: &mut Drawn) {
+    fn draw(&self, models: &ModelPage, page: &mut Drawn) {
         let theme = page.theme;
         let on = self.found.get(self.chosen);
         let on = on.and_then(|index| self.models.get(*index));
         page.title(&self.title);
+        models.draw_selection(page);
         let cursor = (!self.in_list).then(cursor);
         page.written(&self.typed, cursor, "Type part of a name");
         page.gap(1);
@@ -966,6 +1237,9 @@ impl Search {
         }
         if !rows.is_empty() {
             page.table(&columns, &rows, Some(self.chosen));
+            if let Some(key) = models.highlighted_key() {
+                page.detail_for_choice(&key);
+            }
             page.gap(1);
         }
         let count = match rows.len() {
@@ -1114,16 +1388,20 @@ fn last_used(
     }
 }
 
+/// The catalog provider for a key at this exact origin.
+fn key_provider(model: &ModelSettings) -> Option<&'static str> {
+    let address = crate::stored_keys::address(model)?;
+    let owner = halter_core::key_store::KeyOwner::Address(address);
+    halter_models::KNOWN_PROVIDERS
+        .iter()
+        .find(|provider| crate::key_test::owner_of(provider).as_ref() == Some(&owner))
+        .map(|provider| provider.name)
+}
+
 fn provider_row(provider: &ProviderChoice, theme: &Theme) -> Vec<Value> {
-    let key = match &provider.key {
-        KeyPlace::Variable(name) => (*name).to_owned(),
-        KeyPlace::Stored(_) => "saved by Halter".to_owned(),
-        KeyPlace::NotNeeded => "not needed".to_owned(),
-    };
     vec![
         (provider.name.clone(), theme.text),
         (provider.usable().count().to_string(), theme.text),
-        (key, theme.quiet),
     ]
 }
 
@@ -1226,6 +1504,16 @@ impl<'a> Drawn<'a> {
         }
         self.gap(1);
         self.rows(laid.rows, chosen);
+    }
+
+    /// Keeps the key under its model when the list scrolls in a short terminal.
+    fn detail_for_choice(&mut self, words: &str) {
+        let at = self.chosen.end;
+        let start = self.lines.len();
+        self.sentence(words);
+        let detail = self.lines.split_off(start);
+        self.chosen.end += detail.len();
+        self.lines.splice(at..at, detail);
     }
 
     /// `rows` in groups, each under its title, with one row of headings above them all. A group
@@ -1341,12 +1629,13 @@ mod tests {
             Asked::Use(picked) => Some((&picked.profile.model.id, picked.profile.model.effort)),
             Asked::Nothing
             | Asked::Edit
+            | Asked::ManageKeys
             | Asked::Close
-            | Asked::LookAgain
             | Asked::FindAgain
             | Asked::NotInSight
             | Asked::TestKey(..)
             | Asked::Hub(_)
+            | Asked::AddAccount(_)
             | Asked::Download(_) => None,
         }
     }
@@ -1445,6 +1734,173 @@ mod tests {
         );
     }
 
+    fn page_with_accounts() -> ModelPage {
+        let mut page = page();
+        let current = &mut page.now.as_mut().unwrap().model;
+        current.api_key_env = None;
+        current.key = Some("work".to_owned());
+        page.choices.used[0].profile.model.clone_from(current);
+        let address = crate::stored_keys::address(current).unwrap();
+        page.choices.accounts = vec![(address, vec!["personal".to_owned(), "work".to_owned()])];
+        let mut new = current.clone();
+        new.key = Some("personal".to_owned());
+        page.choices.of_new_sessions = OfNewSessions::Saved(Some(new));
+        page
+    }
+
+    #[test]
+    fn the_highlighted_account_is_the_one_used_and_the_two_scopes_are_distinct() {
+        let mut page = page_with_accounts();
+        let text = shown(&page);
+        assert!(
+            text.contains("This session: deepseek-flash · DeepSeek / work"),
+            "{text}"
+        );
+        assert!(
+            text.contains("New sessions: deepseek-flash · DeepSeek / personal"),
+            "{text}"
+        );
+        assert!(text.contains("API key: DeepSeek / work"), "{text}");
+        let Asked::Use(pick) = press(&mut page, &[Enter]) else {
+            panic!("expected a pick")
+        };
+        assert_eq!(pick.profile.model.key.as_deref(), Some("work"));
+        assert_eq!(pick.counts, PickedFor::NewSessionsToo);
+    }
+
+    #[test]
+    fn a_short_model_list_keeps_the_selected_key_with_the_model_row() {
+        let page = page_with_accounts();
+        let (lines, chosen, _) = page.lines(at(0), &TimeZone::UTC, 40, &DARK);
+        let shown = lines[chosen]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(shown.contains("deepseek-flash"), "{shown}");
+        assert!(shown.contains("API key: DeepSeek / work"), "{shown}");
+        assert!(
+            page.keys("return", true)
+                .contains(&KeyHint::new("a", "change API key"))
+        );
+    }
+
+    #[test]
+    fn picking_another_account_keeps_the_model_and_can_leave_new_sessions_alone() {
+        for (apply, scope) in [
+            (Char('s'), PickedFor::ThisSession),
+            (Enter, PickedFor::NewSessionsToo),
+        ] {
+            let mut page = page_with_accounts();
+            let effort = page.on().unwrap().profile.model.effort;
+            assert_eq!(press(&mut page, &[Char('a')]), Asked::Nothing);
+            let text = shown(&page);
+            assert!(text.contains("Choose an API key"), "{text}");
+            assert!(text.contains("work (model key)"), "{text}");
+            assert!(!text.contains("DEEPSEEK_API_KEY"), "{text}");
+            let Asked::Use(pick) = press(&mut page, &[Up, apply]) else {
+                panic!("expected a pick")
+            };
+            assert_eq!(pick.profile.model.id, "deepseek-flash");
+            assert_eq!(pick.profile.model.effort, effort);
+            assert_eq!(pick.profile.model.key.as_deref(), Some("personal"));
+            assert_eq!(pick.profile.model.api_key_env, None);
+            assert_eq!(pick.counts, scope);
+        }
+    }
+
+    #[test]
+    fn account_selection_does_not_offer_other_origins_or_saving_with_a_flag() {
+        let mut page = page_with_accounts();
+        let mut other = page.on().unwrap().clone();
+        other.inherits_key = true;
+        other.profile.model.base_url = Some("https://api.deepseek.com:9443/v1".to_owned());
+        other.profile.model.key = Some("other".to_owned());
+        assert_eq!(
+            page.account_choices(&other.profile.model),
+            [] as [String; 0]
+        );
+        assert_eq!(page.selector_for(&other).key.as_deref(), Some("other"));
+        page.choices.of_new_sessions = OfNewSessions::FromFlag("--profile");
+        let Asked::Use(pick) = press(&mut page, &[Char('a'), Up, Enter]) else {
+            panic!("expected a pick")
+        };
+        assert_eq!(pick.counts, PickedFor::ThisSession);
+        assert_eq!(pick.profile.model.key.as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn only_a_catalog_row_inherits_a_selector_at_the_same_origin() {
+        let page = page_with_accounts();
+        let mut choice = page.on().unwrap().clone();
+        choice.profile.model.id = "another-model".to_owned();
+        choice.profile.model.key = Some("personal".to_owned());
+        assert_eq!(page.selector_for(&choice).key.as_deref(), Some("personal"));
+        choice.inherits_key = true;
+        assert_eq!(page.selector_for(&choice).key.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn a_missing_account_opens_the_picker_and_saving_a_key_does_not_apply_it() {
+        let mut page = page_with_accounts();
+        page.choices.may_manage_keys = true;
+        page.now.as_mut().unwrap().model.key = Some("missing".to_owned());
+        page.choices.used[0].profile.model.key = Some("missing".to_owned());
+        assert!(shown(&page).contains("Choose a key"));
+        assert_eq!(press(&mut page, &[Enter]), Asked::Nothing);
+        assert_eq!(
+            press(&mut page, &[Down, Down, Enter]),
+            Asked::AddAccount("DeepSeek")
+        );
+        page.account_added("extra");
+        assert_eq!(
+            page.now.as_ref().unwrap().model.key.as_deref(),
+            Some("missing")
+        );
+        let Asked::Use(pick) = press(&mut page, &[Char('s')]) else {
+            panic!("expected a pick")
+        };
+        assert_eq!(pick.profile.model.key.as_deref(), Some("extra"));
+    }
+
+    #[test]
+    fn a_missing_named_account_without_alternatives_is_not_kept_as_the_default() {
+        let mut page = page_with_accounts();
+        page.choices.accounts.clear();
+        assert!(shown(&page).contains("Key unavailable"));
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        let Named::Page(page) = page.named("deepseek-flash") else {
+            panic!("an unavailable key cannot be picked")
+        };
+        assert_eq!(page.found(), ["deepseek-flash"]);
+    }
+
+    #[test]
+    fn an_account_choice_keeps_the_server_consent_and_its_scope() {
+        let mut page = page_with_servers();
+        let choice = page
+            .choices
+            .all()
+            .into_iter()
+            .find(|choice| choice.profile.model.id == "example-cloud:397b")
+            .unwrap()
+            .clone();
+        let address = crate::stored_keys::address(&choice.profile.model).unwrap();
+        page.choices.accounts = vec![(address, vec!["work".to_owned()])];
+        assert_eq!(
+            page.use_choice(&choice, PickedFor::NewSessionsToo, true),
+            Asked::Nothing
+        );
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        assert!(page.asks_first());
+        page.drawn_at(at(0), true);
+        let Asked::Use(pick) = page.take_key(Char('y')) else {
+            panic!("expected a pick")
+        };
+        assert_eq!(pick.profile.model.key.as_deref(), Some("work"));
+        assert_eq!(pick.counts, PickedFor::ThisSession);
+    }
+
     #[test]
     fn a_provider_opens_the_list_of_its_models() {
         let mut page = page();
@@ -1487,11 +1943,6 @@ mod tests {
         press(&mut adding, &[Enter]);
         assert!(!adding.a_model_came());
         assert_eq!(press(&mut adding, &[Esc]), Asked::FindAgain);
-
-        let mut looking = page();
-        press(&mut looking, &[Char('w')]);
-        assert!(!looking.a_model_came());
-        assert_eq!(press(&mut looking, &[Esc]), Asked::FindAgain);
     }
 
     #[test]
@@ -1934,50 +2385,20 @@ mod tests {
     }
 
     #[test]
-    fn what_halter_looked_at_is_a_table_only_where_there_is_room() {
-        let page = page_with_servers().with_looked();
-        // The text takes 9 columns less than the window has.
-        for (width, is_table) in [(40, false), (68, false), (69, true), (100, true)] {
-            let (lines, _, _) = page.lines(at(0), &TimeZone::UTC, width, &DARK);
-            let has_heading = lines
-                .iter()
-                .any(|line| line.to_string().contains("Looked at "));
-            assert_eq!(has_heading, is_table, "{width}");
-        }
-        // What was found stands out from where Halter looked.
-        let (lines, _, _) = page.lines(at(0), &TimeZone::UTC, 100, &DARK);
-        let colour_of = |words: &str| {
-            let mut spans = lines.iter().flat_map(|line| &line.spans);
-            spans
-                .find(|span| span.content.contains(words))
-                .unwrap()
-                .style
-                .fg
-        };
-        assert_eq!(colour_of("ANTHROPIC_API_KEY is set."), Some(DARK.text));
-        assert_eq!(colour_of("environment variables of"), Some(DARK.quiet));
-    }
-
-    #[test]
-    fn what_halter_looked_at_is_a_page_of_its_own() {
+    fn w_does_not_open_a_page_and_r_refreshes_the_list() {
         let mut page = page_with_servers();
-        press(&mut page, &[Char('w')]);
-        assert!(page.shows_looked());
-        let text = in_a_row(&page);
-        for found in [
-            "ANTHROPIC_API_KEY is set. Halter saved a key for DeepSeek.",
-            "environment variables of 16 providers",
-            "Ollama on localhost:11434. Halter can use 2 of its 5 models.",
-            "A program Halter doesn't know on localhost:8000. Halter can use its model.",
-            "No server on ports 1234, 8080 and 12434.",
-        ] {
-            assert!(text.contains(found), "{found} is missing:\n{text}");
+        let before = page.clone();
+        assert_eq!(page.take_key(Char('w')), Asked::Nothing);
+        assert_eq!(page, before);
+        for narrow in [true, false] {
+            assert!(
+                !page
+                    .keys("return", narrow)
+                    .iter()
+                    .any(|hint| hint.key == "w")
+            );
         }
-        assert_eq!(page.take_key(Char('r')), Asked::LookAgain);
-        assert_eq!(page.take_key(Enter), Asked::Nothing);
-        assert_eq!(page.escape(), "go back");
-        assert_eq!(page.take_key(Esc), Asked::Nothing);
-        assert!(shown(&page).contains("Choose a model"));
+        assert_eq!(page.take_key(Char('r')), Asked::FindAgain);
     }
 
     #[test]
@@ -2002,17 +2423,17 @@ mod tests {
             keys.collect::<Vec<_>>().join(" ")
         };
         let mut page = page();
-        assert_eq!(keys(&page), "return s ← → / w e");
+        assert_eq!(keys(&page), "return s ← → / e");
         press(&mut page, &[Down]);
-        assert_eq!(keys(&page), "return s / w e");
+        assert_eq!(keys(&page), "return s / e");
         press(&mut page, &[Down, Down]);
-        assert_eq!(keys(&page), "return / w e");
+        assert_eq!(keys(&page), "return / e");
         press(&mut page, &[Char('/')]);
         assert_eq!(keys(&page), "return ↓ ← →");
         press(&mut page, &[Down]);
         assert_eq!(keys(&page), "return s");
         let mut page = page_from_a_flag();
-        assert_eq!(keys(&page), "return ← → / w");
+        assert_eq!(keys(&page), "return ← → /");
         press(&mut page, &[Char('/'), Down]);
         assert_eq!(keys(&page), "return");
     }
@@ -2029,12 +2450,13 @@ mod tests {
             Asked::Use(picked) => Some(picked.counts),
             Asked::Nothing
             | Asked::Edit
+            | Asked::ManageKeys
             | Asked::Close
-            | Asked::LookAgain
             | Asked::FindAgain
             | Asked::NotInSight
             | Asked::TestKey(..)
             | Asked::Hub(_)
+            | Asked::AddAccount(_)
             | Asked::Download(_) => None,
         }
     }
@@ -2112,15 +2534,15 @@ mod tests {
                 choices.clone(),
             ))
         };
-        let says = "This session uses deepseek-flash, and so do new ones.";
-        assert!(page(&choices).contains(says));
+        assert!(page(&choices).contains("New sessions: deepseek-flash"));
         let claude = choices.used[2].profile.model.clone();
         choices.of_new_sessions = OfNewSessions::Saved(Some(claude));
-        let says = "This session uses deepseek-flash. New ones use claude-example-5.";
-        assert!(page(&choices).contains(says));
+        let shown = page(&choices);
+        assert!(shown.contains("This session: deepseek-flash"), "{shown}");
+        assert!(shown.contains("New sessions: claude-example-5"), "{shown}");
         choices.of_new_sessions = OfNewSessions::Saved(None);
-        assert!(!page(&choices).contains("ew ones"));
-        let says = "started with --profile, so a change holds in this session only.";
+        assert!(!page(&choices).contains("New sessions:"));
+        let says = "Changes are for this session only because Halter started with --profile.";
         assert!(page(&choices.with_nothing_saved("--profile")).contains(says));
     }
 

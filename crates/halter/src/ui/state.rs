@@ -451,6 +451,8 @@ pub(crate) enum ModelsAsk {
     Edit,
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// Open the named add form and return to the picker when it closes.
+    AddAccount(&'static str),
     /// Ask this of Hugging Face, and give the page its answer.
     Hub(HubAsk),
     /// Begin or end a download.
@@ -476,6 +478,8 @@ pub(crate) enum NotesAsk {
 /// What a key asks of the user's policy file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SettingsAsk {
+    /// Open the API key manager from the model page.
+    NamedKeys,
     /// Show it, with `show_settings`.
     Show,
     /// Change this setting, which the page showed as this policy has it.
@@ -521,6 +525,8 @@ pub(crate) enum SettingsAsk {
     SwitchHere(PolicyChange),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
+    /// A request to the account manager.
+    ApiKey(settings_page::api_keys::Ask),
 }
 
 /// A screen row that a click copies text from.
@@ -763,6 +769,8 @@ pub(crate) struct State {
     pub(crate) bell: Bell,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
+    /// The model picker while the add-key form stands in its place.
+    key_picker: Option<Box<ModelPage>>,
     /// The first line of the page shown, for a window too short to show all of it. The screen
     /// keeps it within the page as it draws.
     pub(crate) page_top: usize,
@@ -993,6 +1001,7 @@ impl State {
             spacing: None,
             bell: Bell::On,
             page: None,
+            key_picker: None,
             page_top: 0,
             page_fits: true,
             chosen: 0,
@@ -1347,6 +1356,7 @@ impl State {
             // in the writing area.
             if !matches!(self.page, Some(Page::Models(_))) {
                 self.page = None;
+                self.drop_key_picker();
             }
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
@@ -2358,8 +2368,14 @@ impl State {
                 self.page = None;
                 self.pick(picked);
             }
-            model_page::Asked::LookAgain | model_page::Asked::FindAgain => {
+            model_page::Asked::FindAgain => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+            }
+            model_page::Asked::ManageKeys => {
+                self.screen_action = Some(ScreenAction::Settings(SettingsAsk::NamedKeys));
+            }
+            model_page::Asked::AddAccount(provider) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::AddAccount(provider)));
             }
             model_page::Asked::Edit => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
@@ -2391,9 +2407,6 @@ impl State {
         let held = self.held.as_ref().filter(|_| !self.has_new_key);
         page.held = held.map(HeldPrompts::on_the_page);
         page.set_loading(self.loading.clone());
-        if matches!(&self.page, Some(Page::Models(before)) if before.shows_looked()) {
-            page = page.with_looked();
-        }
         match name.map(|name| page.clone().named(name)) {
             None => self.open_page(Page::Models(Box::new(page))),
             Some(Named::Page(page)) => self.open_page(Page::Models(page)),
@@ -2408,7 +2421,12 @@ impl State {
         let profile = &picked.profile;
         let id = plain(&profile.model.id);
         let is_same = |now: &Profile| {
-            is_one_model(&now.model, &profile.model) && now.model.effort == profile.model.effort
+            is_one_model(&now.model, &profile.model)
+                && now.model.effort == profile.model.effort
+                && now.model.key == profile.model.key
+                && now.model.api_key_env == profile.model.api_key_env
+                && crate::stored_keys::address(&now.model)
+                    == crate::stored_keys::address(&profile.model)
         };
         if profile_now(&self.lines).is_some_and(is_same) {
             self.picked = None;
@@ -2551,6 +2569,20 @@ impl State {
         }
     }
 
+    /// The models that will use a key once the current prompt or session has ended.
+    pub(crate) fn queued_models(
+        &self,
+    ) -> impl Iterator<Item = &halter_core::profile::ModelSettings> {
+        [
+            &self.picked,
+            &self.picked_once_notes_are_written,
+            &self.after_the_rewind,
+            &self.for_new_session,
+        ]
+        .into_iter()
+        .filter_map(|picked| picked.as_ref().map(|picked| &picked.profile.model))
+    }
+
     /// Changes to the model that was picked, with the whole conversation, once nothing runs.
     fn go_on_with(&mut self, picked: Box<Picked>) {
         if self.busy_with().is_some() || self.cut_off.is_some() {
@@ -2643,10 +2675,19 @@ impl State {
                 _ => {}
             }
         }
-        let ask = match page.take_key(code, look) {
+        let asked = page.take_key(code, look);
+        if self.key_test.as_ref().is_some_and(|test| {
+            test.account()
+                .is_some_and(|name| !page.waits_for_key(test.provider().name, name))
+        }) {
+            self.key_test = None;
+        }
+        let ask = match asked {
             settings_page::Asked::Nothing => return None,
             settings_page::Asked::Close => {
-                self.page = None;
+                if !self.return_to_key_picker(None) {
+                    self.page = None;
+                }
                 return None;
             }
             settings_page::Asked::Look(command) => return self.run_command(command),
@@ -2696,6 +2737,7 @@ impl State {
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
             settings_page::Asked::SwitchHere(change) => SettingsAsk::SwitchHere(change),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
+            settings_page::Asked::ApiKey(ask) => SettingsAsk::ApiKey(ask),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
         None
@@ -2716,6 +2758,31 @@ impl State {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
         }
+    }
+
+    /// Puts the add form in place of the current picker, without losing its model or search.
+    pub(crate) fn show_model_key_form(&mut self, mut page: SettingsPage, provider: &str) -> bool {
+        if !page.add_key_for_model(provider) || !matches!(&self.page, Some(Page::Models(_))) {
+            return false;
+        }
+        let Some(Page::Models(picker)) = self.page.take() else {
+            return false;
+        };
+        self.open_page(Page::Settings(Box::new(page)));
+        self.key_picker = Some(picker);
+        true
+    }
+
+    /// Returns from the add form. A saved account is highlighted, not applied.
+    pub(crate) fn return_to_key_picker(&mut self, saved: Option<&str>) -> bool {
+        let Some(mut picker) = self.key_picker.take() else {
+            return false;
+        };
+        if let Some(name) = saved {
+            picker.account_added(name);
+        }
+        self.open_page(Page::Models(picker));
+        true
     }
 
     /// The settings page, while it is open.
@@ -3039,6 +3106,7 @@ impl State {
             asked.while_jobs_run()
         });
         self.page = None;
+        self.drop_key_picker();
         if self.waits_for_the_user(record, question) {
             self.ring();
         }
@@ -3264,6 +3332,7 @@ impl State {
             KeyCode::Char('c' | 'd') if control => {
                 self.page = None;
                 self.key_test = None;
+                self.key_picker = None;
                 self.hub.stop_asking();
                 return true;
             }
@@ -3285,8 +3354,15 @@ impl State {
         false
     }
 
+    fn drop_key_picker(&mut self) {
+        if self.key_picker.take().is_some() {
+            self.key_test = None;
+        }
+    }
+
     /// Shows a page from its top.
     fn open_page(&mut self, page: Page) {
+        self.drop_key_picker();
         self.page = Some(page);
         self.page_top = 0;
     }
@@ -8728,6 +8804,28 @@ mod tests {
     }
 
     #[test]
+    fn leaving_the_add_key_form_returns_to_the_picker_unless_it_was_interrupted() {
+        use crate::ui::settings_page::tests::{file, in_force};
+
+        let mut state = on_a_made_up_model(Vec::new());
+        let mut choices = made_up_choices();
+        choices.may_manage_keys = true;
+        state.show_models(choices, None);
+        state.take_key(press(KeyCode::Char('a')));
+        let picker = state.page.clone();
+        let settings = || SettingsPage::new(file(""), in_force());
+
+        assert!(state.show_model_key_form(settings(), "DeepSeek"));
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.page, picker);
+
+        assert!(state.show_model_key_form(settings(), "DeepSeek"));
+        state.open_page(Page::Settings(Box::new(settings())));
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.page, None);
+    }
+
+    #[test]
     fn a_model_picked_on_the_page_is_asked_for_once_the_prompt_has_ended() {
         let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
         typed(&mut state, "/model");
@@ -9121,7 +9219,7 @@ mod tests {
     }
 
     #[test]
-    fn a_yes_counts_once_the_question_was_seen_and_looking_again_stays_on_the_page() {
+    fn a_yes_counts_once_the_question_was_seen() {
         let mut state = on_a_made_up_model(Vec::new());
         state.show_models(made_up_choices_with_servers(), Some("example-coder"));
         let at = |time: &str| format!("2026-12-22T14:05:{time}Z").parse().unwrap();
@@ -9138,19 +9236,6 @@ mod tests {
         state.take_key_at(yes, at("11"));
         assert_eq!(state.page, None);
         assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
-
-        let mut state = on_a_made_up_model(Vec::new());
-        state.show_models(made_up_choices_with_servers(), None);
-        state.show_models(made_up_choices_with_servers(), None);
-        assert!(!page(&mut state).shows_looked());
-        state.take_key(press(KeyCode::Char('w')));
-        state.take_key(press(KeyCode::Char('r')));
-        assert_eq!(
-            state.screen_action.take(),
-            Some(ScreenAction::Models(ModelsAsk::Show(None)))
-        );
-        state.show_models(made_up_choices_with_servers(), None);
-        assert!(page(&mut state).shows_looked());
     }
 
     #[test]

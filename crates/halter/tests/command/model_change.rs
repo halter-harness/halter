@@ -153,7 +153,7 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
 
     halter.press("/model\r");
     halter.written.wait_for_a_row("Choose a model");
-    halter.written.wait_for_a_row("ANTHROPIC_API_KEY");
+    halter.written.wait_for_a_row("Anthropic");
     halter.press("\u{1b}[B\r");
     keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("look at the keys\r");
@@ -317,13 +317,15 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
     halter.press("/model\r");
     halter
         .written
-        .wait_for_a_row("New ones use example-model-2.");
+        .wait_for_a_row("New sessions: example-model-2");
     halter.press("\u{1b}[Bs");
     keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), other);
 
     halter.press("/model\r");
-    halter.written.wait_for_a_row("and so do new ones.");
+    halter
+        .written
+        .wait_for_a_row("New sessions: example-model-2");
     halter.press("\u{1b}[B\r");
     keep_the_conversation(&mut halter, "example-model-2", "example-model-1");
     let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
@@ -337,7 +339,7 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
     halter.press("/model\r");
     halter
         .written
-        .wait_for_a_row("New ones use example-model-2.");
+        .wait_for_a_row("New sessions: example-model-2");
     halter.press("\r");
     halter
         .written
@@ -345,7 +347,9 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
     let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
     assert!(saved.contains("example-model-1"), "{saved}");
     halter.press("/model\r");
-    halter.written.wait_for_a_row("and so do new ones.");
+    halter
+        .written
+        .wait_for_a_row("New sessions: example-model-1");
     halter.press("\r");
     halter
         .written

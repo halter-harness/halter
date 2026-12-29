@@ -4360,6 +4360,10 @@
           "description": "The model id the provider knows it by.",
           "type": "string"
         },
+        "key": {
+          "description": "The name of a key stored with Halter, such as `work` or `personal`. When set, the key\nis looked up in the store for this model's address. It may not be set together with\n`api_key_env`.",
+          "type": "string"
+        },
         "max_output_tokens": {
           "description": "The most tokens one reply may hold, thinking included.",
           "type": "integer",

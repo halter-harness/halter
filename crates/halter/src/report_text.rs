@@ -630,11 +630,15 @@ fn time(report: &SessionReport) -> Vec<ReportRow> {
         long.join(", ")
     };
     let mut rows = vec![ReportRow::said(spent)];
-    if let [_, _, ..] = report.models[..] {
+    if report.models.len() > 1 || report.models.iter().any(|model| model.account.is_some()) {
         rows.extend(report.models.iter().map(|model| {
             let cost = model.cost_usd.map(dollars);
+            let name = match &model.account {
+                Some(account) => format!("{} (API key {account})", model.model),
+                None => model.model.clone(),
+            };
             ReportRow::said(cost.unwrap_or_else(|| "Its cost is not known.".to_owned()))
-                .quoting(&model.model)
+                .quoting(&name)
         }));
     }
     rows

@@ -31,7 +31,11 @@ impl Question {
         now: Option<&Profile>,
         counts: PickedFor,
     ) -> Option<Question> {
-        if now.is_some_and(|now| is_one_model(&choice.profile.model, &now.model)) {
+        let model = &choice.profile.model;
+        if now.is_some_and(|now| {
+            is_one_model(model, &now.model)
+                && crate::stored_keys::address(model) == crate::stored_keys::address(&now.model)
+        }) {
             return None;
         }
         let here = choice.on_this_machine.clone()?;

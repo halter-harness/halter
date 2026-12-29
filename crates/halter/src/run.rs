@@ -172,7 +172,13 @@ pub(crate) fn profile(
         profile.model.id = model;
     }
     if let Some(base_url) = base_url {
+        let before = crate::stored_keys::address(&profile.model);
         profile.model.base_url = Some(base_url);
+        if profile.model.key.is_some() && crate::stored_keys::address(&profile.model) != before {
+            return Err(Outcome::CannotRun(
+                "--base-url changes the address of a named API key. Choose a profile for that address instead.".to_owned(),
+            ));
+        }
     }
     if profile.model.provider == Provider::Local {
         fill_local(&mut profile);

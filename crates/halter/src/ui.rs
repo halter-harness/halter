@@ -981,6 +981,8 @@ fn in_force(
             is_a_flag: args.session.caps.wait_for_model_minutes.is_some(),
         },
         only_local: policy.only_local,
+        key_providers: Vec::new(),
+        key_problem: None,
     }
 }
 
@@ -1212,15 +1214,12 @@ fn another_model_for(
                     Outcome::CannotRun(format!("your yes could not be saved, since {why}"))
                 })?;
         }
-        let place = ProfilePlace::of(&args.session);
-        let mut other = OtherModel {
+        let other = OtherModel {
             change,
+            counts: picked.counts,
             model_from: "Chosen with /model.".to_owned(),
             says: Vec::new(),
         };
-        if let Some(file) = place.as_ref().ok().and_then(ProfilePlace::saves_to) {
-            keep_model(&mut other, file, picked.counts);
-        }
         Ok(Ready::Same(Anew::OnAnotherModel(Box::new(other))))
     })
 }
@@ -1228,15 +1227,17 @@ fn another_model_for(
 /// Keeps the model of `other` for new sessions in the profile `file`, where it `counts` there too.
 /// A failure is said once the session is on its model.
 fn keep_model(other: &mut OtherModel, file: &Path, counts: PickedFor) {
-    if counts == PickedFor::NewSessionsToo {
-        match keep_for_new_sessions(&Handle::current(), &other.change, file) {
-            Ok(Saved::Changed | Saved::AsItWas) => {
-                let home = home_folder();
-                let file = with_home_as_tilde(file, home.as_deref());
-                other.model_from = format!("Set in {file}.");
-            }
-            Err(why) => other.says.push(why),
+    let result = match counts {
+        PickedFor::ThisSession => return,
+        PickedFor::NewSessionsToo => keep_for_new_sessions(&Handle::current(), &other.change, file),
+    };
+    match result {
+        Ok(Saved::Changed | Saved::AsItWas) => {
+            let home = home_folder();
+            let file = with_home_as_tilde(file, home.as_deref());
+            other.model_from = format!("Set in {file}.");
         }
+        Err(why) => other.says.push(why),
     }
 }
 
@@ -1361,6 +1362,7 @@ enum Anew {
 /// The model that a session goes on with.
 struct OtherModel {
     change: ChangedProfile,
+    counts: PickedFor,
     /// Where the choice came from, as in `Set in ~/.halter/profile.toml.`
     model_from: String,
     /// What the user is told once the session is open again.
@@ -1408,7 +1410,8 @@ async fn started_again(
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let (additions, model_from, says) = match anew {
+        let mut changed_model = None;
+        let (additions, mut model_from, mut says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
             Anew::WithItsKey => {
                 let says = vec!["This session can go on now.".to_owned()];
@@ -1416,13 +1419,25 @@ async fn started_again(
             }
             Anew::OnAnotherModel(other) => {
                 make_change(&other.change, &sessions_folder, &session_id)?;
-                let mut says: Vec<String> = Vec::new();
-                says.extend(words_on_the_same_model(&other.change, &before));
-                says.extend(other.says);
-                (BTreeSet::new(), other.model_from, says)
+                changed_model = Some(other);
+                (BTreeSet::new(), model_from, Vec::new())
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
+        if let Some(mut other) = changed_model {
+            let place = ProfilePlace::of(&args.session);
+            if opening.begins.held.is_none() {
+                if let Some(file) = place.as_ref().ok().and_then(ProfilePlace::saves_to) {
+                    let counts = other.counts;
+                    keep_model(&mut other, file, counts);
+                }
+                says.extend(words_on_the_same_model(&other.change, &before));
+            } else if other.counts == PickedFor::NewSessionsToo {
+                says.push("New sessions keep their model because this session cannot use the chosen one yet.".to_owned());
+            }
+            model_from = other.model_from;
+            says.extend(other.says);
+        }
         let freer = limits.lifted_in(opening.shown.limits()).map(str::to_owned);
         let given = now_here(&additions, &opening.shown.facts.in_force);
         opening.begins.in_place_of = given.into_iter().chain(says).chain(freer).collect();

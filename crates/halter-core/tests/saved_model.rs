@@ -341,3 +341,16 @@ fn a_file_that_cannot_be_read_as_text_is_left_as_it_was() {
     assert!(matches!(saved, Err(SaveModelError::NotWritten { .. })));
     assert_eq!(fs::read(folder.file()).unwrap(), b"\xff\xfe made up");
 }
+
+#[test]
+fn saving_the_same_model_saves_its_new_account_instead_of_its_old_variable() {
+    let folder = Folder::with(PROFILE);
+    let mut to = Profile::from_toml(PROFILE).unwrap();
+    to.model.key = Some("work".to_owned());
+    to.model.api_key_env = None;
+    assert_eq!(
+        block_on(save_model(&folder.file(), &to, None, &clock())).unwrap(),
+        Saved::Changed
+    );
+    assert_eq!(Profile::from_toml(&folder.text()).unwrap(), to);
+}
