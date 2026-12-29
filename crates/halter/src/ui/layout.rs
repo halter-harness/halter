@@ -5,7 +5,7 @@
 pub(crate) enum View {
     /// One line for each step, so a long run fits on a few screens.
     Outline,
-    /// Each step with its long output and diffs folded.
+    /// Each step's heading and status, with details closed until opened.
     #[default]
     Folded,
     /// Everything: output as the model got it, and whole diffs.

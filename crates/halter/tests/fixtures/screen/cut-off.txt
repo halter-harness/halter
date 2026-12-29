@@ -7,10 +7,10 @@
    │
    ●  I'll build it.                                                                           ⧉
    │
-   $  npm run build                                                                               ⧉
+ ▸ $  npm run build                                                                               ⧉
    │  ✗ cut off
    │
-   ±  src/dates.py
+ ▸ ±  src/dates.py
    │  ✗ cut off
 
 

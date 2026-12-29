@@ -52,7 +52,10 @@ use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, CHECK_RUNS, ConversationView, CopyRow, Page, PictureRow, State};
+use crate::ui::state::{
+    Activity, CHECK_RUNS, ConversationView, CopyRow, DISCLOSURE_COLUMN, Page, PictureRow, State,
+    StepRow,
+};
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
@@ -181,6 +184,7 @@ fn draw_everything(
         .as_mut()
         .and_then(|cut_off| cut_off.shown_at.take());
     if is_too_small(area) {
+        state.hide_step_rows();
         ask_for_a_bigger_window(buffer, theme);
         return 0..0;
     }
@@ -192,6 +196,7 @@ fn draw_everything(
         &header(facts, state.model(&facts.model), width, theme),
     );
     if state.page.is_some() {
+        state.hide_step_rows();
         draw_page(frame, state, facts, now, look);
         return 0..0;
     }
@@ -244,6 +249,17 @@ fn draw_everything(
         Some(PictureRow { row, picture })
     });
     state.set_picture_rows(picture_rows.collect());
+    let mut steps = Vec::new();
+    if state.clicks {
+        for (line, item, view) in sight.disclosures {
+            if let Some(row) = shown_row(conversation, 0, line) {
+                let arrow = if view == View::Full { "▾" } else { "▸" };
+                buffer.set_string(DISCLOSURE_COLUMN, row, arrow, Style::new().fg(theme.faint));
+                steps.push(StepRow { row, item });
+            }
+        }
+    }
+    state.set_step_rows(steps);
     note_drawn(state, bar_seen_since, now);
     draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
     let status = status_line(state, facts, now, width, look);
@@ -2981,12 +2997,12 @@ pub(crate) mod tests {
     fn a_run_scrolled_up_a_page_shows_earlier_steps_and_how_to_get_back() {
         let folder = Folder::new("scrolled");
         let mut state = finished_run(&folder);
-        drawn(&mut state, 100, 38, "00:50.000");
+        drawn(&mut state, 100, 14, "00:50.000");
 
         state.take_key(KeyEvent::from(KeyCode::PageUp));
 
         assert!(state.scrolled_to.is_some());
-        assert_fixture("run-scrolled", &drawn(&mut state, 100, 38, "00:50.000"));
+        assert_fixture("run-scrolled", &drawn(&mut state, 100, 14, "00:50.000"));
     }
 
     /// The run up to the second test, with that test passed and the prompt ended.
@@ -3276,6 +3292,373 @@ pub(crate) mod tests {
         KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
     }
 
+    fn row_with(screen: &str, words: &str) -> u16 {
+        let row = screen.lines().position(|line| line.contains(words));
+        u16::try_from(row.unwrap_or_else(|| panic!("no row with {words}:\n{screen}"))).unwrap()
+    }
+
+    fn click_step(state: &mut State, (column, row): (u16, u16), ms: i64) {
+        let left = MouseButton::Left;
+        state.take_mouse(mouse(MouseEventKind::Down(left), column, row), at_ms(ms));
+        state.take_mouse(mouse(MouseEventKind::Up(left), column, row), at_ms(ms + 20));
+    }
+
+    #[test]
+    fn clicking_a_command_or_edit_only_opens_that_step() {
+        let folder = Folder::new("disclosure");
+        let mut state = finished_run(&folder);
+        let screen = |state: &mut State| text(&drawn(state, 100, 35, "00:50.000"));
+        let before = screen(&mut state);
+        let test_row = row_with(&before, "python3 -m pytest tests/test_dates.py");
+        assert!(!before.contains("AssertionError"));
+        assert!(!before.contains("if day >"));
+        click_step(&mut state, (DISCLOSURE_COLUMN, test_row), 0);
+        let opened = screen(&mut state);
+        assert!(opened.contains("AssertionError"), "{opened}");
+        assert!(!opened.contains("   │  ......"), "{opened}");
+        assert!(!opened.contains("if day >"), "{opened}");
+        assert!(opened.lines().any(|line| line.contains("▾ $")), "{opened}");
+        assert_eq!(state.view, View::Folded);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&opened, "▾ $")),
+            100,
+        );
+        let closed = screen(&mut state);
+        assert!(!closed.contains("▾ $"), "{closed}");
+
+        let edit = row_with(&closed, "±  src/dates.py");
+        click_step(&mut state, (10, edit), 200);
+        assert!(state.time_passed(at_ms(800)));
+        let edited = screen(&mut state);
+        assert!(edited.contains("if day >"), "{edited}");
+        assert!(!edited.contains("......"), "{edited}");
+        assert!(edited.lines().any(|line| line.contains("▾ ±")), "{edited}");
+    }
+
+    fn helper_and_job() -> State {
+        let mut state = State::new();
+        let helper = own_call_started(
+            2,
+            "00:01.000",
+            "helper",
+            (
+                "explore",
+                &json!({
+                    "question": "Find where Halter prints its tool calls.\nHELPER-QUESTION-DETAIL",
+                }),
+            ),
+        );
+        let wait = own_call_started(
+            4,
+            "00:03.000",
+            "wait",
+            ("job", &json!({"action": "wait", "job": 17})),
+        );
+        for event in [
+            session_started(),
+            prompt_started(1, "00:00.000", "Check Halter's steps"),
+            helper,
+            call_finished(
+                3,
+                "00:02.000",
+                "helper",
+                "completed",
+                "HELPER-ANSWER-DETAIL",
+                None,
+                Some(1000),
+            ),
+            wait,
+            call_finished(
+                5,
+                "00:04.000",
+                "wait",
+                "completed",
+                "Job 17 (scripts/check.sh) ended after 19s with exit code 101.\nJOB-OUTPUT-DETAIL",
+                None,
+                Some(1000),
+            ),
+            prompt_ended(6, "00:05.000"),
+        ] {
+            state.take_event(event);
+        }
+        state
+    }
+
+    #[test]
+    fn a_helper_question_and_a_job_result_open_independently() {
+        let mut state = helper_and_job();
+        let screen = |state: &mut State| text(&drawn(state, 80, 26, "00:07.000"));
+        let brief = screen(&mut state);
+        for hidden in [
+            "HELPER-QUESTION-DETAIL",
+            "HELPER-ANSWER-DETAIL",
+            "JOB-OUTPUT-DETAIL",
+        ] {
+            assert!(!brief.contains(hidden), "{brief}");
+        }
+        let job_end = row_with(&brief, "job exited with code 101");
+        assert_eq!(
+            colour_at(&drawn(&mut state, 80, 26, "00:07.000"), 6, job_end).0,
+            DARK.red
+        );
+        let job = row_with(&brief, "Wait for job 17");
+        click_step(&mut state, (DISCLOSURE_COLUMN, job), 0);
+        let open = screen(&mut state);
+        assert!(open.contains("JOB-OUTPUT-DETAIL"), "{open}");
+        assert!(!open.contains("HELPER-QUESTION-DETAIL"), "{open}");
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&open, "Wait for job 17")),
+            100,
+        );
+        let closed = screen(&mut state);
+        assert!(!closed.contains("JOB-OUTPUT-DETAIL"), "{closed}");
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&closed, "explore")),
+            200,
+        );
+        let open = screen(&mut state);
+        assert!(
+            open.contains("HELPER-QUESTION-DETAIL") && open.contains("HELPER-ANSWER-DETAIL"),
+            "{open}"
+        );
+        assert!(!open.contains("JOB-OUTPUT-DETAIL"), "{open}");
+    }
+
+    #[test]
+    fn two_quick_clicks_on_different_headings_open_both_steps() {
+        let mut state = helper_and_job();
+        let brief = text(&drawn(&mut state, 80, 26, "00:07.000"));
+        click_step(&mut state, (7, row_with(&brief, "explore")), 0);
+        click_step(&mut state, (7, row_with(&brief, "Wait for job 17")), 100);
+        assert!(state.time_passed(at_ms(800)));
+        let open = text(&drawn(&mut state, 80, 26, "00:07.000"));
+        assert!(open.contains("HELPER-ANSWER-DETAIL"), "{open}");
+        assert!(open.contains("JOB-OUTPUT-DETAIL"), "{open}");
+    }
+
+    fn three_steps() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "Check all three steps"));
+        for (seq, name, output) in [
+            (2, "alpha", "ALPHA-FIRST\nALPHA-SECOND"),
+            (4, "bravo", "BRAVO-DETAIL"),
+            (6, "charlie", "CHARLIE-DETAIL"),
+        ] {
+            state.take_event(command_started(
+                seq,
+                "00:01.000",
+                name,
+                &format!("printf {name}"),
+            ));
+            state.take_event(call_finished(
+                seq + 1,
+                "00:02.000",
+                name,
+                "completed",
+                &format!("exit code 0\n{output}"),
+                Some(0),
+                None,
+            ));
+        }
+        state.take_event(prompt_ended(8, "00:03.000"));
+        state
+    }
+
+    #[test]
+    fn reflow_between_press_and_release_does_not_open_a_different_step() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
+        let before = screen(&mut state);
+        click_step(&mut state, (7, row_with(&before, "printf alpha")), 0);
+        let at = row_with(&before, "printf charlie");
+        let left = MouseButton::Left;
+        state.take_mouse(
+            mouse(MouseEventKind::Down(left), DISCLOSURE_COLUMN, at),
+            at_ms(510),
+        );
+        assert!(state.time_passed(at_ms(530)));
+        let shifted = screen(&mut state);
+        assert_eq!(row_with(&shifted, "printf bravo"), at, "{shifted}");
+        state.take_mouse(
+            mouse(MouseEventKind::Up(left), DISCLOSURE_COLUMN, at),
+            at_ms(540),
+        );
+        let after = screen(&mut state);
+        assert!(after.contains("ALPHA-FIRST"), "{after}");
+        assert!(
+            !after.contains("BRAVO-DETAIL") && !after.contains("CHARLIE-DETAIL"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_heading_click_survives_a_scroll_at_the_bottom_of_a_short_window() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:04.000"));
+        let before = screen(&mut state);
+        let row = row_with(&before, "printf charlie");
+        click_step(&mut state, (7, row), 0);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
+        assert!(state.time_passed(at_ms(600)));
+        let opened = screen(&mut state);
+        assert!(
+            opened.contains("▾ $  printf charlie") && opened.contains("CHARLIE-DETAIL"),
+            "{opened}"
+        );
+        assert!(!opened.contains("BRAVO-DETAIL"), "{opened}");
+    }
+
+    fn three_steps_with_scroll_room() -> State {
+        let mut state = three_steps();
+        state.take_event(prompt_started(9, "00:04.000", "Continue"));
+        state.take_event(reply(10, "00:05.000", &"Later text.\n\n".repeat(15), 0));
+        state.take_event(prompt_ended(11, "00:06.000"));
+        state
+    }
+
+    #[test]
+    fn a_deferred_click_preserves_the_exact_row_after_scrolling_away() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo - 2);
+        let start = screen(&mut state);
+        let row = row_with(&start, "printf alpha");
+        click_step(&mut state, (7, row), 0);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
+        let scrolled = screen(&mut state);
+        let top = state.top_line();
+        assert_eq!(top, bravo + 1);
+        assert!(!scrolled.contains("printf alpha"), "{scrolled}");
+        assert!(state.time_passed(at_ms(600)));
+        let reflowed = screen(&mut state);
+        assert_eq!(
+            state.top_line(),
+            top + 2,
+            "two Alpha rows opened above the window"
+        );
+        assert_eq!(
+            reflowed.lines().nth(usize::from(HEADER_ROWS)),
+            scrolled.lines().nth(usize::from(HEADER_ROWS))
+        );
+    }
+
+    #[test]
+    fn a_deferred_close_keeps_the_status_row_at_the_top() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo - 2);
+        let start = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
+            0,
+        );
+        let open = screen(&mut state);
+        let row = row_with(&open, "▾ $  printf bravo");
+        click_step(&mut state, (7, row), 100);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(200));
+        let scrolled = screen(&mut state);
+        assert!(scrolled.contains("BRAVO-DETAIL"), "{scrolled}");
+        assert_eq!(state.top_line(), bravo + 1);
+        assert!(state.time_passed(at_ms(700)));
+        let closed = screen(&mut state);
+        assert!(!closed.contains("BRAVO-DETAIL"), "{closed}");
+        assert_eq!(state.top_line(), bravo + 1);
+        assert_eq!(
+            closed.lines().nth(usize::from(HEADER_ROWS)),
+            scrolled.lines().nth(usize::from(HEADER_ROWS))
+        );
+    }
+
+    #[test]
+    fn a_deferred_close_preserves_the_divider_before_the_next_step() {
+        let mut state = three_steps_with_scroll_room();
+        let screen = |state: &mut State| text(&drawn(state, 80, 24, "00:07.000"));
+        screen(&mut state);
+        let bravo = state.items.first_row(2).unwrap();
+        state.scrolled_to = Some(bravo);
+        let start = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
+            0,
+        );
+        let open = screen(&mut state);
+        let at = row_with(&open, "▾ $  printf bravo");
+        click_step(&mut state, (7, at), 100);
+        state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, at), at_ms(200));
+        let scrolled = screen(&mut state);
+        let top = state.top_line();
+        assert_eq!(top, state.items.first_row(3).unwrap() - 1);
+        assert_eq!(scrolled.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
+        assert!(state.time_passed(at_ms(700)));
+        let closed = screen(&mut state);
+        assert_eq!(state.top_line(), top - 1);
+        assert_eq!(closed.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
+    }
+
+    #[test]
+    fn a_step_can_open_from_outline_and_close_from_full_without_changing_its_neighbours() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
+        state.take_key(control('o'));
+        state.take_key(control('o'));
+        let outline = screen(&mut state);
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&outline, "printf bravo")),
+            0,
+        );
+        let one = screen(&mut state);
+        assert_eq!(state.view, View::Outline);
+        assert!(
+            one.contains("BRAVO-DETAIL") && !one.contains("CHARLIE-DETAIL"),
+            "{one}"
+        );
+        state.take_key(control('o'));
+        assert!(!screen(&mut state).contains("BRAVO-DETAIL"));
+        state.take_key(control('o'));
+        let full = screen(&mut state);
+        assert!(
+            full.contains("BRAVO-DETAIL") && full.contains("CHARLIE-DETAIL"),
+            "{full}"
+        );
+        click_step(
+            &mut state,
+            (DISCLOSURE_COLUMN, row_with(&full, "printf bravo")),
+            100,
+        );
+        let two = screen(&mut state);
+        assert_eq!(state.view, View::Full);
+        assert!(
+            !two.contains("BRAVO-DETAIL") && two.contains("CHARLIE-DETAIL"),
+            "{two}"
+        );
+    }
+
+    #[test]
+    fn a_double_click_on_a_step_selects_a_word_instead_of_opening_it() {
+        let mut state = helper_and_job();
+        let buffer = drawn(&mut state, 80, 26, "00:07.000");
+        let row = row_with(&text(&buffer), "explore");
+        click_step(&mut state, (7, row), 0);
+        click_step(&mut state, (7, row), 100);
+        assert!(!state.time_passed(at_ms(800)));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Copy("explore".to_owned()))
+        );
+        assert!(!text(&drawn(&mut state, 80, 26, "00:07.000")).contains("HELPER-ANSWER-DETAIL"));
+    }
+
     #[test]
     fn the_outline_shows_each_step_on_one_line_with_its_result_at_the_right() {
         let folder = Folder::new("outline");
@@ -3455,7 +3838,7 @@ pub(crate) mod tests {
         let row_of = |mark: &str| {
             let index = rows
                 .iter()
-                .position(|row| row.starts_with(&format!("   {mark}  ")))
+                .position(|row| row.chars().nth(3) == mark.chars().next())
                 .expect("the mark is drawn");
             u16::try_from(index).expect("the screen is small")
         };

@@ -89,6 +89,10 @@ While Halter works on a prompt or downloads a model, it keeps an idle Mac awake 
 
 A model call that fails is tried five times, which takes about 15 seconds. When the model is rate limited, overloaded, down or out of reach, the terminal UI and an editor's session then keep trying for up to an hour, with waits that grow to 5 minutes. The status line says since when Halter waits and when it tries next, and Esc stops it. The wait counts against the prompt's time limit. When the hour is over the prompt ends, and the next one goes on from there. `wait_for_model_minutes` in your policy file sets another wait, and 0 turns it off. `halter run` and `halter resume` don't wait unless you pass `--wait-for-model-minutes N`. A wrong key, an empty balance or a refused request ends the prompt at once.
 
+In the terminal, each tool step starts with a heading and its status. Click its `▸` or heading
+to open just that step's command, output or diff. Click `▾` to close it. Ctrl+O still changes the
+view for the whole conversation, and `?` lists the keys.
+
 ## Changing the model
 
 In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has. When a session opens and its model's key is gone, `/model` opens first, and nothing is sent until you add a key or pick another model.

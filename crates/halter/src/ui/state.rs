@@ -552,6 +552,18 @@ pub(crate) struct PictureRow {
     pub(crate) picture: SavedPicture,
 }
 
+/// A step heading on the screen, with the item it opens or closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepRow {
+    /// The heading's row in the terminal window.
+    pub(crate) row: u16,
+    /// The item's index in the conversation.
+    pub(crate) item: usize,
+}
+
+/// The left gutter column used for the disclosure arrow.
+pub(crate) const DISCLOSURE_COLUMN: u16 = 1;
+
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
 /// says. One that doesn't report it is taken to have it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -800,6 +812,12 @@ pub(crate) struct State {
     asked: VecDeque<Action>,
     // The picture that was clicked and when, until a second click can no longer follow.
     clicked_picture: Option<(SavedPicture, Timestamp)>,
+    // Each heading waits for a possible double-click to select its text.
+    clicked_steps: VecDeque<(usize, Timestamp)>,
+    // The screen rows that open steps, as last drawn.
+    step_rows: Vec<StepRow>,
+    // An item's index and the signed offset from its heading to the viewport top after reflow.
+    keep_step_in_sight: Option<(usize, isize)>,
     // The screen rows of each picture at the last draw.
     picture_rows: Vec<PictureRow>,
     /// Whether a picture can be opened in a viewer here.
@@ -815,7 +833,7 @@ pub(crate) struct State {
     // Whether the left button went down off a copy icon and is still down, so a drag selects.
     dragging: bool,
     // The last left press, with when it came and how many came at that spot in quick turn.
-    last_press: Option<(Spot, Timestamp, u8)>,
+    last_press: Option<(Spot, Timestamp, u8, Option<usize>)>,
     // The screen's text at the last draw, which a selection is read from.
     screen_text: ScreenText,
     // The conversation's top line and the screen's size at the last draw, which a selection
@@ -1016,6 +1034,9 @@ impl State {
             from_clipboard: BTreeMap::new(),
             asked: VecDeque::new(),
             clicked_picture: None,
+            clicked_steps: VecDeque::new(),
+            step_rows: Vec::new(),
+            keep_step_in_sight: None,
             picture_rows: Vec::new(),
             has_viewer: false,
             newest_items: Vec::new(),
@@ -1433,6 +1454,8 @@ impl State {
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
         self.is_compacted = false;
         self.items.clear();
+        self.hide_step_rows();
+        self.keep_step_in_sight = None;
         self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
@@ -3217,6 +3240,7 @@ impl State {
 
     /// Shows the newest lines, wherever the user had scrolled to.
     fn follow_the_newest(&mut self) {
+        self.keep_step_in_sight = None;
         self.scrolled_to = None;
         self.keep_at_top = None;
     }
@@ -3820,7 +3844,7 @@ impl State {
                 }
                 return;
             }
-            MouseEventKind::Up(MouseButton::Left) => return self.release(now),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(spot, now),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => return,
         }
@@ -3862,6 +3886,9 @@ impl State {
     /// once the screen has drawn the new view.
     fn change_view(&mut self, view: View) {
         self.view = view;
+        self.items.reset_turns();
+        self.clicked_steps.clear();
+        self.keep_step_in_sight = None;
         self.keep_at_top = self.scrolled_to.map(|top| self.items.item_at(top));
     }
 
@@ -3873,16 +3900,27 @@ impl State {
     /// A left press at `spot` at `now`: on a copy icon it copies, and elsewhere it starts a
     /// selection, or picks the word or the row when it is the second or third in quick turn.
     fn press(&mut self, spot: Spot, now: Timestamp) {
+        let step = self.step_at(spot.row).map(|step| step.item);
+        let arrow = spot.column == DISCLOSURE_COLUMN && step.is_some();
         let presses = match self.last_press {
-            Some((at, then, presses))
-                if at == spot && now.duration_since(then) <= QUICK_TURN && then <= now =>
+            Some((at, then, presses, earlier_step))
+                if !arrow
+                    && at == spot
+                    && step == earlier_step
+                    && now.duration_since(then) <= QUICK_TURN
+                    && then <= now =>
             {
                 presses % 3 + 1
             }
             _ => 1,
         };
-        self.last_press = Some((spot, now, presses));
-        // A picture opens on a single click, and a second one picks the word.
+        self.last_press = Some((spot, now, presses, step));
+        // A second press at the same word selects it instead of opening the step under it.
+        if (arrow || presses > 1)
+            && let Some(item) = step
+        {
+            self.clicked_steps.retain(|(clicked, _)| *clicked != item);
+        }
         self.clicked_picture = None;
         self.dragging = false;
         self.selection = None;
@@ -3910,7 +3948,7 @@ impl State {
 
     /// The left button came up: a drag that moved copies what it selected, and a press that
     /// didn't move selects nothing.
-    fn release(&mut self, now: Timestamp) {
+    fn release(&mut self, spot: Spot, now: Timestamp) {
         if !std::mem::take(&mut self.dragging) {
             return;
         }
@@ -3918,7 +3956,9 @@ impl State {
             Some(selection) if selection.anchor != selection.head => self.copy_selection(),
             Some(selection) => {
                 self.selection = None;
-                self.click_picture_at(selection.anchor.row, now);
+                if selection.anchor == spot {
+                    self.click_at(spot, now);
+                }
             }
             None => {}
         }
@@ -3979,6 +4019,13 @@ impl State {
         if let Some(item) = self.keep_at_top.take() {
             self.scrolled_to = self.items.first_row(item).or(self.scrolled_to);
         }
+        if let Some((item, offset)) = self.keep_step_in_sight.take()
+            && let (Some(first), Some(last)) =
+                (self.items.first_row(item), self.items.last_row(item))
+        {
+            // If this step closed, the detail row may be gone, but its status row is still there.
+            self.scrolled_to = Some(first.saturating_add_signed(offset).min(last));
+        }
         self.set_view(ConversationView { lines, rows });
         let top = self.top_line();
         self.items
@@ -3997,17 +4044,22 @@ impl State {
     }
 
     fn scroll_up(&mut self, rows: usize) {
-        self.keep_at_top = None;
-        let top = self.top_line().saturating_sub(rows);
-        self.scrolled_to = (top < self.newest_top()).then_some(top);
+        self.scroll_to(self.top_line().saturating_sub(rows));
     }
 
     fn scroll_down(&mut self, rows: usize) {
-        self.keep_at_top = None;
-        if let Some(top) = self.scrolled_to {
-            let top = top + rows;
-            self.scrolled_to = (top < self.newest_top()).then_some(top);
+        self.scroll_to(self.top_line().saturating_add(rows));
+    }
+
+    fn scroll_to(&mut self, top: usize) {
+        let newest = self.newest_top();
+        let top = top.min(newest);
+        if top == self.top_line() {
+            return;
         }
+        self.keep_step_in_sight = None;
+        self.keep_at_top = None;
+        self.scrolled_to = (top < newest).then_some(top);
     }
 
     /// Takes in pasted text as it is, line breaks included.
@@ -4063,22 +4115,100 @@ impl State {
         self.picture_rows = picture_rows;
     }
 
-    /// Takes in a click at `now` on the screen's `row`. The picture that it shows opens once no
-    /// second click can follow, where there is a viewer.
-    fn click_picture_at(&mut self, row: u16, now: Timestamp) {
-        let picture = self.picture_rows.iter().find(|shown| shown.row == row);
-        self.clicked_picture = picture
-            .filter(|_| self.has_viewer)
-            .map(|shown| (shown.picture.clone(), now));
+    /// Takes in the screen rows where a click opens a step.
+    pub(crate) fn set_step_rows(&mut self, rows: Vec<StepRow>) {
+        if self.dragging
+            && let Some((spot, _, _, pressed)) = self.last_press
+            && pressed
+                != rows
+                    .iter()
+                    .find(|step| step.row == spot.row)
+                    .map(|step| step.item)
+        {
+            // A reflow may have put a different step underneath the pointer since mouse-down.
+            self.dragging = false;
+            self.selection = None;
+            self.last_press = None;
+        }
+        self.step_rows = rows;
     }
 
-    /// Takes in that it is `now`, and says whether that changes what the screen shows.
-    pub(crate) fn time_passed(&mut self, now: Timestamp) -> bool {
-        let is_over = |(_, then): &mut (SavedPicture, Timestamp)| {
-            now.duration_since(*then) > QUICK_TURN || now < *then
+    /// Removes targets when the conversation is hidden for a page or rewind.
+    pub(crate) fn hide_step_rows(&mut self) {
+        self.set_step_rows(Vec::new());
+        self.clicked_steps.clear();
+    }
+
+    fn step_at(&self, row: u16) -> Option<StepRow> {
+        self.step_rows.iter().find(|step| step.row == row).copied()
+    }
+
+    /// The disclosure arrow acts immediately. Clicking the heading waits to see if the user
+    /// wants to select a word. On a picture step, the rest of the row still opens the viewer.
+    fn click_at(&mut self, spot: Spot, now: Timestamp) {
+        let step = self.step_at(spot.row);
+        if spot.column == DISCLOSURE_COLUMN
+            && let Some(step) = step
+        {
+            self.turn_step(step.item);
+            return;
+        }
+        if self.has_viewer
+            && let Some(shown) = self.picture_rows.iter().find(|shown| shown.row == spot.row)
+        {
+            self.clicked_picture = Some((shown.picture.clone(), now));
+        } else if let Some(step) = step {
+            self.clicked_steps.push_back((step.item, now));
+        }
+    }
+
+    fn turn_step(&mut self, item: usize) {
+        let Some(first) = self.items.first_row(item) else {
+            return;
         };
-        let Some((picture, _)) = self.clicked_picture.take_if(is_over) else {
-            return false;
+        let top = self.top_line();
+        let view = self.items.turn(item, self.view);
+        // A deferred heading click still opens the step if the reader scrolls away first.
+        // Do not pull the window back to it, or shift the text the reader just scrolled to.
+        if first < top {
+            if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
+                let anchor = self.items.containing_row(top);
+                let within = self.items.first_row(anchor).map_or(0, |first| {
+                    top.cast_signed().saturating_sub(first.cast_signed())
+                });
+                self.keep_step_in_sight = Some((anchor, within));
+            }
+            return;
+        }
+        let offset = first - top;
+        if offset >= self.last_view.rows {
+            return;
+        }
+        let offset = if view == View::Full {
+            // Leave at least one row of detail on screen even when opening the last step.
+            offset.min(self.last_view.rows.saturating_sub(3))
+        } else {
+            offset
+        };
+        self.keep_step_in_sight = Some((item, offset.cast_signed().saturating_neg()));
+    }
+
+    /// Takes in what time has passed and handles a single click after its selection window.
+    pub(crate) fn time_passed(&mut self, now: Timestamp) -> bool {
+        let is_over = |then: Timestamp| now.duration_since(then) > QUICK_TURN || now < then;
+        let mut changed = false;
+        while self
+            .clicked_steps
+            .front()
+            .is_some_and(|(_, then)| is_over(*then))
+        {
+            if let Some((item, _)) = self.clicked_steps.pop_front() {
+                self.turn_step(item);
+                changed = true;
+            }
+        }
+        let Some((picture, _)) = self.clicked_picture.take_if(|(_, then)| is_over(*then)) else {
+            return changed;
         };
         self.note = Some(OPENING_PICTURE.to_owned());
         self.asked.push_back(Action::OpenPicture(picture));
