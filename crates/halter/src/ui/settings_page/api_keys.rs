@@ -1,5 +1,7 @@
 //! The settings page's list of stored API keys, by provider and by account.
 
+use std::path::PathBuf;
+
 use halter_core::key_address::KeyAddress;
 use halter_models::KnownProvider;
 
@@ -50,12 +52,51 @@ pub(crate) struct ProviderAccounts {
     pub(crate) name: String,
     /// The address its keys belong to.
     pub(crate) address: KeyAddress,
-    /// Every account name stored for this provider, the default one first.
+    /// Every account name stored for this provider, in alphabetical order.
     pub(crate) accounts: Vec<String>,
     /// Which provider can check another key at this address, if any.
     pub(crate) catalog: Option<&'static KnownProvider>,
-    /// Accounts that cannot be removed or renamed because a profile uses them.
-    pub(crate) in_use: Vec<String>,
+    /// The accounts that cannot be removed or renamed, each with what uses it.
+    pub(crate) in_use: Vec<KeyUse>,
+}
+
+/// A saved key that something goes by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyUse {
+    /// The account name.
+    pub(crate) name: String,
+    /// What uses it.
+    pub(crate) by: KeyUser,
+}
+
+/// What goes by a saved key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyUser {
+    /// The model of this session, of a change to come in it or of new sessions.
+    Session,
+    /// A model that the policy file names a profile for.
+    Helper {
+        /// What the model does, as in "reviewer".
+        role: &'static str,
+        /// The profile file.
+        profile: PathBuf,
+    },
+}
+
+impl KeyUser {
+    /// That the key is in use, and what to do before it can go.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            KeyUser::Session => "This saved key is in use. Choose another key in /model before \
+                                 renaming or removing it."
+                .to_owned(),
+            KeyUser::Helper { role, profile } => format!(
+                "The {role} uses this saved key. Name another key in {} before renaming or \
+                 removing it.",
+                profile.display()
+            ),
+        }
+    }
 }
 
 /// The row that opens the list.
@@ -132,11 +173,11 @@ pub(super) fn add_provider_row(problem: Option<&str>) -> Row {
 /// The rows of the account list for one provider, without the row that adds another key.
 fn account_rows(provider: &ProviderAccounts) -> Vec<Row> {
     provider.accounts.iter().map(|name| {
-        let in_use = provider.in_use.contains(name);
+        let in_use = provider.in_use.iter().find(|used| used.name == *name);
         let about = if name == "default" {
             "This is the original saved key. To change it, use Halter's existing key replacement flow.".to_owned()
-        } else if in_use {
-            "This saved key is in use. Choose another key in /model before renaming or removing it.".to_owned()
+        } else if let Some(used) = in_use {
+            used.by.words()
         } else {
             format!("{name} is saved for {} only.", provider.address)
         };
@@ -147,7 +188,7 @@ fn account_rows(provider: &ProviderAccounts) -> Vec<Row> {
             about: vec![about],
             does: String::new(),
             then: OnReturn::Nothing,
-            removes: (name != "default" && !in_use)
+            removes: (name != "default" && in_use.is_none())
                 .then(|| Removal::ApiKeyAccount(provider.address.clone(), name.clone())),
         }
     }).collect()

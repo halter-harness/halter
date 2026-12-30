@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compaction::LEAST_LIMIT;
 use crate::guards::Guards;
+use crate::key_store::{DEFAULT_NAME, valid_account_name};
 use crate::model::{Effort, Provider};
 use crate::sha256::is_sha256_hex;
 use crate::sha256::sha256_hex;
@@ -309,12 +310,11 @@ impl Profile {
         if model.key.is_some() && model.api_key_env.is_some() {
             return Err(ProfileError::KeyAndVariable);
         }
-        if model.key.as_deref().is_some_and(|name| {
-            !(1..=40).contains(&name.len())
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        }) {
+        if model
+            .key
+            .as_deref()
+            .is_some_and(|name| name != DEFAULT_NAME && !valid_account_name(name))
+        {
             return Err(ProfileError::BadAccountName);
         }
         if model.provider == Provider::Local && model.key.is_some() {

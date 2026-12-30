@@ -91,7 +91,7 @@ pub enum KeyStoreError {
     #[error("the stored key for {0} changed while it was in use")]
     Changed(KeyOwner),
     /// The spelling is not available for a new account.
-    #[error("use 1 to 40 letters, digits or hyphens; default is reserved")]
+    #[error("use 1 to 40 letters, digits, hyphens or underscores; default is reserved")]
     InvalidAccountName,
     /// An earlier account used this name. Recorded sessions must not pick up a different key.
     #[error("this account name was used before; choose a different name")]
@@ -239,7 +239,9 @@ where
 pub fn valid_account_name(name: &str) -> bool {
     name != DEFAULT_NAME
         && (1..=40).contains(&name.len())
-        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 /// Each place that holds keys of the Halter whose home folder is `home`, named for a message.
@@ -351,7 +353,8 @@ impl KeyStore {
         Ok(self.read()?.of_named(address, name).cloned().map(StoredKey))
     }
 
-    /// Every stored account by exact address, from one read and with no key values.
+    /// Every stored account by exact address, from one read and with no key values. The names of one
+    /// address are in alphabetical order.
     pub fn accounts(&self) -> Result<Vec<(KeyAddress, Vec<String>)>, KeyStoreError> {
         let keys = self.read()?;
         Ok(keys
@@ -364,23 +367,9 @@ impl KeyStore {
             .collect())
     }
 
-    /// Every address that has at least one stored key.
-    pub fn addresses(&self) -> Result<Vec<KeyAddress>, KeyStoreError> {
-        Ok(self.read()?.addresses())
-    }
-
-    /// Every name that has a key for `address`.
-    pub fn names_at(&self, address: &KeyAddress) -> Result<Vec<String>, KeyStoreError> {
-        Ok(self
-            .read()?
-            .names_at(address)
-            .into_iter()
-            .cloned()
-            .collect())
-    }
-
     /// Stores `key` for `address` under `name`, which must have no other key yet for that
-    /// address. One that is the same is fine.
+    /// address. One that is the same is fine. The name `default` is refused, since [`KeyStore::add`]
+    /// stores that key.
     ///
     /// A kill part way or a full disk leaves the store as it was.
     pub fn add_named(
@@ -399,25 +388,6 @@ impl KeyStore {
                 keys.put_named(address, name, key);
                 Ok(())
             }
-        })
-    }
-
-    /// Stores `key` for `address` under `name` in the place of any other. Call it once the user
-    /// has said yes to losing the old one.
-    ///
-    /// A kill part way or a full disk leaves the store as it was.
-    pub fn replace_named(
-        &self,
-        address: &KeyAddress,
-        name: &str,
-        key: &str,
-    ) -> Result<(), KeyStoreError> {
-        self.change(|keys| {
-            if name == DEFAULT_NAME || keys.of_named(address, name).is_none() {
-                keys.check_new_name(address, name)?;
-            }
-            keys.put_named(address, name, key);
-            Ok(())
         })
     }
 

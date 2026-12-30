@@ -3135,6 +3135,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_in_use_says_what_uses_it_and_cannot_be_removed_or_renamed() {
+        let provider = &halter_models::KNOWN_PROVIDERS[0];
+        let helper = api_keys::KeyUser::Helper {
+            role: "advisor",
+            profile: "/home/made-up/advisor.toml".into(),
+        };
+        for (by, says) in [
+            (api_keys::KeyUser::Session, "Choose another key in /model"),
+            (helper, "Name another key in /home/made-up/advisor.toml"),
+        ] {
+            let mut settings = in_force();
+            settings.key_providers = vec![api_keys::ProviderAccounts {
+                name: provider.name.to_owned(),
+                address: KeyAddress::of(provider.base_url).unwrap(),
+                catalog: Some(provider),
+                accounts: vec!["free".to_owned(), "work".to_owned()],
+                in_use: vec![api_keys::KeyUse {
+                    name: "work".to_owned(),
+                    by,
+                }],
+            }];
+            let mut page = SettingsPage::new(file(""), settings);
+            page.show_api_keys();
+            press_all(&mut page, &[RETURN, DOWN]);
+            let shown = text(&page);
+            let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(shown.contains(says), "{shown}");
+            let before = page.open.len();
+            press_all(&mut page, &[KeyCode::Char('x'), KeyCode::Char('r')]);
+            assert_eq!(page.open.len(), before);
+            press_all(&mut page, &[KeyCode::Up, KeyCode::Char('r')]);
+            page.take_paste("my_key");
+            press(&mut page, RETURN);
+            assert!(text(&page).contains("free"), "{}", text(&page));
+            assert_eq!(page.open.len(), before + 2, "a name with _ is taken");
+        }
+    }
+
+    #[test]
     fn a_saved_key_returns_to_the_selected_account_in_the_fresh_list() {
         let mut page = editing_a_key();
         page.take_paste("made-up-key");
@@ -3146,7 +3185,10 @@ pub(crate) mod tests {
             address,
             catalog: Some(provider),
             accounts: vec!["default".to_owned(), "personal".to_owned()],
-            in_use: vec!["default".to_owned()],
+            in_use: vec![api_keys::KeyUse {
+                name: "default".to_owned(),
+                by: api_keys::KeyUser::Session,
+            }],
         };
         page.key_add_result("Anthropic", "personal", Ok(()), Ok(vec![accounts]));
         assert!(text(&page).contains("Saved personal"));

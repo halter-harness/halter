@@ -34,7 +34,7 @@ pub(crate) enum KeyPlace {
     Stored {
         /// The environment variable, for profiles that use one.
         variable: &'static str,
-        /// Every account name stored for this provider, the default one first.
+        /// Every account name stored for this provider, in alphabetical order.
         accounts: Vec<String>,
     },
     /// Stored accounts that can be chosen even when a variable is set.
@@ -108,6 +108,8 @@ pub(crate) struct ModelChoices {
     pub(crate) keys_to_add: KeysToAdd,
     /// Saved account labels by exact endpoint, without credentials.
     pub(crate) accounts: Vec<(halter_core::key_address::KeyAddress, Vec<String>)>,
+    /// The environment variables that have a key, each with the exact endpoint it is for.
+    pub(crate) key_variables: Vec<(halter_core::key_address::KeyAddress, String)>,
     /// Whether an open session can use the account manager.
     pub(crate) may_manage_keys: bool,
     /// What there is to know before a model is downloaded, or none where Halter runs no models.
@@ -404,6 +406,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         of_new_sessions: OfNewSessions::default(),
         keys_to_add: KeysToAdd::default(),
         accounts: Vec::new(),
+        key_variables: Vec::new(),
         may_manage_keys: false,
         downloads: None,
         only_local: OnlyLocal::default(),
