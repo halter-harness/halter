@@ -197,8 +197,14 @@ fn the_model_picker_switches_the_next_request_to_the_chosen_named_key() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let sent = server.requests();
     assert_eq!(sent.len(), 2);
-    assert!(sent[0].authorization.as_deref() == Some(&format!("Bearer {work}")));
-    assert!(sent[1].authorization.as_deref() == Some(&format!("Bearer {personal}")));
+    assert_eq!(
+        sent[0].authorization.as_deref(),
+        Some(format!("Bearer {work}").as_str())
+    );
+    assert_eq!(
+        sent[1].authorization.as_deref(),
+        Some(format!("Bearer {personal}").as_str())
+    );
     let record = scratch.record();
     assert!(record.contains("\"key\":\"personal\""));
     for secret in [work, personal, KEY] {
