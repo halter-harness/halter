@@ -310,7 +310,13 @@ mod tests {
         test.account = Some("work".to_owned());
         test.finish(runtime.handle(), &store).unwrap();
         let address = KeyAddress::of(KNOWN_PROVIDERS[0].base_url).unwrap();
-        assert_eq!(store.names_at(&address).unwrap(), ["default", "work"]);
+        assert_eq!(
+            store.accounts().unwrap(),
+            [(
+                address.clone(),
+                vec!["default".to_owned(), "work".to_owned()]
+            )]
+        );
         assert_eq!(home.key().as_deref(), Some("made-up-default"));
         assert_eq!(
             store.key_named(&address, "work").unwrap().unwrap().expose(),

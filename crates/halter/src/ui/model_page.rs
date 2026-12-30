@@ -76,8 +76,31 @@ struct AccountPick {
     choice: Box<ModelChoice>,
     counts: PickedFor,
     accounts: Vec<String>,
+    /// The environment variables that have a key for this model's address.
+    variables: Vec<String>,
     add: Option<&'static str>,
     chosen: usize,
+}
+
+/// One row of the list of credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRow<'a> {
+    /// The saved key of this name.
+    Saved(&'a str),
+    /// The key in this environment variable.
+    Variable(&'a str),
+    /// The row that adds a key for this provider.
+    Add(&'static str),
+}
+
+impl AccountPick {
+    fn rows(&self) -> Vec<KeyRow<'_>> {
+        let saved = self.accounts.iter().map(|name| KeyRow::Saved(name));
+        saved
+            .chain(self.variables.iter().map(|name| KeyRow::Variable(name)))
+            .chain(self.add.map(KeyRow::Add))
+            .collect()
+    }
 }
 
 /// A list of models with what the user typed to make it shorter.
@@ -481,19 +504,20 @@ impl ModelPage {
             KeyCode::Esc => self.account = None,
             KeyCode::Up => page.chosen = page.chosen.saturating_sub(1),
             KeyCode::Down => {
-                let len = page.accounts.len() + usize::from(page.add.is_some());
-                page.chosen = (page.chosen + 1).min(len.saturating_sub(1));
+                page.chosen = (page.chosen + 1).min(page.rows().len().saturating_sub(1));
             }
             KeyCode::Enter | KeyCode::Char('s') if code == KeyCode::Enter || can_use_here => {
-                let Some(name) = page.accounts.get(page.chosen) else {
-                    return match (code, page.add) {
-                        (KeyCode::Enter, Some(provider)) => Asked::AddAccount(provider),
-                        _ => Asked::Nothing,
-                    };
+                let (key, variable) = match page.rows().get(page.chosen) {
+                    Some(KeyRow::Saved(name)) => (Some((*name).to_owned()), None),
+                    Some(KeyRow::Variable(name)) => (None, Some((*name).to_owned())),
+                    Some(KeyRow::Add(provider)) if code == KeyCode::Enter => {
+                        return Asked::AddAccount(provider);
+                    }
+                    Some(KeyRow::Add(_)) | None => return Asked::Nothing,
                 };
                 let mut choice = (*page.choice).clone();
-                choice.profile.model.key = Some(name.clone());
-                choice.profile.model.api_key_env = None;
+                choice.profile.model.key = key;
+                choice.profile.model.api_key_env = variable;
                 let counts = if code == KeyCode::Enter {
                     page.counts
                 } else {
@@ -518,6 +542,23 @@ impl ModelPage {
             .unwrap_or_default()
     }
 
+    /// The environment variables that have a key for the address of `model`.
+    fn key_variables(&self, model: &ModelSettings) -> Vec<&str> {
+        let at = crate::stored_keys::address(model);
+        let variables = self.choices.key_variables.iter();
+        let here = variables.filter(|(address, _)| Some(address) == at.as_ref());
+        here.map(|(_, name)| name.as_str()).collect()
+    }
+
+    /// Whether the user can choose a key for `choice`. Variables alone are a choice only for a model
+    /// that goes by a saved key. One whose own variable has no key fails and says so.
+    fn has_another_key(&self, choice: &ModelChoice) -> bool {
+        let model = &choice.profile.model;
+        !self.account_choices(model).is_empty()
+            || self.provider_to_add(model).is_some()
+            || (self.selector_for(choice).key.is_some() && !self.key_variables(model).is_empty())
+    }
+
     fn provider_to_add(&self, model: &ModelSettings) -> Option<&'static str> {
         if !self.manages_keys() || self.choices.only_local.is_on() {
             return None;
@@ -526,12 +567,8 @@ impl ModelPage {
     }
 
     fn can_choose_account(&self) -> bool {
-        self.on().is_some_and(|choice| {
-            let model = &choice.profile.model;
-            choice.cannot().is_none()
-                && (!self.account_choices(model).is_empty()
-                    || self.provider_to_add(model).is_some())
-        })
+        self.on()
+            .is_some_and(|choice| choice.cannot().is_none() && self.has_another_key(choice))
     }
 
     fn choose_account(&mut self) -> Asked {
@@ -584,17 +621,26 @@ impl ModelPage {
         let source = self.selector_for(&choice);
         let accounts = self.account_choices(model);
         let add = self.provider_to_add(model);
-        if (!accounts.is_empty() || add.is_some())
+        let variables = self.key_variables(model);
+        if self.has_another_key(&choice)
             && (ask_account || !self.known_key(source, choice.inherits_key))
         {
-            let chosen = crate::stored_keys::saved_label(source)
-                .and_then(|selected| accounts.iter().position(|name| name == selected))
+            let variables: Vec<String> = variables.into_iter().map(str::to_owned).collect();
+            let by_variable = variables.iter().position(|name| goes_by(source, name));
+            let by_saved = || {
+                let selected = crate::stored_keys::saved_label(source)?;
+                accounts.iter().position(|name| name == selected)
+            };
+            let chosen = by_variable
+                .map(|at| accounts.len() + at)
+                .or_else(by_saved)
                 .unwrap_or_default();
             let counts = choice.picked(counts).counts;
             self.account = Some(AccountPick {
                 choice: Box::new(choice),
                 counts,
                 accounts: accounts.to_vec(),
+                variables,
                 chosen,
                 add,
             });
@@ -752,7 +798,7 @@ impl ModelPage {
     pub(crate) fn keys(&self, send: &str, narrow: bool) -> Vec<KeyHint> {
         if let Some(account) = &self.account {
             let mut keys = vec![KeyHint::new("↑ ↓", "choose a key")];
-            if account.chosen == account.accounts.len() {
+            if matches!(account.rows().get(account.chosen), Some(KeyRow::Add(_))) {
                 keys.push(KeyHint::new(send, "add a key"));
             } else if account.counts == PickedFor::NewSessionsToo && self.now.is_some() {
                 let scope = if narrow {
@@ -903,23 +949,24 @@ impl ModelPage {
                 plain(&account.choice.runs_on)
             ));
             page.gap(1);
-            let selected = crate::stored_keys::saved_label(self.selector_for(&account.choice));
-            let mut rows: Vec<_> = account
-                .accounts
+            let source = self.selector_for(&account.choice);
+            let by_variable = account.variables.iter().any(|name| goes_by(source, name));
+            let selected = crate::stored_keys::saved_label(source).filter(|_| !by_variable);
+            let label = |row: &KeyRow| match row {
+                KeyRow::Saved(name) if selected == Some(name) => format!("{name} (model key)"),
+                KeyRow::Saved(name) => (*name).to_owned(),
+                KeyRow::Variable(name) if goes_by(source, name) => {
+                    format!("{} (environment, model key)", plain(name))
+                }
+                KeyRow::Variable(name) => format!("{} (environment)", plain(name)),
+                KeyRow::Add(_) => "Add an API key".to_owned(),
+            };
+            let rows: Vec<_> = account
+                .rows()
                 .iter()
-                .map(|name| {
-                    let label = if selected == Some(name) {
-                        format!("{name} (model key)")
-                    } else {
-                        name.clone()
-                    };
-                    vec![(label, theme.text)]
-                })
+                .map(|row| vec![(label(row), theme.text)])
                 .collect();
-            if account.add.is_some() {
-                rows.push(vec![("Add an API key".to_owned(), theme.text)]);
-            }
-            page.table(&[column("Saved key", 0)], &rows, Some(account.chosen));
+            page.table(&[column("API key", 0)], &rows, Some(account.chosen));
             let heading = page.chosen.start.saturating_sub(account.chosen);
             return (page.lines, page.chosen, heading);
         }
@@ -1389,6 +1436,11 @@ fn last_used(
 }
 
 /// The catalog provider for a key at this exact origin.
+/// Whether `model` gets its key from `variable`, which has one.
+fn goes_by(model: &ModelSettings, variable: &str) -> bool {
+    model.key.is_none() && model.api_key_env.as_deref() == Some(variable)
+}
+
 fn key_provider(model: &ModelSettings) -> Option<&'static str> {
     let address = crate::stored_keys::address(model)?;
     let owner = halter_core::key_store::KeyOwner::Address(address);
@@ -1594,6 +1646,7 @@ fn filled(mut line: Line<'static>, width: usize) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::key_address::KeyAddress;
     use halter_core::model::Effort;
     use halter_core::model_list::{ModelSpeed, ModelTest};
     use halter_core::policy::OnlyLocal;
@@ -1806,6 +1859,100 @@ mod tests {
             assert_eq!(pick.profile.model.key.as_deref(), Some("personal"));
             assert_eq!(pick.profile.model.api_key_env, None);
             assert_eq!(pick.counts, scope);
+        }
+    }
+
+    /// The page of `page_with_accounts`, where a variable has a key for the same address too.
+    fn page_with_accounts_and_a_variable() -> ModelPage {
+        let mut page = page_with_accounts();
+        let address = page.choices.accounts[0].0.clone();
+        page.choices.key_variables = vec![(address, "MADE_UP_KEY".to_owned())];
+        page
+    }
+
+    #[test]
+    fn a_model_on_a_saved_key_can_go_back_to_the_environment_variable() {
+        for (apply, scope) in [
+            (Char('s'), PickedFor::ThisSession),
+            (Enter, PickedFor::NewSessionsToo),
+        ] {
+            let mut page = page_with_accounts_and_a_variable();
+            press(&mut page, &[Char('a')]);
+            let text = shown(&page);
+            assert!(text.contains("work (model key)"), "{text}");
+            assert!(text.contains("MADE_UP_KEY (environment)"), "{text}");
+            let row = text.lines().find(|line| line.contains('❯')).unwrap();
+            assert!(row.contains("work"), "it opens on the key in use: {text}");
+            let hints = page.keys("return", false);
+            press(&mut page, &[Down]);
+            assert_eq!(page.keys("return", false), hints);
+            let Asked::Use(pick) = press(&mut page, &[Down, apply]) else {
+                panic!("expected a pick")
+            };
+            assert_eq!(pick.profile.model.key, None);
+            assert_eq!(
+                pick.profile.model.api_key_env.as_deref(),
+                Some("MADE_UP_KEY")
+            );
+            assert_eq!(pick.counts, scope);
+        }
+    }
+
+    #[test]
+    fn the_list_of_keys_opens_on_the_variable_that_the_model_goes_by() {
+        let mut page = page_with_accounts_and_a_variable();
+        let address = page.choices.accounts[0].0.clone();
+        let other = (address, "OTHER_KEY".to_owned());
+        page.choices.key_variables.insert(0, other);
+        page.choices.may_manage_keys = true;
+        for model in [
+            &mut page.now.as_mut().unwrap().model,
+            &mut page.choices.used[0].profile.model,
+        ] {
+            model.key = None;
+            model.api_key_env = Some("MADE_UP_KEY".to_owned());
+        }
+        press(&mut page, &[Char('a')]);
+        let text = shown(&page);
+        let row = text.lines().find(|line| line.contains('❯')).unwrap();
+        assert!(
+            row.contains("MADE_UP_KEY (environment, model key)"),
+            "{text}"
+        );
+        assert_eq!(text.matches("model key").count(), 1, "{text}");
+        assert!(text.contains("OTHER_KEY (environment)"), "{text}");
+        assert_eq!(press(&mut page, &[Down, Char('s')]), Asked::Nothing);
+        assert_eq!(press(&mut page, &[Enter]), Asked::AddAccount("DeepSeek"));
+    }
+
+    #[test]
+    fn before_the_first_session_no_key_is_for_this_session_only() {
+        let mut page = page_with_accounts_and_a_variable();
+        page.now = None;
+        press(&mut page, &[Char('a')]);
+        assert_eq!(press(&mut page, &[Char('s')]), Asked::Nothing);
+        assert!(shown(&page).contains("Choose an API key"));
+        assert!(matches!(press(&mut page, &[Enter]), Asked::Use(_)));
+    }
+
+    #[test]
+    fn a_variable_is_another_key_only_for_a_model_on_a_saved_one_at_its_address() {
+        let mut page = page_with_accounts_and_a_variable();
+        page.choices.accounts.clear();
+        assert_eq!(press(&mut page, &[Enter]), Asked::Nothing);
+        assert!(shown(&page).contains("MADE_UP_KEY (environment)"));
+
+        let mut page = page_with_accounts_and_a_variable();
+        page.choices.accounts.clear();
+        page.choices.key_variables[0].0 = KeyAddress::of("https://other.example").unwrap();
+        assert!(!page.can_choose_account());
+
+        let mut page = page_with_accounts_and_a_variable();
+        page.choices.accounts.clear();
+        page.choices.used[0].profile.model.key = None;
+        for variable in ["MADE_UP_KEY", "UNSET_KEY"] {
+            page.choices.used[0].profile.model.api_key_env = Some(variable.to_owned());
+            assert!(!page.can_choose_account());
         }
     }
 

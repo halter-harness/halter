@@ -449,6 +449,13 @@ fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
     assert_eq!(places_with_keys(&scratch.home()), ["the macOS Keychain"]);
 }
 
+/// The names of the keys that `store` lists for `address`.
+fn names_at(store: &KeyStore, address: &KeyAddress) -> Vec<String> {
+    let accounts = store.accounts().unwrap();
+    let here = accounts.into_iter().find(|(at, _)| at == address);
+    here.map_or_else(Vec::new, |(_, names)| names)
+}
+
 #[test]
 fn a_version_1_store_is_read_and_the_default_key_is_found() {
     let scratch = Scratch::new();
@@ -552,10 +559,7 @@ fn a_legacy_reader_can_change_the_store_without_losing_named_keys() {
     old.names
         .insert("MCP_TOKEN".to_owned(), "made-up-mcp-token".to_owned());
     scratch.write_key_file(&serde_json::to_string(&old).unwrap());
-    assert_eq!(
-        store.names_at(&addr).unwrap(),
-        ["default", "personal", "work"]
-    );
+    assert_eq!(names_at(&store, &addr), ["default", "personal", "work"]);
     assert_eq!(
         store.key_named(&addr, "work").unwrap().unwrap().expose(),
         OTHER_KEY
@@ -566,20 +570,20 @@ fn a_legacy_reader_can_change_the_store_without_losing_named_keys() {
         store.add_named(&addr, "work", KEY),
         Err(KeyStoreError::RetiredAccount)
     ));
-    assert_eq!(store.names_at(&addr).unwrap(), ["default", "personal"]);
+    assert_eq!(names_at(&store, &addr), ["default", "personal"]);
 }
 
 #[test]
-fn names_at_lists_every_name_for_an_address() {
+fn accounts_list_every_name_for_an_address() {
     let scratch = Scratch::new();
     let store = scratch.store();
     let addr = KeyAddress::of("https://a.example").unwrap();
 
-    assert_eq!(store.names_at(&addr).unwrap(), Vec::<String>::new());
+    assert_eq!(names_at(&store, &addr), Vec::<String>::new());
     store.add(&KeyOwner::Address(addr.clone()), KEY).unwrap();
-    assert_eq!(store.names_at(&addr).unwrap(), ["default"]);
+    assert_eq!(names_at(&store, &addr), ["default"]);
     store.add_named(&addr, "work", OTHER_KEY).unwrap();
-    let mut names = store.names_at(&addr).unwrap();
+    let mut names = names_at(&store, &addr);
     names.sort();
     assert_eq!(names, ["default", "work"]);
 }
@@ -604,7 +608,7 @@ fn a_named_key_can_be_renamed_and_removed() {
 
     store.remove_key(&addr, "personal").unwrap();
     assert_eq!(store.key_named(&addr, "personal").unwrap(), None);
-    assert_eq!(store.names_at(&addr).unwrap(), Vec::<String>::new());
+    assert_eq!(names_at(&store, &addr), Vec::<String>::new());
 }
 
 #[test]
@@ -640,21 +644,26 @@ fn add_named_refuses_a_different_key_for_the_same_name() {
 }
 
 #[test]
-fn replace_named_overwrites_an_existing_key() {
+fn a_key_name_may_have_letters_digits_hyphens_and_underscores() {
     let scratch = Scratch::new();
     let store = scratch.store();
     let addr = KeyAddress::of("https://a.example").unwrap();
+    let longest = "a".repeat(40);
 
-    store.add_named(&addr, "work", KEY).unwrap();
-    store.replace_named(&addr, "work", OTHER_KEY).unwrap();
-    assert_eq!(
-        store
-            .key_named(&addr, "work")
-            .unwrap()
-            .map(|k| k.expose().to_owned())
-            .as_deref(),
-        Some(OTHER_KEY)
-    );
+    for name in ["my_key", "Team-2", &longest] {
+        store.add_named(&addr, name, KEY).unwrap();
+        assert!(store.key_named(&addr, name).unwrap().is_some(), "{name}");
+    }
+    store.rename_key(&addr, "my_key", "my_other_key").unwrap();
+    for name in ["", "default", "my key", "a|b", "clé", &"a".repeat(41)] {
+        assert!(
+            matches!(
+                store.add_named(&addr, name, KEY),
+                Err(KeyStoreError::InvalidAccountName)
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]

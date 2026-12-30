@@ -297,6 +297,27 @@ fn a_plain_endpoint_is_kept_as_written() {
 }
 
 #[test]
+fn a_profile_names_a_saved_key_by_any_name_that_the_store_takes() {
+    let naming = |name: &str| {
+        let line = format!("key = {name:?}");
+        read(&example_with("api_key_env = \"EXAMPLE_API_KEY\"", &line))
+    };
+    for name in ["default", "work", "my_key", "Team-2"] {
+        assert_eq!(naming(name).unwrap().model.key.as_deref(), Some(name));
+    }
+    for name in [
+        "",
+        "my key",
+        "a|b",
+        "made-up-key-0123456789-0123456789-01234567",
+    ] {
+        let error = naming(name).unwrap_err();
+        assert!(matches!(error, ProfileError::BadAccountName), "{error}");
+        assert!(name.is_empty() || !error.to_string().contains(name));
+    }
+}
+
+#[test]
 fn a_key_in_place_of_its_variable_name_is_refused_without_quoting_it() {
     for name in [
         "made-up-key-0123456789",

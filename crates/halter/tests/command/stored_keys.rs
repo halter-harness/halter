@@ -219,6 +219,128 @@ fn the_model_picker_switches_the_next_request_to_the_chosen_named_key() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn the_model_picker_goes_from_a_saved_key_back_to_the_environment_variable() {
+    use crate::model_change::start;
+    use crate::scratch::KEY;
+    use crate::screen::{Last, wait_for_the_prompts_end};
+
+    let work = "made-up-work-key";
+    let server = ModelServer::start(vec![text("First reply."), text("Second reply.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let store = KeyStore::in_a_file(&scratch.path().join("home/.halter"));
+    let address = KeyAddress::of(&server.base_url).unwrap();
+    store.add_named(&address, "work", work).unwrap();
+
+    let mut halter = start(&scratch, &[], &[("EXAMPLE_API_KEY", KEY)]);
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("This session:");
+    halter.press("a");
+    halter
+        .written
+        .wait_for_a_row("EXAMPLE_API_KEY (environment, model key)");
+    halter.press("\u{1b}[As");
+    halter
+        .written
+        .wait_for_a_row("This session uses the API key work now.");
+    halter.press("First prompt.\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("/model\r");
+    halter
+        .written
+        .wait_for_a_row("This session: example-model-1 · work");
+    halter.press("a");
+    halter
+        .written
+        .wait_for_a_row("EXAMPLE_API_KEY (environment)");
+    halter.press("\u{1b}[Bs");
+    halter
+        .written
+        .wait_for_a_row("This session uses the API key EXAMPLE_API_KEY now.");
+    halter.press("Second prompt.\r");
+    halter.written.wait_for_a_row("Second reply.");
+    halter.written.wait_until("the second prompt ended", || {
+        scratch.record().matches("\"prompt_ended\"").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let sent = server.requests();
+    let keys: Vec<_> = sent
+        .iter()
+        .map(|request| request.authorization.clone().unwrap())
+        .collect();
+    assert_eq!(keys, [format!("Bearer {work}"), format!("Bearer {KEY}")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_key_that_the_policys_reviewer_uses_is_not_removed() {
+    use std::fs;
+
+    use crate::screen::{Last, OnTerminal};
+
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::on_disk(&server.base_url);
+    let home = scratch.path().join("home/.halter");
+    let store = KeyStore::in_a_file(&home);
+    let address = KeyAddress::of(&server.base_url).unwrap();
+    store
+        .add_named(&address, "spare", "fake-spare-key")
+        .unwrap();
+    store.add_named(&address, "work", "fake-work-key").unwrap();
+    let template = fs::read_to_string(scratch.path().join("profile.toml")).unwrap();
+    let reviewer = home.join("reviewer.toml");
+    fs::write(
+        &reviewer,
+        template.replace(r#"api_key_env = "EXAMPLE_API_KEY""#, r#"key = "work""#),
+    )
+    .unwrap();
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("API keys");
+    halter.press(&"\u{1b}[B".repeat(8));
+    halter.press("\r");
+    halter.written.wait_for_a_row("Saved keys");
+    halter.press("\r\u{1b}[B");
+    halter.written.wait_for_a_row("work is saved for");
+    halter.press("x");
+    halter.written.wait_for_a_row("Remove work?");
+    // The page was drawn before the policy named the key, so the store is what is asked last.
+    let policy = home.join("policy.toml");
+    let kept = fs::read_to_string(&policy).unwrap_or_default();
+    let review = format!("{kept}\n[review]\nprofile = \"{}\"\n", reviewer.display());
+    fs::write(&policy, &review).unwrap();
+    let whole = fs::read_to_string(&reviewer).unwrap();
+    fs::write(&reviewer, format!("{whole}\n[unfinished")).unwrap();
+    halter.press_until_a_row("y", "Cannot remove work: the reviewer's profile");
+    assert!(store.key_named(&address, "work").unwrap().is_some());
+    fs::write(&reviewer, whole).unwrap();
+    let new_sessions = home.join("profile.toml");
+    fs::write(&new_sessions, "[unfinished").unwrap();
+    fs::write(&policy, "").unwrap();
+    halter.press("x");
+    halter.written.wait_for_a_row("Remove work?");
+    halter.press_until_a_row("y", "Cannot remove work: the profile of new sessions");
+    assert!(store.key_named(&address, "work").unwrap().is_some());
+    fs::remove_file(&new_sessions).unwrap();
+    fs::write(&policy, review).unwrap();
+    halter.press("x");
+    halter.written.wait_for_a_row("Remove work?");
+    halter.press_until_a_row("y", "Cannot remove work: The reviewer uses this saved key.");
+    halter.written.wait_for_a_row("choose a row");
+    assert!(!halter.written.has_a_row("remove it"));
+    halter.press("\u{1b}[Ax");
+    halter.written.wait_for_a_row("Remove spare?");
+    halter.press_until_a_row("y", "Removed spare.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(store.key_named(&address, "work").unwrap().is_some());
+    assert!(store.key_named(&address, "spare").unwrap().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_session_with_a_profile_flag_protects_the_key_used_by_the_default_profile() {
     use std::fs;
 

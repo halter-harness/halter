@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
 use halter_core::event::Line;
+use halter_core::key_address::KeyAddress;
 use halter_core::key_store::KeyOwner;
 use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::policy::OnlyLocal;
-use halter_core::profile::Profile;
+use halter_core::profile::{ModelSettings, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{KNOWN_PROVIDERS, KnownProvider, Machine, USUAL_PORTS, local_servers};
 use jiff::Timestamp;
@@ -24,7 +25,7 @@ use crate::model_choices::{
 use crate::open_models::DownloadsHere;
 use crate::price_list;
 use crate::run::utc_day;
-use crate::stored_keys::stored_keys;
+use crate::stored_keys::{address, stored_keys};
 
 /// How long the servers on this machine get to answer.
 const WAIT: Duration = Duration::from_millis(300);
@@ -114,6 +115,11 @@ pub(crate) fn models_here(
     choices.keys_to_add = keys_to_add;
     choices.may_manage_keys = may_manage_keys;
     choices.accounts = stored;
+    let named = session.iter().rev().map(|(profile, _)| &profile.model);
+    choices.key_variables = key_variables(
+        named.chain(of_new_sessions.as_ref().map(|profile| &profile.model)),
+        is_set,
+    );
     choices.downloads = downloads_here(runtime, &list, setting);
     if let Some(flag) = profile.and_then(ProfilePlace::flag) {
         choices = choices.with_nothing_saved(flag);
@@ -239,6 +245,30 @@ fn key_place(
     }
 }
 
+/// The variables that have a key, as `is_set` tells, each with the address it is for: those that
+/// `models` name, and the first of each known provider's own.
+fn key_variables<'a>(
+    models: impl Iterator<Item = &'a ModelSettings>,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(KeyAddress, String)> {
+    let named = models.filter_map(|model| Some((address(model)?, model.api_key_env.as_deref()?)));
+    let of_providers = KNOWN_PROVIDERS.iter().filter_map(|provider| {
+        let KeyOwner::Address(address) = owner_of(provider)? else {
+            return None;
+        };
+        let mut own = provider.key_names.iter().copied();
+        Some((address, own.find(|name| is_set(name))?))
+    });
+    let mut variables: Vec<(KeyAddress, String)> = Vec::new();
+    for (address, name) in named.chain(of_providers) {
+        let variable = (address, name.to_owned());
+        if is_set(name) && !variables.contains(&variable) {
+            variables.push(variable);
+        }
+    }
+    variables
+}
+
 /// The catalog providers with a saved key or a credential from an older setup.
 pub(crate) fn configured_providers(
     stored: &[(halter_core::key_address::KeyAddress, Vec<String>)],
@@ -322,6 +352,44 @@ mod tests {
             if names == &["personal", "work"]));
         assert!(matches!(providers[1].1, KeyPlace::Variable(_)));
         assert!(matches!(providers[2].1, KeyPlace::Variable(_)));
+    }
+
+    #[test]
+    fn the_variables_of_an_address_are_those_that_profiles_name_and_the_providers_own() {
+        let model = |url: &str, variable: &str| {
+            let text = format!(
+                "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"example\"\n\
+                 base_url = \"{url}\"\n{variable}"
+            );
+            Profile::from_toml(&text).unwrap().model
+        };
+        let deepseek = KNOWN_PROVIDERS.iter().find(|it| it.name == "DeepSeek");
+        let deepseek = deepseek.unwrap().base_url;
+        let own = "https://models.example/v1";
+        let models = [
+            model(deepseek, "key = \"work\""),
+            model(deepseek, "api_key_env = \"UNSET_KEY\""),
+            model(deepseek, "api_key_env = \"NEWEST_KEY\""),
+            model(deepseek, "api_key_env = \"OLDER_KEY\""),
+            model(deepseek, "api_key_env = \"NEWEST_KEY\""),
+            model(own, "api_key_env = \"OWN_KEY\""),
+        ];
+        let at = |url: &str| KeyAddress::of(url).unwrap();
+        let variables = key_variables(models.iter(), |name| name != "UNSET_KEY");
+        let of = |url: &str| -> Vec<&str> {
+            let here = variables.iter().filter(|(address, _)| *address == at(url));
+            here.map(|(_, name)| name.as_str()).collect()
+        };
+        assert_eq!(
+            of(deepseek),
+            ["NEWEST_KEY", "OLDER_KEY", "DEEPSEEK_API_KEY"]
+        );
+        assert_eq!(of(own), ["OWN_KEY"]);
+        assert_eq!(of("https://api.anthropic.com"), ["ANTHROPIC_API_KEY"]);
+
+        let one = key_variables(models[..1].iter(), |name| name == "DEEPSEEK_API_KEY");
+        assert_eq!(one, [(at(deepseek), "DEEPSEEK_API_KEY".to_owned())]);
+        assert_eq!(key_variables(models.iter(), |_| false), []);
     }
 
     #[test]

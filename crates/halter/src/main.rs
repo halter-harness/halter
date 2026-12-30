@@ -77,6 +77,7 @@ mod pass_on;
 mod pasted_key;
 mod pins_file;
 mod policy_file;
+mod policy_profiles;
 mod policy_settings;
 mod price_list;
 mod private_process;

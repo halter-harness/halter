@@ -14,6 +14,7 @@ use crate::adapter::{Adapter, ForSession};
 use crate::exit::Outcome;
 use crate::model_catalog::{ProviderList, Wanted};
 use crate::only_local::check_is_local;
+use crate::policy_profiles::policy_profiles;
 use crate::run::profile;
 use crate::when_asked_choice::WhenAskedChoice;
 
@@ -127,13 +128,8 @@ pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_mod
 /// and whether or not the advisor is on. A profile that can't be read names no key here; a session set
 /// to `review` then fails to start on the reviewer's, and one with an advisor starts without it.
 pub(crate) fn hidden_keys(session_keys: Vec<String>, policy: &Policy) -> Vec<String> {
-    let reviewer = policy.review.as_ref().map(|review| &review.profile);
-    let advisor = policy.advisor.as_ref().map(|advisor| &advisor.profile);
-    let named = reviewer.into_iter().chain(advisor).chain(&policy.inspector);
-    let named = named.filter_map(|path| {
-        let text = std::fs::read_to_string(path).ok()?;
-        Profile::from_toml(&text).ok()?.model.api_key_env
-    });
+    let named = policy_profiles(policy).into_iter();
+    let named = named.filter_map(|profile| profile.model.ok()?.api_key_env);
     session_keys.into_iter().chain(named).collect()
 }
 
