@@ -1613,6 +1613,68 @@ async fn the_tokens_of_a_failed_attempt_are_recorded_and_counted() {
     assert_billed_once(&ended);
 }
 
+/// A model whose every call takes two minutes, the first from 09:00 to 09:02 on a Sunday.
+struct TwoMinutes {
+    script: ScriptedModel,
+    clock: ManualClock,
+}
+
+impl ModelClient for TwoMinutes {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        deltas.report_usage(BILLED);
+        self.clock.advance(Duration::from_mins(2));
+        self.script.call(request, deltas).await
+    }
+}
+
+/// The example profile with ten times the prices on a Sunday from `from` to `to`.
+fn with_a_peak(from: &str, to: &str) -> Profile {
+    let peak = format!(
+        "peak_hours = [{{ days = [\"sun\"], from = \"{from}\", to = \"{to}\", factor = 10 }}]\n"
+    );
+    Profile::from_toml(&format!("{PROFILE}{peak}")).expect("the test profile is valid")
+}
+
+#[tokio::test]
+async fn a_call_that_starts_or_ends_in_peak_hours_costs_their_price() {
+    // What the reply and the failed attempt cost outside of peak hours.
+    let (of_a_reply, of_a_failure) = (0.000_98, 0.0007);
+    for (from, to, factor) in [
+        ("08:00", "09:01", 10.0),
+        ("09:01", "10:00", 10.0),
+        ("08:00", "09:00", 1.0),
+        ("09:03", "10:00", 1.0),
+    ] {
+        for (answer, usual) in [
+            (done("It passes now."), of_a_reply),
+            (Err(ModelFailure::AuthFailed), of_a_failure),
+        ] {
+            let scratch = Scratch::new();
+            let clock = clock();
+            let mut setup = setup(&scratch, limits(), &clock);
+            setup.profile = with_a_peak(from, to);
+            let script = ScriptedModel::new(vec![answer]);
+            let model = TwoMinutes { script, clock };
+            let handle = start(setup, "fix the dates".to_owned(), model, None).unwrap();
+            let ended = Running {
+                handle,
+                events: Vec::new(),
+            }
+            .end()
+            .await;
+            let cost = session_cost(&ended).unwrap();
+            assert!(
+                (cost - usual * factor).abs() < 1e-12,
+                "{cost} for {from} to {to}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_failed_attempt_that_uses_up_the_cost_cap_is_not_tried_again() {
     let scratch = Scratch::new();

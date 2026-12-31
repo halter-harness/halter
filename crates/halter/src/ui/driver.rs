@@ -2050,14 +2050,14 @@ fn key_providers_for_settings(
     Ok(providers)
 }
 
-/// What a model call costs more at `prices` that reads the conversation without the cache, when
+/// What a model call made now costs more at `prices` that reads the conversation without the cache, when
 /// they are known. None before the first reply.
 fn uncached_once(state: &State, prices: Option<&Prices>) -> Option<String> {
     let tokens = conversation_tokens(state.lines())?;
     let count = format!("{} tokens", token_count(tokens));
     Some(match prices {
         Some(prices) => {
-            let more = cost_of(tokens, price_of_a_cache_miss(prices, tokens));
+            let more = cost_of(tokens, price_of_a_cache_miss(prices, tokens, state.now));
             format!("{count}, about {} more", dollars(more))
         }
         None => count,
@@ -2224,6 +2224,7 @@ mod tests {
     use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::model_list::ModelList;
+    use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
@@ -2630,12 +2631,13 @@ mod tests {
     fn a_read_without_the_cache_costs_the_last_request_and_its_reply() {
         let mut state = State::new();
         // At a million dollars per million tokens, the cost is the count.
-        let prices = Prices {
+        let mut prices = Prices {
             input: 1_000_000.0,
             output: 0.0,
             cache_read: 0.0,
             cache_write: 0.0,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         };
         assert_eq!(uncached_once(&state, Some(&prices)), None);
         state.take_event(session_started());
@@ -2648,6 +2650,21 @@ mod tests {
         assert_eq!(uncached_once(&state, None), Some(count.clone()));
         let cost = format!("{count}, about $180.0000 more");
         assert_eq!(uncached_once(&state, Some(&prices)), Some(cost));
+
+        prices.peak_hours.push(PeakHours {
+            days: vec![Day::Mon],
+            from: TimeOfDay::START,
+            to: TimeOfDay::END,
+            factor: 2.0,
+        });
+        for (now, cost) in [
+            ("2027-01-10T23:59:00Z", "$180.0000"),
+            ("2027-01-11T00:00:00Z", "$360.0000"),
+        ] {
+            state.time_passed(now.parse().unwrap());
+            let cost = format!("{count}, about {cost} more");
+            assert_eq!(uncached_once(&state, Some(&prices)), Some(cost));
+        }
     }
 
     #[test]

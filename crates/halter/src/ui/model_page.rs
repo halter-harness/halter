@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use halter_core::model::Provider;
 use halter_core::model_list::ToolCalls;
+use halter_core::peak_hours::{Day, PeakHours};
 use halter_core::profile::{ModelSettings, Prices, Profile};
 use halter_models::NO_TOOL_CALLS;
 use jiff::Timestamp;
@@ -1045,14 +1046,19 @@ impl ModelPage {
             return;
         };
         page.detail_for_choice(&self.key_of(choice));
-        let prices = choice.prices.iter();
-        for long in prices.flat_map(|prices| &prices.long_prompts) {
+        let Some(prices) = &choice.prices else {
+            return;
+        };
+        for long in &prices.long_prompts {
             page.detail_for_choice(&format!(
                 "Prompts over {} tokens: {} input, {} output",
                 token_count(long.over_tokens),
                 price_words(long.input),
                 price_words(long.output)
             ));
+        }
+        for line in peak_words(&prices.peak_hours) {
+            page.detail_for_choice(&line);
         }
     }
 
@@ -1381,6 +1387,37 @@ fn model_row(choice: &ModelChoice, chosen: bool, theme: &Theme) -> Vec<Value> {
             theme.text,
         ),
     ]
+}
+
+/// When a model costs more, in one line for all hours that share their days and their factor.
+fn peak_words(peaks: &[PeakHours]) -> Vec<String> {
+    let mut lines: Vec<(&PeakHours, Vec<String>)> = Vec::new();
+    for peak in peaks {
+        let hours = format!("{} to {}", peak.from, peak.to);
+        let same = |(first, _): &&mut (&PeakHours, Vec<String>)| {
+            first.days == peak.days && first.factor.total_cmp(&peak.factor).is_eq()
+        };
+        match lines.iter_mut().find(same) {
+            Some((_, all)) => all.push(hours),
+            None => lines.push((peak, vec![hours])),
+        }
+    }
+    let line = |(first, hours): (&PeakHours, Vec<String>)| {
+        let (factor, days) = (first.factor, day_words(&first.days));
+        let hours = hours.join(" and ");
+        format!("Peak hours: {factor}x these prices, {days} {hours} UTC")
+    };
+    lines.into_iter().map(line).collect()
+}
+
+/// Days as people name them: `Mon to Fri` for some in a row, and each by its name otherwise.
+fn day_words(days: &[Day]) -> String {
+    let name = |day: &Day| format!("{day:?}");
+    let in_a_row = Day::ALL.windows(days.len().max(1)).any(|row| row == days);
+    match days {
+        [first, _, .., last] if in_a_row => format!("{} to {}", name(first), name(last)),
+        _ => days.iter().map(name).collect::<Vec<_>>().join(", "),
+    }
 }
 
 /// A context window as people name it. One that was set in steps of 1,024 tokens is counted in
@@ -1738,6 +1775,41 @@ mod tests {
         assert!(shown(&page).contains(words), "{}", shown(&page));
         press(&mut page, &[Down]);
         assert!(!shown(&page).contains("Prompts over"));
+    }
+
+    #[test]
+    fn the_highlighted_model_says_when_its_peak_hours_are() {
+        let time = |text: &str| text.to_owned().try_into().unwrap();
+        let peak = |days: &[Day], from, to, factor| PeakHours {
+            days: days.to_vec(),
+            from: time(from),
+            to: time(to),
+            factor,
+        };
+        let weekdays = &Day::ALL[..5];
+        let apart = [Day::Mon, Day::Wed, Day::Sun];
+        let peaks = [
+            peak(weekdays, "01:00", "04:00", 2.0),
+            peak(&apart, "05:00", "05:30", 2.0),
+            peak(weekdays, "06:00", "10:00", 2.0),
+            peak(weekdays, "12:00", "24:00", 1.5),
+            peak(&[Day::Sat], "00:00", "24:00", 2.0),
+        ];
+        assert_eq!(
+            peak_words(&peaks),
+            [
+                "Peak hours: 2x these prices, Mon to Fri 01:00 to 04:00 and 06:00 to 10:00 UTC",
+                "Peak hours: 2x these prices, Mon, Wed, Sun 05:00 to 05:30 UTC",
+                "Peak hours: 1.5x these prices, Mon to Fri 12:00 to 24:00 UTC",
+                "Peak hours: 2x these prices, Sat 00:00 to 24:00 UTC",
+            ]
+        );
+        let mut page = page();
+        assert!(!shown(&page).contains("Peak hours"));
+        let prices = page.choices.used[0].prices.as_mut().unwrap();
+        prices.peak_hours.push(peaks[0].clone());
+        let words = "Peak hours: 2x these prices, Mon to Fri 01:00 to 04:00 UTC";
+        assert!(shown(&page).contains(words), "{}", shown(&page));
     }
 
     #[test]

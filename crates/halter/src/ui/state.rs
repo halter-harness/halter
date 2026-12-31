@@ -810,6 +810,8 @@ pub(crate) struct State {
     from_clipboard: BTreeMap<String, PickedFile>,
     // What pastes and clicks asked for, until the screen has passed it on.
     asked: VecDeque<Action>,
+    /// The time when the screen last looked at the clock.
+    pub(crate) now: Timestamp,
     // The picture that was clicked and when, until a second click can no longer follow.
     clicked_picture: Option<(SavedPicture, Timestamp)>,
     // Each heading waits for a possible double-click to select its text.
@@ -1033,6 +1035,7 @@ impl State {
             arrivals: 0,
             from_clipboard: BTreeMap::new(),
             asked: VecDeque::new(),
+            now: Timestamp::UNIX_EPOCH,
             clicked_picture: None,
             clicked_steps: VecDeque::new(),
             step_rows: Vec::new(),
@@ -2469,7 +2472,7 @@ impl State {
             self.go_on_with(picked);
             return;
         }
-        match SwitchPage::about(picked, &self.lines) {
+        match SwitchPage::about(picked, &self.lines, self.now) {
             Ok(page) => {
                 // One that waited for the prompt's end gives way to this one, also when the user
                 // stays with the model of now.
@@ -4195,6 +4198,7 @@ impl State {
 
     /// Takes in what time has passed and handles a single click after its selection window.
     pub(crate) fn time_passed(&mut self, now: Timestamp) -> bool {
+        self.now = now;
         let is_over = |then: Timestamp| now.duration_since(then) > QUICK_TURN || now < then;
         let mut changed = false;
         while self
@@ -4848,6 +4852,7 @@ mod tests {
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
     use halter_core::meter::CallOutcome;
+    use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
     use halter_core::picked_file::NotPicked;
     use halter_core::profile::Prices;
     use halter_core::receipt::{
@@ -8442,6 +8447,7 @@ mod tests {
                 cache_read: 1.0,
                 cache_write: 1.0,
                 long_prompts: Vec::new(),
+                peak_hours: Vec::new(),
             }),
             reads_pictures: None,
         };
@@ -9396,6 +9402,55 @@ mod tests {
         state.show_models(made_up_choices(), Some("claude"));
         assert!(matches!(state.page, Some(Page::Switch(_))));
         state
+    }
+
+    #[test]
+    fn a_switch_in_peak_hours_names_their_price_for_the_next_request() {
+        let mut choices = made_up_choices();
+        let served = choices.providers.iter_mut().flat_map(|it| &mut it.models);
+        for choice in choices.used.iter_mut().chain(served) {
+            choice.prices = Some(Prices {
+                input: 100.0,
+                output: 5.0,
+                cache_read: 0.1,
+                cache_write: 1.0,
+                long_prompts: Vec::new(),
+                peak_hours: vec![PeakHours {
+                    days: vec![Day::Mon],
+                    from: TimeOfDay::START,
+                    to: TimeOfDay::END,
+                    factor: 100.0,
+                }],
+            });
+        }
+        let costs_at = |now: &str| {
+            let mut state = on_a_made_up_model(vec![
+                prompt_started(2, "00:00.000", "go"),
+                turn_started(3, "00:00.010"),
+                crate::ui::sample::reply(4, "00:01.000", "Done.", 0),
+                prompt_ended(5, "00:01.010"),
+            ]);
+            state.time_passed(now.parse().unwrap());
+            state.show_models(choices.clone(), Some("claude"));
+            let Some(Page::Switch(page)) = &state.page else {
+                panic!("a switch asks what becomes of the conversation");
+            };
+            let (lines, _, _) = page.lines(200, &crate::ui::theme::DARK);
+            let text: String = lines.iter().map(ToString::to_string).collect();
+            let (_, cost) = text.split_once("costs about $").expect("a cost");
+            let end = cost.find(|it: char| !it.is_ascii_digit() && it != '.');
+            cost[..end.unwrap()]
+                .trim_end_matches('.')
+                .parse::<f64>()
+                .unwrap()
+        };
+        let usual = costs_at("2027-01-10T23:59:00Z");
+        assert!(usual > 0.0);
+        let at_a_peak = costs_at("2027-01-11T00:00:00Z");
+        assert!(
+            (at_a_peak / usual - 100.0).abs() < 1.0,
+            "{at_a_peak} and {usual}"
+        );
     }
 
     #[test]

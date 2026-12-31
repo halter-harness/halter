@@ -2813,6 +2813,46 @@
         "search_stopped"
       ]
     },
+    "Day": {
+      "description": "A day of the week.",
+      "oneOf": [
+        {
+          "description": "Monday.",
+          "type": "string",
+          "const": "mon"
+        },
+        {
+          "description": "Tuesday.",
+          "type": "string",
+          "const": "tue"
+        },
+        {
+          "description": "Wednesday.",
+          "type": "string",
+          "const": "wed"
+        },
+        {
+          "description": "Thursday.",
+          "type": "string",
+          "const": "thu"
+        },
+        {
+          "description": "Friday.",
+          "type": "string",
+          "const": "fri"
+        },
+        {
+          "description": "Saturday.",
+          "type": "string",
+          "const": "sat"
+        },
+        {
+          "description": "Sunday.",
+          "type": "string",
+          "const": "sun"
+        }
+      ]
+    },
     "DecidedBy": {
       "description": "Who or what answered a question.",
       "oneOf": [
@@ -4835,6 +4875,38 @@
         "outcome"
       ]
     },
+    "PeakHours": {
+      "description": "A stretch of some days of the week in which every price is a number of times higher.\n\nDays and times are in UTC, whatever the clock of the machine shows.",
+      "type": "object",
+      "properties": {
+        "days": {
+          "description": "The days that have it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Day"
+          }
+        },
+        "factor": {
+          "description": "What each price is multiplied by, 1 or more.",
+          "type": "number",
+          "format": "double"
+        },
+        "from": {
+          "description": "When it starts.",
+          "$ref": "#/$defs/TimeOfDay"
+        },
+        "to": {
+          "description": "When it is over. The usual prices count again from this minute on.",
+          "$ref": "#/$defs/TimeOfDay"
+        }
+      },
+      "required": [
+        "days",
+        "from",
+        "to",
+        "factor"
+      ]
+    },
     "PictureFormat": {
       "description": "The formats of the pictures Halter reads.",
       "oneOf": [
@@ -4930,6 +5002,13 @@
           "description": "Output, thinking included.",
           "type": "number",
           "format": "double"
+        },
+        "peak_hours": {
+          "description": "The hours in which all of these are higher, those of long prompts included, or empty when\nthe hour makes no difference.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PeakHours"
+          }
         }
       },
       "required": [
@@ -5887,6 +5966,10 @@
         "point",
         "words"
       ]
+    },
+    "TimeOfDay": {
+      "description": "A time of the day to the minute, written as `HH:MM`, from `00:00` to `24:00`.",
+      "type": "string"
     },
     "ToolSpec": {
       "description": "A tool as the model sees it: its name, what it does and the input it takes.",

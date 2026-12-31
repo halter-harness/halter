@@ -435,7 +435,8 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
     };
     let took = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
     let usage = usage.unwrap_or_default();
-    let cost_usd = cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref());
+    let prices = profile.price_usd_per_million_tokens.as_ref();
+    let cost_usd = cost_usd(&usage, prices, &(started..=clock.now()));
     MeasuredReview {
         reply,
         review,

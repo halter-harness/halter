@@ -647,6 +647,7 @@ const PRICES: Prices = Prices {
     cache_read: 1.0,
     cache_write: 1.0,
     long_prompts: Vec::new(),
+    peak_hours: Vec::new(),
 };
 
 #[test]

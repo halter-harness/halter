@@ -1451,7 +1451,8 @@ fn pass_live(
 
 /// How one model call ended, retries included.
 enum CallOutcome {
-    Reply(ModelReply),
+    /// The reply, and when its attempt started.
+    Reply(ModelReply, Timestamp),
     Ended(EndReason),
     /// The provider refused the request as too long, and clearing old output can shorten it.
     TooLong,
@@ -1459,6 +1460,7 @@ enum CallOutcome {
 
 /// One attempt at a model call: how it ended, and the token counts it reported before then.
 struct Attempt {
+    started: Timestamp,
     ended: AttemptEnd,
     usage: Option<Usage>,
 }
@@ -2078,7 +2080,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
     /// reason the prompt ends, or none when the model is waiting for the tools' results.
     async fn run_turn(&mut self, turn: u32) -> Result<Option<EndReason>, SessionError> {
-        let reply = loop {
+        let (reply, started) = loop {
             // Messages that came between steps go into this request rather than the next one.
             self.write_arrived().await?;
             self.clear_pictures_if_due().await?;
@@ -2093,7 +2095,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             })
             .await?;
             match self.call_with_retries(&request, turn).await? {
-                CallOutcome::Reply(reply) => break reply.in_name_order(),
+                CallOutcome::Reply(reply, started) => break (reply.in_name_order(), started),
                 CallOutcome::Ended(reason) => return Ok(Some(reason)),
                 // The next pass clears a batch or compacts, and sends the shorter request.
                 CallOutcome::TooLong => {}
@@ -2103,7 +2105,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(Entry::AssistantMessage {
             turn,
             stop: reply.stop,
-            cost_usd: self.cost_of(reply.usage.as_ref()),
+            cost_usd: self.cost_of(reply.usage.as_ref(), started),
             blocks: reply.blocks,
             usage: reply.usage,
             model: reply.model,
@@ -2819,7 +2821,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             answer,
             quotes,
             usage,
-            cost_usd: cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref()),
+            cost_usd: cost_usd(
+                &usage,
+                profile.price_usd_per_million_tokens.as_ref(),
+                &(started..=self.clock.now()),
+            ),
             took_ms: millis(self.since(started)),
         };
         self.log.write(&self.clock, entry).await?;
@@ -3648,16 +3654,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         // sleeps.
         let mut used_up_at = None;
         loop {
-            let Attempt { ended, usage } = self.call_once(request, turn, attempt).await?;
+            let Attempt {
+                started,
+                ended,
+                usage,
+            } = self.call_once(request, turn, attempt).await?;
             let failure = match ended {
-                AttemptEnd::Done(Ok(reply)) => return Ok(CallOutcome::Reply(reply)),
+                AttemptEnd::Done(Ok(reply)) => return Ok(CallOutcome::Reply(reply, started)),
                 AttemptEnd::Done(Err(failure)) => failure,
                 AttemptEnd::Cancelled => {
-                    self.write_stopped(turn, attempt, usage).await?;
+                    self.write_stopped(turn, attempt, usage, started).await?;
                     return Ok(CallOutcome::Ended(EndReason::Cancelled));
                 }
                 AttemptEnd::OutOfTime => {
-                    self.write_stopped(turn, attempt, usage).await?;
+                    self.write_stopped(turn, attempt, usage, started).await?;
                     return Ok(CallOutcome::Ended(EndReason::TimeCap));
                 }
             };
@@ -3673,14 +3683,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             let (wait, ends) = match retry_wait(&failure, attempt, spread, patience) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
-                Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
+                Some(wait) if wait < time_left => match self.cap_after(usage.as_ref(), started) {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(wait), None),
                 },
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
                 // Tried again at once, as a new request with less in it.
-                None if shorten_first => match self.cap_after(usage.as_ref()) {
+                None if shorten_first => match self.cap_after(usage.as_ref(), started) {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(Duration::ZERO), None),
                 },
@@ -3691,7 +3701,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 attempt,
                 failure,
                 retry_in_ms: wait.map(millis),
-                cost_usd: self.cost_of(usage.as_ref()),
+                cost_usd: self.cost_of(usage.as_ref(), started),
                 usage,
             })
             .await?;
@@ -3731,30 +3741,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         turn: u32,
         attempt: u32,
         usage: Option<Usage>,
+        started: Timestamp,
     ) -> Result<(), SessionError> {
         self.write(Entry::ModelCallStopped {
             turn,
             attempt,
-            cost_usd: self.cost_of(usage.as_ref()),
+            cost_usd: self.cost_of(usage.as_ref(), started),
             usage,
         })
         .await
     }
 
-    /// The cap that would end the prompt once an attempt that used `usage` is counted, before
-    /// its line is written.
-    fn cap_after(&self, usage: Option<&Usage>) -> Option<EndReason> {
+    /// The cap that would end the prompt once an attempt that used `usage` since `started` is
+    /// counted, before its line is written.
+    fn cap_after(&self, usage: Option<&Usage>, started: Timestamp) -> Option<EndReason> {
         let mut used = self.used();
         used.session_cost_usd = used
             .session_cost_usd
-            .map(|cost| cost + self.cost_of(usage).unwrap_or_default());
+            .map(|cost| cost + self.cost_of(usage, started).unwrap_or_default());
         self.limits.reached(&used)
     }
 
-    /// What tokens cost with the model in force, or none without prices or without the tokens.
-    fn cost_of(&self, usage: Option<&Usage>) -> Option<f64> {
-        let profile = profile_now(&self.log.lines)?;
-        cost_usd(usage?, profile.price_usd_per_million_tokens.as_ref())
+    /// What the tokens of a call that `started` then and is over now cost with the model in force,
+    /// or none without prices or without the tokens.
+    fn cost_of(&self, usage: Option<&Usage>, started: Timestamp) -> Option<f64> {
+        let prices = profile_now(&self.log.lines)?
+            .price_usd_per_million_tokens
+            .as_ref();
+        cost_usd(usage?, prices, &(started..=self.clock.now()))
     }
 
     /// Makes one model call, passing its text on as it arrives, unless the prompt is cancelled
@@ -3771,6 +3785,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
         let mut progress = sink.progress();
+        let started = self.clock.now();
         let call = self.model.call(request, &sink);
         tokio::pin!(out_of_time, call);
         let ended = loop {
@@ -3805,6 +3820,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         Ok(Attempt {
+            started,
             ended,
             usage: sink.usage_seen(),
         })

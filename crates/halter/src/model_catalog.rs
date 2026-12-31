@@ -5,14 +5,16 @@
 //! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}, "modalities":
 //! {"input": ["text", ...]}, "capabilities": {"tools": {"supported": true}, "reasoning": {"effort":
 //! ["low", ...]}}}}}` for each provider id. A price that depends on how long a call's prompt is gets
-//! read for each length, since a call says how long its own was. Prices can also depend on things
-//! Halter can't know ahead, such as the hour a call is made. Those are read so the price is never
-//! lower than the one charged, since a cost cap counts against it.
+//! read for each length, and one that is higher in some hours of the week for those hours, since a call
+//! says how long its own was and when it was made. Prices can also depend on things Halter doesn't
+//! know, such as whether a day is a public holiday. Those are read so the price is never lower than
+//! the one charged, since a cost cap counts against it.
 
 use std::collections::BTreeSet;
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
+use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
 use halter_core::profile::{LongPromptPrices, Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{KnownProvider, SMALLEST_WINDOW};
@@ -339,12 +341,17 @@ fn is_picture(kind: &str) -> bool {
 }
 
 /// The text prices under `cost` as of `today`: for a short prompt, and for each length from which
-/// others count.
+/// others count, with the hours in which all of them are higher.
 fn prices(cost: &Value, today: &str) -> Option<Prices> {
-    let mut prices = prices_for(cost, Call { today, prompt: 0 })?;
+    let of_length = |prompt| Call {
+        today,
+        prompt,
+        hour: None,
+    };
+    let mut prices = prices_for(cost, of_length(0))?;
     for over_tokens in prompt_steps(cost) {
         let prompt = over_tokens.saturating_add(1);
-        let long = prices_for(cost, Call { today, prompt })?;
+        let long = prices_for(cost, of_length(prompt))?;
         if long != prices.for_a_prompt_of(over_tokens) {
             prices.long_prompts.push(LongPromptPrices {
                 over_tokens,
@@ -355,7 +362,86 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
             });
         }
     }
+    prices.peak_hours = peak_hours(cost, today);
     Some(prices)
+}
+
+/// The hours of the week in which the multipliers in `cost` that go by the hour raise every price.
+fn peak_hours(cost: &Value, today: &str) -> Vec<PeakHours> {
+    let by_hour: Vec<&Value> = multipliers(cost).filter(|it| raises_by_hour(it)).collect();
+    let bounds: BTreeSet<TimeOfDay> = by_hour.iter().flat_map(|it| hour_steps(it)).collect();
+    let ends = bounds.iter().skip(1);
+    let mut peaks = Vec::new();
+    for (from, to) in bounds.iter().zip(ends) {
+        let mut in_these: Vec<PeakHours> = Vec::new();
+        for day in Day::ALL {
+            let call = Call {
+                today,
+                prompt: 0,
+                hour: Some((day, *from)),
+            };
+            let factor = factor_of(by_hour.iter().copied(), call);
+            if factor <= 1.0 {
+                continue;
+            }
+            let is_same = |peak: &&mut PeakHours| peak.factor.total_cmp(&factor).is_eq();
+            match in_these.iter_mut().find(is_same) {
+                Some(peak) => peak.days.push(day),
+                None => in_these.push(PeakHours {
+                    days: vec![day],
+                    from: *from,
+                    to: *to,
+                    factor,
+                }),
+            }
+        }
+        peaks.append(&mut in_these);
+    }
+    peaks
+}
+
+fn multipliers(cost: &Value) -> impl Iterator<Item = &Value> {
+    let multipliers = cost.get("multipliers").and_then(Value::as_array);
+    multipliers.into_iter().flatten()
+}
+
+/// Whether a multiplier raises prices by the hour or the day of the week. One that depends on the
+/// length of a prompt too is left out, since the hours count for prompts of every length.
+fn raises_by_hour(multiplier: &Value) -> bool {
+    let raises = multiplier.get("factor").and_then(text_factor) > Some(1.0);
+    let names_an_hour = names_any(multiplier, &["utc_hours", "utc_days"]);
+    raises && names_an_hour && !names_any(multiplier, &["context"])
+}
+
+/// Whether one of `keys` stands anywhere in `value`.
+fn names_any(value: &Value, keys: &[&str]) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, inner)| keys.contains(&key.as_str()) || names_any(inner, keys)),
+        Value::Array(items) => items.iter().any(|item| names_any(item, keys)),
+        _ => false,
+    }
+}
+
+/// The times of the day at which a condition somewhere in `value` starts or stops to hold, with the
+/// start and the end of a day.
+fn hour_steps(value: &Value) -> BTreeSet<TimeOfDay> {
+    let own = value.get("utc_hours").and_then(Value::as_object);
+    let own = own.into_iter().flat_map(|bounds| bounds.values());
+    let own = own.filter_map(time_of_day);
+    let inner: Vec<&Value> = match value {
+        Value::Object(fields) => fields.values().collect(),
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    own.chain(inner.into_iter().flat_map(hour_steps))
+        .chain([TimeOfDay::START, TimeOfDay::END])
+        .collect()
+}
+
+fn time_of_day(text: &Value) -> Option<TimeOfDay> {
+    TimeOfDay::try_from(text.as_str()?.to_owned()).ok()
 }
 
 /// The lengths of a prompt, in tokens and the shortest first, past which a condition somewhere in
@@ -379,7 +465,7 @@ fn prompt_steps(cost: &Value) -> BTreeSet<u64> {
         .collect()
 }
 
-/// The highest text prices that `call` can be charged under `cost`.
+/// The highest text prices that `call` can be charged under `cost`, outside of its `peak_hours`.
 fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     let input = cost.pointer("/text/input")?;
     let output = cost.pointer("/text/output")?;
@@ -392,6 +478,7 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
         cache_read: read.unwrap_or(base_input),
         cache_write: write.unwrap_or(base_input),
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     };
     let mut thinking = number(output, "reasoning").unwrap_or(0.0);
     for over in overrides(input, call) {
@@ -411,23 +498,25 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     if write.is_none() {
         prices.cache_write = prices.cache_write.max(prices.input);
     }
-    let factor = cost
-        .get("multipliers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|multiplier| {
-            let factor = text_factor(multiplier.get("factor")?)?;
-            applies(multiplier.get("when")?, factor > 1.0, call).then_some(factor)
-        })
-        .product::<f64>();
+    let factor = factor_of(multipliers(cost).filter(|it| !raises_by_hour(it)), call);
     Some(Prices {
         input: prices.input * factor,
         output: prices.output * factor,
         cache_read: prices.cache_read * factor,
         cache_write: prices.cache_write * factor,
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     })
+}
+
+/// What `multipliers` make of the prices of `call` together.
+fn factor_of<'a>(multipliers: impl Iterator<Item = &'a Value>, call: Call<'_>) -> f64 {
+    multipliers
+        .filter_map(|multiplier| {
+            let factor = text_factor(multiplier.get("factor")?)?;
+            applies(multiplier.get("when")?, factor > 1.0, call).then_some(factor)
+        })
+        .product()
 }
 
 /// The price overrides of one `side` of a model's prices, in the order to apply them to `call`,
@@ -503,6 +592,8 @@ struct Call<'a> {
     today: &'a str,
     /// The length of its prompt in tokens.
     prompt: u64,
+    /// The day of the week and the time in UTC, or none for a price that has to hold at any.
+    hour: Option<(Day, TimeOfDay)>,
 }
 
 /// Whether a condition holds for one of Halter's calls.
@@ -510,7 +601,7 @@ struct Call<'a> {
 enum Truth {
     Yes,
     No,
-    /// It depends on something Halter can't know ahead, such as the hour of the call.
+    /// It depends on something Halter doesn't know, such as whether the day is a public holiday.
     Maybe,
 }
 
@@ -539,6 +630,12 @@ fn condition(key: &str, value: &Value, call: Call<'_>) -> Truth {
     match key {
         "date" => date(value, call.today),
         "context" => context(value, call.prompt),
+        "utc_days" => call.hour.map_or(Truth::Maybe, |(day, _)| {
+            serde_json::to_value(day).map_or(Truth::Maybe, |day| matches(value, &day))
+        }),
+        "utc_hours" => call
+            .hour
+            .map_or(Truth::Maybe, |(_, time)| hours(value, time)),
         // Halter asks for no service tier and no batch, and its requests go to a provider's
         // usual, global servers.
         "service_tier" => Truth::No,
@@ -628,6 +725,23 @@ fn context(bounds: &Value, prompt: u64) -> Truth {
         .fold(Truth::Yes, both)
 }
 
+/// Whether every bound of a condition on the time of the day holds at `time` and up to the next
+/// bound.
+fn hours(bounds: &Value, time: TimeOfDay) -> Truth {
+    let Some(bounds) = bounds.as_object() else {
+        return Truth::Maybe;
+    };
+    bounds
+        .iter()
+        .map(|(bound, at)| match (bound.as_str(), time_of_day(at)) {
+            ("gte", Some(at)) if time >= at => Truth::Yes,
+            ("lt", Some(at)) if time < at => Truth::Yes,
+            ("gte" | "lt", Some(_)) => Truth::No,
+            _ => Truth::Maybe,
+        })
+        .fold(Truth::Yes, both)
+}
+
 fn each<'a>(conditions: &'a Value, call: Call<'a>) -> impl Iterator<Item = Truth> + 'a {
     conditions
         .as_array()
@@ -695,6 +809,7 @@ mod tests {
                 cache_read: 0.2,
                 cache_write: 5.0,
                 long_prompts: Vec::new(),
+                peak_hours: Vec::new(),
             })
         );
         assert_eq!(claude.model.window_tokens, Some(1_000_000));
@@ -733,6 +848,7 @@ mod tests {
                     cache_read: 0.2,
                     cache_write: 5.0,
                 }],
+                peak_hours: Vec::new(),
             })
         );
     }
@@ -745,6 +861,7 @@ mod tests {
             cache_read: 0.5,
             cache_write: 1.5,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         };
         let mut claude = claude();
         claude.price_usd_per_million_tokens = Some(own.clone());
@@ -798,20 +915,28 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_is_priced_at_its_peak_hours_so_a_cap_never_under_counts() {
+    fn deepseek_costs_twice_as_much_in_its_peak_hours_on_weekdays() {
         let mut flash = deepseek("https://api.deepseek.com");
 
         fill_from_built_in(&mut flash, TODAY);
 
+        // A Chinese public holiday has no peak hours, and Halter doesn't know which days are.
+        let peak = |from: &str, to: &str| PeakHours {
+            days: Day::ALL[..5].to_vec(),
+            from: from.to_owned().try_into().unwrap(),
+            to: to.to_owned().try_into().unwrap(),
+            factor: 2.0,
+        };
         assert_eq!(
             flash.price_usd_per_million_tokens,
             Some(Prices {
-                input: 0.3,
-                output: 1.2,
-                cache_read: 0.006,
+                input: 0.15,
+                output: 0.6,
+                cache_read: 0.003,
                 // DeepSeek has no cache write price, so writes count as fresh input.
-                cache_write: 0.3,
+                cache_write: 0.15,
                 long_prompts: Vec::new(),
+                peak_hours: vec![peak("01:00", "04:00"), peak("06:00", "10:00")],
             })
         );
         assert_eq!(flash.model.window_tokens, Some(1_048_576));
@@ -972,10 +1097,108 @@ mod tests {
     fn a_discount_that_may_not_apply_is_left_out_and_a_rise_that_may_is_kept() {
         let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 2}},
             "multipliers": [
-                {"when": {"utc_hours": {"gte": "01:00"}}, "factor": 0.5},
-                {"when": {"utc_hours": {"lt": "04:00"}}, "factor": 3}]}"#;
+                {"when": {"holiday": {"equals": "CN"}}, "factor": 0.5},
+                {"when": {"holiday": {"equals": "US"}}, "factor": 3}]}"#;
 
         assert_eq!(prices_of(cost, TODAY).map(|p| p.input), Some(3.0));
+    }
+
+    /// The usual price of input with a list of `multipliers`, and its peak hours in short.
+    fn peaks_of(multipliers: &str) -> (f64, Vec<String>) {
+        let cost = format!(
+            r#"{{"text": {{"input": {{"price": 1}}, "output": {{"price": 2}}}},
+            "multipliers": [{multipliers}]}}"#
+        );
+        let prices = prices_of(&cost, TODAY).unwrap();
+        let short = |peak: &PeakHours| {
+            let PeakHours {
+                days,
+                from,
+                to,
+                factor,
+            } = peak;
+            format!("{days:?} {from}-{to} x{factor}")
+        };
+        (prices.input, prices.peak_hours.iter().map(short).collect())
+    }
+
+    #[test]
+    fn a_rise_by_the_hour_is_kept_apart_from_the_usual_prices() {
+        let all = format!("{:?}", Day::ALL);
+        for (multipliers, usual, peaks) in [
+            (
+                r#"{"when": {"utc_hours": {"gte": "22:30"}}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 22:30-24:00 x2")],
+            ),
+            (
+                r#"{"when": {"utc_days": {"in": ["sat", "sun"]}}, "factor": {"text": 2}}"#,
+                1.0,
+                vec!["[Sat, Sun] 00:00-24:00 x2".to_owned()],
+            ),
+            // Two that hold at once count together.
+            (
+                r#"{"when": {"utc_hours": {"lt": "02:00"}}, "factor": 2},
+                   {"when": {"utc_days": {"equals": "mon"}, "utc_hours": {"lt": "01:00"}}, "factor": 3}"#,
+                1.0,
+                vec![
+                    "[Mon] 00:00-01:00 x6".to_owned(),
+                    "[Tue, Wed, Thu, Fri, Sat, Sun] 00:00-01:00 x2".to_owned(),
+                    format!("{all} 01:00-02:00 x2"),
+                ],
+            ),
+            // One that goes by nothing else stays in the usual prices.
+            (
+                r#"{"when": {"utc_hours": {"lt": "02:00"}}, "factor": 2},
+                   {"when": {"holiday": {"equals": "CN"}}, "factor": 3}"#,
+                3.0,
+                vec![format!("{all} 00:00-02:00 x2")],
+            ),
+            // A discount by the hour is not counted on.
+            (
+                r#"{"when": {"utc_hours": {"lt": "02:00"}}, "factor": 0.5}"#,
+                1.0,
+                vec![],
+            ),
+            // Neither of the two can hold.
+            (
+                r#"{"when": {"utc_hours": {"lt": "02:00"}, "batch": {"equals": true}}, "factor": 2},
+                   {"when": {"utc_hours": {"lt": "02:00"}, "date": {"lt": "2026-01-01"}}, "factor": 2}"#,
+                1.0,
+                vec![],
+            ),
+            // Hours that can't be read may be any.
+            (
+                r#"{"when": {"utc_hours": {"around": "02:00"}}, "factor": 2}"#,
+                1.0,
+                vec![
+                    format!("{all} 00:00-02:00 x2"),
+                    format!("{all} 02:00-24:00 x2"),
+                ],
+            ),
+            (
+                r#"{"when": {"utc_hours": {"gte": "2am"}}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+            (
+                r#"{"when": {"utc_hours": "night"}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+        ] {
+            assert_eq!(peaks_of(multipliers), (usual, peaks), "{multipliers}");
+        }
+    }
+
+    #[test]
+    fn a_rise_by_the_hour_for_long_prompts_alone_counts_for_them_at_any_hour() {
+        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 1}},
+            "multipliers": [{"when": {"utc_hours": {"lt": "02:00"}, "context": {"gt": 1000}},
+                "factor": 2}]}"#;
+
+        assert_eq!(input_steps(cost), [(0, 1.0), (1_000, 2.0)]);
+        assert_eq!(prices_of(cost, TODAY).unwrap().peak_hours, []);
     }
 
     #[test]
@@ -1041,6 +1264,7 @@ mod tests {
                     cache_read: 0.05,
                     cache_write: 3.0,
                 }],
+                peak_hours: Vec::new(),
             })
         );
     }
@@ -1140,7 +1364,7 @@ mod tests {
                     "overrides": [{"when": {"context": {"gt": 1000}}, "price": 2}]},
                 "output": {"price": 1}},
             "multipliers": [
-                {"when": {"utc_hours": {"gte": "01:00"}}, "factor": 2},
+                {"when": {"holiday": {"equals": "CN"}}, "factor": 2},
                 {"when": {"context": {"gt": 5000}}, "factor": 3}]}"#;
 
         assert_eq!(input_steps(cost), [(0, 2.0), (1_000, 4.0), (5_000, 12.0)]);
@@ -1236,6 +1460,7 @@ mod tests {
             cache_read: 0.1,
             cache_write: 1.5,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         };
         claude.price_usd_per_million_tokens = Some(own);
         claude.model.window_tokens = Some(200_000);

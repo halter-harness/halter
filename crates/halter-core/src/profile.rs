@@ -1,5 +1,8 @@
 //! The profile: which model a session uses and how it is reached.
 
+use std::ops::RangeInclusive;
+
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +10,7 @@ use crate::compaction::LEAST_LIMIT;
 use crate::guards::Guards;
 use crate::key_store::{DEFAULT_NAME, valid_account_name};
 use crate::model::{Effort, Provider};
+use crate::peak_hours::{PeakHours, factor_during};
 use crate::sha256::is_sha256_hex;
 use crate::sha256::sha256_hex;
 use crate::unknown_key::first_unknown_key;
@@ -159,6 +163,11 @@ pub struct Prices {
     // Left out of the JSON when empty, so a profile without it keeps its hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub long_prompts: Vec<LongPromptPrices>,
+    /// The hours in which all of these are higher, those of long prompts included, or empty when
+    /// the hour makes no difference.
+    // Left out of the JSON when empty, for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peak_hours: Vec<PeakHours>,
 }
 
 /// The prices of a call whose prompt is longer than a number of tokens. They count for every token
@@ -257,6 +266,9 @@ pub enum ProfileError {
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
+    /// Peak hours that can't be, such as some that end before they start.
+    #[error("each of the peak_hours must {0}")]
+    BadPeakHours(&'static str),
 }
 
 impl Profile {
@@ -285,7 +297,7 @@ impl Profile {
                 .or_insert(toml::Value::Integer(DEFAULT_MAX_OUTPUT_TOKENS.into()));
         }
         fill_context_defaults(&mut table)?;
-        drop_empty_long_prompts(&mut table);
+        drop_empty_price_lists(&mut table);
         let given = serde_json::to_value(&table)
             .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
         let table = toml::Value::Table(table);
@@ -410,7 +422,24 @@ impl Profile {
 }
 
 impl Prices {
-    /// The prices of a call whose prompt is `tokens` long, counting all of its input.
+    /// The prices of a call whose prompt is `tokens` long, counting all of its input, and that
+    /// lasted `during`. One that is only partly in peak hours has their prices.
+    #[must_use]
+    pub fn for_a_call(&self, tokens: u64, during: &RangeInclusive<Timestamp>) -> Prices {
+        let factor = factor_during(&self.peak_hours, during);
+        let usual = self.for_a_prompt_of(tokens);
+        Prices {
+            input: usual.input * factor,
+            output: usual.output * factor,
+            cache_read: usual.cache_read * factor,
+            cache_write: usual.cache_write * factor,
+            long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
+        }
+    }
+
+    /// The prices of a call whose prompt is `tokens` long, counting all of its input, outside of
+    /// peak hours.
     #[must_use]
     pub fn for_a_prompt_of(&self, tokens: u64) -> Prices {
         let longer = self.long_prompts.iter();
@@ -422,6 +451,7 @@ impl Prices {
                 cache_read: long.cache_read,
                 cache_write: long.cache_write,
                 long_prompts: Vec::new(),
+                peak_hours: self.peak_hours.clone(),
             },
             None => Prices {
                 long_prompts: Vec::new(),
@@ -449,7 +479,7 @@ impl Prices {
         .chain(of_long_prompts);
         match prices.find(|(_, price)| !is_amount(*price)) {
             Some((which, _)) => Err(ProfileError::BadPrice(which)),
-            None => Ok(()),
+            None => self.peak_hours.iter().try_for_each(check_peak),
         }
     }
 }
@@ -459,14 +489,31 @@ fn share_of(window: u64, percent: u64) -> u64 {
     window.saturating_mul(percent) / 100
 }
 
-/// Takes out a list of prices for long prompts that has none in it. It says what leaving it out says,
-/// and the check for unknown keys looks for each key in the profile as written back, which has none.
-fn drop_empty_long_prompts(table: &mut toml::Table) {
+fn check_peak(peak: &PeakHours) -> Result<(), ProfileError> {
+    if peak.days.is_empty() {
+        return Err(ProfileError::BadPeakHours("name at least one day"));
+    }
+    if peak.from >= peak.to {
+        return Err(ProfileError::BadPeakHours("end later than they start"));
+    }
+    if !peak.factor.is_finite() || peak.factor < 1.0 {
+        return Err(ProfileError::BadPeakHours("have a factor of 1 or more"));
+    }
+    Ok(())
+}
+
+/// Takes out a list of long prompts' prices or of peak hours that has none in it. It says what
+/// leaving it out says, and the check for unknown keys looks for each key in the profile as written
+/// back, which has none.
+fn drop_empty_price_lists(table: &mut toml::Table) {
     let prices = table.get_mut("price_usd_per_million_tokens");
-    if let Some(prices) = prices.and_then(toml::Value::as_table_mut)
-        && prices.get("long_prompts") == Some(&toml::Value::Array(Vec::new()))
-    {
-        prices.remove("long_prompts");
+    let Some(prices) = prices.and_then(toml::Value::as_table_mut) else {
+        return;
+    };
+    for list in ["long_prompts", "peak_hours"] {
+        if prices.get(list) == Some(&toml::Value::Array(Vec::new())) {
+            prices.remove(list);
+        }
     }
 }
 

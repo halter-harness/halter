@@ -2053,6 +2053,7 @@ pub(crate) mod tests {
                     cache_read: 0.0,
                     cache_write: 0.0,
                     long_prompts: Vec::new(),
+                    peak_hours: Vec::new(),
                 }),
                 reads_pictures: Some(true),
             },
