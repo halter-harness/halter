@@ -11,7 +11,7 @@ const MOST_HEAD_BYTES: usize = 16 * 1024;
 const MOST_HEADERS: usize = 64;
 
 /// Headers that speak to the proxy or to this one connection, which are never passed on.
-const HOP_HEADERS: [&str; 5] = [
+pub(crate) const HOP_HEADERS: [&str; 5] = [
     "connection",
     "keep-alive",
     "proxy-authorization",
@@ -32,13 +32,15 @@ pub(crate) enum RequestKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RequestHead {
     pub(crate) kind: RequestKind,
-    method: String,
+    pub(crate) method: String,
     /// The `1` or `0` of `HTTP/1.1` or `HTTP/1.0`, passed on as the client sent it, so the
     /// server answers in a form the client reads.
-    minor_version: u8,
+    pub(crate) minor_version: u8,
     /// The request's target as sent: `host:port` for a tunnel, a URL otherwise.
     pub(crate) target: String,
-    headers: Vec<(String, Vec<u8>)>,
+    pub(crate) headers: Vec<(String, Vec<u8>)>,
+    /// Whether one of the first lines ends in a line feed with no carriage return before it.
+    pub(crate) has_bare_line_feed: bool,
     /// What followed the first lines, such as the start of a body or of a TLS handshake.
     pub(crate) rest: Vec<u8>,
 }
@@ -114,17 +116,32 @@ fn parse(read: &[u8]) -> Result<Option<RequestHead>, HeadError> {
             .iter()
             .map(|header| (header.name.to_owned(), header.value.to_owned()))
             .collect(),
+        has_bare_line_feed: has_bare_line_feed(&read[..length]),
         rest: read[length..].to_vec(),
     }))
 }
 
+fn has_bare_line_feed(lines: &[u8]) -> bool {
+    lines
+        .split(|&byte| byte == b'\n')
+        // What follows the last line feed is no line.
+        .rev()
+        .skip(1)
+        .any(|line| !line.ends_with(b"\r"))
+}
+
 impl RequestHead {
-    /// What the client sent to show the proxy that it may use it.
-    pub(crate) fn password_header(&self) -> Option<&[u8]> {
+    /// The values of the headers called `name`, whatever the case of their letters.
+    pub(crate) fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
         self.headers
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"))
+            .filter(move |(found, _)| found.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_slice())
+    }
+
+    /// What the client sent to show the proxy that it may use it.
+    pub(crate) fn password_header(&self) -> Option<&[u8]> {
+        self.values("proxy-authorization").next()
     }
 
     /// The first lines to send the host for a plain request: the path in place of the whole

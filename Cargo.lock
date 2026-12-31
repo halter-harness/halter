@@ -1348,6 +1348,7 @@ name = "halter-pages"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "jiff 1.1.1",
  "percent-encoding",
  "pulldown-cmark",
  "syntect",

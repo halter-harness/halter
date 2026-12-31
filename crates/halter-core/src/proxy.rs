@@ -23,7 +23,10 @@ use crate::proxy::password::ProxyPassword;
 use crate::proxy::request_head::{RequestHead, RequestKind, read_head};
 use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
+mod body_reader;
 pub mod listener;
+mod message_text;
+pub mod opened_request;
 pub mod password;
 pub mod public_hosts;
 mod request_head;
