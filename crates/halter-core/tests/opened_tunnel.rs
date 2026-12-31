@@ -141,6 +141,11 @@ struct Running {
 impl Running {
     /// A proxy that lets clients through to `server` and trusts servers signed by `trusted`.
     async fn start(server: &Server, trusted: &str) -> Running {
+        let trusted = TrustedServers::signed_by(trusted, clock());
+        Running::trusting(server, trusted.expect("the certificate is valid")).await
+    }
+
+    async fn trusting(server: &Server, trusted: TrustedServers) -> Running {
         let clock = clock();
         let rule = HostRule::new(&[server.named(), server.called(OTHER_NAME)], &[])
             .expect("the test host is valid");
@@ -150,8 +155,6 @@ impl Running {
             CertificateAuthority::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
                 .expect("an authority can be made");
         let certificate = authority.certificate().to_owned();
-        let trusted =
-            TrustedServers::signed_by(trusted, clock.clone()).expect("the certificate is valid");
         let keys = Arc::new(KeysInUse::default());
         let log = Arc::new(NetworkLog::default());
         let proxy = Proxy::new(rule, clock.clone(), lookup, 8, log).filling_in(
@@ -366,23 +369,28 @@ async fn a_tunnel_after_the_command_has_ended_stays_closed_to_the_proxy() {
 
 #[tokio::test]
 async fn a_server_whose_certificate_is_not_trusted_gets_no_request() {
-    within_3_seconds(async {
-        let mut server = Server::start().await;
-        let stranger = Server::start().await;
-        let proxy = Running::start(&server, &stranger.certificate).await;
-        let stand_in = proxy.start_command(&[&server.named()]);
-        let tunnel = proxy.tunnel(&server).await;
-        let mut client = Client::trusting(&proxy.authority)
-            .encrypt(tunnel, NAME)
-            .await
-            .unwrap();
-        let answer = exchange(&mut client, &login_with(&stand_in, &server)).await;
-        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
-        assert!(answer.contains(&server.named()), "{answer}");
-        assert!(answer.contains("certificate"), "{answer}");
-        assert!(server.requests.try_recv().is_err());
-    })
-    .await;
+    let stranger = Server::start().await;
+    for trusted in [
+        TrustedServers::signed_by(&stranger.certificate, clock()),
+        TrustedServers::of_this_machine(clock()),
+    ] {
+        within_3_seconds(async {
+            let mut server = Server::start().await;
+            let proxy = Running::trusting(&server, trusted.unwrap()).await;
+            let stand_in = proxy.start_command(&[&server.named()]);
+            let tunnel = proxy.tunnel(&server).await;
+            let mut client = Client::trusting(&proxy.authority)
+                .encrypt(tunnel, NAME)
+                .await
+                .unwrap();
+            let answer = exchange(&mut client, &login_with(&stand_in, &server)).await;
+            assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+            assert!(answer.contains(&server.named()), "{answer}");
+            assert!(answer.contains("certificate"), "{answer}");
+            assert!(server.requests.try_recv().is_err());
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
