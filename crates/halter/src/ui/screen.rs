@@ -2104,6 +2104,7 @@ pub(crate) mod tests {
     use crate::ui::item_lines::tests::LAID_OUT;
     use crate::ui::key_names::MAC;
     use crate::ui::listed_helpers::tests::a_record_with_helpers;
+    use crate::ui::model_page::BesideTheAdvisor;
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
@@ -2114,6 +2115,7 @@ pub(crate) mod tests {
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
+    use crate::ui::settings_page::PolicyFile;
     use crate::ui::settings_page::tests::{file as policy_file, in_force};
     use crate::ui::state::{Action, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
@@ -4583,6 +4585,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_advisor_is_picked_from_the_settings_and_its_row_stands_there_afterwards() {
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[DOWN; 13]);
+        assert_at_all_sizes("settings-advisor", &mut state);
+        let ask = Some(ScreenAction::Models(ModelsAsk::ShowForTheAdvisor));
+        press(&mut state, &[ENTER]);
+        assert_eq!(state.screen_action.take(), ask);
+        let choices = made_up_choices_with_keys_to_add();
+        let beside = BesideTheAdvisor {
+            session: Some(choices.used[0].profile.model.clone()),
+            advisor: None,
+        };
+        let page = ModelPage::for_the_advisor(choices, beside);
+        state.show_models_for_the_advisor(page.clone());
+        assert_at_all_sizes("advisor-models", &mut state);
+        press(&mut state, &[KeyCode::Char('r')]);
+        assert_eq!(state.screen_action.take(), ask);
+        // Escape leads back to the row, also from a page that was made anew.
+        state.show_models_for_the_advisor(page.clone());
+        press(&mut state, &[KeyCode::Esc, ENTER]);
+        assert_eq!(state.screen_action.take(), ask);
+
+        state.show_models_for_the_advisor(page);
+        press(&mut state, &[ENTER]);
+        let Some(ScreenAction::Settings(SettingsAsk::NameAdvisor(picked))) =
+            state.screen_action.take()
+        else {
+            panic!("a pick names the advisor");
+        };
+        assert!(state.settings_page().is_some());
+        let file = PolicyFile {
+            advisor: Some(Ok(picked.profile.model)),
+            ..policy_file("[advisor]\nprofile = \"~/.halter/advisor.toml\"\n")
+        };
+        state.show_settings(file, in_force(), None);
+        press(&mut state, &[DOWN; 14]);
+        assert_at_all_sizes("settings-advisor-model", &mut state);
+    }
+
+    #[test]
     fn the_allowed_hosts_are_listed_with_where_they_hold_and_one_can_be_added() {
         let mut state = on_the_settings_page(
             "[network]\nallowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]\n\
@@ -5112,6 +5154,9 @@ pub(crate) mod tests {
         }
         let back = text(&drawn(&mut state, 80, 24, "00:55.000"));
         assert!(back.contains("Choose a model"), "{back}");
+        press(&mut state, &[KeyCode::Char('r')]);
+        let again = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        assert_eq!(state.screen_action.take(), again);
         for (columns, whole) in [(76, true), (75, false)] {
             let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
             let says_all = page.contains("use this model, here and in new sessions");

@@ -47,6 +47,8 @@ pub(crate) enum WhyNot {
     NotLoaded,
     /// The user is asked about it each time, and there is no session yet that it could be for.
     AskedEachTime,
+    /// The user is asked about it each time, and the advisor is asked with no question.
+    NoAdvisor,
     /// Its server sends the conversation on, and only models on this machine are allowed.
     OnlyLocal,
 }

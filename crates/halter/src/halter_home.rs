@@ -74,6 +74,12 @@ pub(crate) fn profile_path(flag: Option<PathBuf>) -> Result<PathBuf, String> {
     }
 }
 
+/// The profile of the advisor that the user picks in the terminal UI: `advisor.toml` in Halter's home
+/// folder. The path is absolute, since the policy file names it.
+pub(crate) fn advisor_path() -> Result<PathBuf, String> {
+    std::path::absolute(halter_home()?.join("advisor.toml")).map_err(|why| why.to_string())
+}
+
 /// Where the terminal UI keeps the look the user chose: `ui.toml` in Halter's home folder.
 pub(crate) fn ui_settings_path() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("ui.toml"))

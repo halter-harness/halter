@@ -66,6 +66,10 @@ fn edited(
         PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
         PolicyChange::Explorers(on) => with_key(text, "explore", "enabled", *on),
         PolicyChange::Advisor(on) => with_key(text, "advisor", "enabled", *on),
+        PolicyChange::NamedAdvisor(advisor) => project
+            .as_written(&advisor.profile)
+            .and_then(|profile| with_key(text, "advisor", "profile", profile))
+            .and_then(|text| with_key(&text, "advisor", "enabled", advisor.enabled)),
         PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),
         PolicyChange::NewServer { name, place } => with_server(text, name, place),
         PolicyChange::GitHubConnection(connection) => {
@@ -444,6 +448,14 @@ impl ProjectFolder<'_> {
     /// The folder that a table's `path` names, where the project lies in it.
     fn folder(self, path: &str) -> Option<PathBuf> {
         applied_folder(&expand(path, self.home).ok()?, self.workspace)
+    }
+
+    /// `path` as a person would write it, or none when its name is not text.
+    fn as_written(self, path: &Path) -> Option<String> {
+        match self.home.and_then(|home| path.strip_prefix(home).ok()) {
+            Some(below) => Some(format!("~/{}", below.to_str()?)),
+            None => path.to_str().map(str::to_owned),
+        }
     }
 
     /// The project's folder as a person would write it, or none when its name is not text.

@@ -43,6 +43,7 @@ pub(super) fn row(choice: &ModelChoice, here: &OnThisMachine, theme: &Theme) -> 
         Some(WhyNot::NotLoaded) => (format!("no, load it in {program} first"), theme.quiet),
         Some(WhyNot::OnlyLocal) => (format!("no, it runs on {program}'s servers"), theme.quiet),
         Some(WhyNot::AskedEachTime) => ("no, not to start with".to_owned(), theme.quiet),
+        Some(WhyNot::NoAdvisor) => ("no, not as the advisor".to_owned(), theme.quiet),
     };
     let window = choice.window_tokens.map_or_else(String::new, window_words);
     vec![
@@ -83,6 +84,9 @@ pub(super) fn says(choice: &ModelChoice, here: &OnThisMachine) -> Vec<String> {
         Some(WhyNot::AskedEachTime) => says.push(format!(
             "Halter asks each time before a conversation goes to {id}, so new sessions can't start \
              with it. Start with another model, and /model changes to this one."
+        )),
+        Some(WhyNot::NoAdvisor) => says.push(format!(
+            "Halter asks each time before anything goes to {id}, so it can't be the advisor."
         )),
     }
     if here.leaves != Some(true) {

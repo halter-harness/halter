@@ -1,6 +1,5 @@
 //! The question before a conversation goes to a program on this machine for the first time.
 
-use halter_core::profile::Profile;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
@@ -8,7 +7,7 @@ use crate::local_models::{Asks, OnThisMachine};
 use crate::model_choices::{ModelChoice, Picked, PickedFor, is_one_model};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::plain;
-use crate::ui::model_page::{Asked, Drawn};
+use crate::ui::model_page::{Asked, Drawn, PicksFor};
 
 /// The question about one model, while it stands on the page.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +16,8 @@ pub(super) struct Question {
     picked: Picked,
     runs_on: String,
     here: OnThisMachine,
+    /// Whether it would advise sessions, and not go on with one.
+    is_for_the_advisor: bool,
     /// Since when it is in sight.
     shown_at: Option<Timestamp>,
     /// Whether the last draw had room for all of it.
@@ -24,18 +25,18 @@ pub(super) struct Question {
 }
 
 impl Question {
-    /// The question that `choice` needs answered first in a session that goes by the profile `now`,
-    /// or before the first session. None when it needs none.
+    /// The question that `choice` needs answered first where it is picked for `picks_for`. None when
+    /// it needs none, as for the model that the session goes by.
     pub(super) fn about(
         choice: &ModelChoice,
-        now: Option<&Profile>,
+        picks_for: &PicksFor,
         counts: PickedFor,
     ) -> Option<Question> {
         let model = &choice.profile.model;
-        if now.is_some_and(|now| {
-            is_one_model(model, &now.model)
-                && crate::stored_keys::address(model) == crate::stored_keys::address(&now.model)
-        }) {
+        if let PicksFor::Session(now) = picks_for
+            && is_one_model(model, &now.model)
+            && crate::stored_keys::address(model) == crate::stored_keys::address(&now.model)
+        {
             return None;
         }
         let here = choice.on_this_machine.clone()?;
@@ -43,6 +44,7 @@ impl Question {
             picked: choice.picked(counts),
             runs_on: choice.runs_on.clone(),
             here,
+            is_for_the_advisor: matches!(picks_for, PicksFor::Advisor(_)),
             shown_at: None,
             whole_in_sight: false,
         })
@@ -67,8 +69,9 @@ impl Question {
             return Asked::NotInSight;
         }
         let agreed = match &self.here.asks {
-            Asks::Once(server) => Some(server.clone()),
-            Asks::EachTime | Asks::No => None,
+            // A yes to less than a whole conversation says nothing of the next one.
+            Asks::Once(server) if !self.is_for_the_advisor => Some(server.clone()),
+            Asks::Once(_) | Asks::EachTime | Asks::No => None,
         };
         Asked::Use(Box::new(Picked {
             agreed,
@@ -78,7 +81,11 @@ impl Question {
 
     pub(super) fn draw(&self, page: &mut Drawn) {
         let from = page.lines.len();
-        page.title(&format!("Send this session to {}?", self.runs_on));
+        page.title(&if self.is_for_the_advisor {
+            format!("Let a model in {} advise?", self.runs_on)
+        } else {
+            format!("Send this session to {}?", self.runs_on)
+        });
         for words in self.words() {
             page.sentence(&words);
             page.gap(1);
@@ -94,9 +101,13 @@ impl Question {
                 "A program on port {port} lists models, and Halter can't tell which program it is."
             ),
         };
+        let gets = if self.is_for_the_advisor {
+            "your messages, what ran and a diff of what changed, each time the model asks"
+        } else {
+            "the whole conversation, with the files and the command output in it"
+        };
         let mut words = vec![format!(
-            "{who} Halter didn't start it and can't check it. It gets the whole conversation, with \
-             the files and the command output in it."
+            "{who} Halter didn't start it and can't check it. It gets {gets}."
         )];
         let id = plain(&self.picked.profile.model.id);
         match (self.here.leaves, self.here.program) {
@@ -111,7 +122,7 @@ impl Question {
                     .to_owned(),
             ),
         }
-        if matches!(self.here.asks, Asks::Once(_)) {
+        if matches!(self.here.asks, Asks::Once(_)) && !self.is_for_the_advisor {
             words.push("Halter remembers your yes for this server.".to_owned());
         }
         words
