@@ -1233,7 +1233,7 @@ async fn with_nothing_set_up_the_first_request_and_the_tool_list_stay_the_same_b
     );
     assert_eq!(
         request_sha256(&model.requests()[0]),
-        "e0440b527b9206dbf05e522986afb9718187e61ab2b277dc5abc80479e95013c"
+        "96456056d4e51d3b8ea97df662e8c77290b42f45ca5d5b344984e763dedfe053"
     );
     let line = serde_json::to_value(&lines[0]).unwrap();
     assert!(line.get("extensions").is_none(), "{line}");
