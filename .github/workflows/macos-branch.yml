@@ -22,8 +22,9 @@ jobs:
     runs-on: ${{ inputs.runner }}
     # An Intel Mac needs about 20 minutes to build alone. Apple silicon ones differ: the same check
     # took 13 minutes on one and more than 25 on another.
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: bash probe/run.sh
+      - run: rustup toolchain install
+      - run: scripts/check.sh
