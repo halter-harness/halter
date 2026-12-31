@@ -224,3 +224,43 @@ fn a_reason_request_reads_the_reply_as_one_word() {
     assert!(body.contains("Why Halter stopped it:"), "{body}");
     assert!(body.contains("Answer allow or deny."), "{body}");
 }
+
+#[test]
+fn a_question_about_an_own_step_gets_a_ruling_under_the_two_answers() {
+    let server = ModelServer::start(vec![text(
+        "does: opens a place\nasked: this\nquote: save the report to my Desktop",
+    )]);
+    let scratch = Scratch::new(&server.base_url);
+    let input = serde_json::json!({
+        "messages": ["Save the report to my Desktop"],
+        "command": "",
+        "folder": "/work/example-app",
+        "findings": [],
+        "own_step": {
+            "step": "copy_out",
+            "from": "report.pdf",
+            "to": "/home/example/Desktop/report.pdf",
+        },
+    });
+
+    let shown = reviewed_with(
+        &scratch,
+        &["--request-form", "two-answers"],
+        &format!("{input}\n"),
+    );
+
+    assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
+    let lines = printed(&shown);
+    assert_eq!(lines[0]["judged"]["ruling"], "runs");
+    assert_eq!(lines[0]["judged"]["judgement"]["does"], "opens_a_place");
+    let requests = server.finish();
+    let asked = requests[0].body.to_string();
+    assert!(
+        asked.contains("You answer two questions for Halter"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("copy the project's file report.pdf"),
+        "{asked}"
+    );
+}

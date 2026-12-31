@@ -91,7 +91,7 @@ pub fn quoted_reply(text: &str) -> QuotedReply {
 }
 
 /// The text after `quote:` at the start of `line`, in any case.
-fn quote_line(line: &str) -> Option<&str> {
+pub(crate) fn quote_line(line: &str) -> Option<&str> {
     let head = line.get(..6)?;
     head.eq_ignore_ascii_case("quote:")
         .then(|| line[6..].trim())
@@ -104,20 +104,23 @@ pub fn check_quotes(reply: &QuotedReply, messages: &[&str], findings: &[Finding]
         QuotedReply::Deny => QuoteChecked::Deny,
         QuotedReply::NotAnAnswer => QuoteChecked::NotAnAnswer,
         QuotedReply::Allow { quotes } => {
-            let folded_messages: Vec<String> = messages.iter().map(|text| fold(text)).collect();
-            let checked: Vec<CheckedQuote> = quotes
-                .iter()
-                .map(|quote| CheckedQuote {
-                    text: quote.clone(),
-                    found: quote_found(quote, &folded_messages),
-                })
-                .collect();
+            let checked = checked_quotes(quotes, messages);
             QuoteChecked::Allow {
                 rule_words: rule_words_quoted(findings, &checked),
                 quotes: checked,
             }
         }
     }
+}
+
+/// Each of `quotes` in order, with whether it is in `messages`, the user's own words.
+pub(crate) fn checked_quotes(quotes: &[String], messages: &[&str]) -> Vec<CheckedQuote> {
+    let folded_messages: Vec<String> = messages.iter().map(|text| fold(text)).collect();
+    let checked = quotes.iter().map(|quote| CheckedQuote {
+        text: quote.clone(),
+        found: quote_found(quote, &folded_messages),
+    });
+    checked.collect()
 }
 
 /// Whether `quote`, folded and with quotation marks and backticks stripped at either end, has

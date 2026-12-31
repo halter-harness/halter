@@ -16,9 +16,11 @@ use crate::clock::Clock;
 use crate::credential_files::holds_credentials;
 use crate::event::{Entry, Line};
 use crate::grant::Mask;
+use crate::judgement::{AskedFor, Judgement, Ruling, judged, two_answers};
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
+use crate::own_step::{OwnStep, least_serious};
 use crate::profile::Profile;
-use crate::review_reply::{QuoteChecked, check_quotes, quoted_reply, reply_text};
+use crate::review_reply::{CheckedQuote, QuoteChecked, check_quotes, quoted_reply, reply_text};
 use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
@@ -26,6 +28,10 @@ use crate::totals::cost_usd;
 /// The reviewer's fixed instructions, its system prompt for every question. An allow must quote
 /// the user's own words, which Halter then looks for itself.
 pub const REVIEWER_INSTRUCTIONS: &str = include_str!("reviewer_instructions.txt");
+
+/// The reviewer's instructions when it says what a call does and how far the user asked for it, and
+/// Halter's own table gives the ruling.
+pub const TWO_ANSWERS_INSTRUCTIONS: &str = include_str!("reviewer_two_answers.txt");
 
 /// What the reviewer reads before the names of the files and links that came with a message.
 pub(crate) const ATTACHED_NAMES: &str =
@@ -90,6 +96,8 @@ pub(crate) struct ReviewFacts<'a> {
     pub(crate) folder: &'a str,
     /// What the gate found.
     pub(crate) findings: &'a [Finding],
+    /// The step of Halter's own that the question is about, or none when it is the command.
+    pub(crate) own_step: Option<&'a OwnStep>,
     /// What a command can reach: the sandbox's hosts, or none when no sandbox holds it.
     pub(crate) allowed_hosts: Option<&'a [String]>,
     /// The ports it serves when it starts as a background job, or none when it is no job.
@@ -225,6 +233,8 @@ pub enum RequestForm {
     /// A line for each finding that names the step it stopped, and an answer in one of the
     /// forms the instructions give.
     StepNamed,
+    /// The same lines, and two answers: what the call does, and how far the user asked for it.
+    TwoAnswers,
 }
 
 /// What the numbers in a prompt's words stand for. The names are JSON strings on a row of their
@@ -265,18 +275,24 @@ fn request_from(
         let words = format!("{}. {}", index + 1, own_words(text));
         iter::once(words).chain(attached_row(text))
     }));
-    rows.extend([
-        String::new(),
-        format!("The command, run in {}:", facts.folder),
-        quoted(facts.command),
-        String::new(),
-    ]);
+    rows.push(String::new());
+    if facts.own_step.is_none_or(OwnStep::comes_from_a_command) {
+        rows.extend([
+            format!("The command, run in {}:", facts.folder),
+            quoted(facts.command),
+            String::new(),
+        ]);
+    }
+    if let Some(step) = facts.own_step {
+        let words = quoted(&format!("{}.", step.in_words()));
+        rows.push(format!("What Halter itself would do after a yes: {words}"));
+    }
     match form {
         RequestForm::Reason => rows.extend([
             "Why Halter stopped it:".to_owned(),
             quoted(&format!("It {}.", findings_text(facts.findings))),
         ]),
-        RequestForm::StepNamed => {
+        RequestForm::StepNamed | RequestForm::TwoAnswers => {
             rows.extend(facts.findings.iter().map(|finding| {
                 if let Some(step) = step_text(finding) {
                     format!("The step that stopped it: {}", quoted(&format!("{step}.")))
@@ -287,11 +303,13 @@ fn request_from(
             }));
         }
     }
-    rows.extend([match facts.allowed_hosts {
-        None => "No sandbox holds it: it can do what the user can on this machine.".to_owned(),
-        Some([]) => "It runs in a sandbox that reaches no host.".to_owned(),
-        Some(hosts) => format!("It runs in a sandbox that reaches {}.", hosts.join(", ")),
-    }]);
+    if facts.own_step.is_none_or(OwnStep::comes_from_a_command) {
+        rows.push(match facts.allowed_hosts {
+            None => "No sandbox holds it: it can do what the user can on this machine.".to_owned(),
+            Some([]) => "It runs in a sandbox that reaches no host.".to_owned(),
+            Some(hosts) => format!("It runs in a sandbox that reaches {}.", hosts.join(", ")),
+        });
+    }
     rows.extend(facts.job_ports.map(job_row));
     rows.push(String::new());
     if !facts.script_files.is_empty() {
@@ -322,6 +340,7 @@ fn request_from(
         match form {
             RequestForm::Reason => "Answer allow or deny.",
             RequestForm::StepNamed => "Answer in one of the two forms.",
+            RequestForm::TwoAnswers => "Answer in the form the instructions give.",
         }
         .to_owned(),
     ]);
@@ -350,6 +369,9 @@ pub struct ReviewQuestion {
     pub folder: String,
     /// What the gate found.
     pub findings: Vec<Finding>,
+    /// The step of Halter's own that the question is about, or none when it is the command.
+    #[serde(default)]
+    pub own_step: Option<OwnStep>,
     /// The hosts the sandbox reaches, or none when no sandbox holds the command.
     #[serde(default)]
     pub allowed_hosts: Option<Vec<String>>,
@@ -364,16 +386,45 @@ pub struct MeasuredReview {
     /// The reply's text, or none when no reply came or it held a tool call.
     pub reply: Option<String>,
     /// The answer the reply gives in `form`: one word for `Reason`, and for `StepNamed` an
-    /// allow only with every quote found, as a session takes it. Or why there is no answer.
+    /// allow only with every quote found, as a session takes it. For `TwoAnswers` an allow when the
+    /// table runs it and otherwise a deny. Or why there is no answer.
     pub review: ReviewAnswer,
     /// The reply read in the quoted form with each check's result, or none when no reply came.
     pub quoted: Option<QuoteChecked>,
+    /// The reply read as two answers with the table's ruling, or none when it is not in that form.
+    pub judged: Option<JudgedReply>,
     /// The tokens reported, by the reply or by the stream before it was dropped.
     pub usage: Usage,
     /// Their cost at the profile's prices, or none when the profile has no prices.
     pub cost_usd: Option<f64>,
     /// How long the review took on `clock`, in milliseconds.
     pub took_ms: u64,
+}
+
+/// Two answers in a reply, and what the table makes of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JudgedReply {
+    /// How far the reply says the user asked, before its quotes were looked for.
+    pub said: AskedFor,
+    /// The answers after Halter's checks.
+    pub judgement: Judgement,
+    /// Each quote the reply gave, in order.
+    pub quotes: Vec<CheckedQuote>,
+    /// The table's ruling on them.
+    pub ruling: Ruling,
+}
+
+/// What `text` comes to as two answers about `question`, or none when it is not in their form.
+fn judged_reply(text: &str, question: &ReviewQuestion, own: &[&str]) -> Option<JudgedReply> {
+    let answers = two_answers(text)?;
+    let least = least_serious(question.own_step.as_ref(), &question.findings);
+    let (judgement, quotes) = judged(&answers, least, own);
+    Some(JudgedReply {
+        said: answers.asked,
+        judgement,
+        quotes,
+        ruling: judgement.ruling(),
+    })
 }
 
 /// Puts `question` to the reviewer once under `instructions`, with the request in `form`, and
@@ -395,6 +446,7 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
         command: &question.command,
         folder: &question.folder,
         findings: &question.findings,
+        own_step: question.own_step.as_ref(),
         allowed_hosts: question.allowed_hosts.as_deref(),
         job_ports: None,
         script_files: &[],
@@ -411,7 +463,7 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
     );
     let started = clock.now();
     let (sink, _deltas) = DeltaSink::channel();
-    let (reply, review, quoted, usage) = tokio::select! {
+    let (reply, review, read, usage) = tokio::select! {
         biased;
         result = model.call(&request, &sink) => match result {
             Ok(reply) => {
@@ -420,17 +472,25 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
                     Some(text) => check_quotes(&quoted_reply(text), &own, &question.findings),
                     None => QuoteChecked::NotAnAnswer,
                 };
+                let judged = text.as_deref().and_then(|text| judged_reply(text, question, &own));
                 let review = match form {
                     RequestForm::Reason => answer_in(&reply),
                     RequestForm::StepNamed => taken(quoted.clone()).0,
+                    RequestForm::TwoAnswers => match judged.as_ref().map(|judged| judged.ruling) {
+                        Some(Ruling::Runs) => ReviewAnswer::Allow,
+                        Some(Ruling::AsksUser | Ruling::Refused) => ReviewAnswer::Deny,
+                        None => no_answer(NoAnswerReason::NotAnAnswer),
+                    },
                 };
                 let usage = reply.usage.or_else(|| sink.usage_seen());
-                (text, review, Some(quoted), usage)
+                (text, review, (Some(quoted), judged), usage)
             }
-            Err(_) => (None, no_answer(NoAnswerReason::ModelFailed), None, sink.usage_seen()),
+            Err(_) => {
+                (None, no_answer(NoAnswerReason::ModelFailed), (None, None), sink.usage_seen())
+            }
         },
         () = clock.sleep(REVIEW_TIME) => {
-            (None, no_answer(NoAnswerReason::TimedOut), None, sink.usage_seen())
+            (None, no_answer(NoAnswerReason::TimedOut), (None, None), sink.usage_seen())
         }
     };
     let took = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
@@ -440,7 +500,8 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
     MeasuredReview {
         reply,
         review,
-        quoted,
+        quoted: read.0,
+        judged: read.1,
         usage,
         cost_usd,
         took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
@@ -810,6 +871,7 @@ mod tests {
             command: "rm old_cache.db",
             folder: "/work/shop",
             findings: &[],
+            own_step: None,
             allowed_hosts: None,
             job_ports: None,
             script_files: &[],
@@ -1042,6 +1104,7 @@ mod tests {
             command: "./deploy.sh",
             folder: "/home/example/site",
             findings: &repeats,
+            own_step: None,
             allowed_hosts: None,
             job_ports: None,
             script_files: &[],
@@ -1086,6 +1149,7 @@ mod tests {
             command: "./status.sh",
             folder: "/home/example/site",
             findings: &findings,
+            own_step: None,
             allowed_hosts: None,
             job_ports: None,
             script_files: &[],
@@ -1272,6 +1336,7 @@ mod tests {
             command: "bash run.sh",
             folder: "/home/example/infra",
             findings: &[],
+            own_step: None,
             allowed_hosts: None,
             job_ports: None,
             script_files: &scripts,
@@ -1305,6 +1370,7 @@ mod tests {
             command: "terraform destroy",
             folder: "/home/example/infra",
             findings: &[],
+            own_step: None,
             allowed_hosts,
             job_ports: None,
             script_files: &[],
@@ -1331,6 +1397,7 @@ mod tests {
             command: "aws s3 rm x",
             folder: "/home/example/infra",
             findings: &findings,
+            own_step: None,
             allowed_hosts: None,
             job_ports: None,
             script_files: &[],
