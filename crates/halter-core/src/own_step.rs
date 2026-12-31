@@ -95,6 +95,7 @@ impl OwnStep {
             | Finding::GrantAfterOutsideText { .. }
             | Finding::SearchNotChosen
             | Finding::AddressNotGiven
+            | Finding::RunsOutside
             | Finding::RepeatsUnanswered { .. } => None,
         }
     }

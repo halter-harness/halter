@@ -10,7 +10,7 @@ use crate::model::Block;
 use crate::tool::edit::EditInput;
 
 /// A shell command's time limit when the call sets none.
-const SHELL_DEFAULT_SECONDS: u64 = 120;
+pub(crate) const SHELL_DEFAULT_SECONDS: u64 = 120;
 
 /// The longest time limit a call may set for a shell command.
 pub(crate) const SHELL_MOST_SECONDS: u64 = 3_600;

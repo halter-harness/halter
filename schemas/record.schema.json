@@ -3616,6 +3616,19 @@
           ]
         },
         {
+          "description": "The call would run a command outside the sandbox.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "runs_outside"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {

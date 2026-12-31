@@ -430,6 +430,7 @@ fn findings_are_written_under_finding_with_their_details() {
             Finding::CopiesOut { opens: None },
             json!({"finding": "copies_out"}),
         ),
+        (Finding::RunsOutside, json!({"finding": "runs_outside"})),
         (
             Finding::RepeatsUnanswered {
                 started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
@@ -452,6 +453,7 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::CopiesOut { .. }
             | Finding::Pushes(_)
             | Finding::Installs { .. }
+            | Finding::RunsOutside
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);

@@ -21,10 +21,12 @@ use halter_core::skills::SKILLS_VARIABLE;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 
+use halter_core::more_tools::MoreTools;
 use halter_core::reviewer::Reviewer;
+use halter_core::run_outside::RUN_OUTSIDE;
 
 use crate::adapter::{Adapter, ForSession};
-use crate::additions::{Addition, given};
+use crate::additions::{Added, Addition, given};
 use crate::advisor_setup::advisor_for_a_resume;
 use crate::brew_setup::brew_for_a_resume;
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
@@ -44,6 +46,7 @@ use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_the_grants_of, make_session_temp,
     remove_session_temp, workspace_access,
 };
+use crate::outside_setup::{COMMANDS_CAN_RUN_OUTSIDE, outside_commands};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -232,10 +235,9 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let credentials = Credentials::of_this_user();
     let prepare_to_run = prepare_where(person.clone(), &credentials);
     let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
-    let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         let session = ForSession::of(session_id, setting_of(sandbox));
-        who_answers(flag, policy, &session, &person, now)
+        who_answers(flag, policy, &session, &person, SystemClock.now())
     };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
@@ -275,7 +277,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         (&person, when_asked),
         decision.as_ref(),
     )?;
-    let added = given(
+    let mut added = given(
         additions,
         &policy,
         sandbox,
@@ -284,6 +286,8 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         &model,
         &person,
     )?;
+    let boundary = (&policy, sandbox, when_asked);
+    take_outside(&mut added, boundary, &mut stopped, sessions_dir)?;
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model, &policy, &person),
         halter: build_info(),
@@ -319,6 +323,32 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         .concat(),
         credentials,
     })
+}
+
+/// Gives the session `stopped` the tool that runs a failed command again outside the sandbox when it goes
+/// on in the mode bypass. A session that began in another one has it offered to its model here.
+fn take_outside(
+    added: &mut Added,
+    (policy, sandbox, when_asked): (&Policy, Option<&SessionSandbox>, WhenAsked),
+    stopped: &mut StoppedSession,
+    sessions_dir: &Path,
+) -> Result<(), Outcome> {
+    let hidden = hidden_keys(key_variables(stopped.lines()), policy);
+    let workspace = Path::new(&stopped.manifest().workspace);
+    let Some(tool) = outside_commands(sandbox, when_asked, workspace, sessions_dir, &hidden) else {
+        return Ok(());
+    };
+    let mut offered = stopped.manifest().tools.iter();
+    if offered.all(|spec| spec.name != RUN_OUTSIDE) {
+        let more = MoreTools {
+            specs: vec![tool.spec.clone()],
+            ..MoreTools::default()
+        };
+        stopped.offer(more, SystemClock.now())?;
+    }
+    added.tools.push(tool);
+    added.notices.push(COMMANDS_CAN_RUN_OUTSIDE.to_owned());
+    Ok(())
 }
 
 /// Opens the session with what was `prepared` for it, or else with what `prepare` makes once it is

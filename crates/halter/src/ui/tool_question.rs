@@ -94,7 +94,8 @@ fn why(finding: &Finding) -> String {
         | Finding::AddressNotGiven
         | Finding::CopiesOut { .. }
         | Finding::Pushes(_)
-        | Finding::Installs { .. } => {
+        | Finding::Installs { .. }
+        | Finding::RunsOutside => {
             let found = findings_text(std::slice::from_ref(finding));
             with_unseen_written_out(&format!("It {found}."))
         }

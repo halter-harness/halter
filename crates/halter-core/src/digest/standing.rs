@@ -11,6 +11,7 @@ use crate::event::{Entry, ToolStatus};
 use crate::model::Block;
 use crate::past_calls::PastCall;
 use crate::receipt::{LeftAlonePath, Receipt, RewindKind};
+use crate::run_outside::command_outside;
 use crate::tool_call::{Checked, check};
 use crate::user_check::{Verdict, verdict};
 
@@ -259,8 +260,10 @@ impl ChangedFiles {
 
 impl Stood<'_> {
     fn take_in_call(&mut self, of: &ToDigest<'_>, call: &PastCall<'_>, is_leaving: bool) {
-        let checked = match call.block {
-            Block::ToolCall { name, input, .. } => check(name, input),
+        let (checked, outside) = match call.block {
+            Block::ToolCall { name, input, .. } => {
+                (check(name, input), command_outside(name, input))
+            }
             Block::Text { .. } | Block::MalformedToolCall { .. } => return,
         };
         let changed = of.changed.get(&call.number);
@@ -279,7 +282,14 @@ impl Stood<'_> {
         for file in files {
             self.files.add(call.number, What::File(file));
         }
-        if let Checked::Shell { command, .. } = checked
+        let command = match checked {
+            Checked::Shell { command, .. } => Some(command),
+            Checked::Edit { .. }
+            | Checked::Job { .. }
+            | Checked::Other { .. }
+            | Checked::Rejected(_) => outside,
+        };
+        if let Some(command) = command
             && call.started
             && is_leaving
         {

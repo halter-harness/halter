@@ -44,6 +44,7 @@ fn effects(command: &str) -> Vec<Effect> {
                 | Finding::CopiesOut { .. }
                 | Finding::Pushes(_)
                 | Finding::Installs { .. }
+                | Finding::RunsOutside
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
@@ -760,6 +761,7 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
                 | Finding::CopiesOut { .. }
                 | Finding::Pushes(_)
                 | Finding::Installs { .. }
+                | Finding::RunsOutside
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),

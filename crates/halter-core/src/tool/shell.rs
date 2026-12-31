@@ -1622,7 +1622,7 @@ async fn seatbelt_ending(
 }
 
 /// How bash ended, from what waiting for it returned.
-fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
+pub(crate) fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {
             (Some(code), _) => Ending::Exited(code),
@@ -1922,7 +1922,7 @@ const TIME_IS_SAID_FROM: Duration = Duration::from_secs(10);
 
 /// The text the model reads: how the command, which ran for `duration`, ended, then what it
 /// printed.
-fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
+pub(crate) fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
     let headline = Headline { ending, duration };
     if let Ending::CouldNotStart(_) = ending {
         return headline.to_string();

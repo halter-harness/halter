@@ -347,6 +347,11 @@ impl SessionSandbox {
         &self.relied_on
     }
 
+    /// Whether commands may change the workspace.
+    pub fn lets_the_workspace_change(&self) -> bool {
+        self.rules.workspace_access == WorkspaceAccess::Writable
+    }
+
     /// Whether commands can write in `folder` or in one inside or around it.
     pub fn is_open_around(&self, folder: &Path) -> bool {
         self.rules

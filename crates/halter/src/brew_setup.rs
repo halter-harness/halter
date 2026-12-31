@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use halter_core::added_tool::AddedTool;
 use halter_core::brew::{BREW_INSTALL, Brew, Homebrew, USUAL_PLACE};
 use halter_core::clock::SystemClock;
-use halter_core::policy::USER_POLICY_FILE;
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
-use crate::halter_home::{halter_home, home_folder};
+use crate::halter_home::home_folder;
+use crate::thin_wall_setup::BehindTheWall;
 use crate::yes_to_own_step::YesToOwnStep;
 
 /// The tool for a new session whose commands run in `sandbox`, or none when Halter adds no
@@ -53,40 +53,22 @@ fn on_this_machine(sandbox: &SessionSandbox, sessions_dir: &Path) -> Option<Adde
     {
         return None;
     }
-    let halter_home = halter_home().ok()?;
-    // It may be a link to a file elsewhere.
-    let policy = halter_home.join(USER_POLICY_FILE);
-    let kept = sandbox.relied_on().iter().cloned().chain([policy]);
-    let kept: Vec<PathBuf> = kept.filter(|file| file.exists()).collect();
-    let closed = [halter_home, sessions_dir.to_owned()];
-    let brew = kept_from(homebrew, &closed, &kept)?;
+    let brew = kept_from(homebrew, &BehindTheWall::of(sandbox, sessions_dir)?)?;
     Some(brew.tool())
 }
 
-/// `homebrew` behind a wall round the folders `closed`, which also keeps the files `kept`.
+/// `homebrew` behind the wall round `kept`.
 #[cfg(target_os = "linux")]
-fn kept_from(
-    homebrew: Homebrew,
-    closed: &[PathBuf],
-    kept: &[PathBuf],
-) -> Option<Brew<SystemClock>> {
-    use crate::os_sandbox::installed_bubblewrap;
-    use halter_core::sandbox::thin_wall::ThinWall;
-
-    let wall = ThinWall::of_bubblewrap(&installed_bubblewrap().ok()?, closed, kept).ok()?;
+fn kept_from(homebrew: Homebrew, kept: &BehindTheWall) -> Option<Brew<SystemClock>> {
+    let wall = kept.wall()?;
     let variables: Vec<_> = std::env::vars_os().collect();
     Some(Brew::new(homebrew, Some(wall), &variables, SystemClock))
 }
 
-/// `homebrew` as it is, when its own sandbox keeps the folders `closed` and the files `kept` from
-/// being changed.
+/// `homebrew` as it is, when its own sandbox keeps what is `kept` from being changed.
 #[cfg(not(target_os = "linux"))]
-fn kept_from(
-    homebrew: Homebrew,
-    closed: &[PathBuf],
-    kept: &[PathBuf],
-) -> Option<Brew<SystemClock>> {
-    let mut places = closed.iter().chain(kept);
+fn kept_from(homebrew: Homebrew, kept: &BehindTheWall) -> Option<Brew<SystemClock>> {
+    let mut places = kept.closed.iter().chain(&kept.kept);
     if places.any(|place| homebrew.may_let_packages_change(place)) {
         return None;
     }

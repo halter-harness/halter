@@ -65,6 +65,7 @@ use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
+use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
     recorded_when_asked,
@@ -676,6 +677,9 @@ const CHECK_STEP: &str = "check";
 
 /// What stands in front of the command in the steps of the check.
 pub(crate) const CHECK_START: &str = "check ";
+
+/// What follows the command in the step of one that ran outside the sandbox.
+const OUTSIDE_THE_SANDBOX: &str = " (outside the sandbox)";
 
 /// When the check runs, for the user who names one.
 pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and each time the model \
@@ -2058,7 +2062,7 @@ impl State {
             }
             _ => Item::Command {
                 mark: match name {
-                    "shell" => marks::COMMAND,
+                    "shell" | RUN_OUTSIDE => marks::COMMAND,
                     VIEW => marks::PICTURE,
                     _ => marks::TOOL,
                 },
@@ -2076,6 +2080,7 @@ impl State {
                     PUSH if input["force"] == true => {
                         format!("{name} {} with force", text("branch"))
                     }
+                    RUN_OUTSIDE => format!("{}{OUTSIDE_THE_SANDBOX}", text("command")),
                     BREW_INSTALL => format!("{name} {}", text("formula")),
                     PUSH => format!("{name} {}", text("branch")),
                     _ => format!("{name} {input}"),
@@ -2126,7 +2131,9 @@ impl State {
                 let is_completed = ended.status == ToolStatus::Completed;
                 // Only a command has an exit code, and the check is one.
                 let ran = match *mark {
-                    marks::COMMAND => Some(command.as_str()),
+                    marks::COMMAND => {
+                        Some(command.strip_suffix(OUTSIDE_THE_SANDBOX).unwrap_or(command))
+                    }
                     marks::CHECK => command.strip_prefix(CHECK_START),
                     _ => None,
                 };
@@ -7186,6 +7193,11 @@ mod tests {
                 "push fix-dates with force",
             ),
             (BREW_INSTALL, json!({"formula": "jq"}), "brew_install jq"),
+            (
+                RUN_OUTSIDE,
+                json!({"command": "make deploy"}),
+                "make deploy (outside the sandbox)",
+            ),
         ] {
             let mut state = working();
             state.take_event(own_call_started(3, "00:02.000", "call_1", (name, &input)));
@@ -7262,7 +7274,7 @@ mod tests {
 
     #[test]
     fn the_result_of_a_step_comes_from_its_command_and_what_that_printed() {
-        use crate::ui::sample::{call_finished, command_started};
+        use crate::ui::sample::{call_finished, command_started, own_call_started};
         let mut state = working();
         let failed = "exit code 0\n1 failed, 5 passed in 0.1s";
         state.take_event(command_started(3, "00:02.000", "c1", "check pytest | tail"));
@@ -7274,8 +7286,19 @@ mod tests {
         let whole_command = CommandResult::new("check pytest | tail", 0, failed);
         assert_eq!((end.passed, end.result), (false, Some(whole_command)));
 
-        state.take_event(command_started(5, "00:04.000", "c2", "pytest"));
-        let ended = call_finished(6, "00:05.000", "c2", "timed_out", failed, Some(0), None);
+        let outside = serde_json::json!({"command": "pytest | tail"});
+        let started = own_call_started(5, "00:03.000", "c1", (RUN_OUTSIDE, &outside));
+        state.take_event(started);
+        let passed = "6 passed in 0.1s";
+        let ended = call_finished(6, "00:03.500", "c1", "completed", passed, Some(0), None);
+        state.take_event(ended);
+        let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+            panic!("the command has an end: {:?}", state.items);
+        };
+        assert!(end.passed, "{:?}", end.result);
+
+        state.take_event(command_started(7, "00:04.000", "c2", "pytest"));
+        let ended = call_finished(8, "00:05.000", "c2", "timed_out", failed, Some(0), None);
         state.take_event(ended);
         let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
             panic!("the command has an end: {:?}", state.items);

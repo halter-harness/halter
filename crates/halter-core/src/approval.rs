@@ -91,6 +91,7 @@ pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
                 | Finding::CopiesOut { .. }
                 | Finding::Pushes(_)
                 | Finding::Installs { .. }
+                | Finding::RunsOutside
         )
     })
 }
@@ -175,6 +176,8 @@ pub enum Finding {
         /// What it would bring, in Homebrew's words, one row each.
         plan: Vec<String>,
     },
+    /// The call would run a command outside the sandbox.
+    RunsOutside,
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {

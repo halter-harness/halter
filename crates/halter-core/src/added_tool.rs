@@ -80,6 +80,17 @@ pub struct AddedTool {
     pub runner: ToolRunner,
 }
 
+impl AddedTool {
+    /// The name that a hook of the user's names for the calls to it. A hook that guards commands has to
+    /// see each one, wherever it runs.
+    pub(crate) fn name_for_hooks(&self) -> &str {
+        match self.own {
+            Some(OwnTool::RunOutside) => "shell",
+            _ => &self.spec.name,
+        }
+    }
+}
+
 /// What carries out the calls to a tool beyond the shell and the edit tool.
 #[derive(Debug, Clone)]
 pub enum ToolRunner {
@@ -135,6 +146,8 @@ pub enum OwnTool {
     Push,
     /// The one that installs a program with Homebrew.
     BrewInstall,
+    /// The one that runs a command again outside the sandbox.
+    RunOutside,
     /// The one that shows the model a picture or a PDF.
     View,
     /// One that asks a helper.
@@ -221,6 +234,13 @@ pub enum CallEnding {
         text: String,
         /// Whether the tool said it failed.
         is_error: bool,
+    },
+    /// A command ran to its end.
+    CommandEnded {
+        /// What the model reads: how it ended and what it printed.
+        text: String,
+        /// Its exit code. Any other than 0 means that it failed.
+        exit_code: i32,
     },
     /// A file was opened. The session saves what was made of it and tells the model of it.
     Viewed(Box<Viewed>),

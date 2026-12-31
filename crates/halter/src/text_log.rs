@@ -16,6 +16,7 @@ use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
+use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::tool::edit::named_file;
 use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
@@ -304,9 +305,11 @@ fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<&'a str> {
                     name,
                     input,
                     ..
-                } if call_id == ended => {
-                    Some(input["command"].as_str().filter(|_| name == "shell"))
-                }
+                } if call_id == ended => Some(
+                    input["command"]
+                        .as_str()
+                        .filter(|_| name == "shell" || name == RUN_OUTSIDE),
+                ),
                 _ => None,
             })?
         }
@@ -480,6 +483,7 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
 fn tool_call(name: &str, input: &Value) -> String {
     let call = match (name, input["command"].as_str(), named_file(input)) {
         ("shell", Some(command), _) => format!("$ {command}\n"),
+        (RUN_OUTSIDE, Some(command), _) => format!("$ {command} (outside the sandbox)\n"),
         ("edit", _, Some(path)) => format!("edit {path}\n"),
         _ => format!("{name} {input}\n"),
     };
@@ -628,6 +632,7 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
         Finding::CopiesOut { .. } => "copies a file out of the project".to_owned(),
         Finding::Installs { .. } => "installs a program with Homebrew".to_owned(),
+        Finding::RunsOutside => "runs outside the sandbox".to_owned(),
         Finding::Pushes(facts) => {
             let what = if facts.erases.is_some() {
                 "erases commits of"
@@ -1377,6 +1382,8 @@ mod tests {
             line(8, at, "check_finished", checked),
             own_call_started(9, at, "c3", ("tracker__run", &asked)),
             ends(10, "c3", ""),
+            own_call_started(11, at, "c4", (RUN_OUTSIDE, &asked)),
+            ends(12, "c4", "1 failed in 0.1s"),
         ];
         let lines: Vec<Line> = events
             .into_iter()
@@ -1397,6 +1404,7 @@ mod tests {
                 ", exit code 0, result not known",
                 ", exit code 0, 2 passed",
                 ", exit code 0",
+                ", exit code 0, 1 failed",
             ]
         );
     }
@@ -1649,6 +1657,16 @@ mod tests {
         assert_eq!(
             tool_call("web_search", &input),
             "web_search {\"query\":\"413\\u{9b}2J\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_command_outside_the_sandbox_is_told_from_one_inside() {
+        let input = serde_json::json!({"command": "make deploy"});
+        assert_eq!(tool_call("shell", &input), "$ make deploy\n");
+        assert_eq!(
+            tool_call(RUN_OUTSIDE, &input),
+            "$ make deploy (outside the sandbox)\n"
         );
     }
 

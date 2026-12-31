@@ -37,6 +37,7 @@ use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
+use crate::outside_setup::{COMMANDS_CAN_RUN_OUTSIDE, outside_commands};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::push_setup::push_for_a_new_session;
@@ -147,6 +148,7 @@ fn ready_as(
         in_sandbox,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
         (&person, who_answers),
+        &hidden_env,
     )?;
     let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
     added.tools.extend(tools);
@@ -234,13 +236,15 @@ impl Added {
 }
 
 /// The hooks and the tools for showing and copying files, of the MCP servers, of the web search and for
-/// proposing notes that the session in these `places` gets, or why it can't start.
+/// proposing notes that the session in these `places` gets, or why it can't start. A command outside the
+/// sandbox never gets the variables named in `hidden_env`.
 pub(crate) fn added_tools(
     policy: &Policy,
     places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
     asking: AskingAboutSearch,
     (person, when_asked): (&PersonAt, WhenAsked),
+    hidden_env: &[String],
 ) -> Result<Added, Outcome> {
     let SandboxPlaces {
         workspace,
@@ -258,11 +262,16 @@ pub(crate) fn added_tools(
     let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, yes);
     let brew = brew_for_a_new_session(sandbox, sessions_dir, yes);
     let push = push_for_a_new_session(policy, sandbox, credentials, yes);
+    let outside = outside_commands(sandbox, when_asked, workspace, sessions_dir, hidden_env);
+    let about_outside = outside
+        .as_ref()
+        .map(|_| COMMANDS_CAN_RUN_OUTSIDE.to_owned());
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let tools = view
         .chain(copy)
         .chain(brew)
         .chain(push)
+        .chain(outside)
         .chain(servers.tools)
         .chain(web.tools)
         .chain(proposals);
@@ -271,7 +280,7 @@ pub(crate) fn added_tools(
         search: web.service,
         tools: tools.collect(),
         hooks,
-        notices: [servers.notices, web.notices].concat(),
+        notices: [servers.notices, web.notices, Vec::from_iter(about_outside)].concat(),
     })
 }
 
