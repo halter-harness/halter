@@ -731,8 +731,8 @@ pub(crate) struct InDoubt {
     pub(crate) before_sha256: Option<String>,
     /// The file's hash after the edit, from the intent line. None for a shell command.
     pub(crate) after_sha256: Option<String>,
-    /// When the question about the hosts it reached was asked, if that question is still open.
-    pub(crate) hosts_asked_at: Option<Timestamp>,
+    /// When the question about the hosts or a folder it wanted was asked, if that question is still open.
+    pub(crate) asked_after_at: Option<Timestamp>,
     /// When its intent line was written.
     pub(crate) started: Timestamp,
     /// The snapshot taken just before it, if one was.
@@ -1047,9 +1047,8 @@ fn pair_calls(
                 },
                 started,
             )) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
-                // A question about the hosts the command reached changes nothing about whether
-                // the command ran.
-                let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+                let asked_after =
+                    take_questions_after(&mut rest, &call.id).map_err(&does_not_fit)?;
                 match rest.next().map(|line| &line.entry) {
                     Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
                     None => {
@@ -1057,7 +1056,7 @@ fn pair_calls(
                             call,
                             before_sha256: before_sha256.clone(),
                             after_sha256: after_sha256.clone(),
-                            hosts_asked_at: match hosts {
+                            asked_after_at: match asked_after {
                                 Asked::Open { asked_at, .. } => Some(asked_at),
                                 Asked::Nothing
                                 | Asked::Allowed(_)
@@ -1089,6 +1088,21 @@ fn pair_calls(
     })
 }
 
+/// Takes the lines of every question that was asked after the command of `call_id` ran, about the hosts
+/// and the folders it wanted, and returns the last one. They change nothing about whether it ran.
+fn take_questions_after<'a>(
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
+    call_id: &str,
+) -> Result<Asked, &'static str> {
+    let mut last = Asked::Nothing;
+    loop {
+        match take_approval(rest, call_id)? {
+            Asked::Nothing => return Ok(last),
+            asked => last = asked,
+        }
+    }
+}
+
 /// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
 /// answer and the decision, each at most once and in that order.
 fn take_approval<'a>(
@@ -1111,7 +1125,7 @@ fn take_approval<'a>(
                     ..
                 } => (findings.clone(), script_files.clone()),
                 Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
-                Question::Hosts { .. } => (Vec::new(), Vec::new()),
+                Question::Hosts { .. } | Question::Folder { .. } => (Vec::new(), Vec::new()),
             };
             (findings, script_files, *ts)
         }

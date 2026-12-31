@@ -516,6 +516,11 @@ impl FileRules {
         }
     }
 
+    /// Whether the way to `path`, named by `what`, stays out of commands' reach, its links included.
+    pub(crate) fn keeps_place_of(&self, what: &'static str, path: &Path) -> bool {
+        self.unchangeable_place(what, path).is_ok()
+    }
+
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
     /// the others.
     pub fn all_writable(&self) -> impl Iterator<Item = &Path> {
@@ -653,6 +658,22 @@ impl FileRules {
         rules
             .writable
             .retain(|path| Some(path) == cache || !path.starts_with(&self.workspace));
+        rules
+    }
+
+    /// These rules, under which commands may also write in `folder`. Halter's settings of a project
+    /// that is there stay closed. Its Git repositories are looked after around each command, as in
+    /// every folder beside the workspace.
+    pub(crate) fn opening(&self, folder: &Path) -> FileRules {
+        let mut rules = self.clone();
+        let settings = folder.join(".halter");
+        if settings
+            .symlink_metadata()
+            .is_ok_and(|found| found.is_dir())
+        {
+            rules.protected.push(settings);
+        }
+        rules.writable.push(folder.to_owned());
         rules
     }
 

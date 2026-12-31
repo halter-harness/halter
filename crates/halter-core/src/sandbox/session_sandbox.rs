@@ -94,6 +94,8 @@ pub struct SessionSandbox {
     /// The user's home folder, with links followed.
     home: PathBuf,
     loopback: LoopbackPorts,
+    /// What commands reach over the network on macOS. On Linux the launcher holds it.
+    network: Network,
     proxy: Arc<RunningProxy>,
     grants: Grants,
     granted: GrantedValues,
@@ -107,6 +109,11 @@ pub struct SessionSandbox {
     explorers_git_look: SharedLook,
     /// What tells them where something changed since the last look.
     watch: SharedWatch,
+    /// The folders outside the project that the user opened to commands for the session.
+    opened: Vec<PathBuf>,
+    /// The files that Halter itself runs or goes by, as they were named. No folder on the way to one is
+    /// opened.
+    relied_on: Vec<PathBuf>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -227,8 +234,10 @@ impl SessionSandbox {
             environment.passed.push(variable);
         }
         let mut loopback = LoopbackPorts::Closed;
+        let mut network = Network::NONE;
         let proxy;
         let file_reader = FileReader::sandboxed(program.clone());
+        let relied_on = relied_on(&program, &paths.profile, policy);
         let (launcher, tool) = match program {
             SandboxProgram::Bubblewrap {
                 program,
@@ -259,7 +268,7 @@ impl SessionSandbox {
                 let (running, port) = RunningProxy::on_port(commands_host_rule(policy)?)
                     .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(port);
-                let network = Network {
+                network = Network {
                     proxy_port: Some(port),
                     loopback: policy.loopback,
                 };
@@ -290,6 +299,7 @@ impl SessionSandbox {
             halter_home: paths.halter_home.clone(),
             home: resolved(&paths.home),
             loopback,
+            network,
             proxy,
             grants: Grants::default(),
             granted: GrantedValues::default(),
@@ -297,17 +307,22 @@ impl SessionSandbox {
             job_ports: None,
             git_look: SharedLook::default(),
             explorers_git_look: SharedLook::default(),
+            opened: Vec::new(),
+            relied_on,
         })
     }
 
     /// This sandbox for a session with these `checkpoints`. The look at Git repositories goes by the
-    /// watch that they have, when they have one, so that there are not two.
+    /// watch that they have, when they have one, so that there are not two. The user isn't asked to
+    /// open the folder of the git program that they run.
     #[must_use]
     pub(crate) fn beside_checkpoints(mut self, checkpoints: &CheckpointSetup) -> SessionSandbox {
         let of_the_same_files = |watch: &&SharedWatch| watch.workspace() == self.rules.workspace;
         if let Some(watch) = checkpoints.shared_watch().filter(of_the_same_files) {
             self.watch = watch.clone();
         }
+        self.relied_on
+            .extend(checkpoints.git_program().map(Path::to_owned));
         self
     }
 
@@ -473,14 +488,9 @@ impl SessionSandbox {
     /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
-        let shell = shell.naming_blocked_files(self.rules.clone());
-        match self.rules.git_places() {
-            Some(places) => {
-                shell.watching_git_together(places, self.git_look.clone(), self.watch.clone())
-            }
-            None => shell,
-        }
+        let mut shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
+        shell.keep_rules(&self.rules, &self.git_look, &self.watch);
+        shell
     }
 
     fn shell_with(
@@ -630,10 +640,14 @@ impl SessionSandbox {
         let own = session.join(helper_folder(helper));
         let mut sandbox = self.clone();
         sandbox.grants = Grants::default();
+        // What a helper changes in the project is looked at when it has ended, and nothing would look
+        // at what it changed in a folder that the user opened.
+        let closed = self.rules_with_none_opened();
+        sandbox.opened.clear();
         (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
-            (self.rules.for_job(), SharedLook::default())
+            (closed.for_job(), SharedLook::default())
         } else {
-            (self.rules.read_only(), self.explorers_git_look.clone())
+            (closed.read_only(), self.explorers_git_look.clone())
         };
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
@@ -662,8 +676,122 @@ impl SessionSandbox {
     pub(crate) fn copy_places(&self) -> CopyPlaces {
         CopyPlaces {
             rules: self.rules.clone(),
-            folders: UserFolders::new(&self.home, self.passed_value("PATH").as_deref()),
+            folders: self.user_folders(),
         }
+    }
+
+    fn user_folders(&self) -> UserFolders {
+        UserFolders::new(
+            &self.home,
+            self.passed_value("PATH").as_deref(),
+            &self.relied_on,
+        )
+    }
+
+    /// The folder to ask the user about after a command could not write `file`, or none when it is
+    /// never opened. It looks at the disk, which may be slow or gone.
+    pub(crate) fn folder_to_open(&self, file: &Path) -> Option<PathBuf> {
+        let closed = self.rules_with_none_opened();
+        self.user_folders().to_open_for(file, &closed)
+    }
+
+    /// The rules as they are when the user opened no folder.
+    fn rules_with_none_opened(&self) -> FileRules {
+        let mut rules = self.rules.clone();
+        // A folder is only opened when no other rule names anything in it.
+        let is_of_an_opened = |path: &PathBuf| self.opened.iter().any(|at| path.starts_with(at));
+        rules.writable.retain(|path| !is_of_an_opened(path));
+        rules.protected.retain(|path| !is_of_an_opened(path));
+        rules
+    }
+
+    /// The folders outside the project that commands write since the user opened them.
+    pub(crate) fn opened(&self) -> &[PathBuf] {
+        &self.opened
+    }
+
+    /// Whether everything that a command or a job added to Git repositories so far was looked after.
+    /// Until then no folder can be opened: the settings and hooks that the user has in it would
+    /// count as new.
+    pub(crate) fn git_is_looked_after(&self) -> bool {
+        self.git_look.is_settled()
+    }
+
+    /// This sandbox, whose commands may write in those of `folders` that can be opened as they are
+    /// now, and in no other folder that was opened before. What runs already keeps the rules it
+    /// started with. Opening one needs [`SessionSandbox::git_is_looked_after`]. It looks at the disk.
+    #[must_use]
+    pub(crate) fn opening(&self, folders: &[PathBuf]) -> SessionSandbox {
+        let closed = self.rules_with_none_opened();
+        let places = self.user_folders();
+        // A link can have taken the place of one since the user saw it.
+        let is_there = |folder: &&PathBuf| {
+            folder.is_dir() && folder.canonicalize().is_ok_and(|at| at == **folder)
+        };
+        let usable = folders
+            .iter()
+            .filter(is_there)
+            .filter(|folder| places.can_open(folder, &closed));
+        let opened: Vec<PathBuf> = usable.cloned().collect();
+        let rules = opened
+            .iter()
+            .fold(closed, |rules, folder| rules.opening(folder));
+        self.with_opened(rules, opened, self.next_git_look())
+    }
+
+    /// This sandbox with no folder open but those that the policy names.
+    #[must_use]
+    pub(crate) fn opening_none(&self) -> SessionSandbox {
+        let look = self.next_git_look();
+        self.with_opened(self.rules_with_none_opened(), Vec::new(), look)
+    }
+
+    /// The look for commands that write other folders from here on. What was not looked after yet
+    /// stays to be undone.
+    fn next_git_look(&self) -> SharedLook {
+        if self.git_is_looked_after() {
+            SharedLook::default()
+        } else {
+            self.git_look.clone()
+        }
+    }
+
+    /// This sandbox with the folders that are open in `other`, one of the same session. Their
+    /// commands share what they saw of the Git repositories.
+    #[must_use]
+    pub(crate) fn opened_like(&self, other: &SessionSandbox) -> SessionSandbox {
+        let (rules, opened) = (other.rules.clone(), other.opened.clone());
+        self.with_opened(rules, opened, other.git_look.clone())
+    }
+
+    fn with_opened(
+        &self,
+        rules: FileRules,
+        opened: Vec<PathBuf>,
+        git_look: SharedLook,
+    ) -> SessionSandbox {
+        let mut sandbox = self.clone();
+        sandbox.launcher = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                Launcher::Bubblewrap(bubblewrap.keeping(rules.clone()))
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                Launcher::Seatbelt(seatbelt.for_job(&rules, self.network))
+            }
+        };
+        sandbox.rules = rules;
+        sandbox.opened = opened;
+        sandbox.git_look = git_look;
+        sandbox
+    }
+
+    /// Has `shell`, one that [`SessionSandbox::shell`] made, start its next commands in this sandbox.
+    pub(crate) fn take_over(&self, shell: &mut Shell) {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => shell.start_in_bubblewrap(bubblewrap.clone()),
+            Launcher::Seatbelt(seatbelt) => shell.start_in_seatbelt(seatbelt.clone()),
+        }
+        shell.keep_rules(&self.rules, &self.git_look, &self.watch);
     }
 
     /// The rules on which files a command can reach.
@@ -1044,6 +1172,22 @@ fn is_of_one_project(path: &Path) -> bool {
         .parent()
         .is_some_and(|folder| folder.join(PYTHON_ENVIRONMENT).is_file());
     is_environment || path.iter().any(|step| step == NODE_PACKAGES)
+}
+
+/// The files that Halter runs or goes by itself in a session in the sandbox `program` builds, with this
+/// `profile` and `policy`. A command that could change one would run outside the sandbox, or send the
+/// user's key elsewhere.
+fn relied_on(program: &SandboxProgram, profile: &Path, policy: &Policy) -> Vec<PathBuf> {
+    let mut files = match program {
+        SandboxProgram::Bubblewrap { program, entry, .. } => vec![program.clone(), entry.clone()],
+        SandboxProgram::Seatbelt { entry } => vec![entry.clone()],
+    };
+    files.push(profile.to_owned());
+    files.extend(policy.review.as_ref().map(|review| review.profile.clone()));
+    let advisor = policy.advisor.as_ref();
+    files.extend(advisor.map(|advisor| advisor.profile.clone()));
+    files.extend(policy.inspector.clone());
+    files
 }
 
 #[cfg(test)]

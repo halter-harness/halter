@@ -38,14 +38,23 @@ const HIDDEN_WORDS: [&str; 2] = ["permission denied", "no such file or directory
 /// Where devices and what the system tells of processes lie, which are no files to write elsewhere.
 const NOT_FILES: [&str; 2] = ["/dev", "/proc"];
 
-/// The lines to add to a result whose command printed the whole lines `output` under `rules`, or
-/// none when no error in them is one of the sandbox's. `failed` says whether the command failed.
+/// What a command's own errors say of the sandbox.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BlockedFiles {
+    /// The lines to add to its result.
+    pub(crate) lines: Vec<String>,
+    /// The files these lines name that lie outside the folders commands write.
+    pub(crate) outside: Vec<PathBuf>,
+}
+
+/// What to add to a result whose command printed the whole lines `output` under `rules`, which is
+/// nothing when no error in them is one of the sandbox's. `failed` says whether the command failed.
 ///
 /// The files come from what the command printed, so a command can have any closed file named here,
 /// and nothing may be opened because of these lines alone. A file that a command may write is never
 /// named, and neither is one whose name has no clear end in its line. A refusal that names no other
 /// file counts as one that the sandbox may be the cause of.
-pub(crate) fn blocked_files_lines(output: &str, failed: bool, rules: &FileRules) -> Vec<String> {
+pub(crate) fn blocked_files(output: &str, failed: bool, rules: &FileRules) -> BlockedFiles {
     let mut named: Vec<(PathBuf, ClosedPath)> = Vec::new();
     let mut is_refused = false;
     for line in output.lines() {
@@ -78,9 +87,20 @@ pub(crate) fn blocked_files_lines(output: &str, failed: bool, rules: &FileRules)
         }
     }
     if named.is_empty() && is_refused && failed {
-        return vec![MAYBE_BLOCKED_LINE.to_owned()];
+        return BlockedFiles {
+            lines: vec![MAYBE_BLOCKED_LINE.to_owned()],
+            outside: Vec::new(),
+        };
     }
-    named.iter().map(blocked_line).collect()
+    let lines = named.iter().map(blocked_line).collect();
+    let outside = named
+        .into_iter()
+        .filter(|(_, closed)| *closed == ClosedPath::Outside)
+        .map(|(path, _)| path);
+    BlockedFiles {
+        lines,
+        outside: outside.collect(),
+    }
 }
 
 fn blocked_line((path, closed): &(PathBuf, ClosedPath)) -> String {
@@ -150,7 +170,6 @@ mod tests {
             workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/no-such/temp"),
             writable: vec![PathBuf::from("/no-such/cache")],
-            apple_folders: Vec::new(),
             readable: Vec::new(),
             protected: vec![PathBuf::from("/no-such/work/shop/.git/config")],
             hidden: vec![PathBuf::from("/no-such/sam/.ssh")],
@@ -162,7 +181,7 @@ mod tests {
     }
 
     fn lines(output: &str) -> Vec<String> {
-        blocked_files_lines(output, true, &rules())
+        blocked_files(output, true, &rules()).lines
     }
 
     #[test]
@@ -231,6 +250,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_file_outside_the_writable_folders_leads_to_a_folder_to_ask_about() {
+        let error = "touch: /no-such/sam/x: Operation not permitted
+touch: /no-such/work/shop/.git/config: Operation not permitted";
+        let blocked = blocked_files(error, true, &rules());
+        assert_eq!(blocked.outside, [Path::new("/no-such/sam/x")]);
+        assert_eq!(blocked.lines.len(), 2);
+    }
+
+    #[test]
     fn a_file_a_command_may_write_is_not_named() {
         for path in [
             "/no-such/work/shop/x",
@@ -268,7 +296,7 @@ mod tests {
                 assert_eq!(lines(&format!("cat: {path}: {words}")), [""; 0]);
             }
             assert_eq!(
-                blocked_files_lines(&format!("cat: {hidden}: {words}"), true, &rules),
+                blocked_files(&format!("cat: {hidden}: {words}"), true, &rules).lines,
                 [BLOCKED_HIDDEN_LINE.replace("{path}", &hidden)]
             );
         }
@@ -316,7 +344,7 @@ mod tests {
     fn an_error_with_no_file_in_it_may_be_the_sandboxs_when_the_command_failed() {
         let error = "Caused by: Read-only file system (os error 30)";
         assert_eq!(lines(error), [MAYBE_BLOCKED_LINE]);
-        assert_eq!(blocked_files_lines(error, false, &rules()), [""; 0]);
+        assert_eq!(blocked_files(error, false, &rules()).lines, [""; 0]);
         assert_eq!(lines("make: Permission denied"), [""; 0]);
         let named = format!("{error}\nrm: /no-such/sam/x: Operation not permitted");
         assert_eq!(lines(&named), [outside("/no-such/sam/x")]);

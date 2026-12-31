@@ -263,7 +263,7 @@ fn switched_to(word: ToolWord) -> Option<Decision> {
 fn asks_about_the_search(question: &Question) -> bool {
     match question {
         Question::ToolCall { findings, .. } => findings.contains(&Finding::SearchNotChosen),
-        Question::Command { .. } | Question::Hosts { .. } => false,
+        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => false,
     }
 }
 

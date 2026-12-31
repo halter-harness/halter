@@ -44,6 +44,7 @@ use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::open_folders::recorded_open_folders;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
@@ -363,6 +364,13 @@ pub(crate) enum Action {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Let commands write in this folder for the session, and make the copy of this call.
+    CopyAndOpen {
+        /// The call the question is about.
+        call_id: String,
+        /// The folder, as the question gave it.
+        folder: String,
     },
     /// Say what this rewind would do.
     PreviewRewind(RewindTo),
@@ -1264,12 +1272,12 @@ impl State {
         }
         // Prompts that ended and questions that were asked before have nothing to ring for.
         self.screen_action = None;
-        // The session asks about hosts again when a command reaches them, so only a question
-        // about a command or a call is still open.
+        // The session asks about hosts and folders again when a command wants them, so only a
+        // question about a command or a call is still open.
         let question = self
             .question
             .take()
-            .filter(|question| question.asking != Asking::Hosts);
+            .filter(|question| !matches!(question.asking, Asking::Hosts | Asking::Folder));
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
@@ -3146,20 +3154,24 @@ impl State {
         }
     }
 
-    /// Shows the `question` about a call of the latest reply, from the gate or about hosts the
-    /// proxy refused, in the session `record`. An open page closes, since it would hide the
+    /// Shows the `question` about a call of the latest reply, from the gate or about what the
+    /// sandbox kept it from, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
         let call = self.calls.iter().find(|call| call.id == call_id);
         let command = call.map_or_else(String::new, |call| match (question, &call.command) {
             // Another tool may have an argument that is called `command` too.
-            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            (
+                Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. },
+                Some(command),
+            ) => command.clone(),
             _ => call.input.clone(),
         });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
                 .extend(recorded_allowed_hosts(record));
+            boundary.writable.extend(recorded_open_folders(record));
             boundary
         });
         let job_ports = call.and_then(|call| {
@@ -3347,8 +3359,20 @@ impl State {
         Some(action)
     }
 
+    /// Answers the question about a copy with a yes that also opens its folder to commands, once all of
+    /// the question has been shown and when the folder can be opened.
+    fn copy_and_open(&mut self) -> Option<Action> {
+        let question = self
+            .question
+            .take_if(|question| question.seen_all && question.opens.is_some())?;
+        Some(Action::CopyAndOpen {
+            call_id: question.call_id,
+            folder: question.opens?,
+        })
+    }
+
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
-    /// and `n` answer it, `v` shows the script files the command runs, Up and Down scroll a
+    /// and `n` answer it, and so does `s` where a copy's folder can be opened. `v` shows the script files the command runs, Up and Down scroll a
     /// long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
     /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
     /// being written is kept for after the question.
@@ -3362,6 +3386,7 @@ impl State {
                 Decision::Allowed
             }
             KeyCode::Char('n' | 'N') if !control => Decision::Refused,
+            KeyCode::Char('s' | 'S') if !control => return self.copy_and_open(),
             KeyCode::Char('v' | 'V') if !control => {
                 if let Some(question) = &self.question
                     && !question.files.is_empty()
@@ -4524,7 +4549,7 @@ impl State {
     fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
         let set = self.boundary.as_ref().and_then(|it| it.when_asked);
         match (question, set) {
-            (Question::Hosts { .. }, _)
+            (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
             | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
             (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
@@ -8356,6 +8381,66 @@ mod tests {
                 decision: Decision::Allowed,
             })
         );
+    }
+
+    #[test]
+    fn s_opens_the_folder_of_a_copy_only_where_the_question_offers_it() {
+        for (opens, seen_all) in [(true, true), (true, false), (false, true)] {
+            let mut finding = serde_json::json!({"finding": "copies_out"});
+            if opens {
+                finding["opens"] = "/home/user/Desktop".into();
+            }
+            let mut state = working();
+            state.take_event(line(
+                3,
+                "00:02.000",
+                "approval_requested",
+                serde_json::json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "tool_call", "name": "copy_out", "findings": [finding]}
+                }),
+            ));
+            state.calls = Vec::new();
+            let question = state.question.as_mut().unwrap();
+            question.opens = opens.then(|| "/home/user/Desktop".to_owned());
+            question.shown_at = Some(at("00:02.000"));
+            question.seen_all = seen_all;
+
+            let answers = opens && seen_all;
+            assert_eq!(
+                state.take_key_at(press(KeyCode::Char('s')), at("00:03.000")),
+                answers.then(|| Action::CopyAndOpen {
+                    call_id: "call_7".to_owned(),
+                    folder: "/home/user/Desktop".to_owned(),
+                })
+            );
+            assert_eq!(state.question.is_none(), answers);
+        }
+    }
+
+    #[test]
+    fn a_folder_the_user_opened_is_named_in_later_questions() {
+        let mut state = working();
+        state.boundary = Some(os_boundary());
+        let asked = |question: serde_json::Value| {
+            serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            })
+        };
+        let folder = asked(serde_json::json!({"kind": "folder", "folder": "/home/user/Desktop"}));
+        state.take_event(line(3, "00:02.000", "approval_requested", folder));
+        let decided = serde_json::json!({
+            "call_id": "call_7", "decision": "allowed", "decided_by": "person", "waited_ms": 5
+        });
+        state.take_event(line(4, "00:03.000", "approval_decided", decided));
+        let findings = serde_json::json!([]);
+        let command = serde_json::json!({
+            "kind": "command", "findings": findings, "script_files": []
+        });
+        state.take_event(line(5, "00:04.000", "approval_requested", asked(command)));
+        let reach = &state.question.as_ref().unwrap().reach;
+        assert!(reach.contains("/home/user/Desktop"), "{reach}");
     }
 
     #[test]

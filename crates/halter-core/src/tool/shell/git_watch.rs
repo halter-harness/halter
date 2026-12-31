@@ -100,6 +100,12 @@ fn had_a_link(path: &WorkspacePath, links: &[WorkspacePath]) -> bool {
 }
 
 impl SharedLook {
+    /// Whether nothing is still to be looked after: no job runs that may add to the repositories, and
+    /// no look or undo failed or is under way.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.before.try_lock().is_ok_and(|before| before.is_none()) && self.before_jobs().is_none()
+    }
+
     fn before_jobs(&self) -> std::sync::MutexGuard<'_, Option<Repositories>> {
         self.before_jobs
             .lock()
@@ -236,6 +242,16 @@ impl Shell {
         };
         let looked = self.repositories_before(watch, over, clock).await?;
         looked.map(Some).map_err(could_not)
+    }
+
+    /// Whether a look at the repositories in reach ends well within `limit`. It changes nothing.
+    pub(crate) async fn can_look_at_git(&self, limit: Duration, clock: &impl Clock) -> bool {
+        let Some(watch) = &self.git_watch else {
+            return true;
+        };
+        let asked = self.ask_git_watch(watch, WatchStep::Look, clock.sleep(limit), clock);
+        let looked: Result<Result<Repositories, String>, ()> = asked.await;
+        matches!(looked, Ok(Ok(_)))
     }
 
     /// Looks at the repositories before a job starts, and returns the folders of those that it must
