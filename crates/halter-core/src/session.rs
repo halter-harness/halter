@@ -2758,6 +2758,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             command: input["command"].as_str().unwrap_or_default(),
             folder: &folder,
             findings,
+            own_step: None,
             allowed_hosts: reachable_hosts.as_deref(),
             job_ports: match starts {
                 Starts::Job { serves } => Some(serves),
