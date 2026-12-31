@@ -26,7 +26,9 @@ async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it(
     open.close().await;
     assert_eq!(
         completed(&scratch)[2],
-        "exit code 1\npage hi\n[Errno 1] Operation not permitted\n"
+        "exit code 1\npage hi\n[Errno 1] Operation not permitted\n\
+         Halter's sandbox may be the cause of this error. It limits where commands can write and which \
+         ports, hosts and processes they reach."
     );
 }
 
