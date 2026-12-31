@@ -21,6 +21,6 @@ A change that says it makes Halter score higher, cost less or behave better need
 ## Pull requests
 
 - One self-contained change per pull request.
-- A commit message is one line that says what changed: imperative, capital first letter, no full stop, about 50 characters and never more than 72. No body and no `Signed-off-by` line. The one trailer is the `Co-Authored-By` line that Halter adds to its own commits.
+- A commit message is one line that says what changed: imperative, capital first letter, no full stop, about 50 characters and never more than 72. No body and no trailers, such as `Signed-off-by` or `Co-Authored-By`.
 - A pull request has the same kind of title. Its description is one line at most, and Halter adds a line under it when it opens one. Anything longer, such as how to reproduce a bug, goes in the issue.
 - No secrets, real personal data or private traces in code, tests or fixtures. Use made-up data.

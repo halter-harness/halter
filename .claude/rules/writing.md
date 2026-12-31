@@ -19,7 +19,7 @@ These cover code comments, doc comments, commit messages, pull requests, the tex
 
 ## Commit messages and pull requests
 
-- A commit message is one line: no body, no sign-off. A commit that Halter made has one trailer after an empty line, `Co-Authored-By: Halter <374920775+halter-harness[bot]@users.noreply.github.com>`. No other trailer is used.
+- A commit message is one line: no body, no sign-off and no trailer. That includes the `Co-Authored-By` line that Halter adds by default: leave it out in this repo.
 - The line says what changed, in the imperative, as in "Add the torn-line check to the record reader". It starts with a capital, has no full stop, aims for 50 characters and never passes 72.
 - A pull request title follows the same form in at most 64 characters, since the merge adds the pull request's number to it.
 - A pull request description is one line at most. When Halter opened it, `Made with [Halter](https://github.com/halter-harness/halter)` follows after an empty line. Use the one line to say why the change was made, when the title does not already. Evidence goes to the owner where the task came from.

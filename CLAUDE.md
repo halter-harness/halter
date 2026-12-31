@@ -23,6 +23,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - `experiments/`: one folder per experiment, holding its plan and result. `experiments/README.md` has the rules.
 - `scripts/`: the check command and other small repo scripts.
 - `.claude/rules/`: the rules for Rust code, Python code, tests and writing. They load with this file.
+- `AGENTS.md`: the only file of rules that Halter reads by itself. It holds the form of commits and pull requests.
 - `REVIEW.md`: what a review looks for. It is included at the end of this file.
 
 ## Before you open a pull request
@@ -44,7 +45,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 
 - Tests never wait on real time and never reach the network or a real model.
 - No secret, real personal data or real trace goes into code, a test, a fixture or a pull request. Use made-up data.
-- A commit message is one line with no body. A pull request description is one line at most. Both credit Halter when it did the work. `.claude/rules/writing.md` has the form.
+- A commit message is one line with no body and no trailer, so it never credits Halter. A pull request description is one line at most, with the line that credits Halter under it when Halter did the work. `.claude/rules/writing.md` has the form.
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
 - Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the report.
 - `.github/workflows/ci.yml` runs on `main` after a merge and holds no pull request up. A failure there is fixed the same day. Nothing new goes into it or into `scripts/check.sh` without the owner's go-ahead.
