@@ -2378,6 +2378,54 @@ where
     running.end().await
 }
 
+/// What `command` gives in a session that changed to a model with this window: the text the model is
+/// shown, and the file with the whole output.
+async fn shown_with_window(window: Option<u64>, command: &str) -> (String, Option<String>) {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", command)]),
+        done("ok"),
+    ];
+    let change = |profile: &mut Profile| profile.model.window_tokens = window;
+    let ended = run_changed(limits(), change, ScriptedModel::new(script)).await;
+    let finished = ended.entries().into_iter().find_map(|entry| match entry {
+        Entry::ToolCallFinished {
+            output,
+            output_file,
+            ..
+        } => Some((output.clone(), output_file.clone())),
+        _ => None,
+    });
+    finished.expect("the command ran")
+}
+
+#[tokio::test]
+async fn a_long_output_shows_twice_as_much_to_a_model_with_a_large_window() {
+    let numbers: Vec<String> = (1..=20_000).map(|number| format!("{number}\n")).collect();
+    let whole = numbers.concat();
+    for (window, kept) in [(None, 8192), (Some(199_999), 8192), (Some(200_000), 16_384)] {
+        let (shown, _) = shown_with_window(window, "seq 1 20000").await;
+        let left_out = whole.len() - 2 * kept;
+        let start = format!(
+            "exit code 0\n{}\n[{left_out} bytes left out.",
+            &whole[..kept]
+        );
+        assert!(shown.starts_with(&start), "{window:?}");
+        let end = format!(".txt]\n{}", &whole[whole.len() - kept..]);
+        assert!(shown.ends_with(&end), "{window:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_in_the_middle_of_32_kb_is_seen_by_a_model_with_a_large_window() {
+    let command = "head -c 16000 /dev/zero | tr '\\0' a; printf made-up-key; \
+                   head -c 16757 /dev/zero | tr '\\0' b";
+    let (shown, file) = shown_with_window(Some(200_000), command).await;
+    let whole = format!("{}made-up-key{}", "a".repeat(16_000), "b".repeat(16_757));
+    assert_eq!(whole.len(), 32_768);
+    assert_eq!(shown, format!("exit code 0\n{whole}"));
+    assert_eq!(file, None);
+}
+
 fn resume_setup(limits: Limits) -> ResumeSetup<ManualClock> {
     ResumeSetup {
         limits,

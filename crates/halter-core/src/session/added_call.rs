@@ -376,6 +376,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let Some(network) = &mut network {
             self.mask.network(network);
         }
+        self.shell.show_for_window(self.window_tokens());
         SavedAnswer {
             status,
             was_sent,

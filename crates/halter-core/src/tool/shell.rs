@@ -55,7 +55,7 @@ use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::error_lines::shown_between;
 use crate::tool::file_read::{FileRequest, read_file};
-use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
+use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown, kept_bytes_for};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -262,6 +262,8 @@ pub struct Shell {
     ports: Option<JobPorts>,
     /// The ports of background jobs that the next command, and only that one, reaches on macOS.
     job_ports_open_next: Vec<u16>,
+    /// How much of the start and of the end of a long output or answer the model is shown.
+    kept_bytes: usize,
     /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
     free_space: FreeSpace,
 }
@@ -298,6 +300,7 @@ impl fmt::Debug for Shell {
             .field("git_watch", &self.git_watch)
             .field("ports", &self.ports)
             .field("job_ports_open_next", &self.job_ports_open_next)
+            .field("kept_bytes", &self.kept_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -351,6 +354,7 @@ impl Shell {
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
+            kept_bytes: KEPT_BYTES,
             free_space: Arc::new(free_space),
         }
     }
@@ -381,6 +385,7 @@ impl Shell {
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
+            kept_bytes: KEPT_BYTES,
             free_space: Arc::new(free_space),
         }
     }
@@ -402,6 +407,12 @@ impl Shell {
     /// jobs serve on macOS. On Linux a command reaches them without this.
     pub(crate) fn open_job_ports_next(&mut self, ports: Vec<u16>) {
         self.job_ports_open_next = ports;
+    }
+
+    /// Shows as much of the long outputs and answers from now on as suits a model whose window is
+    /// `window_tokens`, or is not known.
+    pub(crate) fn show_for_window(&mut self, window_tokens: Option<u64>) {
+        self.kept_bytes = kept_bytes_for(window_tokens);
     }
 
     /// This shell, for a job that serves `ports`.
@@ -564,6 +575,7 @@ impl Shell {
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
+            kept_bytes: KEPT_BYTES,
             free_space: Arc::new(free_space),
         }
     }
@@ -601,8 +613,9 @@ impl Shell {
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
     ///   stopped from inside.
-    /// - The output keeps its first and last `KEPT_BYTES`, and the first lines in between that name
-    ///   an error. It never splits a character, and shows bytes that are not UTF-8 as U+FFFD.
+    /// - The output keeps its first and last 8 KB, or 16 KB in a session whose model has a large
+    ///   window, and the first lines in between that name an error. It never splits a character, and
+    ///   shows bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
     ///   up to the limits, and the line in its middle names the file through `HALTER_OUTPUTS`.
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
@@ -636,9 +649,11 @@ impl Shell {
         stop: impl Future<Output = Ending>,
         live: LiveOutput,
     ) -> ShellRun {
-        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
+        let ends = KeptEnds::keeping(self.kept_bytes);
+        let saver = self.outputs.saver(seq);
+        let saver = saver.shown_whole_up_to(2 * self.kept_bytes);
         let mut output = CommandOutput {
-            cap: OutputCap::new(saver, self.mask.fresh()),
+            cap: OutputCap::new(saver, self.mask.fresh(), ends),
             live,
         };
         // This and the steps are on the heap, so the future that holds them stays small.
@@ -867,7 +882,8 @@ impl Shell {
     /// command's output it is saved however short it is, since the call may not be one to make
     /// again. `seq` is the record number of the call's `tool_call_started` line.
     pub(crate) fn keep_answer(&mut self, text: &str, seq: u64) -> KeptAnswer {
-        let mut cap = OutputCap::new(self.outputs.saver(seq), self.mask.fresh());
+        let ends = KeptEnds::keeping(self.kept_bytes);
+        let mut cap = OutputCap::new(self.outputs.saver(seq), self.mask.fresh(), ends);
         cap.push(text.as_bytes());
         let held = cap.mask.end();
         cap.keep(&held);
@@ -1765,11 +1781,11 @@ struct OutputCap {
 }
 
 impl OutputCap {
-    fn new(saver: OutputSaver, mask: Mask) -> OutputCap {
+    fn new(saver: OutputSaver, mask: Mask, ends: KeptEnds) -> OutputCap {
         OutputCap {
             saver,
             mask,
-            ends: KeptEnds::default(),
+            ends,
             read_error: None,
         }
     }
@@ -2095,6 +2111,7 @@ mod tests {
         OutputCap::new(
             folder.saver(1).shown_whole_up_to(2 * KEPT_BYTES),
             Mask::default(),
+            KeptEnds::default(),
         )
     }
 
@@ -2156,6 +2173,7 @@ mod tests {
         let mut cap = OutputCap::new(
             outputs.saver(1).shown_whole_up_to(2 * KEPT_BYTES),
             token_mask(TOKEN),
+            KeptEnds::default(),
         );
         let (mut live, mut pieces) = LiveOutput::channel(16);
         let filler = "x".repeat(2 * KEPT_BYTES);

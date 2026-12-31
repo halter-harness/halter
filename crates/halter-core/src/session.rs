@@ -3149,6 +3149,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
         self.shell.open_job_ports_next(reaches.answering);
+        self.shell.show_for_window(self.window_tokens());
         let (stop, stopped) = oneshot::channel::<()>();
         let moved = self.paused_job_moves();
         let stop_for = async {
@@ -3189,6 +3190,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             run.output.push_str(&unknown_ports_line(&reaches.unknown));
         }
         Ok(run)
+    }
+
+    /// The window of the model that the session runs with now, or none when nobody knows it.
+    fn window_tokens(&self) -> Option<u64> {
+        profile_now(&self.log.lines)?.model.window_tokens
     }
 
     /// The record number of the line written last.

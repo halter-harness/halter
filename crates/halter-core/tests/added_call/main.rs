@@ -657,6 +657,29 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
 }
 
 #[tokio::test]
+async fn a_long_answer_shows_twice_as_much_to_a_model_with_a_large_window() {
+    let scratch = Scratch::new();
+    let long = format!("{}{}", "a".repeat(20_000), "b".repeat(20_000));
+    let runner = StandIn::answering([text(&long)]);
+    let mut setup = scratch.setup(vec![issue_tool(&runner)]);
+    setup.profile.model.window_tokens = Some(200_000);
+
+    let (lines, _) = run(setup, vec![vec![issue("call_1")]]).await;
+
+    let shown = &results(&lines)[0].1;
+    let start = format!(
+        "{}\n[{} bytes left out.",
+        "a".repeat(16_384),
+        40_000 - 32_768
+    );
+    assert!(shown.starts_with(&start), "{shown}");
+    assert!(
+        shown.ends_with(&format!("]\n{}", "b".repeat(16_384))),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
 async fn the_files_of_an_answer_are_saved_and_the_model_reads_where() {
     let scratch = Scratch::new();
     let file = |mime_type: &str, bytes: &[u8]| AnsweredFile {
