@@ -109,7 +109,7 @@ A model server that runs on your machine stands on the page too: Ollama, LM Stud
 
 `Download an open model` on the page gets one from Hugging Face, and Halter runs it itself, in a sandbox without a network. It works on Macs with Apple silicon and on Linux with an x86-64 processor. `halter models` does the same from a shell. [The page on open models](docs/open-models.md) says what Halter checks.
 
-`Add an API key` on the page takes a key for one of 16 providers. You paste it, Halter tests it with one free request to that provider, and saves it only when the provider takes it: in the macOS Keychain, or on Linux in `~/.halter/keys.json`, which only you can read. The key never shows on the screen or in the session record, and commands can't read it. An environment variable such as `OPENAI_API_KEY` comes before a saved key. With `--sandbox outside` Halter saves no key, since a command could read it there.
+`Add an API key` on the page takes a key for one of 16 providers. You paste it, Halter tests it with one free request to that provider, and saves it only when the provider takes it: in the macOS Keychain, or on Linux in `~/.halter/keys.json`, which only you can read. The key never shows on the screen or in the session record, and commands can't read it. An environment variable such as `OPENAI_API_KEY` comes before a saved key. macOS takes each new build of Halter for another program, so after an update it asks for your Mac's password when Halter first needs a saved key. `Always Allow` settles that until the next update. `/model` lists saved keys by a copy of their names in `~/.halter/key-names.json`, without a question from macOS. With `--sandbox outside` Halter saves no key, since a command could read it there.
 
 To save another key for the same provider, open **Settings → API keys**. In `/model`, press `a` on a model to choose its saved key, or the key in an environment variable. `s` uses the choice in this session only; Return uses it here and for new sessions when your profile is not set by a flag. A profile can name a saved key with `key = "work"` instead of `api_key_env`. A missing named key never falls back to another account. The `default` slot is the original replaceable key, not a separate named account. A key that this session, new sessions or a profile named in the policy file uses can't be renamed or removed.
 
@@ -173,14 +173,16 @@ With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in t
 
 ## The advisor
 
-Your policy file can name a stronger model that the model in the terminal UI may ask for advice, such as a frontier model beside a cheap one that does the work:
+The model in the terminal UI can ask a stronger one for advice, such as a frontier model beside a cheap one that does the work. To set it up, open `/settings`, go to the Advisor row, press `return` and pick a model. The open session has it from the next prompt on, and new ones start with it. The Advisor model row picks another one later.
+
+Halter saves the pick in `~/.halter/advisor.toml` and names that file in your policy file, which you can also do by hand:
 
 ```toml
 [advisor]
 profile = "~/.halter/advisor.toml"
 ```
 
-The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you name one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
+The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. A model that Halter itself runs on your machine can't advise, since Halter runs one at a time. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you pick one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
 
 ## The inspector
 

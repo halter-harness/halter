@@ -13,7 +13,8 @@ use crate::file_swap::{FileSwap, SwapError};
 use crate::policy::changed_text::{ProjectFolder, changed_text};
 use crate::policy::extension_settings::GITHUB_SERVER;
 use crate::policy::{
-    LARGEST_FILE, Policy, PolicyError, ServerPlace, policy_with, read_file, too_large,
+    AdvisorSettings, LARGEST_FILE, Policy, PolicyError, ServerPlace, policy_with, read_file,
+    too_large,
 };
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::tool_word::ToolWord;
@@ -45,6 +46,8 @@ pub enum PolicyChange {
     /// Whether the model may ask the advisor that the user's file names. The change fails where it
     /// names none.
     Advisor(bool),
+    /// The advisor's profile file, and whether the model may ask that advisor.
+    NamedAdvisor(AdvisorSettings),
     /// Whether the user's file allows only models that run on this machine.
     OnlyLocal(bool),
     /// A new server under a name that the file doesn't use yet. No project has it on and none of its
@@ -147,6 +150,7 @@ impl PolicyChange {
                 let advisor = policy.advisor.as_ref()?;
                 Some(PolicyChange::Advisor(advisor.enabled))
             }
+            PolicyChange::NamedAdvisor(_) => policy.advisor.clone().map(PolicyChange::NamedAdvisor),
             PolicyChange::OnlyLocal(_) => Some(PolicyChange::OnlyLocal(policy.only_local.by_user)),
             PolicyChange::NewServer { name, .. } => {
                 let server = extensions.servers.get(name)?;

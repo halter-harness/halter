@@ -11,6 +11,8 @@ use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain, Store};
 use keyring_core::api::CredentialStoreApi;
 use keyring_core::{Entry, Error};
 use security_framework::base::Error as SystemError;
+use security_framework::item::{ItemClass, ItemSearchOptions};
+use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
 
 /// The name the Keychain Access app shows for the entry.
 const SERVICE: &str = "Halter API keys";
@@ -46,6 +48,21 @@ pub(super) fn has_entry(home: &Path) -> bool {
         // With no Keychain to look in there is no entry either.
         Err(_) => false,
     }
+}
+
+/// When the entry changed last, in the words of macOS and to the second, or none when there is no
+/// entry or macOS does not say. What the entry holds is not read, so macOS asks the user nothing.
+pub(super) fn last_change(home: &Path) -> Option<String> {
+    let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User).ok()?;
+    let mut entry = ItemSearchOptions::new();
+    entry
+        .keychains(&[keychain])
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .account(&home.to_string_lossy())
+        .load_attributes(true);
+    let found = entry.search().ok()?;
+    found.first()?.simplify_dict()?.remove("mdat")
 }
 
 /// The entry of one home folder, so a Halter with another home has other keys.

@@ -36,6 +36,14 @@ pub(crate) fn policy_profiles(policy: &Policy) -> Vec<PolicyProfile<'_>> {
     .collect()
 }
 
+/// The model of the advisor that `policy` names, or why its profile can't be read. None where it names
+/// no advisor, or a profile file that isn't there.
+pub(crate) fn advisor_model(policy: &Policy) -> Option<Result<ModelSettings, String>> {
+    let advisor = policy.advisor.as_ref()?;
+    let profile = profile_at(&advisor.profile).transpose()?;
+    Some(profile.map(|profile| profile.model))
+}
+
 /// The profile in the file at `path`, or none where there is no such file. Fails with the reason when
 /// it can't be read, which quotes no value from it.
 pub(crate) fn profile_at(path: &Path) -> Result<Option<Profile>, String> {
@@ -84,8 +92,13 @@ mod tests {
         let gone = folder.join("gone.toml");
         let without = policy(&gone, &good, &gone);
         let left: Vec<_> = policy_profiles(&without).iter().map(|it| it.role).collect();
+        let advisors = [&without, &named, &policy(&good, &gone, &good)].map(advisor_model);
         std::fs::remove_dir_all(&folder).unwrap();
 
+        let [good, broken, gone] = advisors;
+        assert_eq!(good.unwrap().unwrap().id, "example");
+        assert!(broken.unwrap().is_err());
+        assert_eq!(gone, None);
         assert_eq!(roles, ["reviewer", "advisor", "inspector"]);
         let model = found[0].model.as_ref().unwrap();
         assert_eq!(model.key.as_deref(), Some("work"));

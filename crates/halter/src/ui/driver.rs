@@ -31,7 +31,7 @@ use halter_core::key_store::KeyStore;
 use halter_core::notes::NoteAnswer;
 use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{
-    ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
+    AdvisorSettings, ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
 };
 use halter_core::profile::Prices;
 use halter_core::profile::{ModelSettings, Profile};
@@ -58,10 +58,11 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
+use crate::advisor_setup::{Advised, save_advisor};
 use crate::credentials::Credentials;
 use crate::github_app::GitHubApp;
 use crate::halter_home::ProfilePlace;
-use crate::halter_home::home_folder;
+use crate::halter_home::{advisor_path, home_folder};
 use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
 use crate::hub_work::DownloadAsk;
@@ -71,10 +72,10 @@ use crate::key_test::owner_of;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
-use crate::model_choices::ModelChoices;
+use crate::model_choices::{ModelChoices, Picked};
 use crate::models_here::models_here;
 use crate::own_runtime::wait_here;
-use crate::policy_profiles::{PolicyProfile, policy_profiles, profile_at};
+use crate::policy_profiles::{PolicyProfile, advisor_model, policy_profiles, profile_at};
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
 use crate::server_config::ServerConfig;
@@ -94,15 +95,17 @@ use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::model_facts::price_of_a_cache_miss;
+use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::api_keys::{KeyUse, KeyUser};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, SettingsPage,
-    ToReview, hook_stays_off, hook_switched_here, new_sessions_only, own_tool_switched_here, saved,
-    search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
-    skill_switched_here, taken_back, words_for_a_tool, words_for_the_search,
+    ToReview, advisor_named, hook_stays_off, hook_switched_here, new_sessions_only,
+    own_tool_switched_here, saved, search_switched_here, server_switched_here, set_here,
+    skill_not_shown, skill_not_switched, skill_switched_here, taken_back, words_for_a_tool,
+    words_for_the_search,
 };
 use crate::ui::state::{
     Action, Activity, Focus, Item, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
@@ -145,6 +148,10 @@ pub(crate) struct Handover {
     /// The credentials as the page knows them: the open session's, until the user stores another one
     /// on the page. The session goes on with its own.
     pub(crate) credentials: RefCell<Credentials>,
+    /// The names of the credentials that the command line grants the session's commands.
+    pub(crate) granted: Vec<String>,
+    /// Whether the session has a cost cap, which needs prices.
+    pub(crate) has_cost_cap: bool,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -505,6 +512,7 @@ fn do_with_models(
 ) -> io::Result<Option<Action>> {
     match ask {
         ModelsAsk::Show(name) => find_models(state, facts, handover, now, name.as_deref()),
+        ModelsAsk::ShowForTheAdvisor => find_models_for_the_advisor(state, facts, handover, now),
         ModelsAsk::Keep => state.note = Some(kept_for_new_sessions(state, handover)),
         ModelsAsk::Edit => {
             if let Ok(place) = &handover.profile {
@@ -603,7 +611,7 @@ fn take_tested_key(state: &mut State, facts: &Facts, handover: &Handover, now: T
         .ok_or_else(|| "Halter has no place to save a key in this session.".to_owned())
         .and_then(|store| test.finish(&handover.runtime, &store));
     if let Some(said) = state.take_key_answer(provider, saved) {
-        find_models(state, facts, handover, now, None);
+        find_models_again(state, facts, handover, now);
         state.show_provider(provider.name);
         state.note.get_or_insert(said);
     }
@@ -627,7 +635,7 @@ fn take_hub_news(state: &mut State, facts: &Facts, handover: &Handover, now: Tim
     look_at_downloads_again(state);
     if let Some(came) = state.download_ended(ended) {
         let place = state.models_page().map(|page| page.place());
-        find_models(state, facts, handover, now, None);
+        find_models_again(state, facts, handover, now);
         if let Some((page, place)) = state.models_page().zip(place) {
             page.go_back_to(&place);
         }
@@ -643,6 +651,61 @@ fn look_at_downloads_again(state: &mut State) {
         && let Some(now) = before.looked_at_again()
     {
         page.set_downloads(now);
+    }
+}
+
+/// Makes the page of models that is open anew, for the session's model or the advisor's.
+fn find_models_again(state: &mut State, facts: &Facts, handover: &Handover, now: Timestamp) {
+    let is_for_the_advisor = state
+        .models_page()
+        .is_some_and(|page| page.is_for_the_advisor());
+    if is_for_the_advisor {
+        find_models_for_the_advisor(state, facts, handover, now);
+    } else {
+        find_models(state, facts, handover, now, None);
+    }
+}
+
+/// Who allows only local models by `one` or by `other`.
+fn where_either_asks(one: OnlyLocal, other: OnlyLocal) -> OnlyLocal {
+    OnlyLocal {
+        by_user: one.by_user || other.by_user,
+        by_project: one.by_project || other.by_project,
+    }
+}
+
+/// Finds the models that can advise, and shows them.
+fn find_models_for_the_advisor(
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    now: Timestamp,
+) {
+    let in_force = in_force_now(state, facts, handover);
+    let policy = handover.policy.as_ref().map(PolicySettings::read);
+    let policy = policy.and_then(Result::ok);
+    // The advisor is for new sessions too, which go by the policy file as it is now.
+    let of_new_ones = policy.as_ref().map(|policy| policy.only_local);
+    let only_local = where_either_asks(in_force.only_local, of_new_ones.unwrap_or_default());
+    // A flag that sets the session's model says nothing of the advisor, whose profile is a file of
+    // its own.
+    let profile = ProfilePlace::without_flags().ok();
+    let (choices, problem) = models_here(
+        &handover.runtime,
+        state.lines(),
+        in_force.sandbox,
+        profile.as_ref(),
+        only_local,
+        now,
+    );
+    let advisor = policy.as_ref().and_then(advisor_model).and_then(Result::ok);
+    let beside = BesideTheAdvisor {
+        session: profile_now(state.lines()).map(|now| now.model.clone()),
+        advisor,
+    };
+    state.show_models_for_the_advisor(ModelPage::for_the_advisor(choices, beside));
+    if problem.is_some() {
+        state.note = problem;
     }
 }
 
@@ -846,8 +909,8 @@ fn do_with_settings(
         }
         SettingsAsk::Change(shown, change) => {
             let answer = settings.change_here(&shown, &change, in_force.reviewer.as_ref(), clock);
-            let outcome = after_a_change(&change, answer, state, facts, handover);
-            (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
+            (said, changed, policy) =
+                after_a_change(&change, answer, state, facts, handover).into_parts();
             in_force = in_force_now(state, facts, handover);
         }
         SettingsAsk::TakeBack(host) => {
@@ -865,13 +928,7 @@ fn do_with_settings(
         }
         SettingsAsk::SwitchSkill(name, on) => {
             let switched = switch_skill_here(&name, on, state, &in_force, handover.skills.as_ref());
-            said = Some(match &switched {
-                SwitchedHere::Failed(why) => why.clone(),
-                SwitchedHere::Not => new_sessions_only(&in_force),
-                SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt => {
-                    skill_switched_here(&name, on)
-                }
-            });
+            said = Some(said_of_a_skill(&name, on, &switched, &in_force));
             changed = switched.into_action();
             in_force = in_force_now(state, facts, handover);
         }
@@ -897,6 +954,11 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = own_tool_switched_here(&change, &in_force);
         }
+        SettingsAsk::NameAdvisor(picked) => {
+            (said, changed, policy) =
+                name_the_advisor(&picked, state, facts, handover, settings, clock).into_parts();
+            in_force = in_force_now(state, facts, handover);
+        }
         SettingsAsk::GitHub(ask) => {
             let done = github_connect::take(screen, state, facts, handover, settings, clock, ask)?;
             in_force = in_force_now(state, facts, handover);
@@ -913,6 +975,15 @@ fn do_with_settings(
     redraw_policy(state, facts, handover, settings, in_force, policy, said);
     finish_policy_page(state, github, next);
     Ok(changed)
+}
+
+/// What the page says once the skill `name` was `switched` in the open session alone.
+fn said_of_a_skill(name: &str, on: bool, switched: &SwitchedHere, in_force: &InForce) -> String {
+    match switched {
+        SwitchedHere::Failed(why) => why.clone(),
+        SwitchedHere::Not => new_sessions_only(in_force),
+        SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt => skill_switched_here(name, on),
+    }
 }
 
 fn finish_policy_page(
@@ -1489,6 +1560,12 @@ struct Outcome {
     policy: Option<Policy>,
 }
 
+impl Outcome {
+    fn into_parts(self) -> (Option<String>, Option<Action>, Option<Policy>) {
+        (Some(self.said), self.told, self.policy)
+    }
+}
+
 /// Switches in the open session too what `change` changed in the policy file, by the `answer` of the
 /// file. Where nothing could be written, that is what has to hold without the file.
 fn after_a_change(
@@ -1546,6 +1623,74 @@ fn after_a_change(
     }
 }
 
+/// Makes the model that was `picked` the advisor's: saves it in the advisor's own profile file, names
+/// that file in the policy file and has the open session ask it.
+///
+/// The profile is saved first, so that a stop in between never leaves the policy file with the name of
+/// a file that isn't there.
+fn name_the_advisor(
+    picked: &Picked,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+) -> Outcome {
+    let not_done = |said, policy| Outcome {
+        said,
+        told: None,
+        policy,
+    };
+    let saved = settings.read().map_err(|why| why.to_string());
+    let saved = saved.and_then(|shown| {
+        let profile = advisor_path()?;
+        let runtime = &handover.runtime;
+        let advised = Advised {
+            setting: settings.sandbox,
+            granted: &handover.granted,
+            has_cost_cap: handover.has_cost_cap,
+        };
+        save_advisor(picked, &profile, &shown, &advised, runtime, clock)?;
+        Ok((shown, profile))
+    });
+    let (shown, profile) = match saved {
+        Ok(saved) => saved,
+        Err(why) => return not_done(format!("Nothing was saved: {why}."), None),
+    };
+    let file = with_home_as_tilde(&profile, home_folder().as_deref());
+    let not_named = |why: &str, policy| {
+        let said =
+            format!("The model is saved in {file}, but policy.toml doesn't name that file: {why}.");
+        not_done(said, policy)
+    };
+    let named = AdvisorSettings {
+        profile,
+        enabled: true,
+    };
+    let answer = if shown.advisor.as_ref() == Some(&named) {
+        Ok(ChangeOutcome::Written(shown))
+    } else {
+        settings.change(&shown, &PolicyChange::NamedAdvisor(named), clock)
+    };
+    match answer {
+        Ok(ChangeOutcome::Written(new)) => {
+            state.settings_changed = true;
+            let in_force = in_force_now(state, facts, handover);
+            let switched = ask_the_new_advisor_here(state, &in_force);
+            let in_force = in_force_now(state, facts, handover);
+            Outcome {
+                said: advisor_named(&picked.profile.model.id, &in_force),
+                told: switched.into_action(),
+                policy: Some(new),
+            }
+        }
+        Ok(ChangeOutcome::NotWritten(new)) => {
+            not_named("it was changed at the same moment", Some(new))
+        }
+        Err(why) => not_named(&why, None),
+    }
+}
+
 /// Lets the open session's commands reach the hosts of the `new` policy, when `change` was one to
 /// its hosts, and returns what tells the session.
 fn hosts_written(
@@ -1593,6 +1738,7 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::SetToolHere(..)
         | SettingsAsk::SwitchSearch(_)
         | SettingsAsk::SwitchHere(_)
+        | SettingsAsk::NameAdvisor(_)
         | SettingsAsk::OpenFile(_)
         | SettingsAsk::ApiKey(_)
         | SettingsAsk::NamedKeys => None,
@@ -1631,6 +1777,7 @@ fn page_file(
             |_| Vec::new(),
             |policy| listed_hooks(policy, &facts.workspace, &in_force.hooks),
         ),
+        advisor: policy.as_ref().ok().and_then(advisor_model),
         search_problem: policy
             .as_ref()
             .ok()
@@ -1718,9 +1865,8 @@ fn switch_here(
         PolicyChange::Explorers(on) => {
             switch_own_tool_here(EXPLORE, Addition::Explorers, *on, state, in_force)
         }
-        PolicyChange::Advisor(on) => {
-            switch_own_tool_here(ASK_ADVISOR, Addition::Advisor, *on, state, in_force)
-        }
+        PolicyChange::Advisor(on) => switch_the_advisor_here(*on, state, in_force),
+        PolicyChange::NamedAdvisor(_) => ask_the_new_advisor_here(state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -1832,8 +1978,8 @@ fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> Swit
     if !on {
         return SwitchedHere::Not;
     }
+    join(Addition::Advisor, false, state, in_force);
     if !in_force.can_ask_the_advisor() {
-        join(Addition::Advisor, false, state, in_force);
         return switch_search_here(false, state, in_force);
     }
     let mut words = words_for_a_tool(ASK_ADVISOR, false);
@@ -1854,10 +2000,34 @@ fn switch_own_tool_here(
     state: &mut State,
     in_force: &InForce,
 ) -> SwitchedHere {
-    if in_force.has(&addition) {
-        return SwitchedHere::Told(state.give_words(words_for_a_tool(tool, on)));
+    if !in_force.has(&addition) {
+        return join(addition, on, state, in_force);
     }
-    join(addition, on, state, in_force)
+    SwitchedHere::Told(state.give_words(words_for_a_tool(tool, on)))
+}
+
+/// Switches the advisor in the open session. It asks no more for one that the user has picked another
+/// for: turned on again, it is opened again for the new one.
+fn switch_the_advisor_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if in_force.can_ask_the_advisor() {
+        if on && state.outdated.contains(&Addition::Advisor) {
+            return ask_the_new_advisor_here(state, in_force);
+        }
+        state.join(Addition::Advisor, false);
+    }
+    switch_own_tool_here(ASK_ADVISOR, Addition::Advisor, on, state, in_force)
+}
+
+/// Has the open session ask the advisor that the policy file names now, from its next prompt on. One
+/// that has an advisor is opened again too, since it read that one's profile when it was opened.
+/// Until then that one stays on or off as it is: the user may have kept it from their messages.
+fn ask_the_new_advisor_here(state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if in_force.can_ask_the_advisor() {
+        state.outdated.insert(Addition::Advisor);
+        state.join(Addition::Advisor, true);
+        return SwitchedHere::AtTheNextPrompt;
+    }
+    join(Addition::Advisor, true, state, in_force)
 }
 
 /// Has the open session get `addition` with its next prompt, or no longer.
@@ -1882,7 +2052,8 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::Advisor(on) => (!on).then_some("Off"),
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
-        PolicyChange::WhenAsked(_)
+        PolicyChange::NamedAdvisor(_)
+        | PolicyChange::WhenAsked(_)
         | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -1904,6 +2075,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.has_outside_text = state.has_outside_text();
     in_force.only_local.by_user = state.keeps_to_local(in_force.only_local.by_user);
     in_force.joining.clone_from(state.joining());
+    in_force.outdated.clone_from(&state.outdated);
     in_force.uncached_once = uncached_once(state, state.model(&facts.model).prices.as_ref());
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
@@ -2538,6 +2710,75 @@ mod tests {
             }
             assert_eq!(state.joining().len(), if on { 5 } else { 0 });
         }
+    }
+
+    #[test]
+    fn a_skill_that_was_not_switched_in_the_session_says_why() {
+        let session = in_force();
+        let failed = SwitchedHere::Failed("It is made up.".to_owned());
+        let on = SwitchedHere::AtTheNextPrompt;
+        let said = |switched| said_of_a_skill("deploy", true, switched, &session);
+        assert_eq!(said(&failed), "It is made up.");
+        assert_eq!(said(&SwitchedHere::Not), new_sessions_only(&session));
+        assert_eq!(said(&on), skill_switched_here("deploy", true));
+    }
+
+    #[test]
+    fn an_advisor_is_local_where_the_session_or_new_ones_ask_for_that() {
+        let nobody = OnlyLocal::default();
+        let by_user = OnlyLocal {
+            by_user: true,
+            ..nobody
+        };
+        let by_project = OnlyLocal {
+            by_project: true,
+            ..nobody
+        };
+        assert_eq!(where_either_asks(nobody, nobody), nobody);
+        for asks in [by_user, by_project] {
+            assert_eq!(where_either_asks(asks, nobody), asks);
+            assert_eq!(where_either_asks(nobody, asks), asks);
+        }
+    }
+
+    #[test]
+    fn a_session_is_opened_again_for_another_advisor_also_when_it_has_one() {
+        let named = PolicyChange::NamedAdvisor(AdvisorSettings {
+            profile: "/srv/advisor.toml".into(),
+            enabled: true,
+        });
+        let mut state = State::new();
+        let switched = switch_here(&named, &mut state, &in_force(), None);
+        assert_eq!(switched, SwitchedHere::AtTheNextPrompt);
+        assert_eq!(*state.joining(), [Addition::Advisor].into());
+
+        let outside_with_one = InForce {
+            sandbox: SandboxSetting::Outside,
+            tools: words_for_a_tool(ASK_ADVISOR, false),
+            ..in_force()
+        };
+        let mut state = State::new();
+        let switched = switch_here(&named, &mut state, &outside_with_one, None);
+        // The one it has gets nothing more meanwhile, also when the user turns the advisor off and
+        // on again.
+        assert_eq!(switched, SwitchedHere::AtTheNextPrompt);
+        assert_eq!(*state.joining(), [Addition::Advisor].into());
+        let mut switch = |on| {
+            let change = PolicyChange::Advisor(on);
+            switch_here(&change, &mut state, &outside_with_one, None)
+        };
+        assert!(matches!(switch(false), SwitchedHere::Told(_)));
+        assert_eq!(switch(true), SwitchedHere::AtTheNextPrompt);
+        assert!(matches!(switch(false), SwitchedHere::Told(_)));
+        assert!(state.joining().is_empty());
+
+        // Local only keeps the session from the new one too, and from nothing else that it gets.
+        let docs = Addition::Server("docs".to_owned());
+        state.join(docs.clone(), true);
+        state.join(Addition::Advisor, true);
+        let only_local = PolicyChange::OnlyLocal(true);
+        switch_here(&only_local, &mut state, &outside_with_one, None);
+        assert_eq!(*state.joining(), [docs].into());
     }
 
     #[test]
