@@ -81,11 +81,27 @@ pub struct ColdCache {
     pub after_clear: bool,
 }
 
-/// The previous request the cache check compares a call with.
-#[derive(Clone, Copy)]
-struct Previous {
-    request_tokens: u64,
-    started: Timestamp,
+/// A request of the session, as far as the cache it left behind goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheUse {
+    /// When the request started, which is when a provider starts to count how long the cache
+    /// goes unused.
+    pub started: Timestamp,
+    /// The tokens the request held.
+    pub request_tokens: u64,
+}
+
+/// What the lines read so far say of the session's cache.
+#[derive(Default)]
+struct CacheSoFar {
+    /// None before the first call, and once the next request can't start with the last one.
+    previous: Option<CacheUse>,
+    /// Whether the model's provider has reported a cache read.
+    read_seen: bool,
+    /// Whether the last request's provider reported a cache write.
+    written: bool,
+    /// Whether the conversation was shortened since the previous request.
+    cleared_since_previous: bool,
 }
 
 /// Works out one row for each model call in `lines`, in record order.
@@ -100,6 +116,22 @@ struct Previous {
 /// cache check: no line says when a call for notes began, and the requests of a review and of a
 /// helper are not the session's, so they have no window share either.
 pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
+    rows_and_cache(lines).0
+}
+
+/// The last request of `lines`, the whole record, whose cache the next request can read.
+///
+/// It is none when no call has reported a cache, and once a rewind, a shortened conversation or a
+/// change of model keeps the next request from starting with the last one. A call that reported no
+/// tokens is passed over, since it may never have reached the model.
+pub fn cache_in_use(lines: &[Line]) -> Option<CacheUse> {
+    let cache = rows_and_cache(lines).1;
+    let is_cached = (cache.read_seen || cache.written) && !cache.cleared_since_previous;
+    cache.previous.filter(|_| is_cached)
+}
+
+/// The meter's rows for `lines`, and what they leave the cache at.
+fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
     let mut profile = lines.first().and_then(|line| match &line.entry {
         Entry::SessionStarted(manifest) => Some(&manifest.profile),
         _ => None,
@@ -108,9 +140,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let mut prompt = 0;
     let mut latest_turn = 0;
     let mut call_started = lines.first().map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
-    let mut previous: Option<Previous> = None;
-    let mut cache_seen = false;
-    let mut cleared_since_previous = false;
+    let mut cache = CacheSoFar::default();
     let mut session_cost = RunningCost::default();
     for line in lines {
         if let Entry::PromptStarted { prompt: number, .. } = &line.entry {
@@ -125,7 +155,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         | Entry::PicturesMissing { .. }
         | Entry::Compacted { .. } = &line.entry
         {
-            cleared_since_previous = true;
+            cache.cleared_since_previous = true;
         }
         // The next request holds a shorter conversation than the last one, so the provider's
         // cache can't serve what follows the rewind's target, and nothing is wrong with it.
@@ -134,13 +164,13 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             ..
         } = &line.entry
         {
-            previous = None;
+            cache.previous = None;
         }
         if let Some(changed) = changed_to(&line.entry) {
             // Another model has a cache of its own, which holds nothing of this session yet.
             if !profile.is_some_and(|before| is_same_model(before, changed)) {
-                previous = None;
-                cache_seen = false;
+                cache.previous = None;
+                cache.read_seen = false;
             }
             profile = Some(changed);
         }
@@ -161,9 +191,9 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         let request_tokens = usage.as_ref().map(tokens_in_request);
         let cold = usage
             .as_ref()
-            .zip(previous.filter(|_| cache_seen))
+            .zip(cache.previous.filter(|_| cache.read_seen))
             .and_then(|(usage, previous)| {
-                cold_cache(usage, previous, call_started, cleared_since_previous)
+                cold_cache(usage, previous, call_started, cache.cleared_since_previous)
             });
         rows.push(MeterRow {
             seq: line.seq,
@@ -179,9 +209,10 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             cold,
         });
         if let Some(usage) = usage {
-            cleared_since_previous = false;
-            cache_seen |= usage.cache_read_tokens > 0;
-            previous = Some(Previous {
+            cache.cleared_since_previous = false;
+            cache.read_seen |= usage.cache_read_tokens > 0;
+            cache.written = usage.cache_write_tokens > 0;
+            cache.previous = Some(CacheUse {
                 request_tokens: tokens_in_request(&usage),
                 started: call_started,
             });
@@ -200,7 +231,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
                 .unwrap_or(line.ts);
         }
     }
-    rows
+    (rows, cache)
 }
 
 /// The latest call in `lines`, with its window share worked out for the model the session goes by
@@ -347,7 +378,7 @@ fn cache_read_share(usage: &Usage) -> Option<f64> {
 /// healthy calls. Half leaves room for that and still catches a cache that broke.
 fn cold_cache(
     usage: &Usage,
-    previous: Previous,
+    previous: CacheUse,
     started: Timestamp,
     after_clear: bool,
 ) -> Option<ColdCache> {

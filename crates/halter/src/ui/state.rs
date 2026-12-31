@@ -40,7 +40,7 @@ use halter_core::job_input::{self, ports_of_a_start};
 use halter_core::live_copy::CopyState;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
-use halter_core::meter::{MeterRow, meter_now, meter_rows};
+use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
@@ -96,6 +96,7 @@ use crate::server_setup::NewServer;
 use crate::skill_commands::SkillCommand;
 use crate::stored_keys::{is_key_of, variable_with_key};
 use crate::ui::background::Shade;
+use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
 use crate::ui::closing_page::{ClosesFor, ClosingPage};
@@ -681,6 +682,10 @@ pub(crate) struct State {
     pub(crate) model_wait: Option<ModelWait>,
     /// The meter's row for the latest model call, if there was one.
     pub(crate) meter: Option<MeterRow>,
+    /// The last request whose cache the next model call can read, if there is one.
+    pub(crate) cache_use: Option<CacheUse>,
+    /// How long that cache still lasted when the screen last looked.
+    seen_cache_time: Option<CacheTime>,
     /// The model the session was changed to while it is open, or none.
     changed_model: Option<ModelFacts>,
     /// What the last run of the check said of the work, until the next prompt or run.
@@ -962,6 +967,8 @@ impl State {
             call_failing_since: None,
             model_wait: None,
             meter: None,
+            cache_use: None,
+            seen_cache_time: None,
             changed_model: None,
             check_verdict: None,
             quit_armed: false,
@@ -1222,6 +1229,7 @@ impl State {
         self.count_what_runs();
         self.earlier_lines = lines.len();
         self.meter = meter_now(&self.lines);
+        self.cache_use = cache_in_use(&self.lines);
         // What the screen says of an opened session is read from its whole record.
         self.changed_model = None;
     }
@@ -1393,6 +1401,7 @@ impl State {
             lines.push(line);
             self.go_back_to(target, &lines);
             self.lines = lines;
+            self.cache_use = cache_in_use(&self.lines);
             return;
         }
         self.show_line(&lines, lines.last(), &line);
@@ -1417,6 +1426,13 @@ impl State {
         }
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
+        let shortens_the_conversation = matches!(
+            line.entry,
+            Entry::ContextCleared { .. }
+                | Entry::PicturesCleared { .. }
+                | Entry::PicturesMissing { .. }
+                | Entry::Compacted { .. }
+        );
         let changes_what_runs = matches!(
             line.entry,
             Entry::JobStarted { .. }
@@ -1438,6 +1454,34 @@ impl State {
         if ends_a_call || changes_model {
             self.meter = meter_now(&self.lines);
         }
+        if ends_a_call || changes_model || shortens_the_conversation {
+            self.cache_use = cache_in_use(&self.lines);
+        }
+    }
+
+    /// How long the cache of the last request still lasts at `now`, for a session whose model was
+    /// `opened_with` this one.
+    ///
+    /// It is none while Halter works, since each model call renews the cache, and so is told only
+    /// while the session waits for the user. It is none too where no fixed time is known.
+    pub(crate) fn cache_time(&self, opened_with: &ModelFacts, now: Timestamp) -> Option<CacheTime> {
+        let waits = match self.activity {
+            Activity::Idle | Activity::CutOff => true,
+            Activity::Waiting(..) | Activity::Working => self.question.is_some(),
+        };
+        let used = self.cache_use.filter(|_| waits)?;
+        Some(CacheTime::at(
+            now,
+            used,
+            self.model(opened_with).cache_life?,
+        ))
+    }
+
+    /// Whether the screen would tell another cache time at `now` than when this was last asked, so
+    /// it has to be drawn again.
+    pub(crate) fn cache_time_changed(&mut self, opened_with: &ModelFacts, now: Timestamp) -> bool {
+        let time = self.cache_time(opened_with, now);
+        std::mem::replace(&mut self.seen_cache_time, time) != time
     }
 
     /// Counts the jobs and helpers that run. Every frame shows them, and the record is too long to
@@ -4890,7 +4934,7 @@ mod tests {
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
-    use halter_models::KNOWN_PROVIDERS;
+    use halter_models::{CacheLife, KNOWN_PROVIDERS};
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -8400,6 +8444,8 @@ mod tests {
 
         assert_eq!(state.items, live.items);
         assert_eq!(state.meter, live.meter);
+        assert!(state.cache_use.is_some());
+        assert_eq!(state.cache_use, live.cache_use);
         assert_eq!(state.meter_rows().len(), 2);
         assert_eq!(state.session_totals, live.session_totals);
         assert_eq!(state.activity, Activity::Idle);
@@ -8421,6 +8467,93 @@ mod tests {
         line(seq, at, "session_changed", json!({"profile": change}))
     }
 
+    /// A model whose provider drops an unused cache after five minutes.
+    fn five_minute_model() -> ModelFacts {
+        ModelFacts {
+            id: "example-model-1".to_owned(),
+            window_known: false,
+            prices_known: true,
+            reads_pictures: None,
+            price_of_a_cache_miss: None,
+            cache_life: Some(CacheLife::Exactly(Duration::from_secs(300))),
+        }
+    }
+
+    #[test]
+    fn the_cache_time_is_told_only_while_the_session_waits_for_the_user() {
+        let model = five_minute_model();
+        let told = |state: &State| {
+            let time = state.cache_time(&model, at("01:30.000"));
+            time.map(CacheTime::words)
+        };
+        let mut state = State::new();
+        state.take_event(session_started());
+        assert_eq!(told(&state), None);
+        state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
+        state.take_event(turn_started(2, "00:00.000"));
+        state.take_event(reply(3, "00:04.000", "It passes.", 3000));
+        assert_eq!(told(&state), None);
+        state.take_event(prompt_ended(4, "00:42.000"));
+        assert_eq!(told(&state).as_deref(), Some("3m left"));
+
+        let again = opened_again(state.lines.iter().cloned().map(Event::Recorded).collect());
+        assert_eq!(told(&again).as_deref(), Some("3m left"));
+
+        state.take_event(prompt_started(5, "01:20.000", "and the leap years?"));
+        assert_eq!(told(&state), None);
+    }
+
+    #[test]
+    fn the_cache_time_is_told_beside_a_question_about_a_command() {
+        let state = asked();
+        assert!(state.question.is_some() && state.activity != Activity::Idle);
+
+        assert!(
+            state
+                .cache_time(&five_minute_model(), at("00:30.000"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_shortened_conversation_ends_the_countdown() {
+        let mut state = State::new();
+        for event in a_prompt_with_a_command() {
+            state.take_event(event);
+        }
+        assert!(state.cache_use.is_some());
+        let seq = state.lines.len() as u64;
+
+        let cleared = json!({"through_seq": 1, "results": 1, "bytes": 4_000});
+        state.take_event(line(seq, "00:50.000", "context_cleared", cleared));
+
+        assert_eq!(state.cache_use, None);
+    }
+
+    #[test]
+    fn the_screen_is_drawn_again_only_when_the_cache_time_reads_differently() {
+        let model = five_minute_model();
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
+        state.take_event(turn_started(2, "00:00.000"));
+        state.take_event(reply(3, "00:04.000", "It passes.", 3000));
+        state.take_event(prompt_ended(4, "00:42.000"));
+        for (now, changed) in [
+            ("00:42.000", true),
+            ("00:42.100", false),
+            ("01:00.000", false),
+            ("01:00.100", true),
+            ("04:01.000", true),
+            ("04:01.500", false),
+            ("04:02.000", true),
+            ("05:00.000", true),
+            ("59:00.000", false),
+        ] {
+            assert_eq!(state.cache_time_changed(&model, at(now)), changed, "{now}");
+        }
+    }
+
     #[test]
     fn a_change_of_model_is_said_in_the_conversation_and_moves_the_meter() {
         let opened_with = ModelFacts {
@@ -8429,6 +8562,7 @@ mod tests {
             prices_known: true,
             reads_pictures: None,
             price_of_a_cache_miss: None,
+            cache_life: None,
         };
         let mut state = State::new();
         for event in a_prompt_with_a_command() {
@@ -8451,6 +8585,7 @@ mod tests {
         assert!(now.window_known && !now.prices_known);
         let meter = state.meter.clone().unwrap();
         assert_eq!(meter.cache_read_share, None);
+        assert_eq!(state.cache_use, None);
         // The window went from 200,000 tokens to 20,000.
         let grew = meter.window_share.unwrap() / before.window_share.unwrap();
         assert!((grew - 10.0).abs() < 1e-9, "{grew}");
@@ -8605,6 +8740,16 @@ mod tests {
         // The prompt that was taken back ran and was paid for all the same.
         assert_eq!(state.prompt_count(), 2);
         assert_eq!(state.seconds_run(), seconds);
+    }
+
+    #[test]
+    fn a_rewound_conversation_has_no_cache_to_count_down() {
+        let mut state = before_the_rewind(&[]);
+        assert!(state.cache_use.is_some());
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.cache_use, None);
     }
 
     #[test]

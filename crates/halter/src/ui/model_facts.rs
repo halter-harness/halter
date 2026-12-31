@@ -1,6 +1,7 @@
 //! What the screen says about the model that a session goes by.
 
 use halter_core::profile::{Prices, Profile};
+use halter_models::{CacheLife, cache_life};
 
 /// What the screen needs to know of a model, taken from its profile.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +17,8 @@ pub(crate) struct ModelFacts {
     /// What a million tokens of the conversation cost more in US dollars when a call reads them
     /// without the cache, or none without prices.
     pub(crate) price_of_a_cache_miss: Option<f64>,
+    /// How long the provider keeps a cache that no call uses, or none when it states no fixed time.
+    pub(crate) cache_life: Option<CacheLife>,
 }
 
 impl ModelFacts {
@@ -28,6 +31,7 @@ impl ModelFacts {
             prices_known: prices.is_some(),
             reads_pictures: profile.model.reads_pictures,
             price_of_a_cache_miss: prices.map(price_of_a_cache_miss),
+            cache_life: cache_life(&profile.model),
         }
     }
 }
@@ -40,7 +44,28 @@ fn price_of_a_cache_miss(prices: Prices) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use halter_core::changed_profile::profile_now;
+    use halter_core::session::Event;
+
     use super::*;
+    use crate::ui::sample::session_started;
+
+    #[test]
+    fn the_time_a_cache_lasts_comes_from_the_models_address() {
+        let Event::Recorded(first) = session_started() else {
+            unreachable!("the session starts with a line");
+        };
+        let mut profile = profile_now(&[first]).expect("line 0 has a profile").clone();
+        assert_eq!(ModelFacts::of(&profile).cache_life, None);
+
+        profile.model.base_url = Some("https://api.anthropic.com".to_owned());
+        assert_eq!(
+            ModelFacts::of(&profile).cache_life,
+            Some(CacheLife::Exactly(Duration::from_secs(300)))
+        );
+    }
 
     #[test]
     fn a_cache_miss_costs_what_it_adds_to_a_read_from_the_cache() {

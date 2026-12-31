@@ -52,6 +52,8 @@ pub(crate) struct Session<'a> {
     pub(crate) checkpoints: &'a [String],
     /// Each helper that has ended, by the `seq` of its row.
     pub(crate) helpers: &'a BTreeMap<u64, HelperRole>,
+    /// What there is to say about how long the cache lasts.
+    pub(crate) cache_time: Option<String>,
 }
 
 /// The status page for a window `width` columns wide, and the lines a click copies the
@@ -100,6 +102,10 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
+    if let Some(text) = &session.cache_time {
+        lines.push(Line::default());
+        lines.extend(paragraph(text, words, faint));
+    }
     if let Some(text) = missing_cost(session.prices_known, rows) {
         lines.push(Line::default());
         lines.extend(paragraph(text, words, faint));
@@ -449,6 +455,7 @@ mod tests {
         pages_asked_for: 0,
         checkpoints: &[],
         helpers: &BTreeMap::new(),
+        cache_time: None,
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
