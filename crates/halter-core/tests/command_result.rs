@@ -76,6 +76,7 @@ fn a_piped_command_with_no_count_is_not_known_unless_it_only_shows_something() {
         ("rg -n 'a|b' src | head -20", Ended),
         ("cd web && git log --oneline | head", Ended),
         ("git | head", Ended),
+        ("git branch | head", Ended),
         ("make; ls | head", Ended),
         ("yes | make install", Ended),
         ("find . -name '*.c' | head", Ended),
@@ -107,12 +108,13 @@ fn a_pipe_hides_no_exit_code_while_pipefail_is_set() {
         ("{ set -o pipefail; }; make | tail", Passed),
         ("bash -o pipefail -c 'make | tail'", Passed),
         ("set -e; make | tail", NotKnown),
+        ("set -o errexit; make | tail", NotKnown),
         ("make | tail; set -o pipefail", NotKnown),
         ("set -o pipefail; set +o pipefail; make | tail", NotKnown),
         // It lasts as long as the shell that set it.
         ("(set -o pipefail; ls); make | tail", NotKnown),
         ("echo $(set -o pipefail); make | tail", NotKnown),
-        ("set -o pipefail | cat; make | tail", NotKnown),
+        ("ls | set -o pipefail; make | tail", NotKnown),
         ("set -o pipefail; bash -c 'make | tail'", NotKnown),
         ("bash -o pipefail -c 'ls | wc'; make | tail", NotKnown),
         // Nobody knows whether these set it.
@@ -264,6 +266,10 @@ fn go_test_is_counted_by_the_tests_that_failed_and_the_packages_that_passed() {
         (
             "ok  \tshop/web\t0.010s\n\nFAIL\nexit: 0",
             Some((0, 0, 0, 1, true)),
+        ),
+        (
+            "?   \tshop/api\t[no test files]\nFAIL\nexit: 0",
+            Some((0, 0, 0, 0, true)),
         ),
         ("FAIL\n", Some((0, 0, 0, 0, true))),
         ("ok  \tshop/web\t0.010s [no tests to run]", None),

@@ -113,7 +113,6 @@ fn cargo(line: &str) -> Option<TestCounts> {
     let some_failed = error.ends_with(" target failed:") || error.ends_with(" targets failed:");
     (some_failed || error.starts_with("test failed, to rerun pass ")).then(|| TestCounts {
         run_failed: true,
-        in_parts: true,
         ..TestCounts::default()
     })
 }
@@ -145,7 +144,6 @@ fn go_package(line: &str) -> Option<TestCounts> {
 fn go_failure() -> TestCounts {
     TestCounts {
         run_failed: true,
-        in_parts: true,
         ..TestCounts::default()
     }
 }
@@ -159,18 +157,14 @@ fn jest(line: &str) -> Option<TestCounts> {
         None => (true, line.strip_prefix("Test Suites: ")?),
     };
     let counts = counted(items.trim_start(), ", ")?;
-    Some(if is_files {
-        of_files(counts)
-    } else {
-        of_js_tests(counts)
-    })
+    Some(if is_files { of_files(counts) } else { counts })
 }
 
 /// `Tests  1 failed | 10 passed (11)`, the same for the files, and `Errors  1 error`.
 fn vitest(line: &str) -> Option<TestCounts> {
     let line = line.trim_start();
     if let Some(errors) = line.strip_prefix("Errors  ") {
-        return counted(errors, " | ").map(of_js_tests);
+        return counted(errors, " | ");
     }
     let (is_files, items) = match line.strip_prefix("Tests  ") {
         Some(items) => (false, items),
@@ -178,11 +172,7 @@ fn vitest(line: &str) -> Option<TestCounts> {
     };
     let (items, _) = items.strip_suffix(')')?.rsplit_once(" (")?;
     let counts = counted(items, " | ")?;
-    Some(if is_files {
-        of_files(counts)
-    } else {
-        of_js_tests(counts)
-    })
+    Some(if is_files { of_files(counts) } else { counts })
 }
 
 /// The line on a test or a file that failed: `FAILED tests/test_dates.py::test_leap_year - ...` of
@@ -220,13 +210,6 @@ fn of_files(files: TestCounts) -> TestCounts {
         in_parts: true,
         results: 1,
         ..TestCounts::default()
-    }
-}
-
-fn of_js_tests(tests: TestCounts) -> TestCounts {
-    TestCounts {
-        in_parts: true,
-        ..tests
     }
 }
 

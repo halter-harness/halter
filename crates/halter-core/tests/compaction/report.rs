@@ -859,11 +859,13 @@ fn a_job_whose_tests_failed_behind_a_pipe_needs_a_look() {
         record.starts("job", &input);
         record.ends("completed", None, &output);
     }
-    record.run(
-        "echo",
-        0,
-        &format!("Job 1 ({command})\n--- FAIL: TestLeap (0.00s)"),
-    );
+    // Another job with the same start of its number, and a command that prints what a job's result is.
+    add_job(&mut record, 10, "cat notes.md", None);
+    let input = json!({"command": "cat notes.md"});
+    record.asks_for("shell", &input);
+    record.starts("shell", &input);
+    let copied = format!("Job 1 ({command})\n--- FAIL: TestLeap (0.00s)");
+    record.ends("completed", Some(0), &copied);
 
     let looks = session_report(&record.lines, None).needs_a_look;
     let [
