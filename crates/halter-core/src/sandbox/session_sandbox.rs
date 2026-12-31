@@ -472,6 +472,7 @@ impl SessionSandbox {
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
+        let shell = shell.naming_blocked_files(self.rules.clone());
         match self.rules.git_places() {
             Some(places) => {
                 shell.watching_git_together(places, self.git_look.clone(), self.watch.clone())

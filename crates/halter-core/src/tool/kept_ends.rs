@@ -48,6 +48,18 @@ pub(crate) struct Shown {
     pub(crate) end: String,
 }
 
+impl Shown {
+    /// The lines of the start and the end that nothing was cut from.
+    pub(crate) fn whole_lines(&self) -> String {
+        if self.left_out == 0 {
+            return self.text.clone();
+        }
+        let start = self.text.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        let end = self.end.split_once('\n').map_or("", |(_, lines)| lines);
+        format!("{start}\n{end}")
+    }
+}
+
 impl Default for KeptEnds {
     fn default() -> KeptEnds {
         KeptEnds::keeping(KEPT_BYTES)
@@ -164,6 +176,18 @@ fn is_continuation(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_was_cut_is_not_a_whole_one() {
+        let shown = |left_out| Shown {
+            text: "one\ntwo\nthr".to_owned(),
+            left_out,
+            error_lines: vec!["an error".to_owned()],
+            end: "ur\nfive\nsix".to_owned(),
+        };
+        assert_eq!(shown(9).whole_lines(), "one\ntwo\nfive\nsix");
+        assert_eq!(shown(0).whole_lines(), "one\ntwo\nthr");
+    }
 
     #[test]
     fn whole_characters_at_the_cut_are_kept() {

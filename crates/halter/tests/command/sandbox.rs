@@ -164,6 +164,30 @@ fn commands_can_neither_read_nor_change_the_policy_file_behind_its_link() {
 }
 
 #[test]
+fn a_result_says_that_the_sandbox_closed_the_file_an_error_names() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "cat ~/.halter/policy.toml"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let printed = &outputs(&scratch)[0];
+    let said = printed.lines().last().unwrap();
+    assert!(said.starts_with("Halter's sandbox closes /"), "{printed}");
+    assert!(
+        said.contains("/.halter/policy.toml to commands"),
+        "{printed}"
+    );
+}
+
+#[test]
 fn a_policy_file_that_leads_into_the_workspace_stops_the_session() {
     let server = ModelServer::start(vec![]);
     let scratch = Scratch::new(&server.base_url);
