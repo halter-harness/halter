@@ -210,7 +210,7 @@ fn no_text_on_a_page_is_turned_around() {
     let turning = "&#8238;\u{202a}\u{202e}\u{2066}\u{2069}";
     let raw = "\u{202b}\u{202d}\u{2067}\u{2068}";
     let markdown = format!(
-        "# {turning}Title{raw}\n\n{turning}a `{raw}b`<i{raw}> ![{turning}c](d.png)\n\n\
+        "# {turning}Title{raw}\n\n{turning}a `{raw}b`<i id='{raw}'> ![{turning}c](d.png)\n\n\
          <div {raw}>\n\n```rust\nfn {raw}e() {{}}\n```\n"
     );
     let pictures = BTreeMap::from([("d.png".to_owned(), PNG.to_vec())]);
@@ -221,7 +221,7 @@ fn no_text_on_a_page_is_turned_around() {
     }));
     for part in [
         "<title>T</title>",
-        ">a <code>b</code>&lt;i&gt; <img",
+        ">a <code>b</code>&lt;i id=''&gt; <img",
         "alt=\"c\"",
     ] {
         assert!(file.contains(part), "{part} is not in {file}");
