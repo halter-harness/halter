@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::advisor_setup::advisor;
+use crate::brew_setup::brew_for_a_new_session;
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::copy_setup::copy_for_a_new_session;
 use crate::credential_warning::credential_warning;
@@ -252,10 +253,12 @@ pub(crate) fn added_tools(
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
+    let brew = brew_for_a_new_session(sandbox, sessions_dir, person);
     let push = push_for_a_new_session(policy, sandbox, credentials, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let tools = view
         .chain(copy)
+        .chain(brew)
         .chain(push)
         .chain(servers.tools)
         .chain(web.tools)

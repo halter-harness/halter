@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::approval::{Decision, Question};
+use halter_core::brew::{Brew, Homebrew};
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line, SessionChange};
@@ -31,7 +32,7 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::helpers::{asks, helper_results, with_role};
-use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::nested_git::with_a_server;
 use crate::support::{while_it_goes_on, within_3_seconds};
 
@@ -691,6 +692,26 @@ async fn a_folder_with_the_git_that_makes_the_checkpoints_is_never_offered() {
         fs::copy(find_git().expect("git is installed"), &git).unwrap();
         let setup = with_checkpoints_by(&git, &scratch, scratch.setup(Policy::default())).await;
         let commands = [write_to_all(&scratch, &["Desktop/a", "Documents/b"])];
+        let mut session = open_with(setup, running(1, &commands));
+        assert_eq!(prompt(&scratch, &mut session, yes).await, ["Documents"]);
+        close(session).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_with_homebrew_in_it_is_never_offered() {
+    while_it_goes_on(async {
+        let scratch = scratch();
+        let program = at_home(&scratch, "Desktop/homebrew/bin/brew");
+        fs::create_dir_all(program.with_file_name("")).unwrap();
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        let homebrew = Homebrew::at(&program, &at_home(&scratch, "")).expect("it is there");
+        let commands = [write_to_all(&scratch, &["Desktop/a", "Documents/b"])];
+        let setup = SessionSetup {
+            added_tools: vec![Brew::new(homebrew, None, &[], clock()).tool()],
+            ..scratch.setup(Policy::default())
+        };
         let mut session = open_with(setup, running(1, &commands));
         assert_eq!(prompt(&scratch, &mut session, yes).await, ["Documents"]);
         close(session).await;

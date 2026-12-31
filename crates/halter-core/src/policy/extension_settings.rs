@@ -14,6 +14,7 @@ use serde_json::json;
 use url::{Host, Url};
 
 use crate::advisor::ASK_ADVISOR;
+use crate::brew::BREW_INSTALL;
 use crate::copy_out::COPY_OUT;
 use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, SearchService};
@@ -45,7 +46,7 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 10] = [
+const OWN_TOOLS: [&str; 11] = [
     "shell",
     "edit",
     "view",
@@ -54,6 +55,7 @@ const OWN_TOOLS: [&str; 10] = [
     "propose_note",
     COPY_OUT,
     PUSH,
+    BREW_INSTALL,
     EXPLORE,
     ASK_ADVISOR,
 ];

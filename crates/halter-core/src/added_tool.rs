@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::brew::PlanInstall;
 use crate::event::CalledServer;
 use crate::helper::Helper;
 use crate::inspector::ToInspect;
@@ -91,6 +92,8 @@ pub enum ToolRunner {
     Report(Arc<ToInspect>),
     /// The session itself, which looks at what a push would do and has the server take it.
     Push(Arc<Pusher>),
+    /// Code that also says what a call would install, before the user is asked.
+    Install(Arc<dyn PlanInstall>),
 }
 
 impl ToolRunner {
@@ -99,7 +102,10 @@ impl ToolRunner {
     pub(crate) async fn rest(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.rest().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => {}
+            ToolRunner::Helper(_)
+            | ToolRunner::Report(_)
+            | ToolRunner::Push(_)
+            | ToolRunner::Install(_) => {}
         }
     }
 
@@ -108,7 +114,10 @@ impl ToolRunner {
     pub(crate) async fn end(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.end().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => {}
+            ToolRunner::Helper(_)
+            | ToolRunner::Report(_)
+            | ToolRunner::Push(_)
+            | ToolRunner::Install(_) => {}
         }
     }
 }
@@ -124,6 +133,8 @@ pub enum OwnTool {
     CopyOut,
     /// The one that pushes a branch to GitHub.
     Push,
+    /// The one that installs a program with Homebrew.
+    BrewInstall,
     /// The one that shows the model a picture or a PDF.
     View,
     /// One that asks a helper.

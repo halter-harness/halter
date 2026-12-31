@@ -25,7 +25,7 @@ Allowing a host lets a command install any package on it and run its install scr
 
 ## Where packages go
 
-Halter gives each project a package cache of its own, so a command can't put a changed package in the cache you use yourself. The rest of your home folder is read-only for commands. A global install, `brew install` or `apt-get install` therefore fails: run those yourself.
+Halter gives each project a package cache of its own, so a command can't put a changed package in the cache you use yourself. The rest of your home folder is read-only for commands. A global install, `brew install` or `apt-get install` therefore fails: run those yourself. For a program from Homebrew's main list, Halter has a tool of its own that asks you first and shows what the install would bring.
 
 npm, Yarn 1, pip, uv, Cargo, Bundler and RubyGems work with nothing more to set, as long as they install into the project. Bundler does so after `bundle config set --local path vendor/bundle`. The others need a line in your `AGENTS.md`, so that the model gets it right the first time.
 

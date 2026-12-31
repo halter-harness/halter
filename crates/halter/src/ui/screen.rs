@@ -1440,9 +1440,12 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy | Asking::Push => {
-            theme.red
-        }
+        Asking::Command
+        | Asking::ToolCall
+        | Asking::Address
+        | Asking::Copy
+        | Asking::Push
+        | Asking::Install => theme.red,
         Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
@@ -6415,6 +6418,27 @@ pub(crate) mod tests {
                 let fits = width > 40;
                 assert_eq!(state.question.unwrap().seen_all, fits, "{fixture}{size}");
             }
+        }
+    }
+
+    // The question says something else on a Mac, where no wall is around the install.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_about_an_install_shows_everything_it_brings() {
+        let plan = [
+            "Would install 1 formula:",
+            "ripgrep 15.1.0",
+            "Would install 1 dependency for ripgrep:",
+            "pcre2 10.47",
+        ];
+        let finding = json!({"finding": "installs", "plan": plan});
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let input = json!({"formula": "ripgrep"});
+            let mut state = asked_about_halters_tool("brew_install", &input, &finding);
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("install-question{size}"), &buffer);
+            let first = writing_rows(&buffer)[0];
+            assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
         }
     }
 

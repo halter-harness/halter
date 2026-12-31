@@ -26,6 +26,7 @@ use halter_core::reviewer::Reviewer;
 use crate::adapter::{Adapter, ForSession};
 use crate::additions::{Addition, given};
 use crate::advisor_setup::advisor_for_a_resume;
+use crate::brew_setup::brew_for_a_resume;
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::copy_setup::copy_for_a_resume;
 use crate::credentials::Credentials;
@@ -414,10 +415,12 @@ fn own_tools(
         Err(why) => (None, Some(why)),
     };
     let copy = copy_for_a_resume(sandbox, stopped, &folder, person, decision);
+    let brew = brew_for_a_resume(sandbox, stopped, sessions_dir, person, decision);
     let push = push_for_a_resume(policy, sandbox, credentials, stopped, person, decision);
     let tools = view
         .into_iter()
         .chain(copy)
+        .chain(brew)
         .chain(push)
         .chain(proposals)
         .chain(explorer);
