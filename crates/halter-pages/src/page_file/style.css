@@ -11,6 +11,12 @@
   --keyword: #0b6e6e;
   --constant: #8f5a00;
   --function: #7a5210;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
 }
 @media screen and (prefers-color-scheme: dark) {
   :root {
@@ -25,6 +31,12 @@
     --keyword: #5cc8bd;
     --constant: #e0b060;
     --function: #d9c58f;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --series-4: #d28e05;
+    --series-5: #e24d8b;
+    --series-6: #0aac23;
   }
 }
 * { box-sizing: border-box; }
@@ -61,10 +73,32 @@ pre code { padding: 0; background: none; }
 table { border-collapse: collapse; width: 100%; font-size: .94em; }
 th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--soft); font-weight: 600; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.note { color: var(--soft); font-size: .88em; }
+figure { margin: 1.4rem 0 2rem; overflow-x: auto; }
+figcaption { font-weight: 600; margin-bottom: .5rem; }
+.key { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .85em; color: var(--soft); margin: 0 0 .4rem; }
+.key i { display: inline-block; width: .7em; height: .7em; border-radius: 2px; margin-right: .35em; background: var(--series); }
+svg { width: 100%; min-width: 32rem; height: auto; display: block; }
+svg text { fill: var(--soft); font: 12px ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif; }
+svg .value { fill: var(--ink); }
+svg [class^="s"] { fill: var(--series); }
+svg .mark { stroke: var(--line); }
+svg .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.s1 { --series: var(--series-1); }
+.s2 { --series: var(--series-2); }
+.s3 { --series: var(--series-3); }
+.s4 { --series: var(--series-4); }
+.s5 { --series: var(--series-5); }
+.s6 { --series: var(--series-6); }
+summary { color: var(--soft); font-size: .88em; cursor: pointer; margin-top: .4rem; }
 blockquote { margin: 0 0 1rem; padding: .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
 .footnote-definition { position: relative; padding-left: 1.6rem; font-size: .9em; }
 .footnote-definition-label { position: absolute; left: 0; }
 @media print {
+  /* Browsers leave colours out of a print unless a page asks for them. */
+  figure { print-color-adjust: exact; break-inside: avoid; }
+  details:not([open]) { display: none; }
   :root { color-scheme: light; --ink: #000; }
   main { max-width: none; padding: 0; }
   h1, h2, h3, h4 { break-after: avoid; }

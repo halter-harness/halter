@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use halter_pages::{
-    DocumentError, MOST_MARKDOWN, MOST_PICTURE, document, named_pictures, page_file,
-};
+use halter_pages::{DocumentError, MOST_MARKDOWN, MOST_PICTURE, document, named_files, page_file};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nmade up";
 
@@ -285,7 +283,7 @@ fn a_picture_that_a_page_cannot_take_leaves_its_words() {
     ] {
         let markdown = format!("A ![small ![inner](x.png) run]({address}) here");
         assert_eq!(content(&markdown), "<p>A small inner run here</p>\n");
-        assert_eq!(named_pictures(&markdown), Vec::<String>::new());
+        assert_eq!(named_files(&markdown), Vec::<String>::new());
     }
     let html = content("[![badge](https://ci.example/b.svg)](https://docs.example)");
     assert!(
@@ -298,11 +296,11 @@ fn a_picture_that_a_page_cannot_take_leaves_its_words() {
 }
 
 #[test]
-fn the_pictures_to_read_are_named_once_each_in_order() {
+fn the_files_to_read_are_named_once_each_in_order() {
     let markdown = "![](b.png) ![x](<a b.png>)\n\n![](a%20b.png) ![](../c%ff.svg?raw=true#x)\n\n\
         ![](https://evil.example/x.png)\n\n`![](code.png)`\n\n| a |\n|---|\n| ![](/tmp/d.png) |\n";
     assert_eq!(
-        named_pictures(markdown),
+        named_files(markdown),
         ["b.png", "a b.png", "../c%ff.svg", "/tmp/d.png"]
     );
 }
