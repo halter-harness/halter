@@ -36,7 +36,8 @@ use crate::os_sandbox::{
 };
 use crate::policy_file::check_policy;
 use crate::price_list;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
+use crate::resume::who_answers;
+use crate::reviewer_choice::{hidden_keys, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
@@ -44,7 +45,7 @@ use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
+use crate::when_asked_choice::{WhoAnswers, about_who_answers};
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
@@ -69,7 +70,7 @@ pub(crate) struct ReadyToStart {
 pub(crate) fn ready_to_start(
     args: &NewSessionArgs,
     workspace: &Path,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     // A version 7 id starts with the time, so session folders list in the order they began.
@@ -95,7 +96,7 @@ fn ready_as(
     sessions_dir: PathBuf,
     args: &NewSessionArgs,
     workspace: &Path,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     let profile_file = profile_path(args.profile.clone()).map_err(Outcome::CannotRun)?;
@@ -116,15 +117,7 @@ fn ready_as(
     let session = ForSession::of(session_id, sandbox);
     let model =
         Adapter::for_a_person(&profile.model, &session, &person).map_err(Outcome::CannotRun)?;
-    let who_answers = when_asked_setting(when_asked, &policy, &person)?;
-    let mut reviewer = reviewer(
-        who_answers,
-        &policy,
-        fallback(when_asked, &person),
-        &utc_day(now),
-        &session,
-        |provider| price_list::newest_in_home(provider, now),
-    )?;
+    let (who_answers, mut reviewer) = who_answers(when_asked, &policy, &session, &person, now)?;
     model.share_with(&mut reviewer)?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let credentials = Credentials::of_this_user();
@@ -153,7 +146,9 @@ fn ready_as(
     let list_for = |provider| price_list::newest_in_home(provider, now);
     added.take(advisor(&policy, &person, &utc_day(now), &session, list_for));
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    let about_the_answers = about_who_answers(when_asked, &policy, &person);
     let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
+    notices.extend(about_the_answers);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));

@@ -153,7 +153,7 @@ use crate::models_command::ModelsCommand;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
 use crate::skills_review::ToShow;
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::when_asked_choice::{WhenAskedChoice, WhoAnswersHere, WhoAnswersLater};
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
 const COMMIT: &str = env!("HALTER_COMMIT");
@@ -193,10 +193,8 @@ struct OpenArgs {
     workspace: PathBuf,
     #[command(flatten)]
     session: NewSessionArgs,
-    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse
-    /// [default: the policy file's `when_asked`, or ask]
-    #[arg(long, value_enum, value_name = "WHO")]
-    when_asked: Option<WhenAskedChoice>,
+    #[command(flatten)]
+    who_answers: WhoAnswersHere,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -241,10 +239,8 @@ struct NewSessionArgs {
 struct AcpArgs {
     #[command(flatten)]
     session: NewSessionArgs,
-    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse.
-    /// With ask, the editor asks you [default: the policy file's `when_asked`, else ask]
-    #[arg(long, value_enum, value_name = "WHO")]
-    when_asked: Option<WhenAskedChoice>,
+    #[command(flatten)]
+    who_answers: WhoAnswersHere,
     /// Say that a person answers in this editor. Halter then also asks there whether to allow a
     /// new host, turn on web search or open an address nobody gave. Without it these are refused,
     /// since an editor can be set to say yes to everything
@@ -598,10 +594,8 @@ struct ResumeArgs {
     /// The session's next prompt, once its last one has ended, or "-" to read it from standard
     /// input. Leave it out to finish a prompt that was cut off.
     prompt: Option<String>,
-    /// Who answers when the gate stops a command from here on: wait, refuse, allow, review or
-    /// review,refuse [default: the policy file's `when_asked`, or wait]
-    #[arg(long, value_enum, value_name = "WHO")]
-    when_asked: Option<WhenAskedChoice>,
+    #[command(flatten)]
+    who_answers: WhoAnswersLater,
     /// Pass the credential in the variable NAME to the commands whose call lists it, in the
     /// `os` setting. Give it once per credential
     #[arg(long = "grant", value_name = "NAME")]
@@ -639,10 +633,8 @@ struct RunArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
-    /// Who answers when the gate stops a command: wait, refuse, allow, review or review,refuse
-    /// [default: the policy file's `when_asked`, or wait]
-    #[arg(long, value_enum, value_name = "WHO")]
-    when_asked: Option<WhenAskedChoice>,
+    #[command(flatten)]
+    who_answers: WhoAnswersLater,
     /// Pass the credential in the variable NAME to the commands whose call lists it, in the
     /// `os` setting. Give it once per credential
     #[arg(long = "grant", value_name = "NAME")]

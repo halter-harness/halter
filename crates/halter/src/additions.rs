@@ -32,7 +32,7 @@ use crate::sandbox_choice::setting_of;
 use crate::session_hooks::hooks_for_a_session;
 use crate::ui::settings_page::InForce;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session};
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::when_asked_choice::WhoAnswers;
 use halter_core::tool_findings::has_outside_text;
 
 /// Something that the user turned on in the policy file while the open session went without it.
@@ -81,7 +81,7 @@ pub(crate) fn check(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
 ) -> Result<(), Outcome> {
     let lines = read_lines(sessions_dir, session_id).map_err(SessionError::from)?;
     let Some(manifest) = manifest_now(&lines) else {
@@ -129,7 +129,7 @@ pub(crate) fn on_trial(
     sessions_dir: &Path,
     granted: &[String],
     credentials: &Credentials,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     check: impl FnOnce(
         &Policy,
         Option<&SessionSandbox>,
