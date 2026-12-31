@@ -1,6 +1,8 @@
 """Tests for the count of jobs and shells, with a small stand-in for the halter binary."""
 
+import contextlib
 import json
+import os
 import runpy
 import socket
 import subprocess
@@ -77,10 +79,17 @@ if prompt in does.get("dies", []): lines.pop()
 """
 
 
+# Linux gives ports from 32768 up to whatever asks for any, and macOS from 49152, so another test
+# could be given one of those before this one uses it. Each process starts at its own hundred.
+PORTS = iter(range(20_000 + os.getpid() % 120 * 100, 32_768))
+
+
 def free_port() -> int:
-    with socket.socket() as asked:
-        asked.bind(("127.0.0.1", 0))
-        return asked.getsockname()[1]
+    for port in PORTS:
+        with socket.socket() as tried, contextlib.suppress(OSError):
+            tried.bind(("127.0.0.1", port))
+            return port
+    raise AssertionError("no port is free")
 
 
 class Bench:
