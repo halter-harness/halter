@@ -4,9 +4,9 @@ use std::path::Path;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::SystemClock;
-use halter_core::copy_out::{COPY_OUT, allows_an_open_copy, copy_tool};
+use halter_core::copy_out::{COPY_OUT, copy_tool};
 use halter_core::person_at::PersonAt;
-use halter_core::resume::{ResumeDecision, StoppedSession};
+use halter_core::resume::{ResumeDecision, StoppedSession, allows_an_open_call};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 /// The tool for a new session in `session_folder` whose commands start in `workspace`, or none when
@@ -32,7 +32,7 @@ pub(crate) fn copy_for_a_resume(
 ) -> Option<AddedTool> {
     let manifest = stopped.manifest();
     let had_it = manifest.tools.iter().any(|spec| spec.name == COPY_OUT);
-    let is_used = can_be_asked(person) || allows_an_open_copy(stopped.lines(), decision);
+    let is_used = can_be_asked(person) || allows_an_open_call(COPY_OUT, stopped.lines(), decision);
     let sandbox = sandbox.filter(|_| had_it && is_used)?;
     let workspace = Path::new(&manifest.workspace);
     Some(copy_tool(sandbox, workspace, session_folder, SystemClock))

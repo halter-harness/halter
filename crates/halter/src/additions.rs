@@ -26,6 +26,7 @@ use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::remove_session_temp;
 use crate::price_list;
+use crate::push_setup::{push_for_a_new_session, pushes_by};
 use crate::resume::{prepare, who_answers};
 use crate::run::utc_day;
 use crate::sandbox_choice::setting_of;
@@ -284,6 +285,10 @@ fn added(
                 let servers = servers.map_err(Outcome::CannotRun)?;
                 added.more.servers.extend(servers.offered);
                 added.tools.extend(servers.tools);
+                // The user's GitHub sign-in also pushes.
+                let push = push_for_a_new_session(policy, sandbox, credentials, person);
+                let push = push.filter(|push| pushes_by(push, name) && !is_told_of(push));
+                added.tools.extend(push);
                 added.notices.extend(servers.notices);
             }
         }

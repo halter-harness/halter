@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃  fix the failing date test       ⧉
+
+   ┃  Halter wants to push to GitHub
+   ┃  (rows 1 to 1 of 5):
+   ┃    fix-dates to acme/shop, a
+   ┃  Halter found no key and no
+   ┃  y needs a bigger window
+   ┃  n don't push it
+   ↑ ↓ show more of the push
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

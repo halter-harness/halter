@@ -11,6 +11,7 @@ use crate::event::CalledServer;
 use crate::helper::Helper;
 use crate::inspector::ToInspect;
 use crate::network_use::NetworkUse;
+use crate::push::push_tool::Pusher;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
 use crate::viewed::Viewed;
@@ -88,6 +89,8 @@ pub enum ToolRunner {
     /// The session itself, which checks a fault that the inspector of this work reports against its
     /// own record.
     Report(Arc<ToInspect>),
+    /// The session itself, which looks at what a push would do and has the server take it.
+    Push(Arc<Pusher>),
 }
 
 impl ToolRunner {
@@ -96,7 +99,7 @@ impl ToolRunner {
     pub(crate) async fn rest(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.rest().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+            ToolRunner::Helper(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => {}
         }
     }
 
@@ -105,7 +108,7 @@ impl ToolRunner {
     pub(crate) async fn end(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.end().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+            ToolRunner::Helper(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => {}
         }
     }
 }
@@ -119,6 +122,8 @@ pub enum OwnTool {
     ProposeNote,
     /// The one that copies a file out of the project.
     CopyOut,
+    /// The one that pushes a branch to GitHub.
+    Push,
     /// The one that shows the model a picture or a PDF.
     View,
     /// One that asks a helper.

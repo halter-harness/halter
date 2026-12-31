@@ -77,9 +77,12 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         Asking::Hosts => HOSTS_IN_EVERY_SESSION.to_owned(),
         // An editor offers two answers, so there is none that opens the folder.
         Asking::Copy => WHAT_STAYS.to_owned(),
-        Asking::Command | Asking::Folder | Asking::ToolCall | Asking::Search | Asking::Address => {
-            question.reach
-        }
+        Asking::Command
+        | Asking::Folder
+        | Asking::ToolCall
+        | Asking::Search
+        | Asking::Address
+        | Asking::Push => question.reach,
     };
     let mut parts = vec![
         QuestionPart::Lines(question.command),

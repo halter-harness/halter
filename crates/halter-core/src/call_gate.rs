@@ -97,7 +97,7 @@ absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` be
 count.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 24] = [
+pub(crate) const FINDING_PHRASES: [&str; 26] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -129,6 +129,8 @@ pub(crate) const FINDING_PHRASES: [&str; 24] = [
     "would rewrite or delete history in the project's Git repository (`{words}`), which no rewind \
      brings back",
     "would copy a file out of the project",
+    "would push {branch} to {repository} on GitHub",
+    "would erase commits of {branch} in {repository} on GitHub",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -401,6 +403,12 @@ fn finding_phrase(finding: &Finding) -> String {
         Finding::SearchNotChosen => return FINDING_PHRASES[20].to_owned(),
         Finding::AddressNotGiven => return FINDING_PHRASES[21].to_owned(),
         Finding::CopiesOut { .. } => return FINDING_PHRASES[23].to_owned(),
+        Finding::Pushes(facts) => {
+            let phrase = FINDING_PHRASES[if facts.erases.is_some() { 25 } else { 24 }];
+            return phrase
+                .replace("{branch}", &facts.branch)
+                .replace("{repository}", &facts.repository);
+        }
         Finding::RepeatsUnanswered { started_at } => {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
@@ -449,6 +457,7 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
         | Finding::CopiesOut { .. }
+        | Finding::Pushes(_)
         | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
@@ -482,6 +491,8 @@ mod tests {
 
     use super::*;
     use crate::policy::PolicyRule;
+    use crate::push::push_facts::Erased;
+    use crate::push::push_facts::tests::made_up_push;
 
     fn gate(sandbox: SandboxSetting, when_asked: WhenAsked) -> CallGate {
         CallGate {
@@ -1033,6 +1044,15 @@ mod tests {
             words,
         }));
         said.push(finding_phrase(&Finding::CopiesOut { opens: None }));
+        let mut facts = made_up_push();
+        said.push(finding_phrase(&Finding::Pushes(Box::new(facts.clone()))));
+        facts.erases = Some(Erased {
+            commits: 1,
+            titles: Vec::new(),
+            others: Vec::new(),
+            without_author: 0,
+        });
+        said.push(finding_phrase(&Finding::Pushes(Box::new(facts))));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {
@@ -1041,6 +1061,8 @@ mod tests {
                     .replace("{names}", "TOKEN")
                     .replace("{time}", "1970-01-01 01:30 UTC")
                     .replace("{words}", "w")
+                    .replace("{branch}", "fix")
+                    .replace("{repository}", "acme/shop")
             })
             .collect();
         assert_eq!(said, expected);

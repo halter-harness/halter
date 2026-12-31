@@ -19,10 +19,7 @@ use serde_json::{Value, json};
 use crate::added_tool::{
     AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
-use crate::approval::{Decision, Question};
 use crate::clock::Clock;
-use crate::event::{Entry, Line};
-use crate::resume::ResumeDecision;
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::outside_folder::UserFolders;
 use crate::sandbox::session_sandbox::SessionSandbox;
@@ -371,22 +368,6 @@ fn put_in_place(part: &Path, target: &Path) -> io::Result<()> {
     fs::rename(part, target).inspect_err(|_| {
         // The reason the name could not be given is what the model needs to know.
         let _ = fs::remove_file(target);
-    })
-}
-
-/// Whether `decision`, given as a stopped session goes on, allows the copy that its record `lines`
-/// wait on. The session needs the tool then, even when nobody can be asked any more.
-pub fn allows_an_open_copy(lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
-    decision.is_some_and(|given| {
-        given.decision == Decision::Allowed
-            && lines.iter().any(|line| match &line.entry {
-                Entry::ApprovalRequested {
-                    call_id,
-                    question: Question::ToolCall { name, .. },
-                    ..
-                } => name == COPY_OUT && *call_id == given.call_id,
-                _ => false,
-            })
     })
 }
 

@@ -1232,6 +1232,22 @@ fn real_target(given: &Path) -> Option<PathBuf> {
     Some(folder.join(given.file_name()?))
 }
 
+/// Whether `decision`, given as a stopped session goes on, allows the call to the tool `asked`
+/// that its record `lines` wait on. The session needs the tool then, even when nobody can be asked any more.
+pub fn allows_an_open_call(asked: &str, lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
+    decision.is_some_and(|given| {
+        given.decision == Decision::Allowed
+            && lines.iter().any(|line| match &line.entry {
+                Entry::ApprovalRequested {
+                    call_id,
+                    question: Question::ToolCall { name, .. },
+                    ..
+                } => name == asked && *call_id == given.call_id,
+                _ => false,
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;

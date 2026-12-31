@@ -58,7 +58,8 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
                     *name = mask.text(name);
                 }
             }
-            // The tool's name is the user's, and a finding about it holds no name. A folder has its
+            // The tool's name is the user's, and the facts of a push were masked when they were found. A
+            // folder has its
             // name on the disk, and a masked one would open nothing.
             Question::Hosts { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {}
         },

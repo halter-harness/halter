@@ -12,6 +12,8 @@ use halter_core::event::{CalledServer, EndReason, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
 use halter_core::network_use::HostRefusal;
+use halter_core::push::look::{KeyPlace, LeftOut};
+use halter_core::push::push_facts::{Erased, PushFacts};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
@@ -20,6 +22,37 @@ use serde_json::{Value, json};
 
 fn written<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("the record's types hold only plain JSON values")
+}
+
+/// A push that has something in each of its facts.
+fn made_up_push() -> PushFacts {
+    PushFacts {
+        repository: "acme/shop".to_owned(),
+        branch: "fix".to_owned(),
+        commit: "2".repeat(40),
+        commits: 1,
+        titles: vec!["Fix the total".to_owned()],
+        is_new_branch: true,
+        is_main_branch: false,
+        ci_files: vec![".github/workflows/test.yml".to_owned()],
+        may_hold_keys: vec![KeyPlace {
+            place: "a.txt".to_owned(),
+            what: "a GitHub token".to_owned(),
+        }],
+        not_searched: vec!["b.bin".to_owned()],
+        lfs_pointers: 0,
+        left_out: LeftOut {
+            ci_files: 4,
+            may_hold_keys: 5,
+            not_searched: 6,
+        },
+        erases: Some(Erased {
+            commits: 1,
+            titles: vec!["Add the cart".to_owned()],
+            others: vec!["ana".to_owned()],
+            without_author: 1,
+        }),
+    }
 }
 
 #[test]
@@ -414,6 +447,7 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::SearchNotChosen
             | Finding::AddressNotGiven
             | Finding::CopiesOut { .. }
+            | Finding::Pushes(_)
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);
@@ -725,4 +759,30 @@ fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
             ending
         );
     }
+}
+
+#[test]
+fn a_push_is_written_with_each_fact_that_the_user_is_shown() {
+    let finding = Finding::Pushes(Box::new(made_up_push()));
+    let written = serde_json::to_value(&finding).unwrap();
+    assert_eq!(
+        written,
+        json!({
+            "finding": "pushes", "repository": "acme/shop", "branch": "fix",
+            "commit": "2222222222222222222222222222222222222222", "commits": 1,
+            "titles": ["Fix the total"], "is_new_branch": true, "is_main_branch": false,
+            "ci_files": [".github/workflows/test.yml"],
+            "may_hold_keys": [{"place": "a.txt", "what": "a GitHub token"}],
+            "not_searched": ["b.bin"], "lfs_pointers": 0,
+            "left_out": {"ci_files": 4, "may_hold_keys": 5, "not_searched": 6},
+            "erases": {"commits": 1, "titles": ["Add the cart"], "others": ["ana"], "without_author": 1}
+        })
+    );
+    assert_eq!(serde_json::from_value::<Finding>(written).unwrap(), finding);
+    let plain = PushFacts {
+        erases: None,
+        ..made_up_push()
+    };
+    let written = serde_json::to_value(plain).unwrap();
+    assert_eq!(written.get("erases"), None);
 }

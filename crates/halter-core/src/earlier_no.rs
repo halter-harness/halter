@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::event::{Entry, Line};
+use crate::push::push_facts::{PushFacts, push_in};
 
 /// The result of a call that the user refused before, word for word.
 pub(crate) const REFUSED_BEFORE: &str = "Halter did not run this and did not ask again: the user \
@@ -104,11 +105,33 @@ fn without_port(host: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Whether the user refused a push of the same branch as `facts` since they last wrote.
+pub(crate) fn push_was_just_refused(lines: &[Line], facts: &PushFacts) -> bool {
+    since_the_user_wrote(lines).any(|answered| {
+        let refused = push_in(answered.question);
+        answered.decision == Decision::Refused
+            && refused.is_some_and(|refused| refused.is_the_same_place(facts))
+    })
+}
+
 /// Whether the user refused this very call since they last wrote: the same input, stopped for the
-/// same reasons and running the same script files.
+/// same reasons and running the same script files. A no to a push is one to that branch, whatever its
+/// input and its commits are by now.
 ///
 /// Once they write again it is asked about again, since they may have changed their mind.
 pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Question) -> bool {
+    if let Some(facts) = push_in(question) {
+        return push_was_just_refused(lines, facts);
+    }
+    since_the_user_wrote(lines).any(|answered| {
+        answered.decision == Decision::Refused
+            && answered.input_sha256 == input_sha256
+            && is_the_same(answered.question, question)
+    })
+}
+
+/// The answers that a person gave since they last wrote.
+fn since_the_user_wrote(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
     let is_written = |line: &Line| {
         matches!(
             line.entry,
@@ -116,11 +139,7 @@ pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Qu
         )
     };
     let since = lines.iter().rposition(is_written).unwrap_or(0);
-    answered_by_a_person(&lines[since..]).any(|answered| {
-        answered.decision == Decision::Refused
-            && answered.input_sha256 == input_sha256
-            && is_the_same(answered.question, question)
-    })
+    answered_by_a_person(&lines[since..])
 }
 
 /// Whether two questions about the same input ask the same. Whether a copy's folder could be opened
@@ -140,6 +159,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::*;
+    use crate::push::push_facts::tests::made_up_push;
 
     fn recorded(entries: Vec<Entry>) -> Vec<Line> {
         let entries = entries.into_iter().zip(0..);
@@ -299,5 +319,31 @@ mod tests {
         assert!(was_just_refused(&lines, &same, &copy(None)));
         assert!(!was_just_refused(&lines, &"b".repeat(64), &copy(None)));
         assert!(!was_just_refused(&lines, &same, &call(Finding::ToolAsks)));
+    }
+
+    #[test]
+    fn a_refused_push_is_the_same_whatever_its_commits_are_by_now() {
+        let push = |facts: PushFacts| call(Finding::Pushes(Box::new(facts)));
+        let no = answered(push(made_up_push()), Decision::Refused, DecidedBy::Person);
+        let lines = recorded(no.into());
+        let same = "a".repeat(64);
+        let later = PushFacts {
+            commit: "3".repeat(40),
+            commits: 2,
+            ..made_up_push()
+        };
+        let elsewhere = PushFacts {
+            repository: "acme/site".to_owned(),
+            ..made_up_push()
+        };
+        assert!(was_just_refused(&lines, &same, &push(later)));
+        // The model wrote out what it had left out before.
+        let other_input = "b".repeat(64);
+        assert!(was_just_refused(
+            &lines,
+            &other_input,
+            &push(made_up_push())
+        ));
+        assert!(!was_just_refused(&lines, &same, &push(elsewhere)));
     }
 }
