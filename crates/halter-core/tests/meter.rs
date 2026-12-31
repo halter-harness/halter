@@ -6,7 +6,9 @@ use std::time::Duration;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::event::{CompactionCause, Entry, Line, SessionChange, Totals};
 use halter_core::helper_run::HelperOutcome;
-use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_now, meter_rows};
+use halter_core::meter::{
+    CacheUse, CallOutcome, ColdCache, MeterRow, cache_in_use, meter_now, meter_rows,
+};
 use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::{Prices, Profile};
 use halter_core::receipt::RewindKind;
@@ -777,4 +779,146 @@ fn the_meter_now_measures_the_last_request_against_the_new_model() {
     record.change_model(|profile| profile.model.window_tokens = Some(200_000));
     let review = meter_now(&record.lines).expect("a call was made");
     assert_eq!(review.window_share, None);
+}
+
+#[test]
+fn the_cache_is_used_from_the_start_of_the_last_request() {
+    let mut record = Record::new(None);
+    assert_eq!(cache_in_use(&record.lines), None);
+    record.wait(SECOND);
+    record.turn(1);
+    record.wait(4 * MINUTE);
+    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+    record.wait(MINUTE);
+
+    let first = CacheUse {
+        started: record.lines[0].ts + SECOND,
+        request_tokens: 10_000,
+    };
+    assert_eq!(cache_in_use(&record.lines), Some(first));
+
+    // A call that the server answered with an error may never have reached the model.
+    record.turn(2);
+    record.wait(SECOND);
+    record.failed(2, 2_000, None, None);
+    assert_eq!(cache_in_use(&record.lines), Some(first));
+
+    let retried = record.now + 2 * SECOND;
+    record.wait(10 * SECOND);
+    record.reply(2, Some(usage(100, 10_000, 0, 50)), None);
+    let second = CacheUse {
+        started: retried,
+        request_tokens: 10_100,
+    };
+    assert_eq!(cache_in_use(&record.lines), Some(second));
+}
+
+#[test]
+fn a_cache_counts_as_used_once_a_call_reported_a_read_or_a_write() {
+    for (first, is_used) in [
+        (usage(20_000, 0, 0, 50), false),
+        (usage(20_000, 0, 1, 50), true),
+        (usage(20_000, 1, 0, 50), true),
+    ] {
+        let mut record = Record::new(None);
+        record.turn(1);
+        record.reply(1, Some(first), None);
+        assert_eq!(cache_in_use(&record.lines).is_some(), is_used, "{first:?}");
+    }
+
+    // A provider that reports no writes read from its cache before, so it caches this request too.
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
+    record.turn(2);
+    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+    assert!(cache_in_use(&record.lines).is_some());
+}
+
+#[test]
+fn a_cache_that_the_next_request_cannot_read_is_not_in_use() {
+    type Change = fn(&mut Record);
+    let changes: [(&str, Change, bool); 9] = [
+        (
+            "the conversation is rewound",
+            |record| record.rewound(RewindKind::Conversation),
+            false,
+        ),
+        (
+            "only files are rewound",
+            |record| record.rewound(RewindKind::Files),
+            true,
+        ),
+        (
+            "old output is cleared",
+            |record| {
+                record.push(Entry::ContextCleared {
+                    through_seq: 1,
+                    results: 1,
+                    bytes: 4_000,
+                });
+            },
+            false,
+        ),
+        (
+            "the model is changed",
+            |record| {
+                record.change_model(|profile| "example-model-2".clone_into(&mut profile.model.id));
+            },
+            false,
+        ),
+        (
+            "new tools come",
+            |record| {
+                record.push(Entry::SessionChanged(Box::new(SessionChange {
+                    more_tools: Some(Box::default()),
+                    ..SessionChange::default()
+                })));
+            },
+            false,
+        ),
+        (
+            "the effort is changed",
+            |record| record.change_model(|profile| profile.model.effort = None),
+            false,
+        ),
+        (
+            "the model wrote notes",
+            |record| record.notes(Some(usage(200, 19_800, 0, 40)), None),
+            false,
+        ),
+        (
+            "no call for notes came through",
+            |record| record.notes(None, None),
+            true,
+        ),
+        (
+            "a setting of the model is changed",
+            |record| record.change_model(|profile| profile.model.max_output_tokens = 9_000),
+            true,
+        ),
+    ];
+    for (what, change, stays) in changes {
+        let mut record = Record::new(None);
+        record.turn(1);
+        record.reply(1, Some(usage(0, 10_000, 10_000, 50)), None);
+        change(&mut record);
+        assert_eq!(cache_in_use(&record.lines).is_some(), stays, "{what}");
+
+        record.turn(2);
+        record.reply(2, Some(usage(0, 5_000, 10_000, 50)), None);
+        assert!(cache_in_use(&record.lines).is_some(), "{what}, then a call");
+    }
+}
+
+#[test]
+fn what_another_model_wrote_says_nothing_of_the_new_models_cache() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 10_000, 10_000, 50)), None);
+    record.change_model(|profile| "example-model-2".clone_into(&mut profile.model.id));
+    record.turn(2);
+    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+
+    assert_eq!(cache_in_use(&record.lines), None);
 }

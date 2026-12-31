@@ -254,6 +254,7 @@ pub(crate) fn run_screen(
         }
         state.note_sleep(clock.now(), clock.awake());
         changed |= state.time_passed(clock.now());
+        changed |= state.cache_time_changed(&facts.model, clock.now());
         if let Some(action) = state.due() {
             changed = true;
             // As for a key, below.

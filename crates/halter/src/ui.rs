@@ -4,6 +4,7 @@
 mod ansi_text;
 mod background;
 mod branch_watch;
+mod cache_time;
 mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
