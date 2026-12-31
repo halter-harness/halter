@@ -810,6 +810,7 @@ fn a_mistake_in_the_peak_hours_is_refused() {
         let error = read(&text.replace(right, wrong)).unwrap_err();
         assert!(matches!(error, ProfileError::Unreadable(_)), "{error}");
     }
+    assert!(read(&text.replace("factor = 2", "factor = 1")).is_ok());
     let none = example_with("cache_write = 0.60", "cache_write = 0.60\npeak_hours = []");
     assert_eq!(read(&none).unwrap(), read(EXAMPLE).unwrap());
 }
