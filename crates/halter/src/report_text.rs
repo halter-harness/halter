@@ -1,6 +1,7 @@
 //! The report on a session as blocks of rows, each with the line of the record it comes from.
 
 use halter_core::approval::{DecidedBy, Question};
+use halter_core::command_result::CommandResult;
 use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
 use halter_core::grant::GrantedValues;
@@ -15,6 +16,7 @@ use halter_core::report::{
 use halter_core::rewind::session_changes::SessionChanges;
 use halter_core::web_tools::WebTool;
 
+use crate::command_words::beside_exit_code;
 use crate::meter_line::grouped;
 use crate::receipt_text::counted;
 use crate::text_log::{finding_words, in_one_row};
@@ -295,10 +297,15 @@ fn check(check: &ReportedCheck) -> Vec<ReportRow> {
     std::iter::once(now).chain(runs).collect()
 }
 
+/// The exit code, with what the command's output says besides.
+fn exit_words(result: &CommandResult) -> String {
+    format!("Exit {}{}", result.exit_code, beside_exit_code(result))
+}
+
 /// How a run of the check ended and what it ran on, in a sentence.
 fn run_words(run: &ReportedRun) -> String {
-    let ended = match (run.status, run.exit_code) {
-        (Some(ToolStatus::Completed), Some(code)) => format!("Exit {code}"),
+    let ended = match (run.status, &run.result) {
+        (Some(ToolStatus::Completed), Some(result)) => exit_words(result),
         (Some(ToolStatus::Completed), None) => "Ended by a signal".to_owned(),
         (Some(ToolStatus::TimedOut), _) => match run.duration_ms {
             Some(after) => format!("Timed out after {}", time_of(after)),
@@ -475,10 +482,10 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
     match found {
         NeedsALook::CommandFailed {
             call: failed,
-            exit_code,
+            result,
         } => {
-            let ended = match exit_code {
-                Some(code) => format!("Exit {code}"),
+            let ended = match result {
+                Some(result) => exit_words(result),
                 // A signal ended it, or Halter did.
                 None => "No exit code".to_owned(),
             };
@@ -511,6 +518,7 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
             command,
             ending,
             ran_ms,
+            result,
         } => {
             let what = if *ending == JobEnding::CutOff {
                 "Nobody can tell how far it got."
@@ -518,7 +526,8 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
                 "It never ran again."
             };
             let ended = job_end(ending, *ran_ms);
-            ReportRow::at(*seq, format!("Job {job} {ended}. {what}")).quoting(command)
+            let counts = result.as_ref().map_or_default(beside_exit_code);
+            ReportRow::at(*seq, format!("Job {job} {ended}{counts}. {what}")).quoting(command)
         }
         NeedsALook::SnapshotsFailed {
             seq,
@@ -924,12 +933,12 @@ mod tests {
 
     #[test]
     fn each_end_of_a_run_of_the_check_has_words() {
-        let run = |status, exit_code, duration_ms| {
+        let run = |status, exit_code: Option<i32>, duration_ms| {
             run_words(&ReportedRun {
                 seq: 2,
                 command: "make test".to_owned(),
                 status,
-                exit_code,
+                result: exit_code.map(|code| CommandResult::new("make test", code, "")),
                 duration_ms,
                 at: CheckRunAt::WhenSet,
             })
@@ -1070,9 +1079,9 @@ mod tests {
 
     #[test]
     fn each_thing_that_needs_a_look_says_why() {
-        let failed = |exit_code| NeedsALook::CommandFailed {
+        let failed = |exit_code: Option<i32>| NeedsALook::CommandFailed {
             call: named("make"),
-            exit_code,
+            result: exit_code.map(|code| CommandResult::new("make", code, "")),
         };
         assert_eq!(look(&failed(Some(2))), "Exit 2, and it never ran again.");
         assert_eq!(look(&failed(None)), "No exit code, and it never ran again.");
@@ -1197,6 +1206,7 @@ mod tests {
                 command: "make test".to_owned(),
                 ending,
                 ran_ms,
+                result: None,
             })
         };
         let failed = JobEnding::Exited {
@@ -1210,6 +1220,23 @@ mod tests {
                 "Job 2 ended after 3s with exit code 1. It never ran again."
             )
             .quoting("make test")
+        );
+        let command = "pytest | tail";
+        let result = CommandResult::new(command, 0, "1 failed in 0.10s");
+        let hidden = looked_at(&NeedsALook::JobEnded {
+            seq: 7,
+            job: 2,
+            command: command.to_owned(),
+            ending: JobEnding::Exited {
+                exit_code: Some(0),
+                signal: None,
+            },
+            ran_ms: Some(3_000),
+            result: Some(result),
+        });
+        assert_eq!(
+            hidden.words,
+            "Job 2 ended after 3s with exit code 0, 1 failed. It never ran again."
         );
         assert_eq!(
             ended(JobEnding::CutOff, None).words,
@@ -1251,7 +1278,7 @@ mod tests {
         ];
         let failed = NeedsALook::CommandFailed {
             call: named(&format!("{}\nsecond line", "x".repeat(70))),
-            exit_code: Some(2),
+            result: Some(CommandResult::new("make", 2, "")),
         };
         report.needs_a_look = vec![failed; 5];
         let short = short_form(&report);

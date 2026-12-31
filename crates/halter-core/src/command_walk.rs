@@ -2,13 +2,14 @@
 //! substitutions, loop and condition bodies, behind wrappers, and in scripts written for a shell.
 
 use brush_parser::ast::{
-    Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
-    ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline, Program,
-    SimpleCommand,
+    AndOrList, Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand,
+    CompoundList, CompoundListItem, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget,
+    IoRedirect, Pipeline, PipelineOperator, Program, SeparatorOperator, SimpleCommand,
 };
 use brush_parser::{Parser, ParserOptions, Token};
 
 use crate::approval::UnreadableReason;
+use crate::project_runner::started_program;
 use crate::shell_invocation::{CallInput, ShellScript, shell_script};
 use crate::shell_word::{read_expanding_text, read_word};
 use crate::wrapper_command::{Runs, Word, look_through, program_name};
@@ -39,6 +40,23 @@ pub(crate) struct Call {
     pub(crate) assignments: Vec<(String, Word)>,
     /// Where its standard input comes from.
     pub(crate) input: CallInput,
+    /// Whether a pipe drops its exit code, as it does before its last part without `pipefail`.
+    pub(crate) exit_code_is_dropped: bool,
+    /// The programs that come after it in its pipes, where one that can't be read has no name.
+    pub(crate) read_by: Vec<String>,
+    /// What the whole command does when it fails.
+    pub(crate) when_it_fails: WhenItFails,
+}
+
+/// What a command does when one of the programs in it fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WhenItFails {
+    /// It fails too, as far as the walk can tell.
+    CommandFails,
+    /// It runs what stands after `||`, and ends as that does.
+    AnotherRuns,
+    /// It can go on and end well, as after a `;`, in a loop or in a pipe.
+    CanGoUnseen,
 }
 
 /// Everything the walk found in a command.
@@ -50,6 +68,8 @@ pub(crate) struct Walk {
     pub(crate) set_variables: Vec<(String, Word)>,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
+    /// Whether `pipefail` is set where the walk is.
+    pipefail: bool,
 }
 
 /// The stack of the thread that parses and walks a command. The parser and the walk recurse
@@ -93,7 +113,9 @@ impl Walk {
         }
         match parse(text) {
             Ok(program) => {
+                let first = self.calls.len();
                 for list in &program.complete_commands {
+                    self.can_go_unseen(first);
                     self.walk_list(list, &CallInput::Inherited, level);
                 }
             }
@@ -101,18 +123,90 @@ impl Walk {
         }
     }
 
+    /// Notes that the command can end well when one of the calls from the one at `first` on fails.
+    fn can_go_unseen(&mut self, first: usize) {
+        for call in &mut self.calls[first..] {
+            call.when_it_fails = WhenItFails::CanGoUnseen;
+        }
+    }
+
+    /// Walks a list that runs in a shell of its own, or whose exit code nothing looks at. What it
+    /// sets does not count after it.
+    fn walk_apart(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
+        let (first, pipefail) = (self.calls.len(), self.pipefail);
+        self.walk_list(list, input, level);
+        self.can_go_unseen(first);
+        self.pipefail = pipefail;
+    }
+
+    /// Walks `text` like a list that [`Self::walk_apart`] walks.
+    fn walk_text_apart(&mut self, text: &str, level: usize) {
+        let (first, pipefail) = (self.calls.len(), self.pipefail);
+        self.walk_text(text, level);
+        self.can_go_unseen(first);
+        self.pipefail = pipefail;
+    }
+
     fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
-        for item in &list.0 {
-            for (_, pipeline) in &item.0 {
-                self.walk_pipeline(pipeline, input, level);
+        let first = self.calls.len();
+        for CompoundListItem(and_or, separator) in &list.0 {
+            self.can_go_unseen(first);
+            self.walk_and_or(and_or, input, level);
+            if matches!(separator, SeparatorOperator::Async) {
+                self.can_go_unseen(first);
             }
         }
     }
 
+    fn walk_and_or(&mut self, list: &AndOrList, input: &CallInput, level: usize) {
+        let first = self.calls.len();
+        for (operator, pipeline) in list {
+            if matches!(operator, PipelineOperator::Or) {
+                for call in &mut self.calls[first..] {
+                    if call.when_it_fails == WhenItFails::CommandFails {
+                        call.when_it_fails = WhenItFails::AnotherRuns;
+                    }
+                }
+            }
+            self.walk_pipeline(pipeline, input, level);
+        }
+    }
+
     fn walk_pipeline(&mut self, pipeline: &Pipeline, input: &CallInput, level: usize) {
+        let (first, pipefail) = (self.calls.len(), self.pipefail);
         for (index, command) in pipeline.seq.iter().enumerate() {
             let input = if index == 0 { input } else { &CallInput::Pipe };
+            let part = self.calls.len();
             self.walk_part(command, input, level);
+            if index > 0 {
+                self.pipe_into(first, part, pipefail);
+            }
+        }
+        if pipeline.seq.len() > 1 {
+            // Each part ran in a shell of its own.
+            self.pipefail = pipefail;
+        }
+        if pipeline.bang {
+            self.can_go_unseen(first);
+        }
+    }
+
+    /// Notes that the calls from the one at `part` on read what those between it and `first` print.
+    fn pipe_into(&mut self, first: usize, part: usize, pipefail: bool) {
+        let (before, readers) = self.calls[first..].split_at_mut(part - first);
+        let mut names: Vec<String> = readers
+            .iter()
+            .map(|call| started_program(call).to_owned())
+            .collect();
+        if names.is_empty() {
+            names.push(String::new());
+        }
+        for call in before {
+            call.read_by.extend_from_slice(&names);
+            if !pipefail {
+                call.exit_code_is_dropped = true;
+                call.when_it_fails = WhenItFails::CanGoUnseen;
+            }
         }
     }
 
@@ -131,12 +225,16 @@ impl Walk {
                 for redirect in function.body.1.iter().flat_map(|list| &list.0) {
                     self.walk_redirect(redirect, &mut input, level);
                 }
+                let (first, pipefail) = (self.calls.len(), self.pipefail);
                 self.walk_compound(&function.body.0, &input, level);
+                self.can_go_unseen(first);
+                self.pipefail = pipefail;
             }
         }
     }
 
     fn walk_compound(&mut self, compound: &CompoundCommand, input: &CallInput, level: usize) {
+        let pipefail = self.pipefail;
         match compound {
             CompoundCommand::Arithmetic(arithmetic) => {
                 self.walk_expanding_text(&arithmetic.expr.value, level);
@@ -148,7 +246,7 @@ impl Walk {
                 {
                     self.walk_expanding_text(&expression.value, level);
                 }
-                self.walk_list(&clause.body.list, input, level);
+                self.walk_apart(&clause.body.list, input, level);
             }
             CompoundCommand::BraceGroup(group) => self.walk_list(&group.list, input, level),
             CompoundCommand::Subshell(subshell) => self.walk_list(&subshell.list, input, level),
@@ -156,7 +254,7 @@ impl Walk {
                 for value in clause.values.iter().flatten() {
                     self.read(&value.value, level);
                 }
-                self.walk_list(&clause.body.list, input, level);
+                self.walk_apart(&clause.body.list, input, level);
             }
             CompoundCommand::CaseClause(clause) => {
                 self.read(&clause.value.value, level);
@@ -170,23 +268,29 @@ impl Walk {
                 }
             }
             CompoundCommand::IfClause(clause) => {
-                self.walk_list(&clause.condition, input, level);
+                self.walk_apart(&clause.condition, input, level);
                 self.walk_list(&clause.then, input, level);
                 for other in clause.elses.iter().flatten() {
                     if let Some(condition) = &other.condition {
-                        self.walk_list(condition, input, level);
+                        self.walk_apart(condition, input, level);
                     }
                     self.walk_list(&other.body, input, level);
                 }
             }
             CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
-                self.walk_list(&clause.0, input, level);
-                self.walk_list(&clause.1.list, input, level);
+                self.walk_apart(&clause.0, input, level);
+                self.walk_apart(&clause.1.list, input, level);
             }
             CompoundCommand::Coprocess(coprocess) => {
+                let first = self.calls.len();
                 self.walk_part(&coprocess.body, input, level);
+                self.can_go_unseen(first);
             }
             CompoundCommand::ExtendedTest(test) => self.walk_test(&test.expr, level),
+        }
+        // What a subshell sets ends with it, and what a branch sets may never have been set.
+        if !matches!(compound, CompoundCommand::BraceGroup(_)) {
+            self.pipefail = pipefail;
         }
     }
 
@@ -285,11 +389,19 @@ impl Walk {
                 self.walk_text(&written.join(" "), level + 1);
             }
         }
+        if program == Some("set") {
+            self.pipefail = sets_pipefail(&words).unwrap_or(self.pipefail);
+        }
         if program == Some("trap") {
             self.walk_trap(&words, level);
         }
         match shell_script(&words, &input) {
-            Some(ShellScript::Written(script)) => self.walk_text(&script, level + 1),
+            Some(ShellScript::Written(script)) => {
+                let outside = self.pipefail;
+                self.pipefail = sets_pipefail(&words) == Some(true);
+                self.walk_text(&script, level + 1);
+                self.pipefail = outside;
+            }
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
             Some(ShellScript::None) | None => {}
         }
@@ -299,6 +411,9 @@ impl Walk {
             wildcard_starts,
             assignments,
             input,
+            exit_code_is_dropped: false,
+            read_by: Vec::new(),
+            when_it_fails: WhenItFails::CommandFails,
         });
     }
 
@@ -317,7 +432,7 @@ impl Walk {
         match action.as_deref() {
             Some("" | "-") => {}
             Some(text) if text.starts_with('-') && !after_double_dash => {}
-            Some(text) => self.walk_text(text, level + 1),
+            Some(text) => self.walk_text_apart(text, level + 1),
             None => self.mark(UnreadableReason::RunsBuiltText),
         }
     }
@@ -328,7 +443,7 @@ impl Walk {
                 self.walk_redirect(redirect, input, level);
             }
             CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                self.walk_list(&subshell.list, &CallInput::Inherited, level);
+                self.walk_apart(&subshell.list, &CallInput::Inherited, level);
             }
             CommandPrefixOrSuffixItem::Word(word)
             | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
@@ -351,7 +466,7 @@ impl Walk {
                         self.read(&word.value, level);
                     }
                     IoFileRedirectTarget::ProcessSubstitution(_, subshell) => {
-                        self.walk_list(&subshell.list, &CallInput::Inherited, level);
+                        self.walk_apart(&subshell.list, &CallInput::Inherited, level);
                     }
                     IoFileRedirectTarget::Fd(_) => {}
                 }
@@ -403,7 +518,7 @@ impl Walk {
             return None;
         };
         for command in &word.commands {
-            self.walk_text(command, level + 1);
+            self.walk_text_apart(command, level + 1);
         }
         word.text
     }
@@ -414,7 +529,7 @@ impl Walk {
             return None;
         };
         for command in &text.commands {
-            self.walk_text(command, level + 1);
+            self.walk_text_apart(command, level + 1);
         }
         text.text
     }
@@ -422,6 +537,16 @@ impl Walk {
     fn walk_expanding_text(&mut self, raw: &str, level: usize) {
         self.read_expanding(raw, level);
     }
+}
+
+/// Whether the options of `set` or of a shell turn `pipefail` on or off, or none when they do neither.
+fn sets_pipefail(words: &[Word]) -> Option<bool> {
+    words.windows(2).rev().find_map(|pair| match pair {
+        [Some(option), Some(name)] if name == "pipefail" && option.ends_with('o') => {
+            Some(option.starts_with('-'))
+        }
+        _ => None,
+    })
 }
 
 /// What stands before the wildcard in a word such as `build/*`, when bash builds nothing else of it.

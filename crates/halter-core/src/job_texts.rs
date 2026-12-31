@@ -15,6 +15,9 @@ use crate::tool::job_output::{Incomplete, Unseen};
 /// its number and command, and `{ended}` with how it ended.
 pub(crate) const ENDED_LINE: &str = "Halter: {job} {ended}.";
 
+/// How the line before output starts that an earlier result has shown.
+pub(crate) const NO_NEW_OUTPUT: &str = "No new output. This is what came last";
+
 /// What follows when nobody asked for that end, so what it printed may matter.
 pub(crate) const ENDED_OUTPUT_TEXT: &str = " Wait for it to get its output.";
 
@@ -288,7 +291,7 @@ pub(crate) fn output_text(
         }
         Part::First => format!("Output so far, {saved_in}:\n"),
         Part::SinceTheLast => format!("Output since the last result, {saved_in}:\n"),
-        Part::Again => format!("No new output. This is what came last, {saved_in}:\n"),
+        Part::Again => format!("{NO_NEW_OUTPUT}, {saved_in}:\n"),
     };
     text.push_str(&unseen.text);
     if unseen.left_out > 0 {

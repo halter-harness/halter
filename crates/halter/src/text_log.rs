@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
+use halter_core::command_result::CommandResult;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
     ToolStatus, Totals,
@@ -19,10 +20,12 @@ use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::command_words::beside_exit_code;
 use crate::mcp_pages::word;
 
-/// The text for one recorded line, ending in a newline, or none for a line with nothing to show.
-pub(crate) fn render(line: &Line) -> Option<String> {
+/// The text for `line`, ending in a newline, or none for a line with nothing to show. `lines` holds
+/// those before it, where the command stands whose end it may tell.
+pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
     let text = match &line.entry {
         Entry::SessionStarted(manifest) => session_started(manifest),
         Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
@@ -71,7 +74,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             output,
             exit_code,
             ..
-        } => ended(*status, *exit_code, output),
+        } => ended(*status, *exit_code, output, ended_command(lines, line)),
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
@@ -276,9 +279,43 @@ fn set_in(text: &str) -> String {
     format!("       {}\n", lines.join("\n       "))
 }
 
+/// The command whose end `line` tells, or none when it tells of something else.
+fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<&'a str> {
+    let mut before = lines.iter().rev();
+    match &line.entry {
+        Entry::ToolCallFinished { call_id: ended, .. } => {
+            before.find_map(|line| match &line.entry {
+                Entry::ToolCallStarted {
+                    call_id,
+                    name,
+                    input,
+                    ..
+                } if call_id == ended => {
+                    Some(input["command"].as_str().filter(|_| name == "shell"))
+                }
+                _ => None,
+            })?
+        }
+        Entry::CheckFinished { .. } => before.find_map(|line| match &line.entry {
+            Entry::CheckStarted { command, .. } => Some(command.as_str()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 /// How a command or another call ended, with its output below.
-fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> String {
-    let code = exit_code.map_or_else(String::new, |code| format!(", exit code {code}"));
+fn ended(
+    status: ToolStatus,
+    exit_code: Option<i32>,
+    output: &str,
+    command: Option<&str>,
+) -> String {
+    let code = exit_code.map_or_else(String::new, |code| {
+        let result = command.map(|command| CommandResult::new(command, code, output));
+        let besides = result.map_or_else(String::new, |result| beside_exit_code(&result));
+        format!(", exit code {code}{besides}")
+    });
     let mut text = format!("  {}{code}\n", wire_name(&status));
     for output_line in output.lines() {
         text.push_str("  | ");
@@ -790,7 +827,7 @@ mod tests {
             unreachable!("session_started gives a recorded line");
         };
 
-        let shown = render(&first).unwrap();
+        let shown = render(&[], &first).unwrap();
 
         assert_eq!(
             shown.lines().next().unwrap(),
@@ -1109,7 +1146,7 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).as_deref(),
+            render(&[], &line).as_deref(),
             Some("model call stopped on attempt 2\n")
         );
     }
@@ -1127,7 +1164,7 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).as_deref(),
+            render(&[], &line).as_deref(),
             Some("old tool output cleared: 3 results, 12288 bytes\n")
         );
     }
@@ -1144,7 +1181,7 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).as_deref(),
+            render(&[], &line).as_deref(),
             Some("old pictures cleared: 11. The model can open each again\n")
         );
     }
@@ -1160,11 +1197,57 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).as_deref(),
+            render(&[], &line).as_deref(),
             Some(
                 "saved pictures gone or changed: outputs/4-1.png, outputs/6-1.jpg. The model gets a \
                  line that says so in their place\n"
             )
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_command_says_what_its_output_says_beside_the_exit_code() {
+        use crate::ui::sample::{call_finished, command_started, line, own_call_started};
+        let at = "00:01.000";
+        let ends =
+            |seq, id, output| call_finished(seq, at, id, "completed", output, Some(0), Some(5));
+        let asked = serde_json::json!({"command": "pytest | tail"});
+        let checked = serde_json::json!({
+            "status": "completed", "output": "2 passed in 0.1s", "exit_code": 0, "duration_ms": 5,
+            "bytes_left_out": 0,
+        });
+        let events = [
+            command_started(1, at, "c1", "make"),
+            ends(2, "c1", ""),
+            command_started(3, at, "c1", "pytest | tail"),
+            command_started(4, at, "c2", "make | tail"),
+            ends(5, "c1", "1 failed in 0.1s"),
+            ends(6, "c2", ""),
+            line(7, at, "check_started", asked.clone()),
+            line(8, at, "check_finished", checked),
+            own_call_started(9, at, "c3", ("tracker__run", &asked)),
+            ends(10, "c3", ""),
+        ];
+        let lines: Vec<Line> = events
+            .into_iter()
+            .map(|event| match event {
+                Event::Recorded(line) => line,
+                other => panic!("not a line: {other:?}"),
+            })
+            .collect();
+        let log = (0..lines.len()).filter_map(|at| render(&lines[..at], &lines[at]));
+        let ended: Vec<String> = log
+            .filter_map(|text| Some(text.lines().next()?.strip_prefix("  completed")?.to_owned()))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                ", exit code 0",
+                ", exit code 0, 1 failed",
+                ", exit code 0, result not known",
+                ", exit code 0, 2 passed",
+                ", exit code 0",
+            ]
         );
     }
 
@@ -1181,7 +1264,7 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).unwrap(),
+            render(&[], &line).unwrap(),
             "message: also check leap years\\u{1b}[2J\n"
         );
     }
@@ -1203,7 +1286,7 @@ mod tests {
                         | Entry::GuardMessage { .. }
                 )
             })
-            .filter_map(|line| render(&line))
+            .filter_map(|line| render(&[], &line))
             .collect();
         assert_eq!(
             log,
@@ -1270,7 +1353,7 @@ mod tests {
                         | Entry::GuardMessage { .. }
                 )
             })
-            .filter_map(|line| render(&line))
+            .filter_map(|line| render(&[], &line))
             .collect();
         assert_eq!(
             log,
@@ -1313,7 +1396,7 @@ mod tests {
                     Entry::JobStarted { .. } | Entry::JobEnded { .. }
                 )
             })
-            .filter_map(|line| render(&line))
+            .filter_map(|line| render(&[], &line))
             .collect();
         assert_eq!(
             log,
@@ -1378,7 +1461,7 @@ mod tests {
             },
         };
         assert_eq!(
-            render(&line).unwrap(),
+            render(&[], &line).unwrap(),
             "finish check: Check the work.\\u{1b}[2J\n"
         );
         assert_eq!(
@@ -1435,10 +1518,10 @@ mod tests {
                 .lines()
                 .map(|text| serde_json::from_str(text).unwrap())
                 .collect();
-        assert_eq!(render(&lines[18]).unwrap(), "rewinding to line 8\n");
+        assert_eq!(render(&[], &lines[18]).unwrap(), "rewinding to line 8\n");
         let mut rewound = lines[19].clone();
         assert_eq!(
-            render(&rewound).unwrap(),
+            render(&[], &rewound).unwrap(),
             "rewound to line 8: 1 paths put back, 2 left alone\n"
         );
         let Entry::Rewound { receipt, .. } = &mut rewound.entry else {
@@ -1447,7 +1530,7 @@ mod tests {
         receipt.more_restored = 40;
         receipt.more_left_alone = 7;
         assert_eq!(
-            render(&rewound).unwrap(),
+            render(&[], &rewound).unwrap(),
             "rewound to line 8: 41 paths put back, 9 left alone\n"
         );
         let Entry::Rewound { receipt, .. } = &mut rewound.entry else {
@@ -1455,10 +1538,13 @@ mod tests {
         };
         receipt.files_unfinished = Some(FilesUntouched::CheckpointsOff);
         assert_eq!(
-            render(&rewound).unwrap(),
+            render(&[], &rewound).unwrap(),
             "rewound to line 8: 41 paths put back, 9 left alone; it was cut off, and some files \
              may not be put back: the session takes no checkpoints\n"
         );
-        assert_eq!(render(&lines[29]).unwrap(), "no checkpoint: lock_busy\n");
+        assert_eq!(
+            render(&[], &lines[29]).unwrap(),
+            "no checkpoint: lock_busy\n"
+        );
     }
 }

@@ -10,7 +10,7 @@ use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::request_estimate::conversation_tokens;
 use halter_core::unseen_characters::with_unseen_written_out;
-use halter_core::user_check::{Verdict, check_now};
+use halter_core::user_check::check_now;
 use halter_core::web_tools::WebTool;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -26,6 +26,7 @@ use crate::page_lines::size_words;
 use crate::text_log::shown;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
+use crate::ui::check_said::CheckSaid;
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;
@@ -1790,9 +1791,9 @@ fn status_line(
     if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
-    if let Some(verdict) = state.check_verdict {
+    if let Some(said) = state.check_said {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
-        parts.insert(before_the_cost, check_part(verdict, theme));
+        parts.insert(before_the_cost, check_part(said, theme));
     }
     // The columns beside the meter and a gap of two.
     let beside = |parts: &[MeterPart]| {
@@ -1912,11 +1913,12 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
 }
 
 /// What the last run of the user's check said of the work.
-fn check_part(verdict: Verdict, theme: &Theme) -> MeterPart {
-    let (said, colour) = match verdict {
-        Verdict::Passed => ("passed", theme.green),
-        Verdict::Failed => ("failed", theme.red),
-        Verdict::NotRun => ("not run", theme.red),
+fn check_part(said: CheckSaid, theme: &Theme) -> MeterPart {
+    let (said, colour) = match said {
+        CheckSaid::Passed => ("passed", theme.green),
+        CheckSaid::Failed => ("failed", theme.red),
+        CheckSaid::NotRun => ("not run", theme.red),
+        CheckSaid::NotKnown => ("not known", theme.amber),
     };
     let spans = vec![
         Span::styled("check ", Style::new().fg(theme.faint)),
@@ -2931,11 +2933,12 @@ pub(crate) mod tests {
     fn the_verdict_of_the_check_stands_before_the_cost_and_outlasts_the_context() {
         let mut state = finished();
         for (verdict, said) in [
-            (Verdict::Passed, "check passed   cost $0.0041"),
-            (Verdict::Failed, "check failed   cost $0.0041"),
-            (Verdict::NotRun, "check not run   cost $0.0041"),
+            (CheckSaid::Passed, "check passed   cost $0.0041"),
+            (CheckSaid::Failed, "check failed   cost $0.0041"),
+            (CheckSaid::NotRun, "check not run   cost $0.0041"),
+            (CheckSaid::NotKnown, "check not known   cost $0.0041"),
         ] {
-            state.check_verdict = Some(verdict);
+            state.check_said = Some(verdict);
             let line = |width: usize| {
                 status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string()
             };

@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use halter_core::command_result::CommandResult;
 use halter_core::event::{Entry, Line};
+use halter_core::job_result::job_result;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
@@ -13,6 +15,7 @@ use super::{Action, Activity, Focus, Page, ReplacedBy, ScreenAction, State};
 use crate::ui::closing_page::{self, ClosesFor, ClosingPage};
 use crate::ui::jobs_page::{self, JobsPage};
 use crate::ui::listed_jobs::{ListedJob, listed_jobs, running_jobs};
+use crate::ui::step_lines::ended_job;
 
 /// What the screen keeps because of the background jobs.
 #[derive(Debug, Default)]
@@ -229,6 +232,14 @@ impl State {
         }
         self.close_for(ClosesFor::EarlierSession(session_id))
     }
+}
+
+/// How the command of a background job went, when `line` says that it ended with an exit code. That is
+/// a result about the job with this `output`, and the lines before it are in `record`.
+pub(super) fn result_of_a_job(record: &[Line], line: &Line, output: &str) -> Option<CommandResult> {
+    let (number, exit_code) = ended_job(output)?;
+    let before = record.iter().take_while(|earlier| earlier.seq < line.seq);
+    job_result(before.chain([line]), number, exit_code)
 }
 
 /// The jobs of `lines`, where the start of each that runs is later by the time that was `slept`.
@@ -591,5 +602,65 @@ mod tests {
             state.items.last(),
             Some(Item::Command { command, .. }) if command == "Stop job 2"
         ));
+    }
+
+    #[test]
+    fn a_wait_shows_how_the_command_of_the_job_went() {
+        use crate::ui::sample::{call_finished, own_call_started, reply_with_calls};
+        use crate::ui::state::Item;
+        for (command, output, words) in [
+            (
+                "pytest | tail",
+                "1 failed in 0.1s",
+                "✗ job: 1 failed, exit code 0",
+            ),
+            ("pytest | tail", "1 passed in 0.1s", "✓ job: 1 passed"),
+            ("make | tail", "", "job result not known"),
+            ("make", "", "✓ job finished"),
+            // What an earlier wait showed is not in the output of the last one.
+            (
+                "go test ./... | tee log",
+                "ok  \tshop/web\t0.010s",
+                "✗ job: test run failed, 1 package passed, exit code 0",
+            ),
+        ] {
+            let mut state = State::new();
+            state.take_event(session_started());
+            let input = json!({"action": "wait", "job": 1});
+            state.take_event(prompt_started(1, "00:01.000", "test it"));
+            state.take_event(job_started(2, "00:02.000", 1, command, &[]));
+            let mut waits = vec![format!(
+                "Job 1 ({command}) ended after 7s with exit code 0.\n{output}"
+            )];
+            if command.starts_with("go") {
+                let failed = "Job 1 ({}) is running, 3s so far.\nFAIL\tshop/dates\t0.010s";
+                waits.insert(0, failed.replace("{}", command));
+            }
+            let at = "00:09.000";
+            for (first, output) in (3..).step_by(3).zip(waits) {
+                let calls = [("c1", "job", input.clone())];
+                state.take_event(reply_with_calls(first, at, "", &calls));
+                state.take_event(own_call_started(first + 1, at, "c1", ("job", &input)));
+                let ended = call_finished(first + 2, at, "c1", "completed", &output, None, None);
+                state.take_event(ended);
+            }
+
+            let mut again = State::new();
+            again.show_earlier(&state.lines);
+            for state in [&state, &again] {
+                let Some(Item::Command {
+                    mark,
+                    command,
+                    end: Some(end),
+                    ..
+                }) = state.items.last()
+                else {
+                    panic!("the wait is a step: {:?}", state.items);
+                };
+                let theme = &crate::ui::theme::DARK;
+                let shown = crate::ui::step_lines::job_result(command, mark, end, theme).unwrap();
+                assert_eq!(format!("{} {}", shown.0, shown.1).trim_start(), words);
+            }
+        }
     }
 }

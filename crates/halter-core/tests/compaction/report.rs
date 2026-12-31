@@ -2,6 +2,7 @@
 
 use halter_core::approval::DecidedBy;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::command_result::CommandResult;
 use halter_core::event::{EndReason, Entry, Line, NotesFailure, ToolStatus};
 use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
@@ -85,7 +86,14 @@ fn a_session_that_kept_failing_its_check_is_told_as_it_went() {
     // The user has switched it off since.
     assert_eq!(check.command, None);
     let runs = check.runs.iter();
-    let runs = runs.map(|run| (run.seq, run.status.unwrap(), run.exit_code, run.at));
+    let runs = runs.map(|run| {
+        (
+            run.seq,
+            run.status.unwrap(),
+            run.result.map(|result| result.exit_code),
+            run.at,
+        )
+    });
     let ran = ToolStatus::Completed;
     assert_eq!(
         runs.collect::<Vec<_>>(),
@@ -828,6 +836,51 @@ fn a_command_that_ran_again_counts_by_its_last_run_as_a_call_or_as_a_job() {
 }
 
 #[test]
+fn a_job_whose_tests_failed_behind_a_pipe_needs_a_look() {
+    let command = "go test ./... | tee log";
+    let input = json!({"action": "wait", "job": 1});
+    let passed = json!({"ending": "exited", "exit_code": 0});
+    let shown = "Output since the last result, all of it in $HALTER_OUTPUTS/job-1.txt:";
+    let again = "No new output. This is what came last, all of it in $HALTER_OUTPUTS/job-1.txt:";
+    let ended = format!("Job 1 ({command}) ended after 7s with exit code 0.");
+    let failed =
+        format!("Job 1 ({command}) is running, 3s so far.\n{shown}\n--- FAIL: TestLeap (0.00s)");
+    let web = "ok  \tshop/web\t0.010s";
+    let mut record = Record::new();
+    add_job(&mut record, 1, command, Some(&passed));
+    for output in [
+        // A result about another job, and one that repeats what was shown.
+        "Job 10 (pytest) ended after 7s with exit code 1.\n3 failed in 0.10s".to_owned(),
+        failed,
+        format!("{ended}\n{shown}\n{web}"),
+        format!("{ended}\n{again}\n{web}"),
+    ] {
+        record.asks_for("job", &input);
+        record.starts("job", &input);
+        record.ends("completed", None, &output);
+    }
+    record.run(
+        "echo",
+        0,
+        &format!("Job 1 ({command})\n--- FAIL: TestLeap (0.00s)"),
+    );
+
+    let looks = session_report(&record.lines, None).needs_a_look;
+    let [
+        NeedsALook::JobEnded {
+            job: 1,
+            result: Some(result),
+            ..
+        },
+    ] = &looks[..]
+    else {
+        panic!("{looks:?}");
+    };
+    let tests = result.tests.unwrap();
+    assert_eq!((tests.failed, tests.packages_passed), (1, 1));
+}
+
+#[test]
 fn a_job_that_was_cut_off_needs_a_look_also_in_turns_taken_back() {
     let mut record = Record::new();
     record.prompt("serve it");
@@ -841,6 +894,7 @@ fn a_job_that_was_cut_off_needs_a_look_also_in_turns_taken_back() {
         command: "./deploy".to_owned(),
         ending: JobEnding::CutOff,
         ran_ms: Some(5),
+        result: None,
     };
     assert_eq!(session_report(&record.lines, None).needs_a_look[0], look);
     assert_eq!(look.seq(), 2);
@@ -1060,7 +1114,7 @@ fn a_command_needs_a_look_only_when_its_last_run_did_not_work() {
         [
             NeedsALook::CommandFailed {
                 call: named(12, "grep x"),
-                exit_code: Some(1),
+                result: Some(CommandResult::new("grep x", 1, "")),
             },
             NeedsALook::CommandTimedOut {
                 call: named(15, "npm run e2e"),
@@ -1074,6 +1128,26 @@ fn a_command_needs_a_look_only_when_its_last_run_did_not_work() {
             },
         ]
     );
+}
+
+#[test]
+fn a_test_run_that_failed_behind_a_pipe_needs_a_look_and_one_that_is_not_known_does_not() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    let failed = "exit code 0\n1 failed, 5 passed in 0.06s\n";
+    record.run("pytest | tail -5", 0, failed);
+    record.run("make | tail -5", 0, "exit code 0\n");
+    record.run("pytest -x | tail -5", 0, failed);
+    record.run("pytest -x | tail -5", 0, "exit code 0\n6 passed in 0.06s\n");
+
+    let found = session_report(&record.lines, None).needs_a_look;
+
+    let result = CommandResult::new("pytest | tail -5", 0, failed);
+    let look = NeedsALook::CommandFailed {
+        call: named(3, "pytest | tail -5"),
+        result: Some(result),
+    };
+    assert_eq!(found, [look]);
 }
 
 #[test]

@@ -170,6 +170,14 @@ fn changes(arguments: &[Word], says_where: bool, project: &Path) -> bool {
     !folder.is_some_and(|folder| folder.is_absolute() && lies_outside(&folder, project))
 }
 
+/// Whether git with these `arguments` changes nothing in its repository.
+pub(crate) fn git_only_reads(arguments: &[Word]) -> bool {
+    first_positional(arguments, &GIT, UnknownOption::Flag).is_none_or(|at| {
+        let verb = arguments[at].as_deref();
+        verb.is_some_and(|verb| only_reads(verb, &arguments[at + 1..]))
+    })
+}
+
 /// Whether the git command `verb` with the words `rest` after it changes nothing in its repository.
 ///
 /// A word that makes a command read counts only where git looks for it: `git stash -m list` stashes.
