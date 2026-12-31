@@ -86,7 +86,6 @@ pub(crate) fn hidden_by_the_policy(
         workspace_access: WorkspaceAccess::Writable,
         temp: workspace.to_owned(),
         writable: policy.writable.iter().map(followed).collect(),
-        apple_folders: Vec::new(),
         readable: Vec::new(),
         protected: Vec::new(),
         hidden: policy.hidden.iter().map(followed).collect(),

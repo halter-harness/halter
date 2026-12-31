@@ -112,12 +112,17 @@ fn every_command_of_an_os_session_runs_in_the_sandbox_line_0_describes() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_c_compiler_works_in_folders_of_the_sessions_own_that_go_with_it() {
+fn apples_compiler_works_and_keeps_its_files_in_the_sessions_own_folders() {
+    // The module is one of its own, so that the compiler builds no large one of the system's.
     let build = "echo 'int main(void) { return 7; }' > seven.c && cc seven.c -o seven; ./seven; \
-                 echo \"ran=$?\"; getconf DARWIN_USER_TEMP_DIR; getconf DARWIN_USER_CACHE_DIR; \
-                 for name in TEMP CACHE; do \
-                 touch \"$(getconf DARWIN_USER_${name}_DIR)\"/../halter-test-beside && echo beside; \
-                 done; true";
+                 echo \"ran=$?\"; \
+                 echo 'module eight { header \"eight.h\" }' > module.modulemap; \
+                 echo 'enum { EIGHT = 8 };' > eight.h; \
+                 printf '@import eight;\\nint main(void) { return EIGHT; }\\n' > eight.m; \
+                 cc -fmodules -I. eight.m -o eight; ./eight; echo \"ran=$?\"; \
+                 printf 'nine:\\n\\t@cc -DNINE=9 nine.c -o nine\\n' > Makefile; \
+                 echo 'int main(void) { return NINE; }' > nine.c; make; ./nine; echo \"ran=$?\"; \
+                 git --version | cut -d' ' -f1; ls \"$CLANG_MODULE_CACHE_PATH\" | grep -c .";
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": build})),
         text("Done."),
@@ -128,20 +133,10 @@ fn the_c_compiler_works_in_folders_of_the_sessions_own_that_go_with_it() {
 
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let printed = &outputs(&scratch)[0];
-    assert!(printed.contains("ran=7"), "{printed}");
-    assert!(!printed.contains("\nbeside"), "{printed}");
-    let own: Vec<&Path> = printed
-        .lines()
-        .filter(|line| line.starts_with("/var/folders/"))
-        .map(Path::new)
-        .collect();
-    assert_eq!(own.len(), 2, "{printed}");
-    for folder in own {
-        let name = folder.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with("halter-session-"), "{printed}");
-        assert!(folder.parent().unwrap().is_dir(), "{printed}");
-        assert!(!folder.exists(), "{} is left", folder.display());
-    }
+    // A line of the compiler's would say what it was refused.
+    let cached = printed.strip_prefix("exit code 0\nran=7\nran=8\nran=9\ngit\n");
+    let cached = cached.map(|count| count.trim().parse::<usize>().unwrap());
+    assert!(cached.is_some_and(|count| count > 0), "{printed}");
 }
 
 #[test]
