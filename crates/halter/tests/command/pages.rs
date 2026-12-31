@@ -158,6 +158,15 @@ fn send_comments(page: &OpenPage, comments: &str) -> io::Result<String> {
 
 /// Halter at the terminal of a user with a desktop. A file it opens is named in the given file.
 fn on_a_desktop(scratch: &Scratch, more_env: &[(&str, &str)]) -> (OnTerminal, PathBuf) {
+    on_a_desktop_with(scratch, &[], more_env)
+}
+
+/// The same, started with `flags` too.
+fn on_a_desktop_with(
+    scratch: &Scratch,
+    flags: &[&str],
+    more_env: &[(&str, &str)],
+) -> (OnTerminal, PathBuf) {
     let (programs, opened) = desktop(scratch);
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{path}", programs.display());
@@ -167,7 +176,8 @@ fn on_a_desktop(scratch: &Scratch, more_env: &[(&str, &str)]) -> (OnTerminal, Pa
         ("DISPLAY", ":0"),
     ];
     let env = [&desktop, more_env].concat();
-    let halter = start(scratch, &["--sandbox", "os", "--no-checkpoints"], &env);
+    let flags = [&["--sandbox", "os", "--no-checkpoints"], flags].concat();
+    let halter = start(scratch, &flags, &env);
     (halter, opened)
 }
 
@@ -218,6 +228,30 @@ fn a_document_opens_in_the_browser_and_again_on_a_key() {
     let told = result(&server, 2);
     let start = "Three agents: document, version 1. It is open in the user's browser.";
     assert_eq!(told, start);
+}
+
+#[test]
+fn in_bypass_a_document_waits_for_the_users_key_whatever_they_chose() {
+    let write = "printf '# Three agents\\n' > \"$HALTER_PAGES/report.md\"";
+    let show = json!({"path": "$HALTER_PAGES/report.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": write})),
+        tool_call("call_2", "show", &show),
+        text("It is there."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let (mut halter, opened) = on_a_desktop_with(&scratch, &["--mode", "bypass"], &[]);
+    halter.press("/open-pages on\r");
+    halter.press("write a report\r");
+    halter.written.wait_for("It is there.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(!opened.exists());
+    assert!(result(&server, 2).contains("The user opens it with ctrl+s."));
+
+    halter.press("\u{13}");
+    browser_comes(&mut halter, &opened);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

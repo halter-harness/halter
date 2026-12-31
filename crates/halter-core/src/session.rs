@@ -16,6 +16,7 @@ mod job_call;
 mod kept_work;
 pub(crate) mod key_question;
 mod masked_line;
+mod outside_call;
 mod push_call;
 mod rewinding;
 mod session_jobs;

@@ -860,6 +860,14 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
     }
 }
 
+/// Whether `path` is protected in `workspace` only since Git goes by it. Git itself changes it where no
+/// sandbox stands in the way, as with a push that sets where the branch goes.
+pub(crate) fn protects_git(workspace: &Path, path: &Path) -> bool {
+    let inside = path.strip_prefix(workspace).unwrap_or(path);
+    let built_in = ALWAYS_PROTECTED.iter().any(|own| inside == Path::new(own));
+    inside == Path::new(".git") || (built_in && inside.starts_with(".git"))
+}
+
 /// The protected paths of a workspace: the built-in ones and the frozen ones.
 ///
 /// When `.git` is a file, as in a worktree, it names the Git folder elsewhere, which lies

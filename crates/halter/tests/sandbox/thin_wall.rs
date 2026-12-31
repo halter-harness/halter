@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use halter_core::sandbox::missing_places::MissingPlaces;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::sandbox::thin_wall::ThinWall;
 
@@ -16,11 +17,20 @@ const KEY: &str = "made-up-key";
 
 /// The wall that this system has.
 pub(crate) fn wall(closed: &[PathBuf], kept: &[PathBuf]) -> io::Result<ThinWall> {
+    wall_with(closed, kept, &MissingPlaces::default())
+}
+
+/// The wall that this system has, with the places that are `missing`.
+pub(crate) fn wall_with(
+    closed: &[PathBuf],
+    kept: &[PathBuf],
+    missing: &MissingPlaces,
+) -> io::Result<ThinWall> {
     match program() {
         SandboxProgram::Bubblewrap { program, .. } => {
-            ThinWall::of_bubblewrap(&program, closed, kept)
+            ThinWall::of_bubblewrap(&program, closed, kept, missing)
         }
-        SandboxProgram::Seatbelt { .. } => ThinWall::of_seatbelt(closed, kept),
+        SandboxProgram::Seatbelt { .. } => ThinWall::of_seatbelt(closed, kept, missing),
     }
 }
 

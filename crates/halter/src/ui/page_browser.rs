@@ -53,6 +53,8 @@ pub(crate) struct PageBrowser<C = SystemClock> {
     brought: Mutex<HashSet<String>>,
     /// Whether a page waits for the user's key the first time too.
     waits: AtomicBool,
+    /// Whether it waits whatever the user chose, see [`PageBrowser::waits_from_now_on`].
+    always_waits: AtomicBool,
     /// Where the server puts the comments that the user sends, and where they are taken from.
     to_the_session: mpsc::Sender<SentComments>,
     comments: tokio::sync::Mutex<mpsc::Receiver<SentComments>>,
@@ -79,6 +81,7 @@ impl<C: Clock + Clone + 'static> PageBrowser<C> {
             server: OnceCell::new(),
             brought: Mutex::default(),
             waits: AtomicBool::new(false),
+            always_waits: AtomicBool::new(false),
             to_the_session,
             comments: tokio::sync::Mutex::new(comments),
         }
@@ -103,6 +106,13 @@ impl<C: Clock + Clone + 'static> PageBrowser<C> {
     /// Goes by whether the user wants pages to open by themselves from now on.
     pub(crate) fn opens_by_itself(&self, open: OpenPages) {
         self.waits.store(open == OpenPages::Off, Ordering::Relaxed);
+    }
+
+    /// Opens no page by itself any more, also in a later session that this opens the pages of. For one
+    /// whose commands can run outside the sandbox: such a command can change which program the desktop
+    /// opens a page with, and the model could then have Halter start it, with Halter's own folder open.
+    pub(crate) fn waits_from_now_on(&self) {
+        self.always_waits.store(true, Ordering::Relaxed);
     }
 
     /// An address that brings one browser to the page that `shown` names once, within a minute, and the
@@ -255,7 +265,8 @@ impl<C: Clock + Clone + Debug + 'static> PageOpener for PageBrowser<C> {
             let Some(command) = self.opener.0 else {
                 return PageOpening::NoBrowser;
             };
-            let waits = self.waits.load(Ordering::Relaxed);
+            let waits = [&self.waits, &self.always_waits];
+            let waits = waits.iter().any(|waits| waits.load(Ordering::Relaxed));
             let is_first_time = !waits && self.is_first_time(page);
             let server = self.server().await;
             if server.is_some_and(|server| server.has_open(page)) {

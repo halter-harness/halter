@@ -743,6 +743,24 @@ mod tests {
                 crate::brew::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
             ),
             (
+                "Spec of the tool that runs a command outside",
+                bytes(vec![crate::run_outside::tool_spec()]),
+            ),
+            (
+                "Refusal of a command outside that did not fail before",
+                crate::run_outside::REFUSED_NOT_TRIED.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a command outside that can't be read",
+                crate::run_outside::REFUSED_UNREADABLE.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a command outside in another mode",
+                crate::run_outside::REFUSED_NOT_IN_BYPASS
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (
                 "Refusal of a push with nobody to ask",
                 crate::push::push_tool::REFUSED_NOBODY_TO_PUSH
                     .as_bytes()

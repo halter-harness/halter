@@ -56,6 +56,11 @@ pub(crate) struct Printed {
 }
 
 impl Printed {
+    /// Whether the start of all it printed is no longer held.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.all.is_cut
+    }
+
     /// What is held of all it printed, without the empty space around it.
     pub(crate) fn text(&self) -> String {
         self.all.text()

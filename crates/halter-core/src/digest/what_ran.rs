@@ -14,6 +14,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::rewind::message::line_ends_written_out;
+use crate::run_outside::command_outside;
 use crate::show_tool::{SHOW, asked_for};
 use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
@@ -259,6 +260,9 @@ pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
             Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
             Checked::Other { .. } if name == SHOW => (with_file(name, &asked_for(input)), None),
             Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
+                if let Some(command) = command_outside(name, input) {
+                    return (with_input(name, &command), None);
+                }
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {
                     Some(Ok(file)) => (with_file(name, &file.path) + &file.part(), None),
@@ -300,14 +304,17 @@ pub(super) fn worked(call: &PastCall<'_>) -> bool {
 }
 
 /// Whether a call worked and is of a kind that does nothing outside the workspace that a later turn
-/// has to know of, for all that the call itself says: a command, a look at a file, a web call or one
+/// has to know of, for all that the call itself says: a command in the sandbox, a look at a file, a web call or one
 /// about a background job, whose start and end are items of their own. A tool of an MCP server may
 /// have made something there.
 pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
     let is_look = id_and_name(call.block).is_some_and(|(_, name)| {
-        name == VIEW || name == JOB || WebTool::ALL.iter().any(|tool| tool.name() == name)
+        name == VIEW
+            || name == JOB
+            || name == "shell"
+            || WebTool::ALL.iter().any(|tool| tool.name() == name)
     });
-    worked(call) && (call.is_command() || is_look)
+    worked(call) && is_look
 }
 
 /// What the list says of a call that did what it was to do. An exit code is all that is known of a

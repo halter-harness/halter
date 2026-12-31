@@ -150,6 +150,7 @@ pub mod rewind;
 pub mod rewind_plan;
 pub mod rewind_targets;
 mod rule_match;
+pub mod run_outside;
 pub mod sandbox;
 pub mod sandbox_setting;
 pub mod saved_model;

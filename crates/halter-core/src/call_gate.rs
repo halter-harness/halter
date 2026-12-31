@@ -104,7 +104,7 @@ the user's whole home folder or wipe a disk, and in bypass mode Halter never run
 another way to do the same thing; tell the user what you wanted to do.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 27] = [
+pub(crate) const FINDING_PHRASES: [&str; 28] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -139,6 +139,7 @@ pub(crate) const FINDING_PHRASES: [&str; 27] = [
     "would push {branch} to {repository} on GitHub",
     "would erase commits of {branch} in {repository} on GitHub",
     "would install a program on the user's machine",
+    "would run a command outside the sandbox",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -435,6 +436,7 @@ fn finding_phrase(finding: &Finding) -> String {
                 .replace("{repository}", &facts.repository);
         }
         Finding::Installs { .. } => return FINDING_PHRASES[26].to_owned(),
+        Finding::RunsOutside => return FINDING_PHRASES[27].to_owned(),
         Finding::RepeatsUnanswered { started_at } => {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
@@ -485,6 +487,7 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         | Finding::CopiesOut { .. }
         | Finding::Pushes(_)
         | Finding::Installs { .. }
+        | Finding::RunsOutside
         | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
@@ -1108,6 +1111,7 @@ mod tests {
         });
         said.push(finding_phrase(&Finding::Pushes(Box::new(facts))));
         said.push(finding_phrase(&Finding::Installs { plan: Vec::new() }));
+        said.push(finding_phrase(&Finding::RunsOutside));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {

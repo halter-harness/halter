@@ -389,7 +389,7 @@ fn a_background_job_stays_on_the_list_when_the_calls_about_it_go() {
 }
 
 #[test]
-fn a_look_at_a_file_or_the_web_is_only_counted_and_a_servers_tool_stays() {
+fn a_look_at_a_file_or_the_web_is_only_counted_and_what_reached_outside_stays() {
     let mut record = Record::new();
     record.prompt("Look it up.");
     for (tool, input) in [
@@ -397,10 +397,12 @@ fn a_look_at_a_file_or_the_web_is_only_counted_and_a_servers_tool_stays() {
         ("web_search", json!({"query": "whole days"})),
         ("web_fetch", json!({"address": "https://example.com/days"})),
         ("crm__add", json!({"name": "Ada"})),
+        ("run_outside", json!({"command": "./deploy.sh"})),
     ] {
         record.asks_for(tool, &input);
         record.starts(tool, &input);
-        record.ends("completed", None, "fine");
+        let exit_code = (tool == "run_outside").then_some(0);
+        record.ends("completed", exit_code, "fine");
     }
     record.notes(&"Next: docs. ".repeat(400));
     record.compact_all(NO_HURRY, &BTreeMap::new());
@@ -409,6 +411,7 @@ fn a_look_at_a_file_or_the_web_is_only_counted_and_a_servers_tool_stays() {
     let digest = shortened.pop_first().expect("it is over its share").1;
     assert!(digest.contains("Not listed: 3 calls"), "{digest}");
     assert!(digest.contains(r#"crm__add {"name":"Ada"}"#), "{digest}");
+    assert!(digest.contains("./deploy.sh"), "{digest}");
 }
 
 #[test]

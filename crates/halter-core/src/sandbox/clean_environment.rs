@@ -203,10 +203,24 @@ fn passes(name: &OsStr, also_pass: &[String]) -> bool {
         || also_pass.iter().any(|extra| extra == name)
 }
 
+/// The variables that name other folders for a command in the sandbox than they do for the user.
+pub(crate) fn set_by_halter() -> impl Iterator<Item = &'static str> {
+    let caches = CACHES.iter().map(|(name, _)| *name);
+    caches.chain(["TMPDIR"])
+}
+
+/// The variables that send the requests of a command in the sandbox to the proxy.
+pub(crate) fn set_for_the_proxy() -> impl Iterator<Item = &'static str> {
+    PROXY_NAMES
+        .into_iter()
+        .chain(NO_PROXY_NAMES)
+        .chain([NODE_PROXY])
+}
+
 /// Whether Halter sets this variable itself, so the value Halter has is neither passed nor
 /// held back.
 fn is_set_by_halter(name: &OsStr) -> bool {
-    name == "TMPDIR" || CACHES.iter().any(|(cache, _)| name == *cache)
+    set_by_halter().any(|own| name == own)
 }
 
 #[cfg(test)]

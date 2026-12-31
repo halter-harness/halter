@@ -336,6 +336,21 @@ fn a_failure_is_settled_when_the_same_command_passes() {
 }
 
 #[test]
+fn a_command_that_ran_again_outside_the_sandbox_has_the_result_it_had_there() {
+    let outside = |exit_code: i32| {
+        let end = json!({"output": format!("exit code {exit_code}\nsaid"), "exit_code": exit_code});
+        call("run_outside", &json!({"command": "./try.sh one"}), end)
+    };
+    let failed = || ran("./try.sh one", 1, "no");
+    let counts = |done: &[Vec<Value>]| not_passed(done).len();
+    assert_eq!(counts(&[failed(), outside(0)]), 0);
+    // As when it failed twice in the sandbox.
+    let twice = counts(&[failed(), failed()]);
+    assert_eq!([counts(&[failed(), outside(2)]), twice], [2, 2]);
+    assert_eq!(counts(&[outside(2)]), 1);
+}
+
+#[test]
 fn a_failed_check_is_settled_by_one_that_tries_as_much() {
     for (failed, later, is_settled) in [
         ("pytest tests/test_dates.py", "python3 -m pytest -q", true),
