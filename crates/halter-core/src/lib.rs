@@ -66,6 +66,7 @@ pub mod job_input;
 mod job_texts;
 pub mod jobs;
 pub mod key_address;
+pub mod key_server;
 pub mod key_store;
 pub mod limits;
 mod linked_libraries;

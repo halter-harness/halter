@@ -1,6 +1,6 @@
 //! The proxy that sandboxed commands reach the network through. It lets a request out only to
-//! a host the session's rules allow, at an address it checked itself, and never reads inside
-//! a TLS tunnel.
+//! a host the session's rules allow, at an address it checked itself. It reads inside a TLS tunnel
+//! only where the running command's key belongs to the server at its end.
 
 use std::future::Future;
 use std::io;
@@ -18,15 +18,22 @@ use crate::clock::Clock;
 use crate::host_rule::HostRule;
 use crate::network_log::NetworkLog;
 use crate::network_use::HostRefusal;
+use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
+use crate::proxy::keys_in_use::KeysInUse;
 use crate::proxy::listener::ProxyListener;
+use crate::proxy::opened_request::RequestRefusal;
+use crate::proxy::opened_tunnel::{Ends, TunnelOpener};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::request_head::{RequestHead, RequestKind, read_head};
 use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
 mod body_reader;
+pub mod certificates;
+pub mod keys_in_use;
 pub mod listener;
 mod message_text;
 pub mod opened_request;
+mod opened_tunnel;
 pub mod password;
 pub mod public_hosts;
 mod request_head;
@@ -59,6 +66,7 @@ pub struct Proxy<C, L> {
     room: Arc<Semaphore>,
     log: Arc<NetworkLog>,
     password: Option<ProxyPassword>,
+    opener: Option<TunnelOpener>,
 }
 
 /// Looks `name` up with the system's resolver, as the proxy does in a real session.
@@ -107,6 +115,7 @@ where
             room: Arc::new(Semaphore::new(most_connections)),
             log,
             password: None,
+            opener: None,
         }
     }
 
@@ -115,6 +124,28 @@ where
     #[must_use]
     pub fn asking_for(mut self, password: ProxyPassword) -> Proxy<C, L> {
         self.password = Some(password);
+        self
+    }
+
+    /// This proxy, which also fills in keys. Where a tunnel leads to a server of one of the keys in
+    /// `keys`, the proxy answers the client itself with a certificate of `authority`, puts the key
+    /// in place of its stand-in in each request's login header, and sends the request on to the
+    /// server if `trusted` takes the server's certificate. Every other tunnel stays closed to it.
+    ///
+    /// Each connection to such a server carries one request, and all of them are closed when the
+    /// command that the keys were given to ends.
+    #[must_use]
+    pub fn filling_in(
+        mut self,
+        keys: Arc<KeysInUse>,
+        authority: Arc<CertificateAuthority>,
+        trusted: TrustedServers,
+    ) -> Proxy<C, L> {
+        self.opener = Some(TunnelOpener {
+            keys,
+            authority,
+            trusted,
+        });
         self
     }
 
@@ -128,7 +159,7 @@ where
     /// still open.
     ///
     /// Each connection carries one request. A `CONNECT` to an allowed host becomes a tunnel to
-    /// an address the rule checked; a plain HTTP request to one is passed on to such an address
+    /// an address the rule checked, opened only as `filling_in` says; a plain HTTP request to one is passed on to such an address
     /// with a request to close after the answer. Anything else gets an error answer with one
     /// line that says why, and is closed.
     pub async fn serve<Li: ProxyListener>(self, listener: Li, stop: impl Future<Output = ()>) {
@@ -222,6 +253,18 @@ where
             return;
         };
         self.log.reached(command, logged_host(&target));
+        if head.kind == RequestKind::Tunnel
+            && let Some(opener) = &self.opener
+            && let Some(keys) = opener.keys.for_server(&target)
+        {
+            let ends = Ends {
+                client,
+                sent_already: head.rest,
+                server,
+            };
+            opener.carry(&self.clock, ends, &target, &keys).await;
+            return;
+        }
         if pass_head(&head, &mut client, &mut server).await.is_err() {
             return;
         }
@@ -279,6 +322,8 @@ enum Reply {
     Refused { host: String, refusal: HostRefusal },
     LookupTooSlow(String),
     Unreachable(String),
+    RequestRefused(RequestRefusal),
+    NotSecure { host: String, why: String },
 }
 
 /// Sends `answer` and closes the connection. A client that has gone already is not told.
@@ -305,6 +350,14 @@ async fn reply(client: &mut (impl AsyncWrite + Unpin), answer: Reply) {
         Reply::Unreachable(host) => (
             "502 Bad Gateway",
             format!("Halter's proxy could not connect to {host}"),
+        ),
+        Reply::RequestRefused(refusal) => (
+            "403 Forbidden",
+            format!("Halter's proxy did not pass the request on: {refusal}"),
+        ),
+        Reply::NotSecure { host, why } => (
+            "502 Bad Gateway",
+            format!("Halter's proxy could not make a secure connection to {host}: {why}"),
         ),
     };
     let answer = format!(
