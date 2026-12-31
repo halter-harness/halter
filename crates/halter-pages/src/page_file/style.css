@@ -1,0 +1,76 @@
+:root {
+  color-scheme: light dark;
+  --ground: #fff;
+  --ink: #191919;
+  --soft: #666;
+  --line: #e4e4e0;
+  --wash: #f6f6f3;
+  --link: #1f6fc9;
+  --comment: #6a6a64;
+  --string: #1b7a3d;
+  --keyword: #0b6e6e;
+  --constant: #8f5a00;
+  --function: #7a5210;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --ground: #191919;
+    --ink: #efefef;
+    --soft: #a3a3a3;
+    --line: #333;
+    --wash: #242424;
+    --link: #6cb0f5;
+    --comment: #9c9c9c;
+    --string: #7fc98f;
+    --keyword: #5cc8bd;
+    --constant: #e0b060;
+    --function: #d9c58f;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 17px/1.6 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  overflow-wrap: break-word;
+}
+main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.5rem 6rem; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 1rem; }
+h2 { font-size: 1.35rem; line-height: 1.3; margin: 2.4rem 0 .6rem; }
+h3 { font-size: 1.1rem; margin: 1.8rem 0 .4rem; }
+h4, h5, h6 { font-size: 1rem; margin: 1.4rem 0 .4rem; }
+p, ul, ol { margin: 0 0 1rem; }
+li > ul, li > ol { margin-bottom: 0; }
+li:has(> input, > p > input) { list-style: none; margin-left: -1.5em; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 2.4rem 0; }
+img { max-width: 100%; height: auto; }
+/* Direction-changing characters in a link cannot reach the name of its host. */
+a, .host { unicode-bidi: isolate; }
+a { color: var(--link); }
+.host { color: var(--soft); font-size: .88em; }
+code { font: .88em ui-monospace, Menlo, Consolas, monospace; background: var(--wash); padding: .1em .3em; border-radius: 4px; }
+pre { background: var(--wash); padding: 1rem; border-radius: 8px; overflow: auto; margin: 0 0 1.2rem; line-height: 1.45; }
+pre code { padding: 0; background: none; }
+.comment { color: var(--comment); }
+.string { color: var(--string); }
+.keyword { color: var(--keyword); }
+.constant { color: var(--constant); }
+.function { color: var(--function); }
+.wide { overflow-x: auto; margin: 0 0 1.2rem; }
+table { border-collapse: collapse; width: 100%; font-size: .94em; }
+th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--soft); font-weight: 600; }
+blockquote { margin: 0 0 1rem; padding: .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
+.footnote-definition { position: relative; padding-left: 1.6rem; font-size: .9em; }
+.footnote-definition-label { position: absolute; left: 0; }
+@media print {
+  :root { color-scheme: light; --ink: #000; }
+  main { max-width: none; padding: 0; }
+  h1, h2, h3, h4 { break-after: avoid; }
+  pre, tr, img { break-inside: avoid; }
+  pre { white-space: pre-wrap; }
+  /* Paper can't scroll, so a table gets as narrow as the sheet. */
+  .wide { overflow: visible; }
+  th, td { overflow-wrap: anywhere; }
+}
