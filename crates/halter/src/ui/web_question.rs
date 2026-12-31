@@ -64,6 +64,7 @@ pub(crate) fn web_question(
         reach: reach.to_owned(),
         script_files: Vec::new(),
         files: Vec::new(),
+        opens: None,
         command_top: 0,
         shown_at: None,
         seen_all: false,

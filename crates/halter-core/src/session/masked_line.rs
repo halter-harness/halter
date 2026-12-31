@@ -93,8 +93,9 @@ pub(super) fn mask_question(question: &mut Question, mask: &Mask) {
                 *name = mask.text(name);
             }
         }
-        // The tool's name is the user's, and a finding about it holds no name.
-        Question::Hosts { .. } | Question::ToolCall { .. } => {}
+        // The tool's name is the user's, and a finding about it holds no name. A folder has its
+        // name on the disk, and a masked one would open nothing.
+        Question::Hosts { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {}
     }
 }
 

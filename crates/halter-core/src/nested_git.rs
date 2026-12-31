@@ -128,7 +128,7 @@ impl GitFindings {
         }
         if let Some(problem) = &self.not_looked {
             sentences.push(format!(
-                "Halter could not look at the Git repositories in the project afterwards \
+                "Halter could not look afterwards at the Git repositories that commands can change \
                  ({problem}). Look at their settings and hooks before Git runs there outside \
                  Halter."
             ));
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(findings.for_the_model(), format!("[{text}]"));
         assert!(text.starts_with("Halter could not remove"), "{text}");
         assert!(text.contains("core.pager in lib"), "{text}");
-        assert!(text.contains("afterwards (it ended)"), "{text}");
+        assert!(text.contains("can change (it ended)"), "{text}");
     }
 
     #[test]

@@ -13,7 +13,7 @@ mod closing_page;
 mod code_colours;
 mod columns;
 mod comment_rows;
-mod copy_question;
+pub(crate) mod copy_question;
 mod credential_question;
 mod cut_off_bar;
 mod desktop_opener;
@@ -29,6 +29,7 @@ mod file_answers;
 pub(crate) mod file_differences;
 mod file_list;
 mod first_start;
+pub(crate) mod folder_question;
 mod foreground;
 pub(crate) mod gate_question;
 mod git_branch;
@@ -108,6 +109,7 @@ use std::time::Duration;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::advisor::ASK_ADVISOR;
+use halter_core::approval::Decision;
 use halter_core::changed_profile::ChangedProfile;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
@@ -2010,7 +2012,7 @@ async fn run_both(
                 }
                 leaving |= leaves(action.as_ref());
                 // The send fails only once the session has ended, and then its events close.
-                if let Some(command) = asked_of_the_session(action, &shown) {
+                for command in asked_of_the_session(action, &shown) {
                     let _ = handle.commands.send(command).await;
                 }
             }
@@ -2133,6 +2135,7 @@ fn in_place_of(
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
+            | Action::CopyAndOpen { .. }
             | Action::PreviewRewind(_)
             | Action::ReadDifferences(_)
             | Action::ReadChanges
@@ -2266,17 +2269,35 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
     std::path::absolute(&file).unwrap_or(file)
 }
 
-/// What the screen's `action` asks of the session that is `shown`, or none for what is done here.
-fn asked_of_the_session(action: Option<Action>, shown: &Shown) -> Option<Command> {
+/// What the screen's `action` asks of the session that is `shown`, in order. It is nothing for what
+/// is done here.
+fn asked_of_the_session(action: Option<Action>, shown: &Shown) -> Vec<Command> {
     match action {
-        Some(Action::TitleParts(titles)) => Some(titles_from(titles, shown)),
+        Some(Action::TitleParts(titles)) => vec![titles_from(titles, shown)],
         // The screen says why there is no inspector, and asks for none then.
         Some(Action::Inspect) => {
-            let inspector = shown.inspector.as_ref().ok()?;
-            Some(Command::Inspect(Box::new(inspector.clone())))
+            let inspector = shown.inspector.iter().cloned();
+            inspector
+                .map(|inspector| Command::Inspect(Box::new(inspector)))
+                .collect()
         }
-        action => session_command(action),
+        Some(Action::CopyAndOpen { call_id, folder }) => copy_and_open(call_id, folder).into(),
+        action => session_command(action).into_iter().collect(),
     }
+}
+
+/// The yes to the copy of `call_id`, after the word that commands may write in `folder`. That one
+/// comes first, so that the record has it when the call goes on.
+fn copy_and_open(call_id: String, folder: String) -> [Command; 2] {
+    let change = SessionChange {
+        opened_folder: Some(folder),
+        ..SessionChange::default()
+    };
+    let decision = Decision::Allowed;
+    [
+        Command::Change(change),
+        Command::Decide { call_id, decision },
+    ]
 }
 
 /// Has the titles in the session that begins written as `titles` says.
@@ -2294,7 +2315,7 @@ fn titles_from(titles: StepTitles, shown: &Shown) -> Command {
 }
 
 /// What `action` asks of the session, or none for what is done here, which concerns the files of a
-/// message, and for an inspection and for titles, which need a model. A screen that has gone ends the
+/// message, and for what [`asked_of_the_session`] knows more of. A screen that has gone ends the
 /// session as a quit does.
 fn session_command(action: Option<Action>) -> Option<Command> {
     let Some(action) = action else {
@@ -2322,6 +2343,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::Quit => Command::Close,
         Action::Inspect
         | Action::TitleParts(_)
+        | Action::CopyAndOpen { .. }
         | Action::SendWithFiles(..)
         | Action::ReadFile(_)
         | Action::ListFiles(_)
@@ -2397,9 +2419,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_open_in_the_record_before_the_copy_is_allowed() {
+        let [change, yes] = copy_and_open("call_7".to_owned(), "/home/user/Desktop".to_owned());
+        let opened = Some("/home/user/Desktop".to_owned());
+        assert!(matches!(change, Command::Change(change) if change.opened_folder == opened));
+        let (call_id, decision) = ("call_7".to_owned(), Decision::Allowed);
+        assert_eq!(yes, Command::Decide { call_id, decision });
+    }
+
+    #[test]
     fn each_screen_action_asks_the_session_for_its_own_command() {
-        use halter_core::approval::Decision;
-        use halter_core::event::SessionChange;
         use halter_core::receipt::RewindKind;
         use halter_core::rewind::RewindTo;
         use halter_core::rewind_plan::Include;

@@ -1280,6 +1280,7 @@ fn question_lines(
         after.extend(wrap(text, width));
     }
     let mut keys = vec![question.allow_key()];
+    keys.extend(question.open_key());
     keys.extend(question.other_keys());
     let heading = wrap(&question.first_line, width);
     // An empty row goes before the command, before why it was stopped and before the keys.
@@ -1370,14 +1371,15 @@ fn tight_question_lines(
     room: usize,
     theme: &Theme,
 ) -> QuestionView {
-    let with_the_others = |first: KeyHint| {
+    let with_the_others = |first: KeyHint, second: Option<KeyHint>| {
         let mut keys = vec![first];
+        keys.extend(second);
         keys.extend(question.other_keys());
         side_by_side(&keys, width, theme)
     };
-    let answer_keys = with_the_others(question.allow_key());
-    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"));
-    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"));
+    let answer_keys = with_the_others(question.allow_key(), question.open_key());
+    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"), None);
+    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"), None);
     // The rows the keys take are set aside first, whichever keys end up shown, so keys in two
     // rows never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
@@ -1466,7 +1468,7 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
         Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy => theme.red,
-        Asking::Hosts | Asking::Search => theme.green,
+        Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
 
@@ -1733,18 +1735,6 @@ fn opening_keys(state: &State, keys: &KeyNames) -> Vec<KeyHint> {
     ]
 }
 
-/// What the keys that scroll a question for `asking` do.
-fn more_of(asking: Asking) -> &'static str {
-    match asking {
-        Asking::Command => "show more of the command",
-        Asking::ToolCall => "show more of the arguments",
-        Asking::Hosts => "show more of the hosts",
-        Asking::Search => "show more of the search",
-        Asking::Address => "show more of the address",
-        Asking::Copy => "show more of the paths",
-    }
-}
-
 /// What the left of the status line has at `now`, where all of the line is `width` columns wide.
 fn status_words(
     state: &State,
@@ -1786,7 +1776,7 @@ fn status_words(
     StatusWords::Keys(if let Some(question) = &state.question {
         let mut keys = vec![stop()];
         if question.scrolls {
-            keys.insert(0, KeyHint::new("↑ ↓", more_of(question.asking)));
+            keys.insert(0, KeyHint::new("↑ ↓", question.more()));
         }
         keys
     } else if let Some(page) = &state.page {
@@ -6506,6 +6496,7 @@ pub(crate) mod tests {
                 "It runs project code that Halter can't show.".to_owned(),
             ],
             files: vec![file],
+            opens: None,
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -6645,13 +6636,17 @@ pub(crate) mod tests {
 
     /// A session that waits on the question about a call to Halter's own tool `name` with `input`,
     /// asked for `finding`.
-    fn asked_about_halters_tool(name: &str, input: serde_json::Value, finding: &str) -> State {
+    fn asked_about_halters_tool(
+        name: &str,
+        input: &serde_json::Value,
+        finding: &serde_json::Value,
+    ) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
             "00:01.000",
             "",
-            &[("call_7", name, input)],
+            &[("call_7", name, input.clone())],
         ));
         state.take_event(line(
             4,
@@ -6661,7 +6656,7 @@ pub(crate) mod tests {
                 "call_id": "call_7",
                 "input_sha256": "a".repeat(64),
                 "question": {
-                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
+                    "kind": "tool_call", "name": name, "findings": [finding]
                 }
             }),
         ));
@@ -6691,7 +6686,8 @@ pub(crate) mod tests {
             ),
         ] {
             for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state = asked_about_halters_tool(name, input.clone(), finding);
+                let mut state =
+                    asked_about_halters_tool(name, &input, &json!({"finding": finding}));
                 let buffer = drawn(&mut state, width, height, "00:03.000");
                 assert_fixture(&format!("{fixture}{size}"), &buffer);
                 let first = writing_rows(&buffer)[0];
@@ -6704,18 +6700,57 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_question_about_a_copy_shows_both_paths_whole() {
+    fn a_question_about_a_copy_shows_both_paths_whole_and_offers_the_folder_where_it_can() {
         let input = json!({"from": "out/report.pdf", "to": "~/Desktop/quarterly report.pdf"});
+        let alone = json!({"finding": "copies_out"});
+        let opens = json!({"finding": "copies_out", "opens": "/home/user/Desktop"});
+        for (fixture, finding, offers) in [
+            ("copy-question", alone, false),
+            ("copy-question-with-folder", opens, true),
+        ] {
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let mut state = asked_about_halters_tool("copy_out", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let screen = text(&buffer);
+                assert!(screen.contains("don't copy it"), "{screen}");
+                // The smallest window has no room for both paths, so it takes no yes.
+                let fits = width > 40;
+                let shows_the_key = screen.contains("let commands write");
+                assert_eq!(shows_the_key, offers && fits, "{screen}");
+                assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
+                assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_question_names_the_folder_and_what_commands_could_do_there() {
         for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let mut state = asked_about_halters_tool("copy_out", input.clone(), "copies_out");
+            let mut state = waiting();
+            let command = "cp -r out /home/user/Desktop/report";
+            state.take_event(reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[("call_7", "shell", json!({ "command": command }))],
+            ));
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "approval_requested",
+                json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "folder", "folder": "/home/user/Desktop"}
+                }),
+            ));
             let buffer = drawn(&mut state, width, height, "00:03.000");
-            assert_fixture(&format!("copy-question{size}"), &buffer);
-            let screen = text(&buffer);
-            assert!(screen.contains("don't copy it"), "{screen}");
-            // The smallest window has no room for both paths, so it takes no yes.
-            let fits = width > 40;
-            assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
-            assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            assert_fixture(&format!("folder-question{size}"), &buffer);
+            assert!(text(&buffer).contains("keep it closed"));
+            let first = writing_rows(&buffer)[0];
+            let bar = (DARK.green, DARK.writing_fill);
+            assert_eq!(colour_at(&buffer, 3, first), bar);
         }
     }
 
