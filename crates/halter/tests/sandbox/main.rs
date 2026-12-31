@@ -51,4 +51,5 @@ mod show;
 mod side_by_side;
 mod store;
 mod support;
+mod thin_wall;
 mod view;

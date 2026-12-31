@@ -123,7 +123,7 @@ fn follow_links(
 
 /// Whether the user, or a command of theirs, can put another link in `folder`. The top folder
 /// never counts, since Halter can run as root in a container.
-fn can_be_changed(folder: &Path) -> bool {
+pub(crate) fn can_be_changed(folder: &Path) -> bool {
     let is_owned = || {
         fs::metadata(folder).is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
     };
