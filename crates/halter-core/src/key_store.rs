@@ -1,6 +1,8 @@
 //! The API keys and credentials the user pasted, kept where no command of the model can read them.
 
 mod key_file;
+#[cfg(any(target_os = "macos", test))]
+mod key_names;
 #[cfg(target_os = "macos")]
 mod keychain;
 
@@ -33,6 +35,9 @@ const GITHUB_SIGN_IN: &str = "halter:github-sign-in";
 /// What a message calls the Keychain.
 #[cfg(target_os = "macos")]
 const KEYCHAIN: &str = "the macOS Keychain";
+
+/// The names of the keys stored for each address.
+type Accounts = Vec<(KeyAddress, Vec<String>)>;
 
 /// A key or credential from the store. Its `Debug` output does not show it.
 #[derive(Clone, PartialEq, Eq)]
@@ -138,7 +143,9 @@ pub enum KeyStoreError {
 ///
 /// All of them are one entry, so macOS asks about them once. Every call reads the store afresh
 /// and blocks until it is done. On macOS that can take as long as the user needs to answer the
-/// system's own question, which comes when another build of Halter made the entry.
+/// system's own question, which comes when another build of Halter made the entry. Only
+/// [`KeyStore::accounts`] and a look for the key of an address that has none do without it, once
+/// Halter knows the names of the keys.
 #[derive(Debug, Clone)]
 pub struct KeyStore {
     home: PathBuf,
@@ -279,6 +286,10 @@ impl KeyStore {
 
     /// The key stored for exactly `owner`, or none.
     pub fn key_of(&self, owner: &KeyOwner) -> Result<Option<StoredKey>, KeyStoreError> {
+        #[cfg(target_os = "macos")]
+        if self.is_known_to_lack(owner) {
+            return Ok(None);
+        }
         Ok(self.read()?.of(owner).cloned().map(StoredKey))
     }
 
@@ -301,7 +312,7 @@ impl KeyStore {
     ///
     /// A kill part way or a full disk leaves the store as it was.
     pub fn add(&self, owner: &KeyOwner, key: &str) -> Result<(), KeyStoreError> {
-        self.change(|keys| match keys.of(owner) {
+        self.read_and_change(|keys| match keys.of(owner) {
             Some(old) if old != key => Err(KeyStoreError::OtherKeyStored(owner.clone())),
             _ => {
                 keys.put(owner, key);
@@ -315,7 +326,7 @@ impl KeyStore {
     ///
     /// A kill part way or a full disk leaves the store as it was.
     pub fn replace(&self, owner: &KeyOwner, key: &str) -> Result<(), KeyStoreError> {
-        self.change(|keys| {
+        self.read_and_change(|keys| {
             keys.put(owner, key);
             Ok(())
         })
@@ -353,18 +364,53 @@ impl KeyStore {
         Ok(self.read()?.of_named(address, name).cloned().map(StoredKey))
     }
 
-    /// Every stored account by exact address, from one read and with no key values. The names of one
-    /// address are in alphabetical order.
+    /// Every stored account by exact address, with no key values. The names of one address are in
+    /// alphabetical order.
+    ///
+    /// On macOS they come from a copy that Halter keeps in its home folder, and the system asks the
+    /// user nothing. It can ask when there is no copy of the entry as it is now.
     pub fn accounts(&self) -> Result<Vec<(KeyAddress, Vec<String>)>, KeyStoreError> {
-        let keys = self.read()?;
-        Ok(keys
-            .addresses()
-            .into_iter()
-            .map(|address| {
-                let names = keys.names_at(&address).into_iter().cloned().collect();
-                (address, names)
-            })
-            .collect())
+        #[cfg(target_os = "macos")]
+        if let Place::Keychain = self.place {
+            return self.accounts_in_the_keychain();
+        }
+        Ok(self.read()?.accounts())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn accounts_in_the_keychain(&self) -> Result<Accounts, KeyStoreError> {
+        if let Some(known) = self.known_names() {
+            return Ok(known);
+        }
+        let changed = keychain::last_change(&self.home);
+        let accounts = self.read()?.accounts();
+        // It takes no lock, so that a look never stops another Halter from storing a key. When the
+        // entry changes meanwhile, this copy has the wrong time and does not count. The time has whole
+        // seconds, so old names could stay only if this read falls between two changes of one second.
+        if let Some(changed) = changed {
+            // Without it macOS may ask at the next look, and nothing else is lost.
+            let _ = key_names::write(&self.home, &changed, &accounts);
+        }
+        Ok(accounts)
+    }
+
+    /// The names of the keys in the Keychain as it is now, when Halter has a copy of them.
+    #[cfg(target_os = "macos")]
+    fn known_names(&self) -> Option<Accounts> {
+        key_names::read(&self.home, &keychain::last_change(&self.home)?)
+    }
+
+    /// Whether the store has no key for `owner`, as far as that shows without a look at the keys.
+    #[cfg(target_os = "macos")]
+    fn is_known_to_lack(&self, owner: &KeyOwner) -> bool {
+        let (Place::Keychain, KeyOwner::Address(address)) = (self.place, owner) else {
+            return false;
+        };
+        self.known_names().is_some_and(|known| {
+            !known
+                .iter()
+                .any(|(at, names)| at == address && names.iter().any(|name| name == DEFAULT_NAME))
+        })
     }
 
     /// Stores `key` for `address` under `name`, which must have no other key yet for that
@@ -378,7 +424,7 @@ impl KeyStore {
         name: &str,
         key: &str,
     ) -> Result<(), KeyStoreError> {
-        self.change(|keys| match keys.of_named(address, name) {
+        self.read_and_change(|keys| match keys.of_named(address, name) {
             Some(old) if old == key && name != DEFAULT_NAME => Ok(()),
             Some(_) => Err(KeyStoreError::OtherKeyStored(KeyOwner::Address(
                 address.clone(),
@@ -394,7 +440,7 @@ impl KeyStore {
     /// Removes the key stored for `address` under `name`. When no key remains for that address,
     /// the address is dropped from the store.
     pub fn remove_key(&self, address: &KeyAddress, name: &str) -> Result<(), KeyStoreError> {
-        self.change(|keys| {
+        self.read_and_change(|keys| {
             if name == DEFAULT_NAME {
                 return Err(KeyStoreError::InvalidAccountName);
             }
@@ -413,7 +459,19 @@ impl KeyStore {
         old: &str,
         new: &str,
     ) -> Result<(), KeyStoreError> {
-        self.change(|keys| keys.rename_named(address, old, new))
+        self.read_and_change(|keys| keys.rename_named(address, old, new))
+    }
+
+    /// Does what [`KeyStore::change`] does for a caller that has not read the store before.
+    ///
+    /// macOS may ask the user about the first read. Halter waits for that answer before it takes the
+    /// lock, or another Halter could not store a renewed sign-in meanwhile and would lose it.
+    fn read_and_change(
+        &self,
+        make: impl FnOnce(&mut Keys) -> Result<(), KeyStoreError>,
+    ) -> Result<(), KeyStoreError> {
+        self.read()?;
+        self.change(make)
     }
 
     /// Reads the store, lets `make` change it, and writes it, while no other Halter does so.
@@ -435,7 +493,14 @@ impl KeyStore {
             Place::File => key_file::write(&self.home, &bytes).map_err(not_written),
             #[cfg(target_os = "macos")]
             Place::Keychain => {
-                keychain::write(&self.home, &bytes).map_err(|problem| self.not_written(problem))
+                // The copy goes first, so that a kill part way never leaves one that is wrong.
+                key_names::remove(&self.home).map_err(not_written)?;
+                keychain::write(&self.home, &bytes).map_err(|problem| self.not_written(problem))?;
+                if let Some(changed) = keychain::last_change(&self.home) {
+                    // Without it macOS may ask at the next look, and nothing else is lost.
+                    let _ = key_names::write(&self.home, &changed, &keys.accounts());
+                }
+                Ok(())
             }
         }
     }
@@ -534,6 +599,17 @@ impl Keys {
         self.addresses
             .keys()
             .filter_map(|s| KeyAddress::of(s).ok())
+            .collect()
+    }
+
+    /// Every address that has a key, with the names of its keys.
+    fn accounts(&self) -> Accounts {
+        self.addresses()
+            .into_iter()
+            .map(|address| {
+                let names = self.names_at(&address).into_iter().cloned().collect();
+                (address, names)
+            })
             .collect()
     }
 

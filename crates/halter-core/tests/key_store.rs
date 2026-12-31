@@ -268,6 +268,33 @@ fn a_damaged_or_newer_file_is_refused_whole_and_never_quoted() {
     }
 }
 
+/// Reading can take as long as the user needs to answer macOS, and nobody else can store a key
+/// while the lock is held.
+#[test]
+fn a_change_reads_the_store_before_it_takes_the_lock() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    scratch.write_key_file("no keys");
+    let lock = fs::File::create(scratch.home().join("keys.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let address = KeyAddress::of("https://a.example").unwrap();
+    let owner = KeyOwner::Address(address.clone());
+    let ended = [
+        store.add(&owner, KEY),
+        store.replace(&owner, KEY),
+        store.add_named(&address, "work", KEY),
+        store.rename_key(&address, "work", "home"),
+        store.remove_key(&address, "work"),
+    ];
+    for refused in ended {
+        assert!(
+            matches!(refused, Err(KeyStoreError::NotValid(_))),
+            "{refused:?}"
+        );
+    }
+}
+
 #[test]
 fn a_change_is_refused_while_another_halter_makes_one() {
     let scratch = Scratch::new();
@@ -404,30 +431,37 @@ fn a_file_that_cant_be_looked_at_is_never_taken_for_none() {
     );
 }
 
-/// The user's login Keychain holds a made-up entry for a moment here, named after the scratch
-/// folder.
+/// A made-up entry of the user's login Keychain, named after a scratch folder and removed when
+/// dropped.
+#[cfg(target_os = "macos")]
+struct KeychainEntry(String);
+
+#[cfg(target_os = "macos")]
+impl KeychainEntry {
+    fn of(scratch: &Scratch) -> KeychainEntry {
+        KeychainEntry(scratch.home().display().to_string())
+    }
+
+    fn security(&self, action: &str) -> std::process::Output {
+        std::process::Command::new("/usr/bin/security")
+            .args([action, "-s", "Halter API keys", "-a", &self.0])
+            .output()
+            .unwrap()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for KeychainEntry {
+    fn drop(&mut self) {
+        self.security("delete-generic-password");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
-    use std::process::Command;
-
-    struct Entry(String);
-    impl Entry {
-        fn security(&self, action: &str) -> std::process::Output {
-            Command::new("/usr/bin/security")
-                .args([action, "-s", "Halter API keys", "-a", &self.0])
-                .output()
-                .unwrap()
-        }
-    }
-    impl Drop for Entry {
-        fn drop(&mut self) {
-            self.security("delete-generic-password");
-        }
-    }
-
     let scratch = Scratch::new();
-    let entry = Entry(scratch.home().display().to_string());
+    let entry = KeychainEntry::of(&scratch);
     let store = KeyStore::of_this_system(&scratch.home());
     let (server, name) = (
         at("https://api.example.com"),
@@ -447,6 +481,88 @@ fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
     );
     assert_eq!(stored(&store, &name).as_deref(), Some(OTHER_KEY));
     assert_eq!(places_with_keys(&scratch.home()), ["the macOS Keychain"]);
+}
+
+/// Names the home folder to look at in the copy of this program that the test below starts.
+#[cfg(target_os = "macos")]
+const HOME_OF_ANOTHER_BUILD: &str = "HALTER_TEST_HOME_OF_ANOTHER_BUILD";
+
+/// A copy of this program with another signature is another build to macOS, as an updated Halter is.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_another_build_lists_the_names_without_a_question() {
+    use security_framework::os::macos::keychain::SecKeychain;
+    use std::process::Command;
+
+    let server = KeyAddress::of("https://api.example.com").unwrap();
+    let names = [(
+        server.clone(),
+        vec!["default".to_owned(), "work".to_owned()],
+    )];
+    if let Some(home) = std::env::var_os(HOME_OF_ANOTHER_BUILD) {
+        // macOS then refuses where it would ask.
+        let _no_questions = SecKeychain::disable_user_interaction().unwrap();
+        let store = KeyStore::of_this_system(&PathBuf::from(home));
+        assert_eq!(store.accounts().unwrap(), names);
+        assert_eq!(stored(&store, &at("https://other.example.com")), None);
+        let refused = store.key_of(&KeyOwner::Address(server)).unwrap_err();
+        assert!(
+            matches!(refused, KeyStoreError::Unreadable { .. }),
+            "{refused:?}"
+        );
+        return;
+    }
+
+    let scratch = Scratch::new();
+    let _entry = KeychainEntry::of(&scratch);
+    let store = KeyStore::of_this_system(&scratch.home());
+    store.add(&KeyOwner::Address(server.clone()), KEY).unwrap();
+    store.add_named(&server, "work", OTHER_KEY).unwrap();
+
+    let other_build = scratch.0.join("another-build");
+    fs::copy(std::env::current_exe().unwrap(), &other_build).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-", "--identifier", "another-build"])
+        .arg(&other_build)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let looked = Command::new(&other_build)
+        .args([
+            "--exact",
+            "on_a_mac_another_build_lists_the_names_without_a_question",
+        ])
+        .env(HOME_OF_ANOTHER_BUILD, scratch.home())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&looked.stdout);
+    assert!(
+        looked.status.success() && said.contains("1 passed"),
+        "{looked:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_names_copied_from_an_older_entry_are_not_used() {
+    let scratch = Scratch::new();
+    let _entry = KeychainEntry::of(&scratch);
+    let store = KeyStore::of_this_system(&scratch.home());
+    let server = KeyAddress::of("https://api.example.com").unwrap();
+    store.add(&KeyOwner::Address(server.clone()), KEY).unwrap();
+    let copy = scratch.home().join("key-names.json");
+    let good = fs::read_to_string(&copy).unwrap();
+    assert!(!good.contains(KEY));
+
+    let older = r#"{"entry_changed":"2001-01-01 00:00:00 +0000","addresses":{}}"#;
+    fs::write(&copy, older).unwrap();
+    let owner = KeyOwner::Address(server.clone());
+    assert_eq!(stored(&store, &owner).as_deref(), Some(KEY));
+    assert_eq!(
+        store.accounts().unwrap(),
+        [(server, vec!["default".to_owned()])]
+    );
+    assert_eq!(fs::read_to_string(&copy).unwrap(), good);
 }
 
 /// The names of the keys that `store` lists for `address`.
@@ -699,4 +815,20 @@ fn a_default_key_still_works_through_the_old_methods() {
     store.replace(&owner, OTHER_KEY).unwrap();
     assert_eq!(stored(&store, &owner).as_deref(), Some(OTHER_KEY));
     assert_eq!(store.with_a_key(vec![owner.clone()]).unwrap(), [owner]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_a_change_that_cannot_take_the_old_names_away_stores_nothing() {
+    let scratch = Scratch::new();
+    let entry = KeychainEntry::of(&scratch);
+    let store = KeyStore::of_this_system(&scratch.home());
+    // A folder can't be removed as a file.
+    fs::create_dir_all(scratch.home().join("key-names.json")).unwrap();
+    let failed = store.add(&at("https://api.example.com"), KEY).unwrap_err();
+    assert!(
+        matches!(failed, KeyStoreError::NotWritten { .. }),
+        "{failed:?}"
+    );
+    assert!(!entry.security("find-generic-password").status.success());
 }
