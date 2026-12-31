@@ -390,6 +390,7 @@ fn findings_are_written_under_finding_with_their_details() {
             Finding::AddressNotGiven,
             json!({"finding": "address_not_given"}),
         ),
+        (Finding::CopiesOut, json!({"finding": "copies_out"})),
         (
             Finding::RepeatsUnanswered {
                 started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
@@ -409,6 +410,7 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::GrantAfterOutsideText { .. }
             | Finding::SearchNotChosen
             | Finding::AddressNotGiven
+            | Finding::CopiesOut
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);

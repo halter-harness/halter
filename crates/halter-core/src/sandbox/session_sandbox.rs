@@ -14,6 +14,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
+use crate::copy_out::CopyPlaces;
 use crate::extension_install::{CertificateCheck, ExtensionInstall};
 use crate::extensions::HookTime;
 use crate::file_reader::FileReader;
@@ -35,6 +36,7 @@ use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
 use crate::sandbox::job_ports::{JobPorts, PortFolder};
+use crate::sandbox::outside_folder::UserFolders;
 use crate::sandbox::own_ports::OwnPorts;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
@@ -667,6 +669,14 @@ impl SessionSandbox {
             }
         };
         Ok(sandbox)
+    }
+
+    /// Where the session's files may be copied to outside the project.
+    pub(crate) fn copy_places(&self) -> CopyPlaces {
+        CopyPlaces {
+            rules: self.rules.clone(),
+            folders: UserFolders::new(&self.home, self.passed_value("PATH").as_deref()),
+        }
     }
 
     /// The rules on which files a command can reach.
