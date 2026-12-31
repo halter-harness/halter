@@ -46,6 +46,7 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::mode_switch::ReadyReviewer;
 use crate::ui::settings::{Bell, bell_name, spacing_name};
 use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
@@ -126,7 +127,7 @@ const STOPS_NEW_SESSIONS: &str = "This session keeps the settings it started wit
 /// it starts.
 pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) -> String {
     let flag = match change {
-        PolicyChange::WhenAsked(_) => in_force.when_asked_is_a_flag.then_some("--when-asked"),
+        PolicyChange::WhenAsked(_) => in_force.when_asked_flag,
         PolicyChange::Checkpoints(_) | PolicyChange::CheckpointDays(_) => {
             (in_force.checkpoints_off == Some(CheckpointsOff::Flag)).then_some("--no-checkpoints")
         }
@@ -293,10 +294,11 @@ pub(crate) struct InForce {
     pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
     pub(crate) when_asked: WhenAsked,
-    /// Whether that was given as a flag, which each session Halter starts goes by.
-    pub(crate) when_asked_is_a_flag: bool,
-    /// The model that answers for the user, when one does.
-    pub(crate) reviewer: Option<ModelSettings>,
+    /// The flag that it was given as, if it was, which each session Halter starts goes by.
+    pub(crate) when_asked_flag: Option<&'static str>,
+    /// The model that can answer for the user, whether or not it does now, or why there is none, as
+    /// the end of a sentence.
+    pub(crate) reviewer_to_ask: Result<ReadyReviewer, String>,
     /// Why its model could not be set up as the session opened, when it couldn't.
     pub(crate) missing: Option<HeldPrompts>,
     /// Why the session takes no checkpoints, when it doesn't.
@@ -329,6 +331,13 @@ impl InForce {
                 self.key_problem = Some(why);
             }
         }
+    }
+
+    /// The model that answers for the user now, when one does.
+    pub(crate) fn answering_reviewer(&self) -> Option<&ModelSettings> {
+        let ready = self.reviewer_to_ask.as_ref().ok();
+        let answers = self.when_asked == WhenAsked::Review;
+        ready.filter(|_| answers).map(|ready| &ready.model)
     }
 
     /// How much of `host` the session's commands reach without a question.
@@ -2992,8 +3001,8 @@ pub(crate) mod tests {
             tools: BTreeMap::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
-            when_asked_is_a_flag: false,
-            reviewer: None,
+            when_asked_flag: None,
+            reviewer_to_ask: Err("no reviewer is named".to_owned()),
             missing: None,
             checkpoints_off: None,
             keep_days: 30,
@@ -3437,14 +3446,13 @@ pub(crate) mod tests {
         let policy = file("").policy.unwrap();
         let plain = in_force();
         let flags = InForce {
-            when_asked_is_a_flag: true,
-            reviewer: None,
+            when_asked_flag: Some("--mode"),
             missing: None,
             checkpoints_off: Some(CheckpointsOff::Flag),
             ..in_force()
         };
         for (change, flag) in [
-            (PolicyChange::WhenAsked(WhenAsked::Ask), "--when-asked,"),
+            (PolicyChange::WhenAsked(WhenAsked::Ask), "--mode,"),
             (PolicyChange::Checkpoints(true), "--no-checkpoints,"),
             (PolicyChange::CheckpointDays(7), "--no-checkpoints,"),
         ] {

@@ -1016,6 +1016,43 @@ pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Deci
 }
 
 #[tokio::test]
+async fn a_reviewer_is_told_the_public_hosts_in_a_session_that_opens_again() {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let policy = Policy {
+            rules: vec![SourcedRule {
+                rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+                from: scratch.0.join("halter/policy.toml"),
+            }],
+            public_hosts: vec!["uploads.example".to_owned()],
+            ..Policy::default()
+        };
+        let first = open(
+            scratch.setup(policy.clone()),
+            ScriptedModel::new(vec![]),
+            None,
+        );
+        let first = first.expect("the session opens");
+        send(&first, Command::Close).await;
+        first.finish().await.expect("the session ends cleanly");
+
+        let (reviewer, reviewer_model) = allowing_reviewer(&scratch);
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+        let setup = resume_setup(&scratch, policy, WhenAsked::Review);
+        let model = ScriptedModel::new(vec![gated("call_1"), done()]);
+        let mut session = reopen(stopped, setup, model, Some(reviewer)).expect("it opens again");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(asked.contains("uploads.example"), "{asked}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_reviewer_is_told_a_host_the_person_allowed() {
     while_it_goes_on(async {
         let scratch = Scratch::new();

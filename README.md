@@ -440,7 +440,7 @@ The gate reads each command before it runs. A command with a destructive effect 
 
 A call to a tool of an MCP server stops for a decision too: always when your policy marks the tool `ask`, and when it marks it `free`, once the session has read text from the web tools or a server. Such text may hold instructions for the model that aren't yours. What a command downloads doesn't count, so mark a tool `ask` when a wrong call would hurt. A call that was sent and got no answer may have been done, so the same call asks again before it is made a second time. A tool marked `read` never asks. The question shows every argument in full.
 
-For `--mode allow`, name the reviewer's profile in `$HALTER_HOME/policy.toml`, outside the workspace. Without one every question comes to you:
+For `--mode allow`, name the reviewer's profile in `$HALTER_HOME/policy.toml`, outside the workspace. Without one every question comes to you. In the terminal UI, Shift+Tab switches the open session between the two modes. A question that is open goes to you when you switch to ask, and stays with you when you switch to allow. The status line says `allow mode` while the reviewer answers, and the session's record notes each switch. A session that you open again later starts in the mode that its flags and your policy file name:
 
 ```toml
 [review]

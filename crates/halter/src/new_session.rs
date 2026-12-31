@@ -37,7 +37,7 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::resume::who_answers;
-use crate::reviewer_choice::{hidden_keys, reviewer_warnings};
+use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
@@ -52,7 +52,9 @@ use crate::{NewSessionArgs, build_info};
 pub(crate) struct ReadyToStart {
     pub(crate) setup: SessionSetup<SystemClock>,
     pub(crate) model: Adapter,
-    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The reviewer, which answers under the setting `review` or once the user switches to it, or
+    /// why there is none, as the end of a sentence.
+    pub(crate) reviewer: Result<Reviewer<Adapter>, String>,
     /// What the user should know before the first prompt, a sentence or two each.
     pub(crate) notices: Vec<String>,
     /// The file the profile came from.
@@ -152,6 +154,7 @@ fn ready_as(
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
+    let reviewer = or_one_to_switch_to(reviewer, &policy, &model, &session, &person, now);
     let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
     notices.extend(granted.unwrap_or_default());
     let (checkpoints, no_checkpoints) =

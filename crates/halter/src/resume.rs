@@ -47,7 +47,8 @@ use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::resumed_skills::skills_for_a_resume;
 use crate::reviewer_choice::{
-    fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer, words_count,
+    fallback, hidden_keys, or_one_to_switch_to, reviewer, reviewer_warnings, warn_about_reviewer,
+    words_count,
 };
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
@@ -106,11 +107,11 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     }
     warn_of_no_checkpoints(no_checkpoints);
     warn_before_the_start(&extension_notices);
-    warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
+    warn_about_reviewer(reviewer.as_ref().ok(), &stopped.manifest().profile.model.id);
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
     let outcome = run_session(
-        || resume_session(stopped, setup, prompt, model, reviewer),
+        || resume_session(stopped, setup, prompt, model, reviewer.ok()),
         args.common.output,
         earlier,
     );
@@ -126,8 +127,9 @@ pub(crate) struct ReadyToResume {
     pub(crate) setup: ResumeSetup<SystemClock>,
     /// The model its record names.
     pub(crate) model: Adapter,
-    /// The reviewer, when one answers in this process.
-    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The reviewer, which answers under the setting `review` or once the user switches to it, or
+    /// why there is none, as the end of a sentence.
+    pub(crate) reviewer: Result<Reviewer<Adapter>, String>,
     /// The warning for the user when no checkpoints are taken and that is not their choice.
     pub(crate) no_checkpoints: Option<String>,
     /// What the command's flags say about who answers.
@@ -150,10 +152,9 @@ impl ReadyToResume {
         let mut notices = Vec::from_iter(self.about_who_answers());
         notices.extend(unapplied);
         notices.extend(readable_keys_warning(recorded_sandbox(manifest)));
-        notices.extend(reviewer_warnings(
-            self.reviewer.as_ref(),
-            &manifest.profile.model.id,
-        ));
+        let answers = self.setup.when_asked == WhenAsked::Review;
+        let reviewer = self.reviewer.as_ref().ok().filter(|_| answers);
+        notices.extend(reviewer_warnings(reviewer, &manifest.profile.model.id));
         if let Some(sandbox) = &self.setup.os_sandbox {
             notices.extend(grant_warning(sandbox.grants()));
             notices.extend(unhidden_warning(manifest, sandbox.grants()));
@@ -251,17 +252,17 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     if sandbox.is_some() {
         make_session_temp(session_id)?;
     }
-    let (when_asked, mut reviewer) = match who {
+    let (when_asked, reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy, sandbox)?,
     };
     let hooks = hooks.map_or_else(|| hooks_for_a_session(&policy, sandbox), Ok)?;
-    let model = recorded_model(stopped.manifest(), sandbox, &person, &mut reviewer)?;
+    let (model, reviewer) = both_models(stopped.manifest(), &policy, sandbox, &person, reviewer)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
     let servers = servers_for_a_resume(&policy, sandbox, &credentials, stopped.manifest());
-    let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
+    let fallback = reviewer.as_ref().ok().map(|reviewer| reviewer.fallback);
     let web = web_tools_for_a_resume(
         &policy,
         sandbox,
@@ -332,19 +333,23 @@ fn prepare_where(
     }
 }
 
-/// The model that line 0 names, at the endpoint it names, so the session carries on as it began.
-/// `reviewer` gets the same one when both go by one file.
-fn recorded_model(
+/// The model that line 0 names, at the endpoint it names, so the session carries on as it began,
+/// with what [`or_one_to_switch_to`] gives for `reviewer`. The two share one model when both go by
+/// one file.
+fn both_models(
     manifest: &Manifest,
+    policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     person: &PersonAt,
-    reviewer: &mut Option<Reviewer<Adapter>>,
-) -> Result<Adapter, Outcome> {
+    mut reviewer: Option<Reviewer<Adapter>>,
+) -> Result<(Adapter, Result<Reviewer<Adapter>, String>), Outcome> {
     let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
     let model = Adapter::for_a_person(&manifest.profile.model, &session, person)
         .map_err(Outcome::CannotRun)?;
-    model.share_with(reviewer)?;
-    Ok(model)
+    model.share_with(&mut reviewer)?;
+    let now = SystemClock.now();
+    let reviewer = or_one_to_switch_to(reviewer, policy, &model, &session, person, now);
+    Ok((model, reviewer))
 }
 
 /// Halter's own tools, but for those of the web.
