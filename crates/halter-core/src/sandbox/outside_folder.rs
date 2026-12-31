@@ -44,7 +44,8 @@ pub(crate) enum NeverOffered {
 pub(crate) struct UserFolders {
     /// The user's home folder, with links followed.
     pub(crate) home: PathBuf,
-    /// The folders that programs are found in by their name, with links followed.
+    /// The folders that programs are found in by their name, and those of programs that Halter starts
+    /// outside the sandbox, with links followed.
     pub(crate) programs: Vec<PathBuf>,
     /// The files and folders that Halter itself runs or goes by outside the sandbox, as they were
     /// named.

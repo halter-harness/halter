@@ -17,6 +17,7 @@ use crate::text_log::shown;
 use crate::ui::checkpoint_words::size;
 use crate::ui::copy_question::copy_question;
 use crate::ui::folder_question::{KEEP_IT_CLOSED, OPEN_IT, folder_question};
+use crate::ui::install_question::install_question;
 use crate::ui::key_hints::KeyHint;
 use crate::ui::push_question::push_question;
 use crate::ui::tool_question::tool_question;
@@ -79,6 +80,8 @@ pub(crate) enum Asking {
     Copy,
     /// Whether to push a branch to GitHub.
     Push,
+    /// Whether to install a program with Homebrew.
+    Install,
 }
 
 /// A command or a call the gate stopped, or hosts the proxy refused, waiting for the person's
@@ -173,6 +176,7 @@ impl GateQuestion {
                     return web_question(call_id, name, findings, command)
                         .or_else(|| copy_question(call_id, name, findings, command))
                         .or_else(|| push_question(call_id, findings))
+                        .or_else(|| install_question(call_id, name, findings, command))
                         .unwrap_or_else(|| {
                             tool_question(call_id, name, server.as_ref(), findings, command)
                         });
@@ -215,6 +219,7 @@ impl GateQuestion {
             Asking::Address => ("open it this once", "don't open it"),
             Asking::Copy => ("copy this one file", "don't copy it"),
             Asking::Push => ("push it", "don't push it"),
+            Asking::Install => ("install it", "don't install it"),
         }
     }
 
@@ -229,6 +234,7 @@ impl GateQuestion {
             Asking::Address => "show more of the address",
             Asking::Copy => "show more of the paths",
             Asking::Push => "show more of the push",
+            Asking::Install => "show more of the install",
         }
     }
 

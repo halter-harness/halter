@@ -149,7 +149,7 @@ impl Scratch {
     }
 
     /// The command for `halter <args>`, with a clean environment that holds only the key, a
-    /// `PATH`, a home folder inside the scratch folder and no port of a model server.
+    /// `PATH`, a home folder inside the scratch folder, no port of a model server and no Homebrew.
     pub(crate) fn halter(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_halter"));
         command
@@ -160,6 +160,7 @@ impl Scratch {
             .env("HOME", self.0.join("home"))
             // So that no test asks a program of the user's own.
             .env("HALTER_MODEL_PORTS", "")
+            .env("HALTER_BREW", "")
             .env("EXAMPLE_API_KEY", KEY);
         command
     }

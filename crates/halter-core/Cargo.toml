@@ -40,7 +40,7 @@ proc_pidinfo.workspace = true
 security-framework.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 nix = { workspace = true, features = ["resource"] }

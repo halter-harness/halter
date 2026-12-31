@@ -117,6 +117,9 @@ pub struct SessionSandbox {
     /// The files that Halter itself runs or goes by, as they were named. No folder on the way to one is
     /// opened.
     relied_on: Vec<PathBuf>,
+    /// The folders of programs that Halter starts outside the sandbox. None of them is opened, and
+    /// neither is one inside or around it.
+    programs: Vec<PathBuf>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -223,13 +226,7 @@ impl SessionSandbox {
     ) -> Result<SessionSandbox, SessionSandboxError> {
         let rules =
             FileRules::for_session(paths, &PolicyPaths::from_policy(policy), workspace_access)?;
-        let mut also_pass: Vec<String> = policy
-            .pass
-            .iter()
-            .filter(|name| !hidden_env.contains(name))
-            .cloned()
-            .collect();
-        also_pass.push(SDK_VARIABLE.to_owned());
+        let also_pass = names_to_pass(policy, hidden_env);
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
         let search_path = search_path_in(&current);
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
@@ -318,6 +315,7 @@ impl SessionSandbox {
             explorers_git_look: SharedLook::default(),
             opened: Vec::new(),
             relied_on,
+            programs: Vec::new(),
         };
         let of_extensions = sandbox.files_of_extensions(policy, &search_path);
         sandbox.relied_on.extend(of_extensions);
@@ -362,6 +360,30 @@ impl SessionSandbox {
         self.relied_on
             .extend(checkpoints.git_program().map(Path::to_owned));
         self
+    }
+
+    /// This sandbox for a session in which Halter starts the programs in `folders` outside of it. The
+    /// user isn't asked to open one of those.
+    #[must_use]
+    pub(crate) fn beside_programs(
+        mut self,
+        folders: impl Iterator<Item = PathBuf>,
+    ) -> SessionSandbox {
+        self.programs.extend(folders);
+        self
+    }
+
+    /// The files that Halter runs or goes by itself in this session, as they were named.
+    pub fn relied_on(&self) -> &[PathBuf] {
+        &self.relied_on
+    }
+
+    /// Whether commands can write in `folder` or in one inside or around it.
+    pub fn is_open_around(&self, folder: &Path) -> bool {
+        self.rules
+            .all_writable()
+            .chain([self.rules.workspace.as_path()])
+            .any(|open| folder.starts_with(open) || open.starts_with(folder))
     }
 
     /// This sandbox for a session that offers background jobs. On Linux its commands and its jobs
@@ -727,11 +749,13 @@ impl SessionSandbox {
     }
 
     fn user_folders(&self) -> UserFolders {
-        UserFolders::new(
+        let mut folders = UserFolders::new(
             &self.home,
             self.passed_value("PATH").as_deref(),
             &self.relied_on,
-        )
+        );
+        folders.programs.extend_from_slice(&self.programs);
+        folders
     }
 
     /// The folder to ask the user about after a command could not write `file`, or none when it is
@@ -1175,6 +1199,15 @@ impl fmt::Debug for SessionSandbox {
 /// Fails when an entry does not read as a host, which no policy that was read from a file has.
 pub fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
     host_rule(&policy.allowed_hosts, policy)?.with_public_hosts(&policy.public_hosts)
+}
+
+/// The variables that commands get under `policy` besides the usual ones, without those in
+/// `hidden_env`.
+fn names_to_pass(policy: &Policy, hidden_env: &[String]) -> Vec<String> {
+    let named = policy.pass.iter();
+    let not_hidden = named.filter(|name| !hidden_env.contains(name));
+    let sdk = SDK_VARIABLE.to_owned();
+    not_hidden.cloned().chain([sdk]).collect()
 }
 
 /// A proxy's rule from the hosts it is to allow and the refused-host rules of `policy`.
@@ -1865,6 +1898,51 @@ mod tests {
         // Another test may take the freed port at once, so the proxy's end is checked by
         // whether anything still holds it, not by connecting.
         assert!(proxy.upgrade().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_folder_of_a_program_that_halter_starts_outside_is_offered() {
+        let scratch = std::env::temp_dir().join(format!("halter-programs-{}", std::process::id()));
+        for name in [
+            "work",
+            ".halter/temp/s1",
+            "tools/homebrew/bin",
+            "tools/other",
+        ] {
+            std::fs::create_dir_all(scratch.join(name)).unwrap();
+        }
+        let home = scratch.canonicalize().unwrap();
+        let paths = SessionPaths {
+            workspace: home.join("work"),
+            temp: home.join(".halter/temp/s1"),
+            halter_home: home.join(".halter"),
+            home: home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Bubblewrap {
+            program: PathBuf::from("/usr/bin/bwrap"),
+            version: "bubblewrap 0.9.0".to_owned(),
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let sandbox =
+            SessionSandbox::new(program, &paths, &Policy::default(), &[], [], access).unwrap();
+        let files = [
+            "tools/note",
+            "tools/homebrew/note",
+            "tools/homebrew/bin/x",
+            "tools/other/x",
+        ];
+        let offered = |sandbox: &SessionSandbox| {
+            files.map(|file| sandbox.folder_to_open(&home.join(file)).is_some())
+        };
+        let before = offered(&sandbox);
+        let beside = sandbox.beside_programs([home.join("tools/homebrew")].into_iter());
+        let after = offered(&beside);
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(before, [true; 4]);
+        assert_eq!(after, [false, false, false, true]);
     }
 
     #[cfg(target_os = "linux")]

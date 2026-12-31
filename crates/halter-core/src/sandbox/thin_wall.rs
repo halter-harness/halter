@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::program_outside::Starts;
 use crate::sandbox::changeable_link::{can_be_changed, follow_links_outside};
 use crate::sandbox::running_services::{of_tmux_on_a_mac, on_linux};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, TERMINAL_RULES};
@@ -166,6 +167,16 @@ impl ThinWall {
             program: SANDBOX_EXEC.into(),
             arguments,
         })
+    }
+
+    /// What the first process of a command behind the wall is. The program of a Mac's sandbox becomes the
+    /// one that it starts.
+    pub(crate) fn starts(&self) -> Starts {
+        if self.program == Path::new(SANDBOX_EXEC) {
+            Starts::TheProgram
+        } else {
+            Starts::Bubblewrap
+        }
     }
 
     /// Starts `program` behind the wall, once it has its arguments.

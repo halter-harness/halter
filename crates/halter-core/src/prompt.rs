@@ -724,6 +724,14 @@ mod tests {
                 bytes(vec![crate::push::push_tool::tool_spec()]),
             ),
             (
+                "Spec of the tool that installs a program",
+                bytes(vec![crate::brew::tool_spec()]),
+            ),
+            (
+                "Refusal of an install with nobody to ask",
+                crate::brew::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
+            ),
+            (
                 "Refusal of a push with nobody to ask",
                 crate::push::push_tool::REFUSED_NOBODY_TO_PUSH
                     .as_bytes()
