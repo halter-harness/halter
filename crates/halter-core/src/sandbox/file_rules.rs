@@ -1,6 +1,6 @@
 //! What a sandboxed command may read and write, worked out once when a session starts.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::nested_git::WatchedPlaces;
 use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
@@ -40,6 +40,12 @@ pub(crate) const GIT_WORKTREE_SETTINGS: &str = ".git/config.worktree";
 /// The folder in a checkpoint store that the store's own sandbox has as its temporary folder.
 pub(crate) const STORE_TEMPORARY_FOLDER: &str = "temporary";
 
+/// The most bytes that a path can have on Linux. macOS takes fewer.
+const LONGEST_PATH: usize = 4096;
+
+/// How many links are followed to where a path leads, as many as Linux follows.
+const MOST_LINKS: usize = 40;
+
 /// Whether commands and edits may change the workspace.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorkspaceAccess {
@@ -49,6 +55,17 @@ pub enum WorkspaceAccess {
     /// Nothing in the workspace can be changed. Commands can still write the session's
     /// temporary folder and the project's cache folder.
     ReadOnly,
+}
+
+/// How a session's rules close a path to commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClosedPath {
+    /// Commands can neither read nor write it.
+    Hidden,
+    /// It lies in the workspace, and commands can only read it.
+    ReadOnly,
+    /// It lies outside every folder that commands can write.
+    Outside,
 }
 
 /// The folders and files a session's rules are worked out from.
@@ -352,7 +369,11 @@ impl FileRules {
     /// Whether commands are kept from reading `path`, whose links are followed: the deepest folder
     /// around it that a rule names is a hidden one.
     pub fn hides(&self, path: &Path) -> bool {
-        let path = resolved(path);
+        self.hides_real(&resolved(path))
+    }
+
+    /// As [`FileRules::hides`], for a path that has no link in it.
+    fn hides_real(&self, path: &Path) -> bool {
         let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
         let open = self
             .all_writable()
@@ -362,6 +383,111 @@ impl FileRules {
             .max();
         let hidden = self.hidden.iter().filter_map(|rule| depth(rule)).max();
         hidden.is_some_and(|hidden| Some(hidden) >= open)
+    }
+
+    /// How the rules close `path` to commands, or none when a command may write there, when a rule
+    /// only for what lies below keeps it, or when `path` has a `..` in it or is longer than a path
+    /// can be. What lies in a hidden folder is judged by its name alone, so the answer never says
+    /// whether something is there or where a link in it leads.
+    pub(crate) fn closes(&self, path: &Path) -> Option<ClosedPath> {
+        if !path.is_absolute()
+            || path.as_os_str().len() > LONGEST_PATH
+            || path.components().any(|part| part == Component::ParentDir)
+        {
+            return None;
+        }
+        let real = self.real_outside_hidden(&self.as_seen_outside(path));
+        // On Linux nothing takes the place of a hidden path that is missing.
+        let takes_effect = |hidden: &&PathBuf| cfg!(target_os = "macos") || hidden.exists();
+        let mut around = self.hidden.iter().filter(|hidden| real.starts_with(hidden));
+        if self.hides_real(&real) && around.any(|hidden| takes_effect(&hidden)) {
+            Some(ClosedPath::Hidden)
+        } else if self.is_open_for_writing(&real) {
+            None
+        } else if real.starts_with(&self.workspace) {
+            Some(ClosedPath::ReadOnly)
+        } else {
+            Some(ClosedPath::Outside)
+        }
+    }
+
+    /// Where `path`, as a command writes it, is outside its sandbox. On Linux commands see their own
+    /// temporary folder at `/tmp`, and the folders that a rule names keep their place in it.
+    fn as_seen_outside(&self, path: &Path) -> PathBuf {
+        let mut kept = self.all_writable().chain([self.workspace.as_path()]).chain(
+            self.hidden
+                .iter()
+                .chain(&self.readable)
+                .map(PathBuf::as_path),
+        );
+        match path.strip_prefix("/tmp") {
+            Ok(inside)
+                if cfg!(target_os = "linux") && !kept.any(|folder| path.starts_with(folder)) =>
+            {
+                self.temp.join(inside)
+            }
+            _ => path.to_owned(),
+        }
+    }
+
+    /// `path` with its links followed up to the first hidden folder on the way, or up to what is
+    /// missing. It takes one step at a time, so that nothing in a hidden folder is looked at.
+    fn real_outside_hidden(&self, path: &Path) -> PathBuf {
+        let mut left = path.to_owned();
+        let mut real = PathBuf::new();
+        let mut links = 0;
+        loop {
+            let mut parts = left.components();
+            let Some(part) = parts.next() else {
+                return real;
+            };
+            let after = parts.as_path().to_owned();
+            if part == Component::ParentDir {
+                real.pop();
+                left = after;
+                continue;
+            }
+            let next = real.join(part);
+            if self.hidden.iter().any(|hidden| next.starts_with(hidden)) {
+                return next.join(after);
+            }
+            if let Ok(target) = next.read_link() {
+                links += 1;
+                if links > MOST_LINKS {
+                    return next.join(after);
+                }
+                left = target.join(after);
+                continue;
+            }
+            // On macOS this gives a name the letters it has on the disk.
+            let Ok(followed) = next.canonicalize() else {
+                return next.join(after);
+            };
+            real = followed;
+            left = after;
+            if self.hidden.iter().any(|hidden| real.starts_with(hidden)) {
+                return real.join(left);
+            }
+        }
+    }
+
+    /// Whether commands may write in `folder`, whose links are followed. The deepest rule above it
+    /// decides, as the order of the mounts has it, and of two rules for the same folder the closed
+    /// one.
+    pub(crate) fn is_open_for_writing(&self, folder: &Path) -> bool {
+        let depth = |path: &Path| folder.starts_with(path).then(|| path.components().count());
+        let open = self.all_writable().filter_map(depth).max();
+        let read_only_workspace =
+            (self.workspace_access == WorkspaceAccess::ReadOnly).then_some(&self.workspace);
+        let closed = self
+            .hidden
+            .iter()
+            .chain(&self.readable)
+            .chain(&self.protected)
+            .chain(read_only_workspace)
+            .filter_map(|path| depth(path))
+            .max();
+        open > closed
     }
 
     /// Where the file at `path`, named by `what`, is once links are followed. Fails when a command
@@ -690,6 +816,123 @@ mod tests {
             skills: None,
             profile: PathBuf::from("/no-such-home/someone/.halter/profile.toml"),
         }
+    }
+
+    #[test]
+    fn what_closes_a_path_is_the_deepest_rule_around_it() {
+        let path = |inside: &str| PathBuf::from("/no-such").join(inside);
+        let rules = FileRules {
+            workspace: path("work"),
+            writable: vec![path("work/fixed/dist"), path("cache")],
+            protected: vec![path("work/fixed")],
+            ..rules()
+        };
+        for (at, closed) in [
+            ("work/a", None),
+            ("work/fixed/a", Some(ClosedPath::ReadOnly)),
+            ("work/fixed/dist/a", None),
+            ("cache/a", None),
+            ("else/a", Some(ClosedPath::Outside)),
+            ("else/../work/a", None),
+        ] {
+            assert_eq!(rules.closes(&path(at)), closed, "{at}");
+        }
+        assert_eq!(rules.closes(Path::new("else")), None);
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            writable: vec![path("")],
+            protected: Vec::new(),
+            ..rules
+        };
+        assert_eq!(
+            read_only.closes(&path("work/a")),
+            Some(ClosedPath::ReadOnly)
+        );
+        assert_eq!(read_only.closes(&path("a")), None);
+    }
+
+    #[test]
+    fn where_a_link_in_a_hidden_folder_leads_is_not_told() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-closes-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let hidden = scratch.join("hidden");
+        let work = scratch.join("work");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(&work, hidden.join("link")).unwrap();
+        std::os::unix::fs::symlink(&hidden, work.join("in")).unwrap();
+        std::fs::write(hidden.join("there"), "").unwrap();
+        for name in ["there", "missing", "link", "there/."] {
+            let link = work.join(format!("to-{}", name.replace('/', "-")));
+            std::os::unix::fs::symlink(hidden.join(name), link).unwrap();
+        }
+        std::os::unix::fs::symlink("../work/../hidden/missing", work.join("around")).unwrap();
+        std::os::unix::fs::symlink("round", work.join("round")).unwrap();
+        let rules = FileRules {
+            workspace: work.clone(),
+            readable: vec![hidden.join("shown")],
+            hidden: vec![hidden.clone()],
+            ..rules()
+        };
+        for closed in [
+            hidden.join("link/a"),
+            hidden.join("no/a"),
+            work.join("in/a"),
+            work.join("to-there"),
+            work.join("to-missing"),
+            work.join("to-link"),
+            work.join("to-link/a"),
+            work.join("to-there-."),
+            work.join("around"),
+        ] {
+            assert_eq!(
+                rules.closes(&closed),
+                Some(ClosedPath::Hidden),
+                "{closed:?}"
+            );
+        }
+        assert_eq!(rules.closes(&work.join("round/a")), None);
+        let shown = rules.closes(&hidden.join("shown/a"));
+        assert_ne!(shown, Some(ClosedPath::Hidden));
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_hidden_file_that_is_missing_is_only_closed_to_writing() {
+        let rules = FileRules {
+            hidden: vec![PathBuf::from("/no-such/.netrc")],
+            ..rules()
+        };
+        let closed = rules.closes(Path::new("/no-such/.netrc"));
+        assert_eq!(closed, Some(ClosedPath::Outside));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_path_in_the_shared_temporary_folder_means_the_commands_own() {
+        let mut rules = FileRules {
+            temp: PathBuf::from("/no-such/temp"),
+            ..rules()
+        };
+        assert_eq!(rules.closes(Path::new("/tmp/a")), None);
+        rules.protected = vec![PathBuf::from("/no-such/temp/a")];
+        let closed = Some(ClosedPath::Outside);
+        assert_eq!(rules.closes(Path::new("/tmp/a")), closed);
+        rules.workspace = PathBuf::from("/tmp/no-such-shop");
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        let closed = Some(ClosedPath::ReadOnly);
+        assert_eq!(rules.closes(Path::new("/tmp/no-such-shop/a")), closed);
+    }
+
+    #[test]
+    fn a_path_longer_than_any_file_has_is_not_judged() {
+        let long = |bytes: usize| format!("/{}", "a".repeat(bytes - 1));
+        let closed = Some(ClosedPath::Outside);
+        assert_eq!(rules().closes(Path::new(&long(4096))), closed);
+        assert_eq!(rules().closes(Path::new(&long(4097))), None);
     }
 
     #[test]

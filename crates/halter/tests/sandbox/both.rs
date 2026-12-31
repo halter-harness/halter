@@ -470,3 +470,28 @@ async fn a_writable_workspace_fails_the_read_only_start_up_check() {
     }
     assert!(!scratch.path("work/.halter-sandbox-works").exists());
 }
+
+#[tokio::test]
+async fn a_result_names_the_files_that_the_sandbox_closed() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules();
+    let mut shell = scratch.sandboxed_with(&rules).naming_blocked_files(rules);
+    let report = scratch.path("outside/report");
+    let hidden = scratch.path("home/.ssh/id_test");
+    let hook = scratch.path("work/.git/hooks/pre-commit");
+    for (path, said) in [
+        (&report, "stops every write to {path}, which lies outside"),
+        (&hidden, "closes {path} to commands"),
+        (&hook, "stops every write to {path}, which is read-only"),
+    ] {
+        let run = run(&mut shell, &format!("cp /etc/hosts '{}'", path.display())).await;
+        let said = said.replace("{path}", &path.display().to_string());
+        assert!(
+            run.output.contains(&format!("Halter's sandbox {said}")),
+            "{}",
+            run.output
+        );
+    }
+    let fine = run(&mut shell, "cp /etc/hosts here && cat missing").await;
+    assert!(!fine.output.contains("Halter's sandbox"), "{}", fine.output);
+}

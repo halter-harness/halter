@@ -41,6 +41,7 @@ use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
 use crate::sandbox::bare_repository::refuse_bare_repository;
+use crate::sandbox::blocked_files::blocked_files_lines;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
@@ -256,6 +257,8 @@ pub struct Shell {
     /// The paths that are looked at once a second while a command runs, since it can run for
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
+    /// The rules of the sandbox, for a shell that says which files they closed to a command.
+    file_rules: Option<FileRules>,
     /// Where to look for Git repositories around each command, or none when that is not done.
     git_watch: Option<GitWatch>,
     /// The ports that a job in this shell serves, until it starts.
@@ -297,6 +300,7 @@ impl fmt::Debug for Shell {
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
+            .field("file_rules", &self.file_rules)
             .field("git_watch", &self.git_watch)
             .field("ports", &self.ports)
             .field("job_ports_open_next", &self.job_ports_open_next)
@@ -351,6 +355,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            file_rules: None,
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
@@ -382,6 +387,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            file_rules: None,
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
@@ -447,6 +453,14 @@ impl Shell {
                 .cloned()
                 .collect(),
         );
+        self
+    }
+
+    /// This shell, whose sandbox goes by `rules`. The result of a command says which files these
+    /// closed, going by the errors it printed.
+    #[must_use]
+    pub fn naming_blocked_files(mut self, rules: FileRules) -> Shell {
+        self.file_rules = Some(rules);
         self
     }
 
@@ -572,6 +586,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            file_rules: None,
             git_watch: None,
             ports: None,
             job_ports_open_next: Vec::new(),
@@ -621,6 +636,9 @@ impl Shell {
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
     ///   be written leaves the result as it would be without it, and the line says so. The
     ///   file is closed before this returns.
+    /// - A shell that names blocked files adds a line for each of the first few that its sandbox
+    ///   closes and an error names in the start or the end that are kept. A command that failed with an error like the
+    ///   sandbox's that names no file gets a line that the sandbox may be the cause.
     /// - Every byte of output also goes to `live` as it is read, and its last piece is passed
     ///   on before this returns. `live` never holds the command up.
     pub async fn run(
@@ -693,6 +711,12 @@ impl Shell {
             && !network.refused.is_empty()
         {
             push_line(&mut output, &refused_hosts_line(&network.refused));
+        }
+        if let Some(rules) = &self.file_rules {
+            let failed = ending != Ending::Exited(0);
+            for line in blocked_files_lines(&capped.whole_lines, failed, rules) {
+                push_line(&mut output, &line);
+            }
         }
         if !git.is_empty() {
             push_line(&mut output, &git.for_the_model());
@@ -1757,6 +1781,8 @@ fn path_in_session(saved: &Saved) -> Option<String> {
 #[derive(Debug, PartialEq, Eq)]
 struct Capped {
     text: String,
+    /// The lines of the command's own that are whole in `text`, but for those from the middle.
+    whole_lines: String,
     bytes_left_out: u64,
     saved: Saved,
 }
@@ -1765,6 +1791,7 @@ impl Default for Capped {
     fn default() -> Capped {
         Capped {
             text: String::new(),
+            whole_lines: String::new(),
             bytes_left_out: 0,
             saved: Saved::NoNeed,
         }
@@ -1818,12 +1845,14 @@ impl OutputCap {
 
     fn finish(self) -> Capped {
         let saved = self.saver.finish();
+        let shown = self.ends.shown();
+        let whole_lines = shown.whole_lines();
         let Shown {
             mut text,
             left_out: bytes_left_out,
             error_lines,
             end,
-        } = self.ends.shown();
+        } = shown;
         if bytes_left_out > 0 {
             let line = left_out_line(bytes_left_out, &saved);
             text = format!("{text}\n{line}\n{}{end}", shown_between(&error_lines));
@@ -1833,6 +1862,7 @@ impl OutputCap {
         }
         Capped {
             text,
+            whole_lines,
             bytes_left_out,
             saved,
         }

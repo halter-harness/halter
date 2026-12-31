@@ -1,6 +1,7 @@
 //! What only the Linux sandbox does: a fresh bubblewrap sandbox per command, stopped from
 //! inside, with its own processes, terminal session and capabilities.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::future::pending;
 use std::os::fd::AsRawFd;
@@ -397,11 +398,11 @@ async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
         "{}",
         second_run.output
     );
-    let left: Vec<_> = fs::read_dir(scratch.path("work/.git"))
+    let left: BTreeSet<_> = fs::read_dir(scratch.path("work/.git"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(left, ["hooks"]);
+    assert_eq!(left, ["HEAD", "hooks"].map(Into::into).into());
 }
 
 #[tokio::test]
