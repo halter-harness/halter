@@ -158,9 +158,13 @@ impl Adapter {
         &self,
         reviewer: &mut Option<Reviewer<Adapter>>,
     ) -> Result<(), Outcome> {
-        let Some(reviewer) = reviewer else {
-            return Ok(());
-        };
+        reviewer
+            .as_mut()
+            .map_or(Ok(()), |reviewer| self.share_with_this(reviewer))
+    }
+
+    /// Does what [`Adapter::share_with`] does with a reviewer that is there.
+    pub(crate) fn share_with_this(&self, reviewer: &mut Reviewer<Adapter>) -> Result<(), Outcome> {
         if let (Adapter::Local(own), Adapter::Local(its)) = (self, &reviewer.model) {
             if own.file_sha256() != its.file_sha256() {
                 return Err(Outcome::CannotRun(

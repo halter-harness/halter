@@ -579,7 +579,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         gated: &GatedCommand<'_>,
         findings: &[Finding],
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
-        match self.gate.when_asked {
+        match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
                 let Ok(seen) = self.script_files(gated.command).await else {

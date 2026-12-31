@@ -224,7 +224,7 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         offered: offered_skills(setup.extensions.as_ref()),
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
-        start: Box::new(move || open(setup, model, reviewer)),
+        start: Box::new(move || open(setup, model, reviewer.ok())),
     })
 }
 
@@ -298,7 +298,7 @@ fn ready_again(
         offered,
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
-        start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+        start: Box::new(move || reopen(stopped, setup, model, reviewer.ok())),
     })
 }
 

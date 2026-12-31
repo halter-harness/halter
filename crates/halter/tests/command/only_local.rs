@@ -84,9 +84,12 @@ fn only_local_models_are_not_switched_on_under_a_hosted_reviewer() {
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     let text = format!("[review]\nprofile = \"{}\"\n", reviewer.display());
     fs::write(&policy, &text).unwrap();
-    let flags = ["--profile", own.to_str().unwrap(), "--when-asked", "review"];
+    let flags = ["--profile", own.to_str().unwrap(), "--mode", "allow"];
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
     halter.written.wait_for_a_row("Type what you want done");
+    // It would answer again each time that the session is opened anew, as for another model.
+    halter.press("\u{1b}[Z");
+    halter.written.wait_for_a_row("Ask mode.");
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");

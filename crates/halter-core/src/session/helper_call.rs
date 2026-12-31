@@ -350,7 +350,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let folder = self.log.record.folder();
         let gate = CallGate {
             when_asked: WhenAsked::Refuse,
-            refuses_unreadable: self.gate.asks_about_unreadable(),
+            refuses_unreadable: self.gate_now().asks_about_unreadable(),
             grants: granted_uses(sandbox.as_ref()),
             ..self.gate.clone()
         };

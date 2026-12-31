@@ -41,6 +41,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, PictureHint, Spacing, View};
 use crate::ui::listed_helpers::role_name;
+use crate::ui::mode_switch::who_answers_now;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
@@ -59,6 +60,7 @@ use crate::ui::state::{
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
+use halter_core::when_asked::WhenAsked;
 
 /// The smallest window the screen can be used in. A smaller one shows only a request for a
 /// bigger window.
@@ -1750,6 +1752,10 @@ fn status_line(
     if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
+    if who_answers_now(state, &facts.in_force) == WhenAsked::Review {
+        let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
+        parts.insert(before_the_cost, allow_mode_part(theme));
+    }
     if let Some(verdict) = state.check_verdict {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
         parts.insert(before_the_cost, check_part(verdict, theme));
@@ -1810,6 +1816,7 @@ enum Shows {
     Jobs,
     Helpers,
     Check,
+    AllowMode,
     Cost,
 }
 
@@ -1850,6 +1857,15 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
         shows: Shows::Helpers,
         spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
     })
+}
+
+/// That the reviewer model answers for the user. Without this part they answer themselves, unless an
+/// older flag said otherwise as the session began.
+fn allow_mode_part(theme: &Theme) -> MeterPart {
+    MeterPart {
+        shows: Shows::AllowMode,
+        spans: vec![Span::styled("allow mode", Style::new().fg(theme.amber))],
+    }
 }
 
 /// What the last run of the user's check said of the work.
@@ -5496,6 +5512,27 @@ pub(crate) mod tests {
             "{shown}"
         );
         assert!(!shown.contains("stop the job"), "{shown}");
+    }
+
+    #[test]
+    fn the_status_line_says_while_the_reviewer_answers_and_keeps_that_longer_than_the_context() {
+        let last = |state: &mut State, width: u16| -> String {
+            let shown = text(&drawn(state, width, 24, "43:10.000"));
+            shown.lines().last().unwrap_or_default().to_owned()
+        };
+        let mut state = with_jobs();
+        assert!(!last(&mut state, 100).contains("mode"));
+        state.switch_who_answers(WhenAsked::Review);
+        assert!(last(&mut state, 100).contains("   allow mode   cost "));
+        for width in SMALLEST.0..100 {
+            let line = last(&mut state, width);
+            assert!(
+                line.contains("allow mode") || !line.contains("context "),
+                "{line}"
+            );
+        }
+        state.switch_who_answers(WhenAsked::Ask);
+        assert!(!last(&mut state, 100).contains("mode"));
     }
 
     #[test]

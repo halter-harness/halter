@@ -361,6 +361,9 @@ fn session_changed(change: &SessionChange) -> String {
         }
         CheckSetting::Off => "check taken away\n".to_owned(),
     });
+    let who = change
+        .when_asked
+        .map(|who| format!("questions now answered by: {}\n", wire_name(&who)));
     let all = now.into_iter().chain(back).chain(servers);
     let all = all
         .chain(tools)
@@ -368,7 +371,8 @@ fn session_changed(change: &SessionChange) -> String {
         .chain(skills)
         .chain(more)
         .chain(model)
-        .chain(check);
+        .chain(check)
+        .chain(who);
     all.collect()
 }
 
@@ -1015,6 +1019,18 @@ mod tests {
         assert_eq!(
             session_changed(&change),
             "skill pdf switched off\nskill release switched on\n"
+        );
+    }
+
+    #[test]
+    fn a_switch_of_who_answers_is_named_with_the_settings_word() {
+        let change = SessionChange {
+            when_asked: Some(halter_core::when_asked::WhenAsked::Review),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "questions now answered by: review\n"
         );
     }
 

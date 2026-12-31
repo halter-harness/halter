@@ -5,6 +5,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 
+use halter_core::approval::DecidedBy;
 use halter_core::event::Entry;
 use serde_json::json;
 
@@ -12,7 +13,7 @@ use crate::checkpoints_on::store;
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
-use crate::screen::{Last, OnTerminal, RETURN_PAUSE, wait_for_the_prompts_end};
+use crate::screen::{Last, OnTerminal, PROMPT_END_MARK, RETURN_PAUSE, wait_for_the_prompts_end};
 
 const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
 
@@ -189,6 +190,64 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
         place("example-model-2") < place("example-model-1"),
         "{used}"
     );
+}
+
+#[test]
+fn allow_mode_goes_on_with_another_model_which_the_user_hears_is_the_reviewer_too() {
+    let destroy = json!({"command": "terraform destroy"});
+    let server = ModelServer::start(vec![
+        text("The dates are fixed."),
+        tool_call("c1", "shell", &destroy),
+        text("deny"),
+        text("Done."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let own = scratch.path().join("profile.toml");
+    let reviewer = scratch.path().join("reviewer.toml");
+    let profile = fs::read_to_string(own).unwrap();
+    let profile = profile.replace("example-model-1", "example-model-2");
+    fs::write(&reviewer, profile).unwrap();
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let named = format!("[review]\nprofile = \"{}\"\n", reviewer.display());
+    fs::write(policy, named).unwrap();
+    let env = [OTHER_KEY, ("ANTHROPIC_API_KEY", "made-up")];
+    let mut halter = start(&scratch, &[], &env);
+    halter.press("\u{1b}[Z");
+    halter.written.wait_for_a_row("Allow mode.");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    save_another_model(&scratch, true);
+
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("Choose a model");
+    halter.written.wait_for_a_row("Anthropic");
+    halter.press("\u{1b}[B\r");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
+    halter
+        .written
+        .wait_for_a_row("the reviewer is the model the session runs on");
+    let shown_so_far = halter.written.seen.len();
+    halter.press("take the test stack down\r");
+    halter
+        .written
+        .wait_until("the second answer in the record", || {
+            scratch.record().matches("prompt_ended").count() == 2
+        });
+    // The record tells of the end before the screen does, and the key that ends Halter is not taken
+    // until then.
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let decided = scratch
+        .lines()
+        .into_iter()
+        .find_map(|line| match line.entry {
+            Entry::ApprovalDecided { decided_by, .. } => Some(decided_by),
+            _ => None,
+        });
+    assert_eq!(decided, Some(DecidedBy::Reviewer));
 }
 
 #[test]

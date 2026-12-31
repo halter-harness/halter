@@ -5670,6 +5670,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/ToolWord"
           }
+        },
+        "when_asked": {
+          "description": "Who answers a call that needs a decision from here on, or none when it stays the same. The\nperson switched it at the terminal, so they answer what a reviewer model doesn't. It holds\nin this process: a resume goes by its flags and the policy file again.",
+          "$ref": "#/$defs/WhenAsked"
         }
       }
     },
@@ -6063,7 +6067,7 @@
       ]
     },
     "WhenAsked": {
-      "description": "Who answers when a call needs a decision before it runs. Fixed while a process holds the\nsession; a resume may set another, and its `session_resumed` line records the change.",
+      "description": "Who answers when a call needs a decision before it runs. The person can switch it at the\nterminal, which a `session_changed` line records. A resume may set another, and its\n`session_resumed` line records that.",
       "oneOf": [
         {
           "description": "The person at the terminal answers.",

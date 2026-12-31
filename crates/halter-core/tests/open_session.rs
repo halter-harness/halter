@@ -21,7 +21,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{CompactionCause, EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{CompactionCause, EndReason, Entry, Line, SessionChange, ToolStatus};
 use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, Mode};
@@ -1898,4 +1898,97 @@ async fn a_compaction_asked_for_and_then_cancelled_comes_in_the_next_prompt() {
         ("Whole days.", Some("the parser")),
     ];
     assert_eq!(asked.collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn a_switch_while_nothing_runs_makes_a_command_that_can_t_be_read_ask() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![shell("call_1", "eval \"$WORDS\""), done("stopped")]);
+    let began = SessionSetup {
+        when_asked: WhenAsked::Refuse,
+        sandbox: SandboxSetting::Outside,
+        ..setup(&scratch)
+    };
+    let mut session = Opened {
+        handle: open(began, model, None).expect("the session opens"),
+        lines: Vec::new(),
+    };
+    let change = SessionChange {
+        when_asked: Some(WhenAsked::Ask),
+        ..SessionChange::default()
+    };
+    session.send(Command::Change(change)).await;
+    session
+        .until(|entry| matches!(entry, Entry::SessionChanged(_)))
+        .await;
+    session.send(Command::Message("run it".to_owned())).await;
+    session
+        .until(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    session
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Refused,
+        })
+        .await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+    let started = |line: &Line| matches!(line.entry, Entry::ToolCallStarted { .. });
+    assert!(!lines.iter().any(started));
+}
+
+#[tokio::test]
+async fn a_question_left_open_is_answered_by_whom_the_person_switched_to_before_going_on() {
+    // The first program is not there, so only the second does something.
+    let command = format!("terraform destroy; {COUNTED}");
+    for (switched, runs) in [(None, 1), (Some(WhenAsked::Ask), 0)] {
+        let scratch = Scratch::new();
+        let refusing = SessionSetup {
+            when_asked: WhenAsked::Refuse,
+            ..setup(&scratch)
+        };
+        let model = ScriptedModel::new(vec![shell("call_1", &command), done("done")]);
+        let mut first = Opened {
+            handle: open(refusing, model, None).expect("the session opens"),
+            lines: Vec::new(),
+        };
+        first.send(Command::Message("tidy up".to_owned())).await;
+        first.prompt_end().await;
+        first.close().await;
+        let record = fs::read_to_string(scratch.record_path()).expect("the session has a record");
+        let cut = text_through(&record, |entry| {
+            matches!(entry, Entry::ApprovalRequested { .. })
+        });
+        fs::write(scratch.record_path(), &cut).unwrap();
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("it opens");
+        let mut session = Opened {
+            handle: reopen(
+                stopped,
+                resume_setup(WhenAsked::Allow),
+                ScriptedModel::new(vec![done("done")]),
+                None,
+            )
+            .expect("the session opens again"),
+            lines: Vec::new(),
+        };
+        if switched.is_some() {
+            let change = SessionChange {
+                when_asked: switched,
+                ..SessionChange::default()
+            };
+            session.send(Command::Change(change)).await;
+        }
+        session.send(Command::CarryOn).await;
+        if switched.is_some() {
+            session
+                .send(Command::Decide {
+                    call_id: "call_1".to_owned(),
+                    decision: Decision::Refused,
+                })
+                .await;
+        }
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        session.close().await;
+        assert_eq!(times_run(&scratch), runs, "{switched:?}");
+    }
 }
