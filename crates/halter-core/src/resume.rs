@@ -38,6 +38,7 @@ use crate::reviewer::Reviewer;
 use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
+use crate::session::key_question::grants_of;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     added_tools_in, answering_reviewer, boundary_with_sandbox, checks_finish, end_after,
@@ -594,10 +595,11 @@ pub(crate) fn answer_open_question(
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 ..
             } => Some((
                 call.id.clone(),
-                (findings.clone(), script_files.clone()),
+                (findings.clone(), script_files.clone(), *about_keys),
                 *asked_at,
                 asked,
             )),
@@ -614,7 +616,7 @@ pub(crate) fn answer_open_question(
                 given.call_id
             ),
         }),
-        (Some((call_id, (findings, script_files), asked_at, asked)), None) => {
+        (Some((call_id, (findings, script_files, about_keys), asked_at, asked)), None) => {
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
@@ -631,6 +633,7 @@ pub(crate) fn answer_open_question(
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided,
             };
             Ok(())
@@ -643,11 +646,12 @@ pub(crate) fn answer_open_question(
                 ),
             })
         }
-        (Some((_, (findings, script_files), asked_at, asked)), Some(given)) => {
+        (Some((_, (findings, script_files, about_keys), asked_at, asked)), Some(given)) => {
             *asked = Asked::AnsweredOnResume {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided: (given.decision, DecidedBy::ResumeFlag),
             };
             Ok(())
@@ -1032,7 +1036,7 @@ fn pair_calls(
     let mut in_doubt = None;
     let mut not_started = Vec::new();
     for call in reply_calls {
-        let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+        let asked = take_questions_before(&mut rest, &call.id).map_err(&does_not_fit)?;
         match rest.next().map(|line| (&line.entry, line.ts)) {
             None => not_started.push(StartingCall { call, asked }),
             Some((Entry::ToolCallFinished { call_id, .. }, _)) if *call_id == call.id => {}
@@ -1097,20 +1101,38 @@ fn take_questions_after<'a>(
     let mut last = Asked::Nothing;
     loop {
         match take_approval(rest, call_id)? {
-            Asked::Nothing => return Ok(last),
-            asked => last = asked,
+            (Asked::Nothing, _) => return Ok(last),
+            (asked, _) => last = asked,
+        }
+    }
+}
+
+/// Takes the lines of the questions that were asked before the call of `call_id` started, and returns
+/// the last one. A yes to its credentials says nothing about the command, so after one it counts as not
+/// asked about.
+fn take_questions_before<'a>(
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
+    call_id: &str,
+) -> Result<Asked, &'static str> {
+    let mut last = Asked::Nothing;
+    loop {
+        match take_approval(rest, call_id)? {
+            (Asked::Nothing, _) => return Ok(last),
+            (Asked::Allowed(_), true) => last = Asked::Nothing,
+            (asked, _) => last = asked,
         }
     }
 }
 
 /// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
-/// answer and the decision, each at most once and in that order.
+/// answer and the decision, each at most once and in that order. Returns too whether the question is
+/// about the call's credentials.
 fn take_approval<'a>(
     rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
     call_id: &str,
-) -> Result<Asked, &'static str> {
+) -> Result<(Asked, bool), &'static str> {
     let ours = |id: &String| id == call_id;
-    let (findings, script_files, asked_at) = match rest.peek() {
+    let (findings, script_files, about_keys, asked_at) = match rest.peek() {
         Some(Line {
             entry: Entry::ApprovalRequested {
                 call_id, question, ..
@@ -1124,12 +1146,14 @@ fn take_approval<'a>(
                     script_files,
                     ..
                 } => (findings.clone(), script_files.clone()),
+                Question::Keys { names } => (grants_of(names), Vec::new()),
                 Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
                 Question::Hosts { .. } | Question::Folder { .. } => (Vec::new(), Vec::new()),
             };
-            (findings, script_files, *ts)
+            let about_keys = matches!(question, Question::Keys { .. });
+            (findings, script_files, about_keys, *ts)
         }
-        _ => return Ok(Asked::Nothing),
+        _ => return Ok((Asked::Nothing, false)),
     };
     rest.next();
     let reviewed = if let Some(Entry::ApprovalReviewed {
@@ -1161,17 +1185,19 @@ fn take_approval<'a>(
             },
         },
         None => {
-            return Ok(Asked::Open {
+            let open = Asked::Open {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 reviewed,
-            });
+            };
+            return Ok((open, about_keys));
         }
         Some(_) => return Err("a question is followed by a line that does not answer it"),
     };
     rest.next();
-    Ok(asked)
+    Ok((asked, about_keys))
 }
 
 /// Where an interrupted edit got to.
@@ -2320,6 +2346,121 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_a_credential_leaves_the_command_to_the_question_after_it() {
+        let whole = boundary_record_through(12);
+        let about_the_command = whole[12].entry.clone();
+        let about_the_key = |decision| {
+            let mut record = whole.clone();
+            let Entry::ApprovalRequested {
+                call_id, question, ..
+            } = &mut record[12].entry
+            else {
+                panic!("line 12 asks about call_3");
+            };
+            *question = Question::Keys {
+                names: vec!["EX_KEY".to_owned()],
+            };
+            let decided = Entry::ApprovalDecided {
+                call_id: call_id.clone(),
+                decision,
+                decided_by: DecidedBy::Person,
+                waited_ms: 0,
+                editor: None,
+            };
+            add(&mut record, decided);
+            record
+        };
+        let mut record = about_the_key(Decision::Allowed);
+        assert_eq!(asked_after(&record), Asked::Nothing);
+        add(&mut record, about_the_command);
+        assert_eq!(
+            asked_after(&record),
+            Asked::Open {
+                findings: call_3_findings(),
+                script_files: call_3_script_files(),
+                asked_at: whole[12].ts,
+                about_keys: false,
+                reviewed: None,
+            }
+        );
+        let findings = vec![Finding::Grant {
+            name: "EX_KEY".to_owned(),
+        }];
+        assert_eq!(
+            asked_after(&about_the_key(Decision::Refused)),
+            Asked::Refused {
+                findings: findings.clone(),
+                decided_by: DecidedBy::Person,
+            }
+        );
+        let mut open = about_the_key(Decision::Allowed);
+        open.pop();
+        assert_eq!(
+            asked_after(&open),
+            Asked::Open {
+                findings,
+                script_files: Vec::new(),
+                asked_at: whole[12].ts,
+                about_keys: true,
+                reviewed: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_yes_to_a_credential_answers_no_question_about_the_command_that_was_open_before_it() {
+        let mut record = boundary_record_through(12);
+        let about_the_command = record[12].entry.clone();
+        let mut about_the_key = about_the_command.clone();
+        let Entry::ApprovalRequested {
+            call_id, question, ..
+        } = &mut about_the_key
+        else {
+            panic!("line 12 asks about call_3");
+        };
+        *question = Question::Keys {
+            names: vec!["EX_KEY".to_owned()],
+        };
+        let yes = Entry::ApprovalDecided {
+            call_id: call_id.clone(),
+            decision: Decision::Allowed,
+            decided_by: DecidedBy::Person,
+            waited_ms: 0,
+            editor: None,
+        };
+        add(&mut record, about_the_key);
+        add(&mut record, yes.clone());
+        assert_eq!(asked_after(&record), Asked::Nothing);
+        add(&mut record, about_the_command);
+        assert!(matches!(
+            asked_after(&record),
+            Asked::Open {
+                about_keys: false,
+                ..
+            }
+        ));
+        add(&mut record, yes);
+        assert_eq!(
+            asked_after(&record),
+            Asked::Allowed(Shown {
+                findings: call_3_findings(),
+                script_files: call_3_script_files(),
+            })
+        );
+    }
+
+    /// Adds `entry` to `record`, at the time of its last line.
+    fn add(record: &mut Vec<Line>, entry: Entry) {
+        let last = record.last().unwrap().clone();
+        record.push(Line {
+            seq: last.seq + 1,
+            parent: Some(last.seq),
+            ts: last.ts,
+            entry,
+        });
+    }
+
+    #[test]
     fn a_question_with_no_decision_is_left_open_with_its_findings() {
         // Asked, and asked then reviewed, each with nothing after it.
         for last_seq in [12, 13] {
@@ -2330,6 +2471,7 @@ mod tests {
                     findings: call_3_findings(),
                     script_files: call_3_script_files(),
                     asked_at: record[12].ts,
+                    about_keys: false,
                     reviewed: (last_seq == 13).then_some(crate::approval::ReviewAnswer::Deny),
                 },
                 "after line {last_seq}"
@@ -2375,6 +2517,7 @@ mod tests {
                 findings: call_3_findings(),
                 script_files: call_3_script_files(),
                 asked_at: boundary_record_through(12)[12].ts,
+                about_keys: false,
                 decided: (Decision::Refused, DecidedBy::ResumeFlag),
             }
         );
@@ -2423,6 +2566,7 @@ mod tests {
                     findings: call_3_findings(),
                     script_files: call_3_script_files(),
                     asked_at: record[12].ts,
+                    about_keys: false,
                     decided,
                 }
             );

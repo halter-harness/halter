@@ -14,6 +14,7 @@ mod hooks_before;
 mod inspecting;
 mod job_call;
 mod kept_work;
+pub(crate) mod key_question;
 mod masked_line;
 mod push_call;
 mod rewinding;
@@ -1295,9 +1296,10 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
         {
             let hosts = match question {
                 Question::Hosts { hosts } => Some(hosts.as_slice()),
-                Question::Command { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {
-                    None
-                }
+                Question::Command { .. }
+                | Question::Keys { .. }
+                | Question::Folder { .. }
+                | Question::ToolCall { .. } => None,
             };
             open = Some((call_id, hosts));
         }
@@ -2274,6 +2276,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     findings,
                     script_files,
                     asked_at,
+                    about_keys,
                     reviewed: _,
                 },
                 Some(decision),
@@ -2281,6 +2284,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided: (decision, self.answered_by()),
             },
             (asked, _) => asked,
@@ -2383,6 +2387,39 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(passed)
     }
 
+    /// Asks about a command stopped for `findings`: about the first use of a credential in it, and then
+    /// about the command. Returns what the question showed after a yes, or what the prompt ends with.
+    async fn ask_whether_to_start(
+        &mut self,
+        call_id: &str,
+        gated: GatedCommand<'_>,
+        findings: Vec<Finding>,
+    ) -> Result<ControlFlow<Option<EndReason>, Shown>, SessionError> {
+        let for_hooks = gated.for_hooks;
+        let still = self
+            .hold_jobs_for_a_question(call_id, &gated, &findings)
+            .await?;
+        if let ControlFlow::Break(over) = still {
+            return Ok(ControlFlow::Break(over));
+        }
+        if let Some(Answer::Refused(ends)) = self
+            .ask_about_first_use(call_id, gated.input, &findings)
+            .await?
+        {
+            return Ok(ControlFlow::Break(ends));
+        }
+        let shown = match self.ask(call_id, gated, findings).await? {
+            Answer::Allowed(shown) => shown,
+            Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
+        };
+        // What a hook looks at may have changed too.
+        let hooks = self.run_hooks_before(call_id, "shell", for_hooks).await?;
+        if let HookVerdict::Over(ends) = hooks {
+            return Ok(ControlFlow::Break(ends));
+        }
+        Ok(ControlFlow::Continue(shown))
+    }
+
     /// What [`Session::pass_gate`] does, except that jobs can still be paused when it breaks.
     async fn ready_to_start(
         &mut self,
@@ -2391,7 +2428,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         allowed: Option<Shown>,
     ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
         let GatedCommand {
-            for_hooks,
             command,
             grants,
             starts,
@@ -2432,22 +2468,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let still = self
-                .hold_jobs_for_a_question(call_id, &gated, &findings)
-                .await?;
-            if let ControlFlow::Break(over) = still {
-                return Ok(ControlFlow::Break(over));
+            match self.ask_whether_to_start(call_id, gated, findings).await? {
+                ControlFlow::Continue(shown) => Some(shown),
+                ControlFlow::Break(over) => return Ok(ControlFlow::Break(over)),
             }
-            let shown = match self.ask(call_id, gated, findings).await? {
-                Answer::Allowed(shown) => shown,
-                Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
-            };
-            // What a hook looks at may have changed too.
-            let hooks = self.run_hooks_before(call_id, "shell", for_hooks).await?;
-            if let HookVerdict::Over(ends) = hooks {
-                return Ok(ControlFlow::Break(ends));
-            }
-            Some(shown)
         };
         if before.is_none() {
             before = match self.checkpoint_before(Some(call_id), &losses, &[]).await? {
@@ -2551,10 +2575,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     findings,
                     script_files,
                     asked_at,
+                    about_keys,
                     reviewed,
                 } => {
                     let spent = self.prompt_time();
                     let decided = match &call.checked {
+                        _ if about_keys => self.answer_about_keys(&call.id, &findings).await?,
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.when_asked() == WhenAsked::Ask =>
                         {
@@ -2587,6 +2613,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         findings,
                         script_files,
                         asked_at,
+                        about_keys,
                         decided,
                     };
                 }
@@ -2774,14 +2801,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// The gate, with who answers now.
     fn gate_now(&self) -> CallGate {
-        let when_asked = self.when_asked();
-        let form = self.review.as_ref().map(|review| review.reviewer.form);
         CallGate {
-            when_asked,
-            tells_unreadable: when_asked == WhenAsked::Review
-                && form.map(|form| self.review_form(form)) == Some(ReviewForm::TwoAnswers),
+            when_asked: self.when_asked(),
+            tells_unreadable: self.form_now() == Some(ReviewForm::TwoAnswers),
             ..self.gate.clone()
         }
+    }
+
+    /// What the reviewer is asked now, or none when it does not answer now.
+    fn form_now(&self) -> Option<ReviewForm> {
+        let review = self.review.as_ref()?;
+        (self.when_asked() == WhenAsked::Review).then(|| self.review_form(review.reviewer.form))
     }
 
     /// What the reviewer is asked now, when the session was opened to ask it for `form`. A person who
@@ -2942,6 +2972,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             findings,
             script_files,
             asked_at,
+            about_keys,
             decided: (decision, decided_by),
         } = asked
         else {
@@ -2956,6 +2987,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(match decision {
+            // The gate then reads the command as one that nobody was asked about.
+            Decision::Allowed if about_keys => Asked::Nothing,
             Decision::Allowed => Asked::Allowed(Shown {
                 findings,
                 script_files,
@@ -4471,6 +4504,9 @@ pub(crate) enum Asked {
         findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
+        /// Whether it is about the call's credentials alone, so that a yes says nothing about the
+        /// command.
+        about_keys: bool,
         /// What the reviewer already kept about it, when a review line follows the question.
         reviewed: Option<ReviewAnswer>,
     },
@@ -4479,6 +4515,7 @@ pub(crate) enum Asked {
         findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
+        about_keys: bool,
         decided: (Decision, DecidedBy),
     },
 }

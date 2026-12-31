@@ -40,6 +40,7 @@ pub fn recorded_open_folders(lines: &[Line]) -> Vec<String> {
                 let folder = match question {
                     Question::Folder { folder } => Some(folder),
                     Question::Command { .. }
+                    | Question::Keys { .. }
                     | Question::Hosts { .. }
                     | Question::ToolCall { .. } => None,
                 };

@@ -94,7 +94,10 @@ pub(super) fn mask_question(question: &mut Question, mask: &Mask) {
         }
         // The tool's name is the user's, and the facts of a push were masked when they were found. A
         // folder has its name on the disk, and a masked one would open nothing.
-        Question::Hosts { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {}
+        Question::Keys { .. }
+        | Question::Hosts { .. }
+        | Question::Folder { .. }
+        | Question::ToolCall { .. } => {}
     }
 }
 

@@ -12,19 +12,21 @@ refused the very same call, and has written nothing since. Do not try another wa
 thing; ask the user how to go on.";
 
 /// A question of the record with the answer it got.
-struct Answered<'record> {
+pub(crate) struct Answered<'record> {
     input_sha256: &'record str,
     /// The place of the answer's line in the record.
     seq: u64,
-    question: &'record Question,
-    decision: Decision,
+    pub(crate) question: &'record Question,
+    pub(crate) decision: Decision,
 }
 
 /// The questions in `lines` that a person answered, in the record's order. A decision answers the
 /// last question asked, for the same call.
-fn answered_by_a_person(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
+pub(crate) fn answered_by_a_person<'record>(
+    lines: impl IntoIterator<Item = &'record Line>,
+) -> impl Iterator<Item = Answered<'record>> {
     let mut open: Option<(&str, &str, &Question)> = None;
-    lines.iter().filter_map(move |line| {
+    lines.into_iter().filter_map(move |line| {
         if let Entry::ApprovalRequested {
             call_id,
             input_sha256,
@@ -93,7 +95,10 @@ pub(crate) fn without_refused_hosts(
 pub(crate) fn was_kept_closed(lines: &[Line], folder: &str) -> bool {
     let answers = answered_by_a_person(lines).filter_map(|answered| match answered.question {
         Question::Folder { folder: asked } => (asked == folder).then_some(answered.decision),
-        Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => None,
+        Question::Command { .. }
+        | Question::Keys { .. }
+        | Question::Hosts { .. }
+        | Question::ToolCall { .. } => None,
     });
     answers.last() == Some(Decision::Refused)
 }
@@ -134,7 +139,7 @@ pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Qu
 }
 
 /// The answers that a person gave since they last wrote.
-fn since_the_user_wrote(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
+pub(crate) fn since_the_user_wrote(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
     let is_written = |line: &Line| {
         matches!(
             line.entry,
@@ -156,7 +161,10 @@ fn is_the_same(one: &Question, other: &Question) -> bool {
         Question::ToolCall { findings, .. } => {
             matches!(**findings, [Finding::CopiesOut { .. }])
         }
-        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => false,
+        Question::Command { .. }
+        | Question::Keys { .. }
+        | Question::Hosts { .. }
+        | Question::Folder { .. } => false,
     };
     one == other || about_a_copy(one) && about_a_copy(other)
 }

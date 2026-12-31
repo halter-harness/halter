@@ -3286,7 +3286,10 @@ impl State {
         let command = call.map_or_else(String::new, |call| match (question, &call.command) {
             // Another tool may have an argument that is called `command` too.
             (
-                Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. },
+                Question::Command { .. }
+                | Question::Keys { .. }
+                | Question::Hosts { .. }
+                | Question::Folder { .. },
                 Some(command),
             ) => command.clone(),
             _ => call.input.clone(),
@@ -4677,7 +4680,7 @@ impl State {
         match (question, set) {
             (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
-            | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
+            | (Question::Keys { .. } | Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
             (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
             (_, Some(WhenAsked::Allow | WhenAsked::Refuse | WhenAsked::Wait)) => false,
         }
