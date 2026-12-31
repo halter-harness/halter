@@ -221,9 +221,19 @@ async fn within_patience<T>(work: impl Future<Output = T>) -> T {
         .expect("the session gets there within 3 seconds")
 }
 
-/// Resolves once something has written to the named pipe and closed it. A plain thread opens
-/// it, since opening a named pipe blocks until a writer comes.
+/// Resolves once something has written to the named pipe and closed it.
 fn written(pipe: &std::path::Path) -> impl Future<Output = ()> + use<> {
+    let has_written = writer_of(pipe);
+    async move {
+        within_patience(has_written)
+            .await
+            .expect("the reading thread sends once the pipe is closed");
+    }
+}
+
+/// Hears once something has written to the named pipe and closed it. A plain thread opens it, since
+/// opening a named pipe blocks until a writer comes.
+fn writer_of(pipe: &std::path::Path) -> tokio::sync::oneshot::Receiver<()> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let path = pipe.to_owned();
     std::thread::spawn(move || {
@@ -231,11 +241,7 @@ fn written(pipe: &std::path::Path) -> impl Future<Output = ()> + use<> {
         // The test may have ended already, and then nobody is waiting.
         let _ = sender.send(());
     });
-    async move {
-        within_patience(receiver)
-            .await
-            .expect("the reading thread sends once the pipe is closed");
-    }
+    receiver
 }
 
 /// Lets a command waiting on the named pipe `go` carry on.

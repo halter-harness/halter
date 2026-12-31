@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::approval::DecidedBy;
 use crate::checkpoints::CheckpointFailure;
+use crate::command_result::{CommandResult, CommandVerdict};
 use crate::context::id_and_name;
 use crate::event::{Entry, Line, NotesFailure, ToolStatus};
 use crate::handover_notes::waiting_notes;
@@ -22,8 +23,8 @@ pub enum NeedsALook {
     CommandFailed {
         /// The command.
         call: CallNamed,
-        /// The exit code, or none when it ended without one.
-        exit_code: Option<i32>,
+        /// How it went, or none when it ended without an exit code.
+        result: Option<CommandResult>,
     },
     /// The last run of a command in the conversation passed its time limit, and it never ran again.
     CommandTimedOut {
@@ -60,6 +61,8 @@ pub enum NeedsALook {
         ending: JobEnding,
         /// How long it ran, or none when that isn't known.
         ran_ms: Option<u64>,
+        /// How its command went, or none when it has no exit code.
+        result: Option<CommandResult>,
     },
     /// A call was refused.
     Refused {
@@ -195,27 +198,33 @@ fn of_calls(
     found
 }
 
-/// What to say of a command that ran, or none when it ended with exit code 0.
+/// What to say of a command that ran, or none when nothing says that it failed. One whose result a
+/// pipe hid is not named: most of them worked, and the list would hide the ones that did not.
 fn command_end(call: &PastCall<'_>, named: CallNamed, after_ms: Option<u64>) -> Option<NeedsALook> {
-    Some(match (call.status, call.exit_code) {
-        (ToolStatus::Completed, Some(0)) => return None,
-        (ToolStatus::TimedOut, _) => NeedsALook::CommandTimedOut {
+    Some(match call.status {
+        ToolStatus::TimedOut => NeedsALook::CommandTimedOut {
             call: named,
             after_ms,
         },
-        (ToolStatus::Cancelled, _) => NeedsALook::CommandStopped { call: named },
-        (ToolStatus::Unknown, _) => NeedsALook::ResultUnknown { call: named },
-        (
-            ToolStatus::Completed
-            | ToolStatus::Failed
-            | ToolStatus::NotRun
-            | ToolStatus::Rejected
-            | ToolStatus::RefusedByBoundary,
-            exit_code,
-        ) => NeedsALook::CommandFailed {
-            call: named,
-            exit_code,
-        },
+        ToolStatus::Cancelled => NeedsALook::CommandStopped { call: named },
+        ToolStatus::Unknown => NeedsALook::ResultUnknown { call: named },
+        ToolStatus::Completed
+        | ToolStatus::Failed
+        | ToolStatus::NotRun
+        | ToolStatus::Rejected
+        | ToolStatus::RefusedByBoundary => {
+            let result = call
+                .exit_code
+                .map(|code| CommandResult::new(&named.text, code, call.output));
+            let has_failed = result.is_none_or(|result| result.verdict == CommandVerdict::Failed);
+            if call.status == ToolStatus::Completed && !has_failed {
+                return None;
+            }
+            NeedsALook::CommandFailed {
+                call: named,
+                result,
+            }
+        }
     })
 }
 
