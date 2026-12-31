@@ -157,7 +157,8 @@ pub(crate) fn option_values(
 }
 
 /// What an option word does with the word after it.
-enum Taken {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Taken {
     /// It holds its value, or takes none.
     Inline,
     /// It takes the next word.
@@ -166,7 +167,8 @@ enum Taken {
     Unknown,
 }
 
-fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
+/// What `text` does with the word after it when it is an option, or none when it is not one.
+pub(crate) fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
     if text == "-" || !text.starts_with('-') {
         return None;
     }
