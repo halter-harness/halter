@@ -25,7 +25,10 @@ use nix::unistd::Pid;
 use serde_json::json;
 
 use super::killed::stopped;
-use super::{Open, Reply, call, completed, endings, results, shell, start_job, with_jobs};
+use super::{
+    FIRST_LOOK, Open, Reply, call, completed, endings, results, shell, start_job, until_up,
+    with_jobs,
+};
 use crate::host_question::{Scratch, done, end_of, resume_setup, send};
 use crate::support::within_3_seconds;
 
@@ -429,6 +432,52 @@ async fn jobs_run_on_when_a_command_is_refused_before_a_question_that_would_wait
     assert!(results[1].1.contains("a named pipe"), "{}", results[1].1);
     assert_eq!(results[2].1, "exit code 0\nwritten\n");
     assert!(!was_asked(&scratch));
+}
+
+#[tokio::test]
+async fn jobs_run_on_when_a_command_is_refused_again_without_a_question() {
+    let scratch = Scratch::new();
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Wait,
+        ..setup(&scratch)
+    };
+    let policy = setup.policy.clone();
+    let open = Open::with(setup, vec![shell("echo deploy")]);
+    open.ask("do it").await;
+    let output = open.output_file(1);
+    let ended = within_3_seconds(open.session.finish()).await;
+    let waits = matches!(ended, Err(SessionError::WaitingForDecision { .. }));
+    assert!(waits, "{ended:?}");
+
+    let decision = ResumeDecision {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Refused,
+    };
+    let setup = ResumeSetup {
+        decision: Some(decision),
+        ..resume_setup(&scratch, policy, WhenAsked::Wait)
+    };
+    let clock = setup.clock.clone();
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy"),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let model = ScriptedModel::new(replies);
+    let session = resume(stopped(&scratch), setup, None, model, None);
+    let start = async {
+        until_up(&output).await;
+        clock.advance_through_sleep(FIRST_LOOK).await;
+    };
+    let session = session.expect("the session resumes");
+    let (ended, ()) = tokio::join!(end_of(session), start);
+
+    assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
+    let results = results(&scratch);
+    assert!(results[2].1.contains("did not ask again"), "{results:?}");
+    assert_eq!(results[3].1, "exit code 0\nwritten\n");
 }
 
 /// The processes whose command line holds `word`, the oldest first.

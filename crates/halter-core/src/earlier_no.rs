@@ -1,0 +1,263 @@
+//! What the user already said no to in a session, so that nobody asks them the same thing again.
+
+use std::collections::BTreeSet;
+
+use crate::approval::{DecidedBy, Decision, Question};
+use crate::event::{Entry, Line};
+
+/// The result of a call that the user refused before, word for word.
+pub(crate) const REFUSED_BEFORE: &str = "Halter did not run this and did not ask again: the user \
+refused the very same call, and has written nothing since. Do not try another way to do the same \
+thing; ask the user how to go on.";
+
+/// A question of the record with the answer it got.
+struct Answered<'record> {
+    input_sha256: &'record str,
+    question: &'record Question,
+    decision: Decision,
+}
+
+/// The questions in `lines` that a person answered, in the record's order. A decision answers the
+/// last question asked, for the same call.
+fn answered_by_a_person(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
+    let mut open: Option<(&str, &str, &Question)> = None;
+    lines.iter().filter_map(move |line| {
+        if let Entry::ApprovalRequested {
+            call_id,
+            input_sha256,
+            question,
+        } = &line.entry
+        {
+            open = Some((call_id, input_sha256, question));
+        }
+        let Entry::ApprovalDecided {
+            call_id,
+            decision,
+            decided_by,
+            ..
+        } = &line.entry
+        else {
+            return None;
+        };
+        let (asked_id, input_sha256, question) = open.take()?;
+        (asked_id == call_id && is_a_person(*decided_by)).then_some(Answered {
+            input_sha256,
+            question,
+            decision: *decision,
+        })
+    })
+}
+
+fn is_a_person(decided_by: DecidedBy) -> bool {
+    match decided_by {
+        DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
+        DecidedBy::Reviewer
+        | DecidedBy::RefuseSetting
+        | DecidedBy::AllowSetting
+        | DecidedBy::Cancel => false,
+    }
+}
+
+/// `hosts` in two parts: those the user may be asked about, and those they refused earlier in the
+/// session of `lines`.
+///
+/// A no covers the host on every port. It counts on a branch that a rewind left too, since going
+/// back takes no answer back.
+pub(crate) fn without_refused_hosts(
+    lines: &[Line],
+    hosts: Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut refused = BTreeSet::new();
+    for answered in answered_by_a_person(lines) {
+        let Question::Hosts { hosts } = answered.question else {
+            continue;
+        };
+        for host in hosts {
+            match answered.decision {
+                Decision::Refused => refused.insert(without_port(host)),
+                Decision::Allowed => refused.remove(&without_port(host)),
+            };
+        }
+    }
+    hosts
+        .into_iter()
+        .partition(|host| !refused.contains(&without_port(host)))
+}
+
+/// The name or address of `host` in small letters, without a port.
+fn without_port(host: &str) -> String {
+    let name = match host.rsplit_once(':') {
+        // An IPv6 address has colons of its own, inside brackets.
+        Some((name, port)) if !port.ends_with(']') => name,
+        Some(_) | None => host,
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether the user refused this very call since they last wrote: the same input, stopped for the
+/// same reasons and running the same script files.
+///
+/// Once they write again it is asked about again, since they may have changed their mind.
+pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Question) -> bool {
+    let is_written = |line: &Line| {
+        matches!(
+            line.entry,
+            Entry::PromptStarted { .. } | Entry::UserMessage { .. }
+        )
+    };
+    let since = lines.iter().rposition(is_written).unwrap_or(0);
+    answered_by_a_person(&lines[since..]).any(|answered| {
+        answered.decision == Decision::Refused
+            && answered.input_sha256 == input_sha256
+            && answered.question == question
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::approval::Finding;
+
+    fn recorded(entries: Vec<Entry>) -> Vec<Line> {
+        let entries = entries.into_iter().zip(0..);
+        entries
+            .map(|(entry, seq): (Entry, u64)| Line {
+                seq,
+                parent: seq.checked_sub(1),
+                ts: Timestamp::UNIX_EPOCH,
+                entry,
+            })
+            .collect()
+    }
+
+    fn hosts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn call(finding: Finding) -> Question {
+        Question::ToolCall {
+            name: "docs_write".to_owned(),
+            server: None,
+            findings: vec![finding],
+        }
+    }
+
+    fn answered(question: Question, decision: Decision, decided_by: DecidedBy) -> [Entry; 2] {
+        [
+            Entry::ApprovalRequested {
+                call_id: "c".to_owned(),
+                input_sha256: "a".repeat(64),
+                question,
+            },
+            Entry::ApprovalDecided {
+                call_id: "c".to_owned(),
+                decision,
+                decided_by,
+                waited_ms: 0,
+                editor: None,
+            },
+        ]
+    }
+
+    fn written(text: &str) -> Entry {
+        Entry::UserMessage {
+            prompt: 1,
+            text: text.to_owned(),
+            attached: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_refused_host_is_kept_apart_on_every_port_and_in_any_letter_case() {
+        let question = Question::Hosts {
+            hosts: hosts(&["files.example:8443", "[2001:db8::1]"]),
+        };
+        let lines = recorded(
+            answered(question, Decision::Refused, DecidedBy::Person)
+                .into_iter()
+                .chain([written("go on")])
+                .collect(),
+        );
+        let wanted = hosts(&[
+            "files.example",
+            "new.example",
+            "FILES.example.:80",
+            "[2001:db8::1]:8080",
+            "[2001:db8::2]",
+        ]);
+        assert_eq!(
+            without_refused_hosts(&lines, wanted),
+            (
+                hosts(&["new.example", "[2001:db8::2]"]),
+                hosts(&["files.example", "FILES.example.:80", "[2001:db8::1]:8080"])
+            )
+        );
+    }
+
+    #[test]
+    fn the_last_answer_about_a_host_counts_and_only_a_persons() {
+        let asked = || Question::Hosts {
+            hosts: hosts(&["a.example"]),
+        };
+        let refused = |answers: &[(Decision, DecidedBy)]| {
+            let entries = answers.iter();
+            let entries = entries.flat_map(|&(said, by)| answered(asked(), said, by));
+            let lines = recorded(entries.collect());
+            without_refused_hosts(&lines, hosts(&["a.example"])).1
+        };
+        let no = (Decision::Refused, DecidedBy::Person);
+        assert_eq!(refused(&[no]), ["a.example"]);
+        assert_eq!(
+            refused(&[no, (Decision::Allowed, DecidedBy::Person)]),
+            hosts(&[])
+        );
+        assert_eq!(
+            refused(&[(Decision::Refused, DecidedBy::Editor)]),
+            ["a.example"]
+        );
+        for by in [
+            DecidedBy::Cancel,
+            DecidedBy::RefuseSetting,
+            DecidedBy::Reviewer,
+        ] {
+            assert_eq!(refused(&[(Decision::Refused, by)]), hosts(&[]), "{by:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_call_is_the_same_until_the_user_writes_or_anything_of_it_changes() {
+        let asked = || call(Finding::ToolAsks);
+        let no = || answered(asked(), Decision::Refused, DecidedBy::Person);
+        let same = "a".repeat(64);
+        let lines = recorded(no().into());
+        assert!(was_just_refused(&lines, &same, &asked()));
+        assert!(!was_just_refused(&lines, &"b".repeat(64), &asked()));
+        assert!(!was_just_refused(
+            &lines,
+            &same,
+            &call(Finding::ToolAsksAfterOutsideText)
+        ));
+
+        let allowed = answered(asked(), Decision::Allowed, DecidedBy::Person);
+        assert!(!was_just_refused(
+            &recorded(allowed.into()),
+            &same,
+            &asked()
+        ));
+
+        let wrote = no().into_iter().chain([written("do it after all")]);
+        assert!(!was_just_refused(
+            &recorded(wrote.collect()),
+            &same,
+            &asked()
+        ));
+        let wrote_before = [written("tidy up")].into_iter().chain(no());
+        assert!(was_just_refused(
+            &recorded(wrote_before.collect()),
+            &same,
+            &asked()
+        ));
+    }
+}

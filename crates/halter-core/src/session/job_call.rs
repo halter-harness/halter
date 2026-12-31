@@ -14,11 +14,12 @@ use super::session_jobs::{
     OthersPorts, Starts, an_end_is_unseen, next_job_number, recorded_job, was_told_of_running_jobs,
 };
 use super::{
-    Arrival, GatedCommand, MayStart, Session, SessionError, Shown, finished, last_snapshot, millis,
-    unless_cancelled,
+    Arrival, GatedCommand, MayStart, Session, SessionError, Shown, command_question, finished,
+    last_snapshot, millis, sha256_of_input, unless_cancelled,
 };
-use crate::approval::SettledBy;
+use crate::approval::{Finding, SettledBy};
 use crate::clock::Clock;
+use crate::earlier_no::was_just_refused;
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
@@ -29,7 +30,7 @@ use crate::job_texts::{
 };
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
-use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
+use crate::refused_hosts::{hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
 use crate::tool::job_output::Found;
 use crate::when_asked::WhenAsked;
@@ -553,34 +554,42 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return Ok((Some(text), false));
         }
         let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
-        let (allowed, cancelled) = self
+        let (lines, cancelled) = self
             .ask_about_hosts(call_id, sha256_hex(&input), hosts)
             .await?;
-        if !allowed.is_empty() {
+        for line in lines {
             text.push('\n');
-            text.push_str(&allowed_hosts_line(&allowed));
+            text.push_str(&line);
         }
         Ok((Some(text), cancelled))
     }
 
-    /// Sees to it that no job changes a file while the question about `call_id`, which runs
-    /// `command`, is open, so that what somebody looks at before the answer is what runs. When the
+    /// Sees to it that no job changes a file while the question about `call_id`, the `gated` command
+    /// with these `findings`, is open, so that what somebody looks at before the answer is what runs. When the
     /// setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
     ///
     /// Under `wait` the question ends this process, so the jobs are stopped before it: they may
-    /// write as they stop. They run on when the scripts of `command` can't be read, since the call
-    /// is then refused without a question. A question that waits only because the reviewer gave no
+    /// write as they stop. They run on when the command's scripts can't be read or the user has just
+    /// refused the same call, since it is then refused without a question. A question that waits only because the reviewer gave no
     /// answer comes before the jobs are stopped. A script that one of them then changes is no
     /// longer as shown, and the call is refused after a yes.
     pub(super) async fn hold_jobs_for_a_question(
         &mut self,
         call_id: &str,
-        command: &str,
+        gated: &GatedCommand<'_>,
+        findings: &[Finding],
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
         match self.gate.when_asked {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
-            WhenAsked::Wait if self.script_files(command).await.is_err() => {}
             WhenAsked::Wait => {
+                let Ok(seen) = self.script_files(gated.command).await else {
+                    return Ok(ControlFlow::Continue(()));
+                };
+                let input_sha256 = sha256_of_input(gated.input);
+                let question = command_question(findings, seen);
+                if was_just_refused(&self.log.lines, &input_sha256, &question) {
+                    return Ok(ControlFlow::Continue(()));
+                }
                 let ending = JobEnding::SessionClosed;
                 self.stop_all_jobs(ending, Some(last_snapshot())).await?;
             }
