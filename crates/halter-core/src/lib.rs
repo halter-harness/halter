@@ -49,6 +49,7 @@ pub mod gate;
 pub mod gate_environment;
 pub mod grant;
 pub mod grant_use;
+mod granted_words;
 pub mod guards;
 mod handover_notes;
 pub mod helper;

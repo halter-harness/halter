@@ -30,10 +30,15 @@ const SHELLS: [&str; 12] = [
     "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "yash", "posh", "csh", "tcsh", "fish",
 ];
 
+/// Whether the program `name`, without its folder, is a shell.
+pub(crate) fn is_a_shell(name: &str) -> bool {
+    SHELLS.contains(&name)
+}
+
 /// The script a call runs when its program is a shell, or `None` when it is not a shell.
 pub(crate) fn shell_script(words: &[Word], input: &CallInput) -> Option<ShellScript> {
     let name = words.first()?.as_deref()?;
-    if !SHELLS.contains(&program_name(name)) {
+    if !is_a_shell(program_name(name)) {
         return None;
     }
     let mut command_string = false;
