@@ -77,6 +77,10 @@ impl Scratch {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }
         fs::write(root.join("home/.ssh/id_test"), SECRET).expect("the scratch folder is writable");
+        // Else the folder that Halter is built in counts as the project's repository, and a snapshot
+        // changes with each commit made there.
+        fs::write(root.join("work/.git/HEAD"), "ref: refs/heads/main\n")
+            .expect("the scratch folder is writable");
         // The sandbox maps root to another user, who must still be able to use the folders.
         for folder in ["", "work", "work/.git", "temp", "outside"] {
             fs::set_permissions(root.join(folder), fs::Permissions::from_mode(0o777))

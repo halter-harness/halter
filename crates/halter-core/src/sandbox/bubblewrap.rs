@@ -813,7 +813,7 @@ fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
     path.ancestors()
         .skip(1)
         // A pin is writable, so there is none where the folder is closed.
-        .filter(|folder| is_open_for_writing(rules, folder))
+        .filter(|folder| rules.is_open_for_writing(folder))
         .filter(|folder| rules.all_writable().all(|writable| writable != *folder))
         // bubblewrap follows links, so a pin on one would open the folder it leads to.
         .filter(|folder| {
@@ -829,25 +829,7 @@ fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
 /// Whether a command of this session or another one can have changed `folder`. Another session
 /// may write a workspace that is read-only in this one.
 fn can_have_changed(rules: &FileRules, folder: &Path) -> bool {
-    folder.starts_with(&rules.workspace) || is_open_for_writing(rules, folder)
-}
-
-/// Whether commands may write in `folder`. The deepest rule above it decides, as the order of
-/// the mounts has it, and of two rules for the same folder the closed one.
-fn is_open_for_writing(rules: &FileRules, folder: &Path) -> bool {
-    let depth = |path: &Path| folder.starts_with(path).then(|| path.components().count());
-    let open = rules.all_writable().filter_map(depth).max();
-    let read_only_workspace =
-        (rules.workspace_access == WorkspaceAccess::ReadOnly).then_some(&rules.workspace);
-    let closed = rules
-        .hidden
-        .iter()
-        .chain(&rules.readable)
-        .chain(&rules.protected)
-        .chain(read_only_workspace)
-        .filter_map(|path| depth(path))
-        .max();
-    open > closed
+    folder.starts_with(&rules.workspace) || rules.is_open_for_writing(folder)
 }
 
 /// The mounts that keep one protected path read-only: every folder on the way is pinned, and
