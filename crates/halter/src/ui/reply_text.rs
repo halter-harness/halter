@@ -7,7 +7,7 @@ use std::ops::Range;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use crate::ui::code_colours::coloured_lines;
+use crate::ui::code_colours::{colour_of, coloured_lines};
 use crate::ui::inline_text::inline;
 use crate::ui::item_lines::display_width;
 use crate::ui::reply_table::{table_at, table_rows};
@@ -153,7 +153,7 @@ fn code_block_rows(fence: &Fence, colours: Colours, width: usize, theme: &Theme)
         {
             Some(runs) => runs
                 .iter()
-                .map(|(role, text)| (text.clone(), Style::new().fg(role.colour(theme))))
+                .map(|(role, text)| (text.clone(), Style::new().fg(colour_of(*role, theme))))
                 .collect(),
             None => vec![((*line).to_owned(), Style::new().fg(theme.text))],
         };
