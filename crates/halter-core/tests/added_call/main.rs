@@ -138,7 +138,6 @@ impl Scratch {
             sessions: self.path("halter/sessions"),
             profile: self.path("halter/profile.toml"),
             halter_home: self.path("halter"),
-            apple_folders: None,
         };
         SessionSandbox::new(
             SandboxProgram::Seatbelt {

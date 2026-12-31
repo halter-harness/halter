@@ -717,7 +717,6 @@ mod tests {
             readable: Vec::new(),
             protected: vec![PathBuf::from("/nonexistent/work/.git/hooks")],
             hidden: vec![PathBuf::from("/nonexistent/home/.ssh")],
-            apple_folders: Vec::new(),
         }
     }
 

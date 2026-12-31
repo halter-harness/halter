@@ -8,7 +8,6 @@ use halter_core::clock::SystemClock;
 use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
-use halter_core::sandbox::apple_folders::AppleFolders;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{
     HOOK_FOLDER_ENDING, SandboxProgram, SessionSandbox, WATCH_FOLDER_ENDING,
@@ -19,6 +18,7 @@ use halter_core::sha256::sha256_hex;
 use halter_core::skills::{SKILLS_FOLDER, waiting_copy};
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
+use crate::apple_tools::AppleTools;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
@@ -145,18 +145,13 @@ pub(crate) fn clear_left_stand_ins(workspace: &Path) {
     }
 }
 
-/// Makes the session's temporary folder, and on macOS those for Apple's programs, when they are not
-/// there. While the session's record is locked, no other Halter removes them.
+/// Makes the session's temporary folder when it is not there. While the session's record is
+/// locked, no other Halter removes it.
 pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
     let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
     let temp = temp_folder(&halter_home().map_err(cannot)?, session_id);
-    let apple_folders = apple_folders(session_id).map_err(cannot)?;
-    let of_apple = apple_folders.iter().flat_map(AppleFolders::both);
-    for folder in [temp.as_path()].into_iter().chain(of_apple) {
-        private_folder(folder)
-            .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
-    }
-    Ok(())
+    private_folder(&temp)
+        .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
 }
 
 /// Whether the session has a temporary folder, as while it runs or after it was cut off.
@@ -164,33 +159,25 @@ pub(crate) fn has_session_temp(session_id: &str) -> bool {
     halter_home().is_ok_and(|halter_home| temp_folder(&halter_home, session_id).exists())
 }
 
-/// Removes the session's temporary folder, those of its servers and those for Apple's programs, once
-/// the session no longer runs commands, and the copy of the skills when the session never started
-/// and so never took it. A failure leaves a folder in Halter's home, or among the user's temporary
-/// files, which the next run of the same session uses again.
+/// Removes the session's temporary folder and those of its servers, once the session no longer
+/// runs commands, and the copy of the skills when the session never started and so never took
+/// it. A failure leaves a folder in Halter's home, which the next run of the same session uses
+/// again.
 pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     let _ = fs::remove_dir_all(waiting_copy(sessions_dir, session_id));
     if let Ok(halter_home) = halter_home() {
-        // Where macOS can't say where they are, none could be made either.
-        let apple_folders = apple_folders(session_id).ok().flatten();
         remove_temp_unless_in_use(
             &temp_folder(&halter_home, session_id),
-            apple_folders.as_ref(),
             sessions_dir,
             session_id,
         );
     }
 }
 
-/// Removes `temp`, the session's temporary folder, what its servers had beside it and its
-/// `apple_folders`, unless another Halter has opened the session since this one closed it. That
-/// one's commands need the folders.
-fn remove_temp_unless_in_use(
-    temp: &Path,
-    apple_folders: Option<&AppleFolders>,
-    sessions_dir: &Path,
-    session_id: &str,
-) {
+/// Removes `temp`, the session's temporary folder, and what its servers had beside it, unless
+/// another Halter has opened the session since this one closed it. That one's commands need the
+/// folder.
+fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str) {
     // Held while the folder goes, so no other Halter opens the session then. A session that
     // never got a folder of its own has no lock, and nobody can open it.
     let held = lock_session(sessions_dir, session_id);
@@ -198,9 +185,6 @@ fn remove_temp_unless_in_use(
         // `remove_dir_all` does not follow links, so a link a command left there is removed
         // and not what it points at.
         let _ = fs::remove_dir_all(temp);
-        for folder in apple_folders.into_iter().flat_map(AppleFolders::both) {
-            let _ = fs::remove_dir_all(folder);
-        }
         for left in left_beside(temp) {
             let _ = fs::remove_dir_all(&left).or_else(|_| fs::remove_file(&left));
         }
@@ -241,9 +225,7 @@ pub(crate) fn session_sandbox(
     let home = home_folder().ok_or_else(|| cannot("HOME is not set".to_owned()))?;
     let temp = temp_folder(&halter_home, places.session_id);
     let cache = cache_folder(&halter_home, places.workspace);
-    let apple_folders = apple_folders(places.session_id).map_err(cannot)?;
-    let of_apple = apple_folders.iter().flat_map(AppleFolders::both);
-    for folder in [temp.as_path(), &cache].into_iter().chain(of_apple) {
+    for folder in [&temp, &cache] {
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
         // Halter makes a real folder, so a command put the link there, and the sandbox would let
@@ -275,14 +257,18 @@ pub(crate) fn session_sandbox(
             .then(|| session_folder.join(SKILLS_FOLDER)),
         sessions: places.sessions_dir.to_owned(),
         profile: places.profile.to_owned(),
-        apple_folders,
+    };
+    let current: Vec<_> = std::env::vars_os().collect();
+    let current = match AppleTools::installed() {
+        Some(tools) => tools.put_in(current),
+        None => current,
     };
     SessionSandbox::new(
         program,
         &paths,
         policy,
         hidden_env,
-        std::env::vars_os(),
+        current,
         places.workspace_access,
     )
     .map_err(|error| cannot(error.to_string()))
@@ -298,20 +284,6 @@ fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
 /// The session's temporary folder, inside Halter's home so commands see no other session's.
 fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
     halter_home.join("temp").join(session_id)
-}
-
-/// The session's folders for Apple's programs, inside those that macOS has for the user.
-#[cfg(target_os = "macos")]
-fn apple_folders(session_id: &str) -> Result<Option<AppleFolders>, String> {
-    let folders = AppleFolders::of_session(session_id);
-    folders.map(Some).map_err(|error| error.to_string())
-}
-
-/// None: only macOS has programs that ask for such folders.
-#[cfg(not(target_os = "macos"))]
-#[expect(clippy::unnecessary_wraps, reason = "on macOS it can fail")]
-fn apple_folders(_session_id: &str) -> Result<Option<AppleFolders>, String> {
-    Ok(None)
 }
 
 /// The project's cache folder.
@@ -464,14 +436,9 @@ mod tests {
         let (sessions, temp) = (scratch.join("sessions"), scratch.join("temp"));
         fs::create_dir_all(sessions.join("s1")).unwrap();
         let is_kept = |session_id: &str| {
-            let of_apple = AppleFolders::new(session_id, &scratch.join("T"), &scratch.join("C"));
-            let [temporary, cache] = of_apple.both();
-            let folders = [&temp, temporary, cache];
-            for folder in folders {
-                fs::create_dir_all(folder.join("inside")).unwrap();
-            }
-            remove_temp_unless_in_use(&temp, Some(&of_apple), &sessions, session_id);
-            folders.map(Path::exists)
+            fs::create_dir_all(temp.join("inside")).unwrap();
+            remove_temp_unless_in_use(&temp, &sessions, session_id);
+            temp.exists()
         };
 
         let other = lock_session(&sessions, "s1").unwrap();
@@ -483,7 +450,7 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(
             [while_open, once_closed, never_started],
-            [[true; 3], [false; 3], [false; 3]]
+            [true, false, false]
         );
     }
 
@@ -504,7 +471,7 @@ mod tests {
             fs::create_dir_all(scratch.join(folder)).unwrap();
         }
         fs::write(scratch.join("s1.mcp-github.proxy"), "").unwrap();
-        remove_temp_unless_in_use(&scratch.join("s1"), None, &scratch.join("sessions"), "s1");
+        remove_temp_unless_in_use(&scratch.join("s1"), &scratch.join("sessions"), "s1");
         let mut left: Vec<_> = fs::read_dir(&scratch)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
