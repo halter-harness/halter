@@ -2,6 +2,7 @@
 //! ask for, and redraws when something changed.
 
 mod github_connect;
+mod page_work;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::stored_keys::stored_keys;
@@ -84,6 +85,7 @@ use crate::server_config::ServerConfig;
 use crate::server_review::{ReadServer, Started};
 use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
+use crate::show_setup::Pages;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
 use crate::ui::ansi_text::ansi_text;
@@ -105,6 +107,7 @@ use crate::ui::page_server::SentComments;
 use crate::ui::run_parts::FilesOfPart;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
+use crate::ui::settings::Setting;
 use crate::ui::settings_page::api_keys::{KeyUse, KeyUser};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, SettingsPage,
@@ -139,6 +142,8 @@ pub(crate) struct Handover {
     pub(crate) clipboard: Clipboard,
     /// The user's notes about the project, or why there is nowhere to keep them.
     pub(crate) notes: Result<ProjectNotes, String>,
+    /// The pages of the project, or none when the session can show none.
+    pub(crate) pages: Option<Pages>,
     /// What the screen's thread waits on for answers from this machine's model servers.
     pub(crate) runtime: Handle,
     /// Where a new session has its profile from, or why there is no such place.
@@ -401,6 +406,9 @@ fn do_screen_action(
             Err(why) => state.note = Some(format!("Your prompt was not changed: {why}.")),
         },
         ScreenAction::Remember(setting) => {
+            if let (Setting::OpenPages(open), Some(pages)) = (setting, &handover.pages) {
+                pages.browser.opens_by_itself(open);
+            }
             let kept = handover
                 .settings_file
                 .as_ref()
@@ -422,6 +430,9 @@ fn do_screen_action(
                 }
             },
         },
+        ScreenAction::Pages(ask) => {
+            page_work::do_with_pages(screen, state, facts, handover, ask)?;
+        }
         ScreenAction::Models(ask) => {
             let asked = do_with_models(screen, state, facts, handover, clock.now(), ask)?;
             ask_the_session(actions, asked);

@@ -78,6 +78,11 @@ impl<C: Clock + Clone + 'static> PageServer<C> {
         self.pages.file_to_reach(page).await
     }
 
+    /// An address that brings one browser to `page` once, within a minute, and the port it is at.
+    pub(crate) fn address_of(&self, page: &str) -> (String, u16) {
+        (self.pages.address_of(page), self.pages.port())
+    }
+
     /// Waits until every browser has come to `page` that was sent there. Dropping the future changes
     /// nothing.
     pub(crate) async fn they_came(&self, page: &str) {

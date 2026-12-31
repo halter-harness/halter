@@ -20,10 +20,13 @@ use crate::added_tool::{
 };
 use crate::clock::Clock;
 use crate::manifest::Manifest;
-use crate::page_store::{LONGEST_TITLE, NewVersion, PAGES_VARIABLE, PageStore};
+use crate::page_store::{KeptAs, LONGEST_TITLE, NewVersion, PAGES_VARIABLE, PageStore};
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::sha256::sha256_hex;
 use crate::shown_page::{PageOpener, PageOpening, ShownPage};
 use crate::tool::ToolSpec;
+use crate::tool::edit::EditInput;
+use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 use crate::tool::file_read::FileRequest;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::Shell;
@@ -99,8 +102,9 @@ pub fn is_offered(manifest: &Manifest) -> bool {
 }
 
 /// The tool for the session in `session_folder`, whose commands start in `workspace` and run in
-/// `sandbox`, or none when that gives them no folder for pages. It keeps the pages in `store`, and
-/// `opener` brings each before the user.
+/// `sandbox`, and what changes a page's file on the user's word. None when the sandbox gives commands
+/// no folder for pages. The pages are kept in `store`, and `opener` brings each that the tool shows
+/// before the user.
 pub fn show_tool<C: Clock + Debug + 'static>(
     sandbox: &SessionSandbox,
     workspace: &Path,
@@ -108,26 +112,133 @@ pub fn show_tool<C: Clock + Debug + 'static>(
     store: PageStore,
     opener: Arc<dyn PageOpener>,
     clock: C,
-) -> Option<AddedTool> {
+) -> Option<(AddedTool, PageEditor<C>)> {
     let pages_folder = sandbox.pages_folder()?.to_path_buf();
     let outputs = OutputFolder::new(session_folder, OutputLimits::DEFAULT);
     let workspace = workspace.to_path_buf();
-    Some(AddedTool {
+    let shower = Arc::new(PageShower {
+        files: sandbox.file_shell(workspace.clone(), outputs),
+        workspace,
+        pages_folder,
+        store,
+        opener,
+        clock,
+    });
+    let tool = AddedTool {
         spec: spec(),
         server: None,
         own: Some(OwnTool::Show),
         word: ToolWord::Read,
         writes_workspace: false,
         limit: CALL_LIMIT,
-        runner: ToolRunner::Tool(Arc::new(PageShower {
-            files: sandbox.file_shell(workspace.clone(), outputs),
-            workspace,
-            pages_folder,
-            store,
-            opener,
-            clock,
-        })),
-    })
+        runner: ToolRunner::Tool(shower.clone()),
+    };
+    Some((tool, PageEditor(shower)))
+}
+
+/// Changes the file of a page to what the user wrote, where the session's commands run. So it writes
+/// nothing that a command could not.
+#[derive(Debug)]
+pub struct PageEditor<C>(Arc<PageShower<C>>);
+
+/// Why a page is not what the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotEdited {
+    /// The file is no longer what the user began with, and stays as it is.
+    Changed,
+    /// It can't be written, for this reason, and stays as it is.
+    NotWritten(String),
+    /// The file is what the user wrote, but it can't be shown, for this reason.
+    NotShown(String),
+}
+
+impl<C: Clock> PageEditor<C> {
+    /// The text of the file at `source`, or why there is none, in words that follow the path.
+    pub async fn text(&self, source: &Path) -> Result<String, String> {
+        let limit = pin!(self.limit());
+        let read = self.0.read(source, limit).await;
+        let bytes = read.map_err(NotShown::why)??;
+        String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_owned())
+    }
+
+    /// Why the user's text can't become the file at `source` whatever it is, in words that follow the
+    /// path, or none when it may.
+    #[must_use]
+    pub fn keeps_out(&self, source: &Path) -> Option<&'static str> {
+        // A command can put a link where the page's file was, and the user means that file.
+        let is_link = source.is_symlink();
+        is_link.then_some("it is a link, and Halter writes a page to no other file")
+    }
+
+    /// Makes `text` the whole of the file at `source`, which held `was`, or none when it was not there,
+    /// and keeps it as the page's newest version. Nothing opens: a tab with the page shows it by
+    /// itself.
+    ///
+    /// Dropping the future leaves the file with either the old text or the new one.
+    pub async fn replace(
+        &self,
+        source: &Path,
+        was: Option<&str>,
+        text: &str,
+    ) -> Result<KeptAs, NotEdited> {
+        if let Some(why) = self.keeps_out(source) {
+            return Err(NotEdited::NotWritten(why.to_owned()));
+        }
+        let now = self.text(source).await.ok();
+        if now.as_deref() != was {
+            return Err(NotEdited::Changed);
+        }
+        self.write(source, was, text).await?;
+        let kept = self.0.kept(source.to_path_buf(), pin!(self.limit())).await;
+        let kept = kept.map_err(|why| NotEdited::NotShown(why.why()))?;
+        Ok(kept.page)
+    }
+
+    async fn write(&self, source: &Path, was: Option<&str>, text: &str) -> Result<(), NotEdited> {
+        let step = |step| EditRequest {
+            step,
+            input: EditInput {
+                path: source.to_string_lossy().into_owned(),
+                old_text: was.unwrap_or_default().to_owned(),
+                new_text: text.to_owned(),
+            },
+            workspace: self.0.workspace.clone(),
+            session_id: "page".to_owned(),
+            call_id: "edited by the user".to_owned(),
+        };
+        let not_written = |why| Err(NotEdited::NotWritten(why));
+        let (before_sha256, after_sha256) = match self.0.files.edit(&step(EditStep::Plan)).await {
+            EditReply::Planned {
+                before_sha256,
+                after_sha256,
+            } => (before_sha256, after_sha256),
+            EditReply::Refused { text } | EditReply::Unknown { why: text } => {
+                return not_written(text);
+            }
+            EditReply::Made { .. } | EditReply::Landed | EditReply::NotLanded => {
+                return not_written("the plan got no answer".to_owned());
+            }
+        };
+        if before_sha256 != was.map(|was| sha256_hex(was.as_bytes())) {
+            return Err(NotEdited::Changed);
+        }
+        let apply = step(EditStep::Apply {
+            before_sha256,
+            after_sha256,
+        });
+        match self.0.files.edit(&apply).await {
+            EditReply::Made { .. } => Ok(()),
+            EditReply::Refused { text } | EditReply::Unknown { why: text } => not_written(text),
+            EditReply::Planned { .. } | EditReply::Landed | EditReply::NotLanded => {
+                not_written("the write got no answer".to_owned())
+            }
+        }
+    }
+
+    async fn limit(&self) -> Over {
+        self.0.clock.sleep(CALL_LIMIT).await;
+        Over::TookLongerThan(CALL_LIMIT)
+    }
 }
 
 /// Shows documents to one session's user.
@@ -139,6 +250,14 @@ struct PageShower<C> {
     store: PageStore,
     opener: Arc<dyn PageOpener>,
     clock: C,
+}
+
+/// A version that was just kept.
+struct NewlyKept {
+    page: KeptAs,
+    title: String,
+    /// What its charts and tables leave out, in sentences.
+    left_out: Vec<String>,
 }
 
 /// Why the call is over before its page was kept.
@@ -163,6 +282,17 @@ impl From<Over> for NotShown {
 }
 
 impl NotShown {
+    /// Why, in words that end with no full stop.
+    fn why(self) -> String {
+        match self {
+            NotShown::Over(Over::Stopped) => "the user stopped it".to_owned(),
+            NotShown::Over(Over::TookLongerThan(limit)) => {
+                format!("this took more than {} seconds", limit.as_secs())
+            }
+            NotShown::Because(why) => why.chars().take(LONGEST_REASON).collect(),
+        }
+    }
+
     fn ending(self, path: &str) -> CallEnding {
         let text = match self {
             NotShown::Over(Over::Stopped) => {
@@ -170,14 +300,10 @@ impl NotShown {
                     why: "The user stopped this call, so nothing was shown.".to_owned(),
                 };
             }
-            NotShown::Over(Over::TookLongerThan(limit)) => format!(
-                "Nothing was shown: this took more than {} seconds.",
-                limit.as_secs()
-            ),
-            NotShown::Because(why) => {
-                let why: String = why.chars().take(LONGEST_REASON).collect();
-                format!("{path} was not shown: {why}.")
+            NotShown::Over(Over::TookLongerThan(_)) => {
+                format!("Nothing was shown: {}.", self.why())
             }
+            NotShown::Because(_) => format!("{path} was not shown: {}.", self.why()),
         };
         CallEnding::Answered {
             text,
@@ -232,9 +358,31 @@ impl<C: Clock> PageShower<C> {
     async fn shown(
         &self,
         path: &str,
-        mut over: Pin<&mut impl Future<Output = Over>>,
+        over: Pin<&mut impl Future<Output = Over>>,
     ) -> Result<CallEnding, NotShown> {
-        let source = self.path_to(path);
+        let NewlyKept {
+            page: KeptAs { page, version },
+            title,
+            left_out,
+        } = self.kept(self.path_to(path), over).await?;
+        let page = ShownPage {
+            opening: self.opener.open(&page, version).await,
+            page,
+            version,
+            title,
+        };
+        Ok(CallEnding::Shown {
+            text: told_of(&page, &left_out),
+            page: Box::new(page),
+        })
+    }
+
+    /// Keeps a version of the document at `source`, unless `over` comes first.
+    async fn kept(
+        &self,
+        source: PathBuf,
+        mut over: Pin<&mut impl Future<Output = Over>>,
+    ) -> Result<NewlyKept, NotShown> {
         let is_markdown = source.extension().is_some_and(|ending| {
             ["md", "markdown"]
                 .iter()
@@ -280,16 +428,11 @@ impl<C: Clock> PageShower<C> {
             kept = self.store.keep(version, &self.clock) => kept,
             over = over => return Err(over.into()),
         };
-        let kept = kept.map_err(|problem| NotShown::Because(problem.to_string()))?;
-        let page = ShownPage {
-            opening: self.opener.open(&kept.page, kept.version).await,
-            page: kept.page,
-            version: kept.version,
+        let page = kept.map_err(|problem| NotShown::Because(problem.to_string()))?;
+        Ok(NewlyKept {
+            page,
             title,
-        };
-        Ok(CallEnding::Shown {
-            text: told_of(&page, &left_out),
-            page: Box::new(page),
+            left_out,
         })
     }
 

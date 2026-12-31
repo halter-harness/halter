@@ -105,7 +105,6 @@ impl<C: Clock> Pages<C> {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn port(&self) -> u16 {
         self.port
     }
@@ -131,9 +130,13 @@ impl<C: Clock> Pages<C> {
         }
     }
 
-    pub(super) async fn file_to_reach(&self, page: &str) -> Result<Option<PathBuf>, NotKept> {
+    pub(super) fn address_of(&self, page: &str) -> String {
         let code = self.guests().invite(page, self.clock.awake());
-        let address = self.way_in(&code);
+        self.way_in(&code)
+    }
+
+    pub(super) async fn file_to_reach(&self, page: &str) -> Result<Option<PathBuf>, NotKept> {
+        let address = self.address_of(page);
         let made = self.store.file_to_reach(page, &address, &self.clock).await;
         if !matches!(made, Ok(Some(_))) {
             self.guests().expect_nobody(page);

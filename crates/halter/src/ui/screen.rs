@@ -51,6 +51,7 @@ use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::named_rows::{Reader, named_rows};
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
+use crate::ui::pages_page::PagesPage;
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
 use crate::ui::selection::{ScreenText, Spot};
@@ -566,6 +567,7 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
             | Page::Jobs(_)
             | Page::Helpers(_)
             | Page::Report(_)
+            | Page::Pages(_)
             | Page::Inspection(_),
         )
         | None => {}
@@ -628,6 +630,26 @@ fn inspection_page(
     let (lines, chosen, heading) = page.lines(usize::from(area.width), &look.theme);
     *in_sight = Some((chosen, heading));
     let foot = foot_keys(&page.keys(&look.keys), area, &look.theme);
+    (lines.into(), foot)
+}
+
+/// The lines of the page with the project's pages, the keys at its foot and, in `in_sight`, the chosen
+/// row.
+fn pages_page(
+    page: &PagesPage,
+    in_sight: &mut Option<(Range<usize>, usize)>,
+    now: Timestamp,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let (lines, chosen, heading) = page.lines(now, usize::from(area.width), &look.theme);
+    *in_sight = Some((chosen, heading));
+    let keys = if area.height < ROOM_FOR_SENTENCES.1 {
+        page.short_keys(&look.keys)
+    } else {
+        page.keys(&look.keys)
+    };
+    let foot = foot_keys(&keys, area, &look.theme);
     (lines.into(), foot)
 }
 
@@ -712,6 +734,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Inspection(page)) => inspection_page(page, &mut in_sight, area, look),
+        Some(Page::Pages(page)) => pages_page(page, &mut in_sight, now, area, look),
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
             copy_lines = command;
@@ -1687,7 +1710,8 @@ impl StatusWords {
 fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
-        Page::Rewind(_) | Page::Notes(_) => ("close", false),
+        Page::Pages(page) if page.is_in_a_step() => ("go back", false),
+        Page::Rewind(_) | Page::Notes(_) | Page::Pages(_) => ("close", false),
         Page::Models(page) => (page.escape(), false),
         Page::Switch(page) => {
             return vec![KeyHint::new(keys.escape, page.escape())];
@@ -2193,6 +2217,8 @@ pub(crate) mod tests {
     use crate::ui::model_page::BesideTheAdvisor;
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
+    use crate::ui::pages_page::tests::{here, made_up_pages};
+    use crate::ui::pages_page::{Copy, Edited, PagesAsk, WayIn};
     use crate::ui::sample::{
         a_long_conversation, a_run_of_three_parts, call_finished, changed_to, command_started,
         delta, edit_started, inspection, job_ended, job_exit, job_started, line, own_call_started,
@@ -2215,6 +2241,7 @@ pub(crate) mod tests {
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
     use halter_core::page_comments::{PageComment, PageComments};
+    use halter_core::page_store::PageList;
     use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -7886,6 +7913,70 @@ pub(crate) mod tests {
         for (width, height) in SIZES {
             let buffer = drawn(&mut with_a_page(), width, height, "00:05.000");
             assert_fixture(&format!("page-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn the_pages_of_the_project_fit_in_every_size() {
+        for (width, height) in SIZES {
+            let mut state = finished();
+            typed(&mut state, "/pages");
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+            let asked = state.screen_action.take();
+            assert_eq!(asked, Some(ScreenAction::Pages(PagesAsk::Show)));
+            state.show_pages(made_up_pages(), here(true));
+            let look = |state: &mut State, name: &str| {
+                let buffer = drawn(state, width, height, "00:50.000");
+                assert_fixture(&format!("pages-{name}-{width}"), &buffer);
+            };
+            look(&mut state, "list");
+            for (key, name) in [('v', "versions"), ('s', "save"), ('d', "delete")] {
+                state.take_key(KeyEvent::from(KeyCode::Char(key)));
+                look(&mut state, name);
+                state.take_key(KeyEvent::from(KeyCode::Esc));
+            }
+            let source = PathBuf::from("/home/maya/shop/agents.md");
+            let edited = Edited {
+                page: "agents".to_owned(),
+                source: source.clone(),
+                text: "mine".to_owned(),
+                kept: Ok(PathBuf::from(
+                    "/home/maya/.halter/pages/shop-0a1b2c3d4e5f/unsaved/agents-1a2b3c4d5e6f-1.md",
+                )),
+            };
+            state.ask_which_text(edited.clone());
+            look(&mut state, "changed");
+            let nowhere = Edited {
+                kept: Err("the disk is full".to_owned()),
+                ..edited
+            };
+            state.say_unwritten(
+                "The file can't be written: the disk is full".to_owned(),
+                nowhere,
+            );
+            look(&mut state, "unwritten");
+            state.ask_about_copy(Copy {
+                page: "agents".to_owned(),
+                version: 5,
+                place: source,
+                agreed: false,
+                replaces: true,
+            });
+            look(&mut state, "replace");
+            state.lead_to_page(WayIn {
+                address: format!("http://127.0.0.1:41873/open/{}", "0a1b2c3d".repeat(4)),
+                forward: Some("ssh -L 41873:127.0.0.1:41873 maya@203.0.113.9".to_owned()),
+            });
+            look(&mut state, "address");
+            state.show_pages(made_up_pages(), here(true));
+            state.not_opened(
+                "No browser has come for the page yet. One that is installed as a snap can't read the \
+                 file that leads it there. /pages saves a copy that it can."
+                    .to_owned(),
+            );
+            look(&mut state, "not-opened");
+            state.show_pages(PageList::default(), here(true));
+            look(&mut state, "none");
         }
     }
 

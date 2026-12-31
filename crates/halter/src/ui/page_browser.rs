@@ -5,6 +5,7 @@ use std::env::consts::OS;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::ui::desktop_opener::{DesktopOpener, open_with};
 use crate::ui::page_server::{PageServer, SentComments};
+use crate::ui::settings::OpenPages;
 
 /// How long a call waits for word that the browser didn't start. Some systems give none until the
 /// user closes it.
@@ -27,7 +29,7 @@ const WAIT_FOR_THE_BROWSER: Duration = Duration::from_secs(10);
 
 /// What the user is told when no browser came. Halter hears nothing of why.
 const NOBODY_CAME: &str = "No browser has come for the page yet. One that is installed as a snap can't \
-                           read the file that leads it there.";
+                           read the file that leads it there. /pages saves a copy that it can.";
 
 /// What became of a page that Halter told the browser to open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub(crate) struct PageBrowser<C = SystemClock> {
     server: OnceCell<Option<PageServer<C>>>,
     /// The pages that this session brought before the user by itself.
     brought: Mutex<HashSet<String>>,
+    /// Whether a page waits for the user's key the first time too.
+    waits: AtomicBool,
     /// Where the server puts the comments that the user sends, and where they are taken from.
     to_the_session: mpsc::Sender<SentComments>,
     comments: tokio::sync::Mutex<mpsc::Receiver<SentComments>>,
@@ -74,6 +78,7 @@ impl<C: Clock + Clone + 'static> PageBrowser<C> {
             clock,
             server: OnceCell::new(),
             brought: Mutex::default(),
+            waits: AtomicBool::new(false),
             to_the_session,
             comments: tokio::sync::Mutex::new(comments),
         }
@@ -90,32 +95,62 @@ impl<C: Clock + Clone + 'static> PageBrowser<C> {
         self.store.clone()
     }
 
+    /// Whether a browser can be opened here.
+    pub(crate) fn has_browser(&self) -> bool {
+        self.opener.0.is_some()
+    }
+
+    /// Goes by whether the user wants pages to open by themselves from now on.
+    pub(crate) fn opens_by_itself(&self, open: OpenPages) {
+        self.waits.store(open == OpenPages::Off, Ordering::Relaxed);
+    }
+
+    /// An address that brings one browser to `page` once, within a minute, and the port it is at. Only
+    /// the user may see it. Fails with what they are told.
+    pub(crate) async fn address_of(&self, page: &str) -> Result<(String, u16), String> {
+        let server = self.server().await;
+        server
+            .map(|server| server.address_of(page))
+            .ok_or_else(|| "Halter can't open a port for the page on this machine.".to_owned())
+    }
+
+    /// Opens `version` of `page` in the browser as a file of its own, which later versions don't change.
+    /// Returns what the user is told when it does not open.
+    pub(crate) async fn open_version(&self, page: &str, version: u32) -> Result<(), String> {
+        let place = self.place_of_version(page, version).await?;
+        match self.opener.0 {
+            Some(command) if self.starts(command, &place).await => Ok(()),
+            command => Err(not_opened(command, &place)),
+        }
+    }
+
+    async fn place_of_version(&self, page: &str, version: u32) -> Result<PathBuf, String> {
+        let place = self.whole_page(page, version).await;
+        place.map_err(|error| cannot_make(&error))?.ok_or_else(|| {
+            format!(
+                "Halter no longer has version {version} of this page, since newer ones took its \
+                 room."
+            )
+        })
+    }
+
     /// Opens the newest version of the page that `shown` names in the browser, on the user's word.
     /// Returns what they are told when it does not open.
     pub(crate) async fn open_shown(&self, shown: &ShownPage) -> Result<(), String> {
         let ShownPage { page, version, .. } = shown;
-        let command = self.opener.0;
-        let brought = match command {
-            Some(command) => self.bring(command, page, *version).await,
-            None => Ok(Brought::NotStarted),
+        let Some(command) = self.opener.0 else {
+            return Err(
+                "Halter can't open a browser here. /pages has an address for yours.".to_owned(),
+            );
         };
+        let brought = self.bring(command, page, *version).await;
         match brought.map_err(|error| cannot_make(&error))? {
             Brought::Opened => return Ok(()),
             Brought::NobodyCame => return Err(NOBODY_CAME.to_owned()),
             Brought::NotStarted => {}
         }
-        let place = self.whole_page(page, *version).await;
-        let Some(place) = place.map_err(|error| cannot_make(&error))? else {
-            return Err(format!(
-                "Halter no longer has version {version} of this page, since newer ones took its \
-                 room."
-            ));
-        };
-        let why = command.map_or_else(
-            || "Halter can't open a browser here.".to_owned(),
-            |command| format!("{command} didn't open the page."),
-        );
-        Err(format!("{why} The page is at {}", place.display()))
+        let place = self.place_of_version(page, *version).await?;
+        Err(not_opened(Some(command), &place))
     }
 
     /// Opens `page` with `command`, at the server or else as a file with all of `version`.
@@ -208,7 +243,8 @@ impl<C: Clock + Clone + Debug + 'static> PageOpener for PageBrowser<C> {
             let Some(command) = self.opener.0 else {
                 return PageOpening::NoBrowser;
             };
-            let is_first_time = self.is_first_time(page);
+            let waits = self.waits.load(Ordering::Relaxed);
+            let is_first_time = !waits && self.is_first_time(page);
             let server = self.server().await;
             if server.is_some_and(|server| server.has_open(page)) {
                 return PageOpening::Changed;
@@ -222,6 +258,14 @@ impl<C: Clock + Clone + Debug + 'static> PageOpener for PageBrowser<C> {
             }
         })
     }
+}
+
+fn not_opened(command: Option<&str>, place: &Path) -> String {
+    let why = command.map_or_else(
+        || "Halter can't open a browser here.".to_owned(),
+        |command| format!("{command} didn't open the page."),
+    );
+    format!("{why} The page is at {}", place.display())
 }
 
 fn cannot_make(error: &NotKept) -> String {
@@ -371,6 +415,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_page_opens_by_itself_once_the_user_turned_that_off() {
+        let desk = Desk::new("off").await;
+        let seen = desk.folder.join("seen");
+        let browser = desk.browser(&format!("cat \"$1\" > '{}'", seen.display()));
+        browser.opens_by_itself(OpenPages::Off);
+        assert_eq!(browser.open(&desk.page, 1).await, PageOpening::OnKey);
+        assert!(!seen.exists());
+        // It was not brought to the user yet, so it is once they turn it on again.
+        browser.opens_by_itself(OpenPages::On);
+        let (opening, ()) = tokio::join!(browser.open(&desk.page, 2), follow(&desk, &seen));
+        assert_eq!(opening, PageOpening::Opened);
+    }
+
+    #[tokio::test]
+    async fn an_earlier_version_opens_as_a_file_that_stays_as_it_is() {
+        let desk = Desk::new("earlier").await;
+        let seen = desk.folder.join("seen");
+        let browser = desk.browser(&format!("cat \"$1\" >> '{}'", seen.display()));
+        browser.open_version(&desk.page, 2).await.unwrap();
+        fs::remove_file(&seen).unwrap();
+        browser.open_version(&desk.page, 1).await.unwrap();
+        let second = desk
+            .folder
+            .join("shop/open")
+            .join(format!("{}-version-2.html", desk.page));
+        assert!(fs::read_to_string(second).unwrap().contains("<p>two</p>"));
+        let html = desk.wrote("seen");
+        assert!(html.contains("<p>one</p>"), "{html}");
+        assert!(!html.contains("127.0.0.1"), "{html}");
+        assert_eq!(
+            browser.open_version(&desk.page, 3).await.unwrap_err(),
+            "Halter no longer has version 3 of this page, since newer ones took its room."
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_for_another_machine_is_new_each_time() {
+        let desk = Desk::new("address").await;
+        let nowhere = desk.browser_of(None);
+        let (first, port) = nowhere.address_of(&desk.page).await.unwrap();
+        assert!(
+            first.starts_with(&format!("http://127.0.0.1:{port}/open/")),
+            "{first}"
+        );
+        let (second, same) = nowhere.address_of(&desk.page).await.unwrap();
+        assert_eq!(same, port);
+        assert_ne!(first, second);
+    }
+
+    #[tokio::test]
     async fn a_browser_gets_the_whole_page_where_there_is_no_server() {
         let desk = Desk::new("no-server").await;
         let seen = desk.folder.join("seen");
@@ -388,7 +482,8 @@ mod tests {
     #[tokio::test]
     async fn a_browser_that_does_not_start_is_told_with_the_place_of_the_page() {
         let desk = Desk::new("fails").await;
-        let place = desk.folder.join(format!("shop/open/{}.html", desk.page));
+        let name = format!("{}-version-1.html", desk.page);
+        let place = desk.folder.join("shop/open").join(name);
         let browser = desk.browser("exit 3");
         assert_eq!(browser.open(&desk.page, 1).await, PageOpening::Failed);
         assert_eq!(browser.open(&desk.page, 2).await, PageOpening::OnKey);
@@ -402,15 +497,17 @@ mod tests {
         assert!(fs::read_to_string(&place).unwrap().contains("<p>one</p>"));
 
         let nowhere = desk.browser_of(None);
+        assert!(browser.has_browser() && !nowhere.has_browser());
         assert_eq!(nowhere.open(&desk.page, 1).await, PageOpening::NoBrowser);
         let told = nowhere.open_shown(&desk.shown(2)).await.unwrap_err();
         assert_eq!(
             told,
-            format!(
-                "Halter can't open a browser here. The page is at {}",
-                place.display()
-            )
+            "Halter can't open a browser here. /pages has an address for yours."
         );
+        let told = nowhere.open_version(&desk.page, 2).await.unwrap_err();
+        let place = place.with_file_name(format!("{}-version-2.html", desk.page));
+        let end = format!("The page is at {}", place.display());
+        assert!(told.ends_with(&end), "{told}");
         assert!(fs::read_to_string(&place).unwrap().contains("<p>two</p>"));
 
         let open = desk.folder.join("shop/open");
