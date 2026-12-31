@@ -56,7 +56,7 @@ use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::clearing::batch_before_turn;
 use crate::clock::Clock;
-use crate::compaction::{can_shorten, largest_after_compaction};
+use crate::compaction::{can_shorten, largest_after_compaction, most_conversation_tokens};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
@@ -3155,6 +3155,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
         self.shell.open_job_ports_next(reaches.answering);
+        self.shell
+            .show_for_room(most_conversation_tokens(&self.log.lines));
         let (stop, stopped) = oneshot::channel::<()>();
         let moved = self.paused_job_moves();
         let stop_for = async {
