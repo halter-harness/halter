@@ -1103,8 +1103,7 @@ impl State {
                 self.store = told;
             }
             Event::RewindPreview { to, receipt } => {
-                let own = self.halter_home();
-                let receipt = Box::new(without_own_folders(&receipt, own.as_deref()));
+                let receipt = Box::new(self.without_own_folders(&receipt));
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.would(to, receipt),
                     Some(Page::Switch(page)) => page.would(to, receipt),
@@ -1674,12 +1673,15 @@ impl State {
         }
     }
 
-    /// Halter's home, when the session's commands could write to folders in it.
-    fn halter_home(&self) -> Option<PathBuf> {
-        let boundary = self.boundary.as_ref()?;
-        boundary
-            .halter_home(&self.session_id)
-            .map(Path::to_path_buf)
+    /// `receipt` without the folders that Halter keeps for the session's commands. They can always
+    /// write to those, so they say nothing about this rewind.
+    fn without_own_folders(&self, receipt: &Receipt) -> Receipt {
+        let mut receipt = receipt.clone();
+        if let Some(boundary) = &self.boundary {
+            let folders = &mut receipt.not_tracked.outside_folders;
+            folders.retain(|folder| !boundary.is_halters_own(Path::new(folder), &self.session_id));
+        }
+        receipt
     }
 
     /// Takes in what line 0 says about the session.
@@ -1833,7 +1835,7 @@ impl State {
         self.items.push(Item::Rewound {
             place,
             kind,
-            receipt: Box::new(without_own_folders(receipt, self.halter_home().as_deref())),
+            receipt: Box::new(self.without_own_folders(receipt)),
         });
         if cannot_be_undone(receipt, after) {
             self.notice(NO_UNDO.to_owned());
@@ -4553,17 +4555,6 @@ impl State {
             .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
             .count()
     }
-}
-
-/// `receipt` without the folders in Halter's `home`. Commands can always write to those, so they
-/// say nothing about this rewind.
-fn without_own_folders(receipt: &Receipt, home: Option<&Path>) -> Receipt {
-    let mut receipt = receipt.clone();
-    if let Some(home) = home {
-        let folders = &mut receipt.not_tracked.outside_folders;
-        folders.retain(|folder| !Path::new(folder).starts_with(home));
-    }
-    receipt
 }
 
 /// The text blocks of a reply, joined. Tool calls show as their own steps.
@@ -8752,6 +8743,10 @@ mod tests {
         let folders = [
             format!("{home}/temp/{}", manifest.session_id),
             format!("{home}/cache/dates"),
+            format!(
+                "/private/var/folders/x/T/halter-session-{}",
+                manifest.session_id
+            ),
             "/srv/data".to_owned(),
         ];
         let mut boundary = os_boundary();
@@ -8782,6 +8777,7 @@ mod tests {
         let page: String = page.iter().map(ToString::to_string).collect();
         assert!(page.contains("/srv/data"), "{page}");
         assert!(!page.contains(home), "{page}");
+        assert!(!page.contains("/private/var/folders"), "{page}");
 
         state.take_event(Event::Recorded(rewound.expect("line 19 is the rewind")));
         let Some(Item::Rewound { receipt, .. }) = state.items.last() else {

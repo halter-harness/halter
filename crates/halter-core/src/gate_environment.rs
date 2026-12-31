@@ -62,6 +62,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
+            apple_folders: None,
         };
         let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),

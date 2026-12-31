@@ -219,6 +219,9 @@ impl SessionSandbox {
             let variable = (SKILLS_VARIABLE.into(), resolved(skills).into_os_string());
             environment.passed.push(variable);
         }
+        if let Some(folders) = &paths.apple_folders {
+            environment = environment.with_apple_folders(folders.name());
+        }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
         let file_reader = FileReader::sandboxed(program.clone());
@@ -1036,6 +1039,7 @@ mod tests {
     use crate::network_use::HostRefusal;
     use crate::policy::{ProjectExtensions, SourcedRule};
     use crate::request_target::connect_target;
+    use crate::sandbox::apple_folders::{AppleFolders, FOLDER_NAME_VARIABLE};
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -1048,6 +1052,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
+            apple_folders: None,
         }
     }
 
@@ -1404,6 +1409,43 @@ mod tests {
         for asked_for in [name, "kern.hv_vmm_present"] {
             assert!(!server.profile().contains(asked_for), "{asked_for}");
         }
+    }
+
+    #[test]
+    fn commands_are_told_of_their_folders_for_apples_programs_and_a_server_is_not() {
+        let (temporary, cache) = (Path::new("/no-such-user/T"), Path::new("/no-such-user/C"));
+        let paths = SessionPaths {
+            apple_folders: Some(AppleFolders::new("s1", temporary, cache)),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy::default();
+        let users = [(FOLDER_NAME_VARIABLE.into(), "of-the-user".into())];
+        let access = WorkspaceAccess::Writable;
+        let sandbox =
+            SessionSandbox::new(program, &paths, &policy, &[], users.clone(), access).unwrap();
+        let told = sandbox.passed_value(FOLDER_NAME_VARIABLE);
+        assert_eq!(told.as_deref(), Some("halter-session-s1"));
+
+        let settings = LocalServer {
+            command: vec!["/bin/sh".to_owned()],
+            credentials: Vec::new(),
+            hosts: Vec::new(),
+            workspace: ServerWorkspace::None,
+            read: Vec::new(),
+        };
+        let install = ExtensionInstall::read(&settings.command, &[], OsStr::new("")).unwrap();
+        let server = ServerProgram {
+            name: "example",
+            settings: &settings,
+            install: &install,
+            password: ProxyPassword::new([7; 16]),
+        };
+        let server = sandbox.for_server(server, &policy, users).unwrap();
+        let mut names = server.environment.iter().map(|(name, _)| name);
+        assert!(names.all(|name| name != FOLDER_NAME_VARIABLE));
     }
 
     #[test]

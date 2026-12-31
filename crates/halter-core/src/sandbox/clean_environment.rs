@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::proxy::password::ProxyPassword;
 use crate::request_target::{read_host, split_port};
+use crate::sandbox::apple_folders::FOLDER_NAME_VARIABLE;
 
 /// Variables passed on as they are. None of them carries a secret.
 const PASSED: [&str; 21] = [
@@ -134,6 +135,17 @@ impl CleanEnvironment {
             *value = paths_that(value, &is_fit);
             !value.is_empty()
         });
+        self
+    }
+
+    /// This environment for commands whose folders for Apple's programs have the name `name`. A
+    /// value that Halter has itself is replaced, so it is neither passed nor held back.
+    #[must_use]
+    pub(crate) fn with_apple_folders(mut self, name: &str) -> CleanEnvironment {
+        self.passed.retain(|(set, _)| set != FOLDER_NAME_VARIABLE);
+        self.held_back.retain(|set| set != FOLDER_NAME_VARIABLE);
+        self.passed.push((FOLDER_NAME_VARIABLE.into(), name.into()));
+        self.passed.sort();
         self
     }
 
@@ -304,6 +316,21 @@ mod tests {
         );
         assert!(names(&environment).contains(&"EXAMPLE_TOKEN".to_owned()));
         assert_eq!(environment.held_back, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_name_of_the_folders_for_apples_programs_is_halters_and_not_the_users() {
+        let users = [(FOLDER_NAME_VARIABLE, "of-the-user")];
+        for also_pass in [vec![], vec![FOLDER_NAME_VARIABLE.to_owned()]] {
+            let environment = build(&users, &also_pass).with_apple_folders("halter-s1");
+            let set = environment.passed.iter();
+            let set: Vec<_> = set
+                .filter(|(name, _)| name == FOLDER_NAME_VARIABLE)
+                .collect();
+            assert_eq!(set, [&(FOLDER_NAME_VARIABLE.into(), "halter-s1".into())]);
+            assert_eq!(environment.held_back, Vec::<String>::new());
+            assert!(environment.passed.is_sorted());
+        }
     }
 
     #[test]

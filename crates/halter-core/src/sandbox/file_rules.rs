@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::nested_git::WatchedPlaces;
 use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
+use crate::sandbox::apple_folders::AppleFolders;
 use crate::sandbox::bare_repository::HEAD;
 use crate::sandbox::changeable_link::{
     follow_fixed_links, follow_links_outside, follow_unchangeable,
@@ -72,6 +73,8 @@ pub struct SessionPaths {
     pub skills: Option<PathBuf>,
     /// The profile file.
     pub profile: PathBuf,
+    /// The session's folders for Apple's programs, on macOS.
+    pub apple_folders: Option<AppleFolders>,
 }
 
 /// What the user's policy adds to the built-in rules.
@@ -241,6 +244,8 @@ pub struct FileRules {
     pub temp: PathBuf,
     /// Other writable folders, such as the project's cache folder and the policy's extras.
     pub writable: Vec<PathBuf>,
+    /// The session's own folders for Apple's programs. Writable. Empty but on macOS.
+    pub apple_folders: Vec<PathBuf>,
     /// Folders a command may read inside a hidden folder, such as the session's saved
     /// outputs inside Halter's home.
     pub readable: Vec<PathBuf>,
@@ -302,6 +307,12 @@ impl FileRules {
         if !paths.sessions.starts_with(&paths.halter_home) {
             hidden.push(paths.sessions.clone());
         }
+        let apple_folders: Vec<PathBuf> = paths
+            .apple_folders
+            .iter()
+            .flat_map(AppleFolders::both)
+            .map(Path::to_owned)
+            .collect();
         // A session without --read-only can change the workspace of this one.
         let in_commands_reach = |folder: &Path| {
             // A Mac takes `Work` for `work`, and the rules have the name on disk.
@@ -309,6 +320,7 @@ impl FileRules {
             [&paths.workspace, &paths.temp]
                 .into_iter()
                 .chain(&writable)
+                .chain(&apple_folders)
                 .any(|writable| folder.starts_with(writable))
         };
         for path in hidden.iter().chain(&policy.hidden) {
@@ -329,6 +341,7 @@ impl FileRules {
             workspace_access,
             temp: paths.temp.clone(),
             writable,
+            apple_folders,
             readable: std::iter::once(paths.outputs.clone())
                 .chain(paths.skills.clone())
                 .chain(readable_programs(&paths.home))
@@ -384,8 +397,8 @@ impl FileRules {
         }
     }
 
-    /// Every writable folder: the workspace unless it is read-only, the temporary folder and
-    /// the others.
+    /// Every writable folder: the workspace unless it is read-only, the temporary folder, the
+    /// others and those for Apple's programs.
     pub fn all_writable(&self) -> impl Iterator<Item = &Path> {
         let workspace = match self.workspace_access {
             WorkspaceAccess::Writable => Some(self.workspace.as_path()),
@@ -395,11 +408,12 @@ impl FileRules {
             .into_iter()
             .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
+            .chain(self.apple_folders.iter().map(PathBuf::as_path))
     }
 
     /// Where a command could change the settings and hooks of Git repositories that the user works
     /// in, or none when the workspace is read-only and there is no other such folder. The temporary
-    /// and the cache folder are the session's own.
+    /// folder, the cache folder and those for Apple's programs are the session's own.
     pub(crate) fn git_places(&self) -> Option<WatchedPlaces> {
         // The cache is the first.
         let of_the_policy = self.writable.iter().skip(1);
@@ -463,6 +477,7 @@ impl FileRules {
             // it when the workspace lies below the real one.
             temp: store.join(STORE_TEMPORARY_FOLDER),
             writable: vec![store.to_owned()],
+            apple_folders: Vec::new(),
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: self.hidden.clone(),
@@ -613,6 +628,7 @@ fn resolved_paths(given: &SessionPaths) -> SessionPaths {
         outputs: resolved(&given.outputs),
         skills: given.skills.as_deref().map(resolved),
         profile: resolved(&given.profile),
+        apple_folders: given.apple_folders.as_ref().map(AppleFolders::resolved),
     }
 }
 
@@ -675,6 +691,7 @@ mod tests {
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
+            apple_folders: Vec::new(),
         }
     }
 
@@ -689,6 +706,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-home/someone/.halter/sessions/s1/outputs"),
             skills: None,
             profile: PathBuf::from("/no-such-home/someone/.halter/profile.toml"),
+            apple_folders: None,
         }
     }
 
@@ -750,6 +768,51 @@ mod tests {
         assert_eq!(searched(&both, WorkspaceAccess::ReadOnly), outside);
         assert_eq!(searched(&[], WorkspaceAccess::Writable), Some(Vec::new()));
         assert_eq!(searched(&[], WorkspaceAccess::ReadOnly), None);
+    }
+
+    /// The paths of a session with folders for Apple's programs, below a made-up place.
+    fn with_apple_folders() -> SessionPaths {
+        let (temporary, cache) = (Path::new("/no-such-user/T"), Path::new("/no-such-user/C"));
+        SessionPaths {
+            apple_folders: Some(AppleFolders::new("s1", temporary, cache)),
+            ..session_paths()
+        }
+    }
+
+    #[test]
+    fn every_command_may_write_the_sessions_folders_for_apples_programs_and_not_beside_them() {
+        let paths = with_apple_folders();
+        let policy = PolicyPaths::default();
+        for access in [WorkspaceAccess::Writable, WorkspaceAccess::ReadOnly] {
+            let rules = FileRules::for_session(&paths, &policy, access).unwrap();
+            for rules in [&rules, &rules.for_job(), &rules.read_only()] {
+                let writes = |path: &str| rules.is_written_by_commands(Path::new(path));
+                assert!(writes("/no-such-user/T/halter-session-s1/a.o"), "{rules:?}");
+                assert!(
+                    writes("/no-such-user/C/halter-session-s1/clang"),
+                    "{rules:?}"
+                );
+                assert!(!writes("/no-such-user/T/beside"), "{rules:?}");
+                assert!(!writes("/no-such-user/C/beside"), "{rules:?}");
+            }
+        }
+        let rules = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable).unwrap();
+        let store = rules.for_checkpoint_store(Path::new("/no-such-home/store"));
+        assert!(!store.is_written_by_commands(Path::new("/no-such-user/T/halter-session-s1/a.o")));
+    }
+
+    #[test]
+    fn the_folders_for_apples_programs_are_not_searched_for_repositories() {
+        let searched = |access| {
+            let rules =
+                FileRules::for_session(&with_apple_folders(), &PolicyPaths::default(), access);
+            rules
+                .unwrap()
+                .git_places()
+                .map(|places| places.also_searched)
+        };
+        assert_eq!(searched(WorkspaceAccess::Writable), Some(Vec::new()));
+        assert_eq!(searched(WorkspaceAccess::ReadOnly), None);
     }
 
     #[test]
@@ -1375,6 +1438,7 @@ mod tests {
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
+            apple_folders: Vec::new(),
         };
 
         let checked = rules.outside_writable("the halter binary", &link);
@@ -1412,6 +1476,7 @@ mod tests {
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
+            apple_folders: Vec::new(),
         };
 
         let checked = rules.outside_writable("the halter binary", &link);
