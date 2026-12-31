@@ -47,6 +47,10 @@ pub enum GrantError {
     /// Halter's environment holds no variable by that name.
     #[error("--grant {0}: the variable {0} is not set")]
     NotSet(String),
+    /// The value is empty or only spaces. A word that such a variable stands for is gone when a command
+    /// runs, so the command would read as another one than it is.
+    #[error("--grant {0}: the variable {0} is empty")]
+    Blank(String),
     /// The value holds a line break, which the mask could miss when a command prints it.
     #[error("--grant {0}: its value holds a line break, so it cannot be masked in output")]
     LineBreak(String),
@@ -67,7 +71,7 @@ impl Grants {
     /// A name in `uses` takes that use setting; any other is `Ask`. A name given twice counts
     /// once.
     ///
-    /// Fails for a name that is not set, that `hidden_env` holds back, that `passed` already
+    /// Fails for a name that is not set or blank, that `hidden_env` holds back, that `passed` already
     /// gives every command, or whose value holds a line break.
     pub fn new(
         names: &[String],
@@ -91,11 +95,11 @@ impl Grants {
             let value = current
                 .get(OsStr::new(name))
                 .ok_or_else(|| GrantError::NotSet(name.clone()))?;
-            if value
-                .as_encoded_bytes()
-                .iter()
-                .any(|&byte| byte == b'\n' || byte == b'\r')
-            {
+            let bytes = value.as_encoded_bytes();
+            if bytes.trim_ascii().is_empty() {
+                return Err(GrantError::Blank(name.clone()));
+            }
+            if bytes.iter().any(|&byte| byte == b'\n' || byte == b'\r') {
                 return Err(GrantError::LineBreak(name.clone()));
             }
             grants.push(Grant {
@@ -602,6 +606,8 @@ mod tests {
             (&["PATH"], GrantError::AlreadyPassed("PATH".to_owned())),
             (&["BROKEN"], GrantError::LineBreak("BROKEN".to_owned())),
             (&["CARRIAGE"], GrantError::LineBreak("CARRIAGE".to_owned())),
+            (&["EMPTY"], GrantError::Blank("EMPTY".to_owned())),
+            (&["SPACES"], GrantError::Blank("SPACES".to_owned())),
         ];
         for (names, expected) in cases {
             let refused = granted(
@@ -610,6 +616,8 @@ mod tests {
                     ("PATH", "/bin"),
                     ("BROKEN", "made-up\nvalue"),
                     ("CARRIAGE", "made-up\rvalue"),
+                    ("EMPTY", ""),
+                    ("SPACES", " \t "),
                 ],
                 names,
             )
