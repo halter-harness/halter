@@ -24,7 +24,18 @@ jobs:
     # took 13 minutes on one and more than 25 on another.
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: |
+          sw_vers
+          csrutil status || true
+          plain() { /usr/bin/getconf DARWIN_USER_TEMP_DIR; }
+          plain
+          /usr/bin/env DIRHELPER_USER_DIR_SUFFIX=halter-session-probe /usr/bin/getconf DARWIN_USER_TEMP_DIR
+          cat > probe.c <<'C'
+          #include <stdio.h>
+          #include <unistd.h>
+          int main(void) { char b[1024]; if (confstr(_CS_DARWIN_USER_TEMP_DIR, b, sizeof b)) puts(b); return 0; }
+          C
+          cc probe.c -o probe
+          echo "own program:"; ./probe
+          DIRHELPER_USER_DIR_SUFFIX=halter-session-probe ./probe
+          codesign -d --entitlements - /usr/bin/getconf || true
