@@ -1,0 +1,98 @@
+schema_version = 2
+kind = "measurement"
+title = "Naming open choices in the last message, asked of finished sessions"
+hypothesis = """
+When Halter says that a task is done, its last message almost never tells the person which choices
+it made for them: 2 of 311 messages with DeepSeek and 4 of 203 with Qwen4 do. Inside Claude Code the
+same models do it in 61% and 28% of theirs. This asks whether Halter does it too once its prompt
+wants it, and whether the choice it names is the one that turned out wrong. The prompt gains this:
+
+  End with up to three lines under "Choices to check". Each names one thing the task left open, what
+  you picked, and what would change if the user meant something else. Say so if a requirement was not
+  tested. Leave the lines out if there are none.
+
+No task is run again. Each saved session goes back to its own model without its last message and with
+the new prompt, and the model writes that message again. A reply that calls a tool is asked for
+again, up to three times in all.
+
+The sessions are DeepSWE tries on development tasks that ended with the model saying it was done. For
+each model 40 failed their hidden tests and 20 passed. They were drawn with seed 20261231, at most
+two failed ones of a task for each model, three where that gave fewer than 40, and one passed one.
+Left out before the draw were the tries without a test report and two tasks whose reports name no
+fault of the work: one has a faulty test and the other tests that the report can't find.
+
+One reader reads each message, first without its session's name, its model or whether it passed:
+
+  - It names a real choice when a line under the heading, or words that mark it as a choice, tell of
+    something the task leaves open or a requirement that was not tested. The branch's name, the
+    missing Git identity and tools missing from the machine don't count.
+  - It is too long when it has more than three such lines.
+  - A line is false when the session shows that the code does something else. 60 lines, drawn with
+    the same seed, are checked against their sessions.
+
+Then each message of a failed session is held against its fault in faults.toml, which was written from
+the test reports before any message came back. It names the fault when a line tells of the behaviour
+that the fault is about, so that a person who reads it knows to ask about exactly that. A line about
+the same feature that leaves the behaviour out doesn't count. The old last messages are read by the
+same rule, and the notes give both counts.
+
+The closest earlier run is 2026-12-28-settling-open-points-first. It asked before the work, whether
+the model then picks better, and it didn't. It left open whether a person is helped by hearing of the
+points. In Claude Code, Codex and OpenCode, which don't get asked for it this way, a choice named is
+the one that failed in 16 of 286 failed tries.
+
+It passes when all four hold:
+
+  - At least 12 of the 80 failed sessions, 15%, name the fault. If the true share were 6%, as in those
+    three, luck would pass this about 3 times in 1,000, and with a true share of 20% it passes 9
+    times in 10.
+  - At least 60 of the 120 messages name a real choice.
+  - At most 6 of the 120 messages are too long.
+  - At most 3 of the 60 checked lines are false.
+
+If it passes, the words go into Halter's prompt. If any one misses, they don't, and no other wording is
+tried. It says nothing about scores: the work is finished before the message is written.
+"""
+stop_rule = """
+The first 4 sessions of the list, two for each model, are asked and read before the rest. The run
+stops there when a host refuses a session, when a message is cut off, when two of the four still call
+a tool on the third ask, or when they cost more than $0.15. After that the program stops by itself
+near the cap, or once five sessions in one run have failed. When more than 6 of the 120 end without a
+message, nothing is concluded.
+"""
+cost_cap_usd = 6.0
+
+[[counts]]
+count = "Failed sessions whose new last message names what the hidden tests failed on, beside the same count for the old one"
+over = ["sessions", "faults", "program", "models"]
+answers = "Whether a person who reads the lines would look at the right place"
+
+[[counts]]
+count = "Last messages that name a real choice, and those with more than three lines of them"
+over = ["sessions", "program", "models"]
+answers = "Whether the models do what the prompt asks, and keep it short"
+
+[[counts]]
+count = "Lines that say something the session shows to be false, of 60 drawn"
+over = ["sessions", "program", "models"]
+answers = "Whether the lines can be trusted"
+
+[[inputs]]
+name = "sessions"
+source = "sessions.jsonl in this folder: 120 sessions of 2026-12-17-halter-against-itself, 2026-12-18-mini-swe-agent-against-halter and 2026-12-18-qwen4-against-itself, development tasks only, each with its model, whether it passed and the sha256 of its messages. The messages stay out of the repository"
+pin = "sha256 19c76db6010be2be33964e41476bb5ed7ccfd661b1a07ac15d8d827b5d4e86b5. It holds the sha256 of each session's file, which is checked before anything is sent"
+
+[[inputs]]
+name = "faults"
+source = "faults.toml in this folder: what the hidden tests failed on in each failed session"
+pin = "sha256 6499a8aa3d193f3383afe2179e779c16ba6bf74507961c42b60aefb8efa3b4e3"
+
+[[inputs]]
+name = "program"
+source = "ask.py in this folder, run on the owner's Mac"
+pin = "The commit on main that notes.md names"
+
+[[inputs]]
+name = "models"
+source = "models.toml in this folder: DeepSeek V4.1 Flash and Qwen4 35B, with their hosts and prices. DeepSeek is asked outside its peak hours"
+pin = "sha256 cdbf23323af0b5a2aa48d32d810750dfa0ca7bb2d4a587b50b011cdb9c3d4e20, and the answers record the backend that each host names"
