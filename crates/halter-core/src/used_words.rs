@@ -239,6 +239,22 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_a_credential_uses_up_no_words_of_the_command_refused_before_it() {
+        let text = "force push feature-x";
+        let [asked, answer] = reviewed(force_push(), ReviewAnswer::Deny, text);
+        let about_the_key = Entry::ApprovalRequested {
+            call_id: "call_1".to_owned(),
+            input_sha256: "0".repeat(64),
+            question: Question::Keys {
+                names: vec!["EX_KEY".to_owned()],
+            },
+        };
+        let yes = decided(Decision::Allowed, DecidedBy::Person);
+        let lines = record([said(text), asked, answer, about_the_key, yes]);
+        assert_eq!(words_left(&lines, &force_push()), [text]);
+    }
+
+    #[test]
     fn an_allow_uses_up_the_message_for_the_same_kind_and_the_quote_for_every_other() {
         let [asked, answer] = allowed(force_push(), "\"Force push feature-x\"");
         let text = "Force  push feature-x, so overwrite its history. Then destroy the test stack.";
@@ -288,13 +304,7 @@ mod tests {
                 hosts: vec!["example.org".to_owned()],
             },
         };
-        let yes = Entry::ApprovalDecided {
-            call_id: "call_1".to_owned(),
-            decision: Decision::Allowed,
-            decided_by: DecidedBy::Person,
-            waited_ms: 0,
-            editor: None,
-        };
+        let yes = decided(Decision::Allowed, DecidedBy::Person);
         let lines = record([said(text), asked, refused, about_a_host, yes]);
         assert_eq!(words_left(&lines, &force_push()), [text]);
     }

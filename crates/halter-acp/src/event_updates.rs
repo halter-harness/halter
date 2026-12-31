@@ -202,6 +202,10 @@ impl EventUpdates {
                 "It had a question that only a person can answer, and your editor may answer by \
                  itself, so the answer is no.",
             ),
+            WhenAsked::Review if matches!(question, Question::Keys { .. }) => {
+                self.left_open = Some((call_id, question));
+                Some("It had a question for you, which Halter then asks again.")
+            }
             WhenAsked::Review => {
                 Some("It had a question for you, which the reviewer you set answers this time.")
             }
@@ -510,13 +514,17 @@ impl EventUpdates {
     fn asked(&mut self, call_id: String, question: Question) -> Option<Told> {
         self.hosts_asked = match &question {
             Question::Hosts { hosts } => hosts.clone(),
-            Question::Command { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {
-                Vec::new()
-            }
+            Question::Command { .. }
+            | Question::Keys { .. }
+            | Question::Folder { .. }
+            | Question::ToolCall { .. } => Vec::new(),
         };
         self.folder_asked = match &question {
             Question::Folder { folder } => Some(folder.clone()),
-            Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => None,
+            Question::Command { .. }
+            | Question::Keys { .. }
+            | Question::Hosts { .. }
+            | Question::ToolCall { .. } => None,
         };
         self.question(call_id, question)
     }
@@ -545,7 +553,9 @@ impl EventUpdates {
             allowed.extend_from_slice(&self.hosts_allowed);
             boundary.writable.extend_from_slice(&self.folders_opened);
         }
-        (self.when_asked == WhenAsked::Ask).then(|| {
+        let only_the_user =
+            self.when_asked == WhenAsked::Review && matches!(question, Question::Keys { .. });
+        (self.when_asked == WhenAsked::Ask || only_the_user).then(|| {
             let (called_with, job_ports) = self
                 .waiting(&call_id)
                 .map_or_else(Default::default, |call| {
@@ -1494,6 +1504,19 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_use_of_a_key_is_put_to_the_user_while_the_reviewer_answers() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Review);
+        let about_a_key = Question::Keys {
+            names: vec!["DEPLOY_TOKEN".to_owned()],
+        };
+        let told = updates.of(recorded(requested("call_1", about_a_key)));
+        assert!(matches!(&told[..], [Told::Question(_)]), "{told:?}");
+        updates.of(recorded(decided(Decision::Allowed)));
+        let told = updates.of(recorded(requested("call_1", about_a_command())));
+        assert!(!matches!(&told[..], [Told::Question(_)]), "{told:?}");
+    }
+
+    #[test]
     fn a_question_is_asked_in_a_session_whose_record_has_no_boundary() {
         let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let told = updates.of(recorded(requested("call_1", about_a_command())));
@@ -1533,6 +1556,11 @@ mod tests {
         let ask = WhenAsked::Ask;
         assert_eq!(left_open(about_a_command(), ask, false), again);
         assert_eq!(left_open(about_the_search(), ask, true), again);
+        let about_a_key = || Question::Keys {
+            names: vec!["DEPLOY_TOKEN".to_owned()],
+        };
+        assert_eq!(left_open(about_a_key(), ask, false), again);
+        assert_eq!(left_open(about_a_key(), WhenAsked::Review, false), again);
         assert_eq!(left_open(about_a_host(), ask, true), (None, false));
         assert_eq!(left_open(about_a_folder(), ask, true), (None, false));
         for (question, when_asked, part) in [

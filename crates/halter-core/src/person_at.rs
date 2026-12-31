@@ -12,7 +12,7 @@ pub enum PersonAt {
     /// answer.
     Editor(String),
     /// Perhaps at the editor of this name, which may also be set to say yes by itself. So it is
-    /// asked about commands and tool calls only: a yes to a new host or to an address nobody gave
+    /// asked about commands, tool calls and the first use of a key only: a yes to a new host or to an address nobody gave
     /// could send the project's text anywhere.
     PerhapsEditor(String),
 }

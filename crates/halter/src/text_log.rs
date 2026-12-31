@@ -588,6 +588,10 @@ fn approval_requested(question: &Question) -> String {
                 found.join("; ")
             )
         }
+        Question::Keys { names } => format!(
+            "  needs a decision on the first use of: {}\n",
+            shown(&names.join(", "))
+        ),
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
             format!(

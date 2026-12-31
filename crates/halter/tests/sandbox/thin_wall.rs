@@ -182,13 +182,15 @@ fn a_program_behind_the_wall_reaches_no_tmux_of_the_user() {
     let move_it = format!("mv {} {} 2>/dev/null", socket.display(), moved.display());
     home.behind_the_wall(&move_it);
     let stayed = !moved.exists() && socket.exists();
-    let _ = fs::remove_file(&socket);
+    let removed = fs::remove_file(&socket);
     if is_new {
         // Another one can have begun in it since.
         let _ = fs::remove_dir(&folder);
     }
     assert_eq!([open, behind], ["reached", "closed"]);
     assert!(stayed, "the socket went to another place");
+    // The folder can be that of the user's own tmux, so nothing of the test may stay in it.
+    removed.unwrap();
 }
 
 /// `screen` runs any program for whoever can write in its named pipe.

@@ -31,6 +31,12 @@ pub enum Question {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         runs_unshown_code: bool,
     },
+    /// Whether commands of this session may be given these credentials, before the first command that
+    /// needs them. What the command does with them is a question of its own.
+    Keys {
+        /// The credentials' variable names, each once. Never their values.
+        names: Vec<String>,
+    },
     /// Whether to allow, for the rest of the session, hosts the proxy refused while the call
     /// ran. Asked after the command ended and before its result is written.
     Hosts {
@@ -69,6 +75,7 @@ impl Question {
                 need_a_certain_person(findings)
             }
             Question::Hosts { .. } | Question::Folder { .. } => true,
+            Question::Keys { .. } => false,
         }
     }
 }

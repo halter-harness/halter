@@ -1712,6 +1712,7 @@ impl State {
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
                 self.tell_of_the_web(record, line);
+                self.drop_question_of(call_id);
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
@@ -1927,6 +1928,18 @@ impl State {
         });
     }
 
+    /// Closes the question about the call `call_id`, if it is open. A resume can go on with a call
+    /// without an answer to the question from before.
+    fn drop_question_of(&mut self, call_id: &str) {
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|it| it.call_id == call_id)
+        {
+            self.question = None;
+        }
+    }
+
     /// Takes in the `line` that says how a tool call ended. The lines before it are in `record`.
     fn call_ended(&mut self, record: &[Line], line: &Line) {
         if let Entry::ToolCallFinished {
@@ -1941,6 +1954,7 @@ impl State {
             ..
         } = &line.entry
         {
+            self.drop_question_of(call_id);
             let is_of_a_job = |call: &Call| call.id == *call_id && call.name == "job";
             let is_done = *status == ToolStatus::Completed && self.calls.iter().any(is_of_a_job);
             let is_app = page.as_ref().is_some_and(|page| page.kind == PageKind::App);
@@ -3440,7 +3454,10 @@ impl State {
         let command = call.map_or_else(String::new, |call| match (question, &call.command) {
             // Another tool may have an argument that is called `command` too.
             (
-                Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. },
+                Question::Command { .. }
+                | Question::Keys { .. }
+                | Question::Hosts { .. }
+                | Question::Folder { .. },
                 Some(command),
             ) => command.clone(),
             _ => call.input.clone(),
@@ -4947,7 +4964,7 @@ impl State {
         match (question, set) {
             (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
-            | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
+            | (Question::Keys { .. } | Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
             (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
             (_, Some(WhenAsked::Allow | WhenAsked::Refuse | WhenAsked::Wait)) => false,
         }
@@ -8027,6 +8044,22 @@ mod tests {
             state.take_event(line(3, "00:02.000", "approval_requested", fields));
             assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
         }
+    }
+
+    #[test]
+    fn a_call_that_goes_on_without_an_answer_closes_its_own_question_only() {
+        let started = |call_id: &str| {
+            let fields = serde_json::json!({
+                "call_id": call_id, "name": "shell", "input": {"command": "ls"}
+            });
+            line(9, "00:04.000", "tool_call_started", fields)
+        };
+        let mut state = answered_by(WhenAsked::Ask);
+        stop_a_command(&mut state);
+        state.take_event(started("call_other"));
+        assert!(state.question.is_some());
+        state.take_event(started("call_7"));
+        assert!(state.question.is_none());
     }
 
     #[test]

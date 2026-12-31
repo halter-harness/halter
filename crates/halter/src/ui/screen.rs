@@ -1494,7 +1494,7 @@ fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
         | Asking::Copy
         | Asking::Push
         | Asking::Install => theme.red,
-        Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
+        Asking::Keys | Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
 
@@ -6982,6 +6982,36 @@ pub(crate) mod tests {
                 assert_eq!(shows_the_key, offers && fits, "{screen}");
                 assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
                 assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_key_names_it_above_the_command_that_needs_it() {
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let mut state = waiting();
+            let command = "npm publish --access public";
+            let input = json!({ "command": command, "grants": ["NPM_TOKEN"] });
+            state.take_event(reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[("call_7", "shell", input)],
+            ));
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "approval_requested",
+                json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "keys", "names": ["NPM_TOKEN"]}
+                }),
+            ));
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("key-question{size}"), &buffer);
+            for part in ["NPM_TOKEN", "npm publish", "keep it from them"] {
+                assert!(text(&buffer).contains(part), "{part}");
             }
         }
     }
