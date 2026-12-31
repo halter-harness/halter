@@ -39,8 +39,11 @@ nix = { version = "0.32", default-features = false }
 # Hears from macOS which files change. The system's own interface takes `unsafe` code, which Halter
 # has none of.
 notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
+percent-encoding = "2.3"
 # Tells whether a process on macOS is stopped and which files it has open, which nix does not offer.
 proc_pidinfo = "0.1.4"
+# Reads Markdown. A page is made from its events, so nothing the model wrote reaches one as HTML.
+pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 ratatui-textarea = { version = "0.9", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13", default-features = false }
