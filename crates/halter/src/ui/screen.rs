@@ -4351,6 +4351,12 @@ pub(crate) mod tests {
         };
         assert_eq!(said(sentence.len()), sentence);
         assert_eq!(said(sentence.len() - 1), "1 model call. esc twice: stop");
+        // The line keeps a margin on both sides of them.
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:44.000"), width, &LOOK).to_string();
+        let fits = sentence.len() + 2 * MARGIN;
+        assert!(line(fits).contains(sentence), "{}", line(fits));
+        assert!(!line(fits - 1).contains(sentence), "{}", line(fits - 1));
     }
 
     #[test]

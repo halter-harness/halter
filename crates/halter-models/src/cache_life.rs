@@ -126,6 +126,7 @@ mod tests {
     fn no_time_is_made_up_where_the_provider_states_none() {
         for (url, id) in [
             ("https://api.deepseek.com", "deepseek-flash"),
+            ("https://api.openai.com/v1", "gpt-5.5"),
             ("https://openrouter.ai/api/v1", "openai/gpt-6"),
             ("https://api.moonshot.ai/v1", "kimi-k2.5"),
             ("http://localhost:8080/v1", "gpt-6"),
