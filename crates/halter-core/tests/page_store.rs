@@ -221,7 +221,11 @@ async fn the_pages_of_a_project_share_its_room() {
             gone
         ]
     );
-    // A page that lost every version goes on with its numbers.
+    // A page that lost every version leads nowhere, and goes on with its numbers.
+    assert_eq!(store.newest(&a.page).unwrap(), None);
+    let address = "http://127.0.0.1:1/open/made-up";
+    let to_reach = store.file_to_reach(&a.page, address, &project.clock);
+    assert_eq!(to_reach.await.unwrap(), None);
     let again = project.keep(&store, sized("/a.md", 1)).await;
     assert_eq!((again.page, again.version), (a.page, 3));
 }
@@ -438,6 +442,8 @@ async fn a_name_from_elsewhere_leads_to_no_other_file() {
         .keep(&store, page("/work/..é/ü.$(x) y.tar.md", "salt"))
         .await;
     assert!(odd.page.starts_with("----x--y-tar-"), "{}", odd.page);
+    assert_eq!(store.title(&odd.page, 1).unwrap(), "About salt");
+    assert_eq!(store.title(&around, 1).unwrap(), around);
     assert!(store.content(&odd.page, 1).unwrap().is_some());
 }
 
@@ -563,4 +569,30 @@ async fn only_one_halter_at_a_time_writes_the_file_for_the_browser() {
     };
     let (opened, ()) = tokio::join!(opening, letting_go);
     assert!(opened.unwrap().unwrap().exists());
+}
+
+#[tokio::test]
+async fn the_file_that_leads_to_a_page_goes_only_with_the_address_in_it() {
+    let project = Project::new();
+    let store = project.store();
+    let kept = project.keep(&store, page("/work/report.md", "one")).await;
+    assert_eq!(store.newest(&kept.page).unwrap(), Some(1));
+    let clock = &project.clock;
+    let address = |code: &str| format!("http://127.0.0.1:1/open/{code}");
+    let file = store.file_to_reach(&kept.page, &address("b"), clock).await;
+    let file = file.unwrap().unwrap();
+    for (name, code) in [(kept.page.as_str(), "a"), ("../kept", "b")] {
+        store
+            .remove_file_to_reach(name, &address(code), clock)
+            .await
+            .unwrap();
+        assert!(file.exists(), "{name} {code}");
+    }
+    for _ in 0..2 {
+        store
+            .remove_file_to_reach(&kept.page, &address("b"), clock)
+            .await
+            .unwrap();
+        assert!(!file.exists());
+    }
 }

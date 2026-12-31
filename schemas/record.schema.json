@@ -4973,12 +4973,17 @@
           "const": "opened"
         },
         {
+          "description": "It is open in the user's browser already, and changes there to this version.",
+          "type": "string",
+          "const": "changed"
+        },
+        {
           "description": "It opens when the user presses a key.",
           "type": "string",
           "const": "on_key"
         },
         {
-          "description": "Its browser didn't start.",
+          "description": "The browser didn't start, or never came for the page.",
           "type": "string",
           "const": "failed"
         },

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::approval::Decision;
@@ -58,6 +59,7 @@ use crate::show_setup::show_for_a_resume;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
+use crate::ui::page_browser::PageBrowser;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{
@@ -85,6 +87,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         flag,
         extension_notices,
         credentials: _,
+        pages: _,
     } = get_ready(
         &sessions_dir,
         AskedOfAResume {
@@ -96,6 +99,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
             decision: resume_decision(args.allow, args.refuse),
             no_checkpoints: args.no_checkpoints,
             caps: &args.common.caps,
+            page_browser: None,
         },
     )?;
     setup.check = args.common.check;
@@ -142,6 +146,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) extension_notices: Vec<String>,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
+    /// What opens its pages, when it can show some.
+    pub(crate) pages: Option<Arc<PageBrowser>>,
 }
 
 impl ReadyToResume {
@@ -193,6 +199,8 @@ pub(crate) struct AskedOfAResume<'a> {
     pub(crate) no_checkpoints: bool,
     /// The flags that set its caps.
     pub(crate) caps: &'a CapArgs,
+    /// What opens its pages already, when this Halter opens it again.
+    pub(crate) page_browser: Option<Arc<PageBrowser>>,
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
@@ -217,23 +225,14 @@ pub(crate) fn get_ready(
 
 /// Opens the session and checks all it needs, as [`get_ready`] says.
 fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToResume, Outcome> {
-    let AskedOfAResume {
-        session_id,
-        granted,
-        additions,
-        when_asked: flag,
-        person,
-        decision,
-        no_checkpoints,
-        caps,
-    } = asked;
+    let (session_id, granted) = (asked.session_id, asked.granted);
     let credentials = Credentials::of_this_user();
-    let prepare_to_run = prepare_where(person.clone(), &credentials);
+    let prepare_to_run = prepare_where(asked.person.clone(), &credentials);
     let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         let session = ForSession::of(session_id, setting_of(sandbox));
-        who_answers(flag, policy, &session, &person, now)
+        who_answers(asked.when_asked, policy, &session, &asked.person, now)
     };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
@@ -258,10 +257,16 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     }
     let (when_asked, reviewer) = who.map_or_else(|| who_answers(&policy, sandbox), Ok)?;
     let hooks = hooks.map_or_else(|| hooks_for_a_session(&policy, sandbox), Ok)?;
-    let (model, reviewer) = both_models(stopped.manifest(), &policy, sandbox, &person, reviewer)?;
+    let (model, reviewer) = both_models(
+        stopped.manifest(),
+        &policy,
+        sandbox,
+        &asked.person,
+        reviewer,
+    )?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
-        checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
+        checkpoint_setup(asked.no_checkpoints, &policy, workspace, sandbox);
     let servers = servers_for_a_resume(&policy, sandbox, &credentials, stopped.manifest());
     let fallback = reviewer.as_ref().ok().map(|reviewer| reviewer.fallback);
     let web = web_tools_for_a_resume(
@@ -269,22 +274,24 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         sandbox,
         &credentials,
         &stopped,
-        AskingAboutSearch::in_a_session(&person, when_asked, fallback),
-        decision.as_ref(),
+        AskingAboutSearch::in_a_session(&asked.person, when_asked, fallback),
+        asked.decision.as_ref(),
     );
-    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &person)?;
+    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &asked)?;
     let added = given(
-        additions,
+        asked.additions,
         &policy,
         sandbox,
         &credentials,
         &mut stopped,
         &model,
-        &person,
+        &asked.person,
     )?;
     let setup = ResumeSetup {
-        refuses_unreadable: refuses_unreadable(flag),
-        limits: caps.limits(&stopped.manifest().profile.model, &policy, &person),
+        refuses_unreadable: refuses_unreadable(asked.when_asked),
+        limits: asked
+            .caps
+            .limits(&stopped.manifest().profile.model, &policy, &asked.person),
         halter: build_info(),
         clock: SystemClock,
         when_asked,
@@ -294,29 +301,30 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         os_sandbox,
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
-        person,
-        decision,
+        person: asked.person,
+        decision: asked.decision,
         check: None,
         skills: skills.usable,
         added_tools: [servers.tools, web.tools, own.tools, added.tools].concat(),
         hooks,
     };
+    let notices = [
+        skills.notices,
+        servers.notices,
+        web.notices,
+        own.notices,
+        added.notices,
+    ];
     Ok(ReadyToResume {
         stopped,
         setup,
         model,
         reviewer,
         no_checkpoints,
-        flag,
-        extension_notices: [
-            skills.notices,
-            servers.notices,
-            web.notices,
-            own.notices,
-            added.notices,
-        ]
-        .concat(),
+        flag: asked.when_asked,
+        extension_notices: notices.concat(),
         credentials,
+        pages: own.pages,
     })
 }
 
@@ -360,18 +368,20 @@ struct OwnTools {
     tools: Vec<AddedTool>,
     /// Why it goes on without one that the user may miss.
     notices: Vec<String>,
+    /// What opens the pages that the session shows, when it can show some.
+    pages: Option<Arc<PageBrowser>>,
 }
 
-/// Halter's own tools for the session `stopped`, by the policy as it is now.
+/// Halter's own tools for the session `stopped`, by the policy as it is now and what was `asked`.
 fn own_tools(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     stopped: &StoppedSession,
     model: &Adapter,
     sessions_dir: &Path,
-    person: &PersonAt,
+    asked: &AskedOfAResume,
 ) -> Result<OwnTools, Outcome> {
-    let manifest = stopped.manifest();
+    let (manifest, person) = (stopped.manifest(), &asked.person);
     let session_id = &manifest.session_id;
     let folder = sessions_dir.join(session_id);
     let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
@@ -384,7 +394,14 @@ fn own_tools(
         Ok(advisor) => (advisor, None),
         Err(why) => (None, Some(why)),
     };
-    let show = show_for_a_resume(sandbox, manifest, &folder, person);
+    let show = show_for_a_resume(
+        sandbox,
+        manifest,
+        &folder,
+        person,
+        asked.page_browser.clone(),
+    );
+    let (show, pages) = show.unzip();
     let tools = view
         .into_iter()
         .chain(show)
@@ -393,6 +410,7 @@ fn own_tools(
     Ok(OwnTools {
         tools: tools.chain(advisor).collect(),
         notices: no_advisor.into_iter().collect(),
+        pages,
     })
 }
 

@@ -130,8 +130,12 @@ pub(crate) fn page_lines(
 fn page_state(opening: PageOpening, key: Option<&str>) -> String {
     let (state, on_key) = match opening {
         PageOpening::Opened => ("Opened in your browser.", "opens it again."),
+        PageOpening::Changed => (
+            "It went to the page open in your browser.",
+            "opens it again.",
+        ),
         PageOpening::OnKey => ("It didn't open by itself.", "opens it in your browser."),
-        PageOpening::Failed => ("Your browser didn't start.", "tries again."),
+        PageOpening::Failed => ("Your browser didn't open it.", "tries again."),
         PageOpening::NoBrowser => (
             "Halter can't open a browser here.",
             "says where the page is.",
@@ -1023,14 +1027,19 @@ mod tests {
                 "Opened in your browser.",
             ),
             (
+                PageOpening::Changed,
+                "It went to the page open in your browser. ctrl+s opens it again.",
+                "It went to the page open in your browser.",
+            ),
+            (
                 PageOpening::OnKey,
                 "ctrl+s opens it in your browser.",
                 "It didn't open by itself.",
             ),
             (
                 PageOpening::Failed,
-                "Your browser didn't start. ctrl+s tries again.",
-                "Your browser didn't start.",
+                "Your browser didn't open it. ctrl+s tries again.",
+                "Your browser didn't open it.",
             ),
             (
                 PageOpening::NoBrowser,
