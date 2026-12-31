@@ -22,9 +22,8 @@ pub struct TestCounts {
     /// Whether one line alone does not tell how the run went, so that a filter can hide the one that
     /// says it failed.
     pub(crate) in_parts: bool,
-    /// How many results they hold: of a pytest run, a Jest or Vitest run, a Go package or a Cargo test
-    /// program.
-    pub(crate) results: usize,
+    /// How many runs they tell of in one line each, as pytest does.
+    pub(crate) runs_in_one_line: usize,
 }
 
 impl TestCounts {
@@ -41,7 +40,7 @@ impl TestCounts {
         self.packages_passed = self.packages_passed.saturating_add(other.packages_passed);
         self.run_failed |= other.run_failed;
         self.in_parts |= other.in_parts;
-        self.results += other.results;
+        self.runs_in_one_line += other.runs_in_one_line;
     }
 
     /// Adds `number` of what a summary line calls `name`.
@@ -91,7 +90,7 @@ fn pytest(line: &str) -> Option<TestCounts> {
     let seconds = time.split(' ').next()?.strip_suffix('s')?;
     seconds.parse::<f64>().ok()?;
     let mut counts = counted(items, ", ")?;
-    counts.results = 1;
+    counts.runs_in_one_line = 1;
     Some(counts)
 }
 
@@ -106,7 +105,6 @@ fn cargo(line: &str) -> Option<TestCounts> {
         let mut counts = all_counted(items)?;
         counts.run_failed = word == "FAILED";
         counts.in_parts = true;
-        counts.results = 1;
         return Some(counts);
     }
     let error = line.strip_prefix("error: ")?;
@@ -132,7 +130,6 @@ fn go_package(line: &str) -> Option<TestCounts> {
         "ok" => Some(TestCounts {
             packages_passed: u64::from(!package.ends_with("[no tests to run]")),
             in_parts: true,
-            results: 1,
             ..TestCounts::default()
         }),
         "FAIL" => Some(go_failure()),
@@ -202,13 +199,12 @@ fn too_little_coverage(line: &str) -> Option<TestCounts> {
     })
 }
 
-/// What the counts of test files say of the run. The tests in them have a line of their own. The run
-/// has its result here, since a file that could not be loaded is missing from that other line.
+/// What the counts of test files say of the run. The tests in them have a line of their own, which
+/// says nothing of a file that could not be loaded.
 fn of_files(files: TestCounts) -> TestCounts {
     TestCounts {
         run_failed: files.failed > 0,
         in_parts: true,
-        results: 1,
         ..TestCounts::default()
     }
 }

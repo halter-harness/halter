@@ -185,6 +185,7 @@ fn an_old_log_that_a_command_shows_is_not_taken_for_its_tests() {
         "cat old.log; uv pip install pytest",
         "cat notes/pytest",
         "docker logs ci",
+        "docker ps",
         "docker compose logs web",
     ] {
         assert_eq!(counts(command, log), None, "{command}");

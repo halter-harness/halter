@@ -123,7 +123,7 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
                     // Nobody can tell which of two runs a part belongs to.
                     direct_runs == 1 && !call.may_hide_its_failure
                 } else {
-                    tests.results >= direct_runs
+                    tests.runs_in_one_line >= direct_runs
                 }
             })
     };
