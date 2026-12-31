@@ -474,7 +474,7 @@ fn cache_time_on_the_page(state: &State, facts: &Facts, now: Timestamp) -> Optio
     // the last one had not.
     let next = conversation_tokens(state.lines());
     let prices = model.prices.as_ref().zip(next);
-    let price_of_a_miss = prices.map(|(prices, tokens)| price_of_a_cache_miss(prices, tokens));
+    let price_of_a_miss = prices.map(|(prices, tokens)| price_of_a_cache_miss(prices, tokens, now));
     Some(time.sentences(used.request_tokens, price_of_a_miss))
 }
 
@@ -2127,6 +2127,7 @@ pub(crate) mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
+    use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
     use halter_core::profile::{LongPromptPrices, Prices};
@@ -2152,6 +2153,7 @@ pub(crate) mod tests {
                     cache_read: 0.0,
                     cache_write: 0.0,
                     long_prompts: Vec::new(),
+                    peak_hours: Vec::new(),
                 }),
                 reads_pictures: Some(true),
                 cache_life: None,
@@ -2857,6 +2859,32 @@ pub(crate) mod tests {
         let next = used.request_tokens + 60;
         assert!(said(next - 1).contains(&long), "{long}");
         assert!(!said(next).contains(&long), "{long}");
+    }
+
+    #[test]
+    fn a_conversation_out_of_the_cache_is_read_again_at_the_price_of_a_peak_hour() {
+        let state = finished();
+        let used = state.cache_use.expect("the call used the cache");
+        let mut facts = facts_with(FIVE_MINUTES);
+        let day = at("07:00.000").to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let prices = facts.model.prices.as_mut().expect("the model has prices");
+        // At a million dollars per million tokens, the cost is the count.
+        (prices.input, prices.cache_read, prices.cache_write) = (1_000_000.0, 0.0, 0.0);
+        let more_at = |facts: &Facts| {
+            cache_time_on_the_page(&state, facts, at("07:00.000")).expect("the cache has a time")
+        };
+        let usual = format!("about ${}.0000 more", used.request_tokens);
+        assert!(more_at(&facts).contains(&usual), "{usual}");
+
+        let prices = facts.model.prices.as_mut().expect("the model has prices");
+        prices.peak_hours.push(PeakHours {
+            days: vec![day.date().weekday().into()],
+            from: TimeOfDay::START,
+            to: TimeOfDay::END,
+            factor: 2.0,
+        });
+        let twice = format!("about ${}.0000 more", used.request_tokens * 2);
+        assert!(more_at(&facts).contains(&twice), "{twice}");
     }
 
     #[test]

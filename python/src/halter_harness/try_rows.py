@@ -23,13 +23,14 @@ MOST_TRACE_BYTES = 1 << 28
 def price_table(profile: Mapping[str, Any]) -> dict[str, float] | None:
     """Return a profile's prices per million tokens, or None when one is missing or no number.
 
-    A table with other prices for long prompts gives None too: a try's tokens are added up over its
-    calls, which no longer says how long each prompt was.
+    A table with other prices for long prompts or for peak hours gives None too: a try's tokens are
+    added up over its calls, which no longer says how long each prompt was or when it was sent.
     """
     table = profile.get("price_usd_per_million_tokens")
     if (
         not isinstance(table, dict)
         or "long_prompts" in table
+        or "peak_hours" in table
         or not all(
             isinstance(table.get(key), int | float) and not isinstance(table.get(key), bool)
             for key in PRICE_KEYS

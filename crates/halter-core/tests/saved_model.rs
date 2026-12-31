@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::model::{Effort, Provider};
+use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
 use halter_core::profile::{LongPromptPrices, Prices, Profile};
 use halter_core::saved_model::{SaveModelError, Saved, save_model};
 use jiff::Timestamp;
@@ -175,7 +176,7 @@ fn another_effort_of_the_saved_model_changes_only_that() {
 }
 
 #[test]
-fn the_prices_of_long_prompts_come_and_go_with_their_model() {
+fn the_prices_of_long_prompts_and_the_peak_hours_come_and_go_with_their_model() {
     let folder = Folder::with(PROFILE);
     let mut to = claude();
     let prices = Prices {
@@ -189,6 +190,12 @@ fn the_prices_of_long_prompts_come_and_go_with_their_model() {
             output: 2.5,
             cache_read: 0.05,
             cache_write: 0.625,
+        }],
+        peak_hours: vec![PeakHours {
+            days: vec![Day::Mon, Day::Sun],
+            from: TimeOfDay::START,
+            to: "04:30".to_owned().try_into().unwrap(),
+            factor: 1.5,
         }],
     };
     to.price_usd_per_million_tokens = Some(prices.clone());
@@ -205,28 +212,33 @@ fn the_prices_of_long_prompts_come_and_go_with_their_model() {
         cache_read: 0.1,
         cache_write: 1.25,
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     };
     to.price_usd_per_million_tokens = Some(same_for_all.clone());
     assert_eq!(saved(&to), Some(same_for_all));
 }
 
 #[test]
-fn prices_of_long_prompts_under_headings_of_their_own_are_left_to_the_user() {
-    let text = format!(
-        "{PROFILE}\n[[price_usd_per_million_tokens.long_prompts]]\nover_tokens = 1000\n\
-         input = 2.0\noutput = 4.0\ncache_read = 0.2\ncache_write = 2.0\n"
-    );
-    let folder = Folder::with(&text);
-    let without_prices = claude();
-    let mut with_long_prompts = Profile::from_toml(&text).unwrap();
-    "example-model-2".clone_into(&mut with_long_prompts.model.id);
-    for to in [without_prices, with_long_prompts] {
-        let refused = block_on(save_model(&folder.file(), &to, None, &clock()));
-        assert!(
-            matches!(refused, Err(SaveModelError::Layout(_))),
-            "{refused:?}"
-        );
-        assert_eq!(folder.text(), text);
+fn long_prompts_and_peak_hours_under_headings_of_their_own_are_left_to_the_user() {
+    for list in [
+        "[[price_usd_per_million_tokens.long_prompts]]\nover_tokens = 1000\n\
+         input = 2.0\noutput = 4.0\ncache_read = 0.2\ncache_write = 2.0\n",
+        "[[price_usd_per_million_tokens.peak_hours]]\ndays = [\"mon\"]\n\
+         from = \"01:00\"\nto = \"04:00\"\nfactor = 2.0\n",
+    ] {
+        let text = format!("{PROFILE}\n{list}");
+        let folder = Folder::with(&text);
+        let without_prices = claude();
+        let mut with_the_list = Profile::from_toml(&text).unwrap();
+        "example-model-2".clone_into(&mut with_the_list.model.id);
+        for to in [without_prices, with_the_list] {
+            let refused = block_on(save_model(&folder.file(), &to, None, &clock()));
+            assert!(
+                matches!(refused, Err(SaveModelError::Layout(_))),
+                "{refused:?}"
+            );
+            assert_eq!(folder.text(), text);
+        }
     }
 }
 
@@ -244,6 +256,7 @@ fn a_model_with_facts_of_its_own_brings_them_along() {
         cache_read: 0.0,
         cache_write: 0.0,
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     };
     to.price_usd_per_million_tokens = Some(free.clone());
     let text = folder.save(&to, None);

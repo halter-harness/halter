@@ -92,6 +92,7 @@ pub(crate) fn provider_on_this_machine(
             cache_read: 0.0,
             cache_write: 0.0,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         });
         let asks = match (&address, known) {
             _ if model.leaves_this_machine == Some(true) => Asks::EachTime,

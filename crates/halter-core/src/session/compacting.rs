@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::panic::resume_unwind;
 use std::time::Duration;
 
+use jiff::Timestamp;
+
 use super::{Event, Session, SessionError, in_time, send, unless_cancelled};
 use crate::active_path::active_path;
 use crate::changed_by_calls::snapshots_around;
@@ -93,6 +95,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt,
             ..
         } = self;
+        let started = clock.now();
         let call = in_time(model.call(&request, &sink), left, &*clock);
         let answer = unless_cancelled(call, inbox, log, &*clock, *prompt).await?;
         let ((notes, usage), ends) = match answer {
@@ -104,7 +107,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(Some(answer)) => (notes_and_usage(answer, of.limit), None),
         };
         let usage = usage.or_else(|| sink.usage_seen());
-        self.write_notes(notes, usage, keep).await?;
+        self.write_notes(notes, usage, started, keep).await?;
         Ok(ends.or_else(|| self.limits.reached(&self.used())))
     }
 
@@ -128,6 +131,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let request = self.request_for_notes(of.limit, None).await?;
             let (sink, _unread) = DeltaSink::channel();
             let left = self.limits.time_left(Duration::ZERO);
+            let started = self.clock.now();
             let call = in_time(self.model.call(&request, &sink), left, &self.clock);
             let (notes, usage) = tokio::select! {
                 biased;
@@ -138,7 +142,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 () = self.inbox.stopped_while_idle() => (Err(NotesFailure::Stopped), None),
             };
             let usage = usage.or_else(|| sink.usage_seen());
-            self.write_notes(notes, usage, None).await?;
+            self.write_notes(notes, usage, started, None).await?;
         }
         send(&self.log.events, Event::NotesDone).await;
         Ok(())
@@ -162,11 +166,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(request)
     }
 
-    /// Writes the line of a call for notes that has ended.
+    /// Writes the line of a call for notes that `started` then and has ended.
     async fn write_notes(
         &mut self,
         notes: Result<String, NotesFailure>,
         usage: Option<Usage>,
+        started: Timestamp,
         keep: Option<&str>,
     ) -> Result<(), SessionError> {
         let (text, failure) = match notes {
@@ -178,7 +183,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .map_or_else(String::new, |profile| profile.model.id.clone()),
             text,
             usage,
-            cost_usd: self.cost_of(usage.as_ref()),
+            cost_usd: self.cost_of(usage.as_ref(), started),
             failure,
             asked_to_keep: keep.map(str::to_owned),
         })

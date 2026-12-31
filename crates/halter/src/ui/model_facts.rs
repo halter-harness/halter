@@ -2,6 +2,7 @@
 
 use halter_core::profile::{Prices, Profile};
 use halter_models::{CacheLife, cache_life};
+use jiff::Timestamp;
 
 /// What the screen needs to know of a model, taken from its profile.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,10 +32,10 @@ impl ModelFacts {
     }
 }
 
-/// What a million tokens cost more in US dollars when a call reads a conversation of `tokens`
-/// without the cache.
-pub(crate) fn price_of_a_cache_miss(prices: &Prices, tokens: u64) -> f64 {
-    let prices = prices.for_a_prompt_of(tokens);
+/// What a million tokens cost more in US dollars when a call made `now` reads a conversation of
+/// `tokens` without the cache.
+pub(crate) fn price_of_a_cache_miss(prices: &Prices, tokens: u64, now: Timestamp) -> f64 {
+    let prices = prices.for_a_call(tokens, &(now..=now));
     // A provider that has no price of its own for writing to the cache takes the input's.
     prices.input.max(prices.cache_write) - prices.cache_read
 }
@@ -44,8 +45,10 @@ mod tests {
     use std::time::Duration;
 
     use halter_core::changed_profile::profile_now;
+    use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
     use halter_core::profile::LongPromptPrices;
     use halter_core::session::Event;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::ui::sample::session_started;
@@ -65,6 +68,9 @@ mod tests {
         );
     }
 
+    /// A Thursday.
+    const OFF_PEAK: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn a_cache_miss_costs_what_it_adds_to_a_read_from_the_cache() {
         let prices = |cache_write| Prices {
@@ -73,9 +79,10 @@ mod tests {
             cache_read: 0.5,
             cache_write,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         };
         for (cache_write, more) in [(3.75, 3.25), (0.0, 2.5)] {
-            let missed = price_of_a_cache_miss(&prices(cache_write), 1_000);
+            let missed = price_of_a_cache_miss(&prices(cache_write), 1_000, OFF_PEAK);
             assert!((missed - more).abs() < 1e-9, "{missed}");
         }
         let mut prices = prices(3.75);
@@ -86,8 +93,19 @@ mod tests {
             cache_read: 1.0,
             cache_write: 7.5,
         });
-        for (tokens, more) in [(1_000, 3.25), (1_001, 6.5)] {
-            let missed = price_of_a_cache_miss(&prices, tokens);
+        prices.peak_hours.push(PeakHours {
+            days: vec![Day::Fri],
+            from: TimeOfDay::START,
+            to: TimeOfDay::END,
+            factor: 2.0,
+        });
+        let a_day_later = OFF_PEAK + SignedDuration::from_hours(24);
+        for (tokens, now, more) in [
+            (1_000, OFF_PEAK, 3.25),
+            (1_001, OFF_PEAK, 6.5),
+            (1_001, a_day_later, 13.0),
+        ] {
+            let missed = price_of_a_cache_miss(&prices, tokens, now);
             assert!((missed - more).abs() < 1e-9, "{missed} for {tokens}");
         }
     }

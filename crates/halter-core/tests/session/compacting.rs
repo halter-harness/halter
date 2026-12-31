@@ -388,6 +388,34 @@ async fn notes_that_use_up_the_cost_cap_end_the_prompt_before_the_compaction() {
     assert_eq!(compactions(&ended.lines), []);
 }
 
+#[tokio::test]
+async fn notes_that_are_written_as_peak_hours_begin_cost_their_price() {
+    // The third call, for the notes, lasts from 09:04 to 09:06.
+    for (from, factor) in [("09:05", 10.0), ("09:07", 1.0)] {
+        let scratch = Scratch::new();
+        let clock = clock();
+        let mut script = two_turns_and_notes();
+        script.push(done("Done."));
+        let script = ScriptedModel::new(script);
+        let mut setup = setup(&scratch, limits(), &clock);
+        setup.profile = with_a_peak(from, "10:00");
+        setup.profile.model.window_tokens = Some(128_000);
+        let model = TwoMinutes { script, clock };
+        let handle = start(setup, "fix the dates".to_owned(), model, None).unwrap();
+        let ended = Running {
+            handle,
+            events: Vec::new(),
+        }
+        .end()
+        .await;
+        let cost = notes(&ended.lines)[0].2.unwrap();
+        assert!(
+            (cost - 0.000_98 * factor).abs() < 1e-12,
+            "{cost} from {from}"
+        );
+    }
+}
+
 /// A model that goes by its script and then never answers, after it reported some tokens.
 struct ThenSilent {
     script: ScriptedModel,

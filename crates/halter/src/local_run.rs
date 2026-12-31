@@ -21,6 +21,7 @@ pub(crate) fn fill_local(profile: &mut Profile) {
         cache_read: 0.0,
         cache_write: 0.0,
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     });
     profile.model.reads_pictures.get_or_insert(false);
 }

@@ -10,6 +10,7 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
 use halter_core::profile::Profile;
 use halter_core::recall::{Asked, RecallError, RecallFailure, RecalledSession, RecalledView};
 use halter_core::scripted_model::ScriptedModel;
@@ -304,7 +305,15 @@ async fn a_reply_that_takes_over_15_minutes_is_dropped_and_keeps_its_cost() {
     let record = session();
     let folder = SessionFolder::new("recall-late");
     let session = opened(&record, &folder);
-    let profile = profile(&record, "example-model-1");
+    let mut profile = profile(&record, "example-model-1");
+    // The reply is awaited from 09:00 to 09:15 on a Sunday, so its end is in these hours.
+    let prices = profile.price_usd_per_million_tokens.as_mut().unwrap();
+    prices.peak_hours.push(PeakHours {
+        days: vec![Day::Sun],
+        from: "09:10".to_owned().try_into().unwrap(),
+        to: TimeOfDay::END,
+        factor: 10.0,
+    });
     let clock = clock();
     let asked = question();
     let asking = session.ask(&Silent, &clock, &profile, &RecalledView::Whole, &asked);
@@ -316,5 +325,6 @@ async fn a_reply_that_takes_over_15_minutes_is_dropped_and_keeps_its_cost() {
     let answer = answer.unwrap();
     assert_eq!(answer.failure, Some(RecallFailure::TimedOut));
     assert_eq!((answer.usage, answer.took_ms), (USED, 900_000));
-    assert!(answer.cost_usd.unwrap() > 0.0);
+    let cost = answer.cost_usd.unwrap();
+    assert!((cost - 0.007).abs() < 1e-12, "{cost}");
 }

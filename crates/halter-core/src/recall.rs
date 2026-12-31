@@ -208,12 +208,13 @@ impl RecalledSession {
             Ok(reply) => (self.text_of(&reply, asked), calls_in(&reply), None),
             Err(failure) => (None, Vec::new(), Some(failure)),
         };
+        let prices = profile.price_usd_per_million_tokens.as_ref();
         Ok(Recalled {
             text,
             calls,
             failure,
             usage,
-            cost_usd: cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref()),
+            cost_usd: cost_usd(&usage, prices, &(started..=clock.now())),
             took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
         })
     }

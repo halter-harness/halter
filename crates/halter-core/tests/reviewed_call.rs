@@ -198,6 +198,21 @@ fn reviewer(model: TestModel, fallback: Fallback) -> Reviewer<TestModel> {
     }
 }
 
+/// The reviewer's profile with ten times the prices from a minute after the clock's start on, so
+/// that a review of 30 seconds that starts 45 seconds in is over in them.
+fn with_a_peak_soon() -> Profile {
+    let peak =
+        "peak_hours = [{ days = [\"sun\"], from = \"09:01\", to = \"10:00\", factor = 10 }]\n";
+    Profile::from_toml(&format!("{REVIEWER_PROFILE}{peak}")).expect("the profile is valid")
+}
+
+fn assert_costs_the_peak(cost: Option<f64>) {
+    assert!(
+        cost.is_some_and(|cost| (cost - 0.0182).abs() < 1e-12),
+        "{cost:?}"
+    );
+}
+
 #[expect(
     clippy::unnecessary_wraps,
     reason = "a script holds replies and failures side by side, so a reply comes as a Result"
@@ -485,10 +500,13 @@ async fn a_reply_that_is_not_an_answer_an_unbacked_allow_or_a_failed_call_goes_t
 async fn a_reviewer_silent_for_its_time_goes_to_the_person_with_its_tokens_kept() {
     let scratch = Scratch::new();
     let clock = clock();
+    clock.advance(Duration::from_secs(45));
+    let mut reviewer = reviewer(TestModel::Silent, Fallback::Person);
+    reviewer.profile = with_a_peak_soon();
     let mut running = Running::start(
         setup(&scratch, &clock, WhenAsked::Review),
         script(&["echo deploy"]),
-        reviewer(TestModel::Silent, Fallback::Person),
+        reviewer,
     );
     running
         .line_where(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
@@ -498,6 +516,7 @@ async fn a_reviewer_silent_for_its_time_goes_to_the_person_with_its_tokens_kept(
     let Entry::ApprovalReviewed {
         answer,
         usage,
+        cost_usd,
         took_ms,
         ..
     } = review.entry
@@ -511,6 +530,7 @@ async fn a_reviewer_silent_for_its_time_goes_to_the_person_with_its_tokens_kept(
         }
     );
     assert_eq!((usage, took_ms), (REVIEW_USAGE, 30_000));
+    assert_costs_the_peak(cost_usd);
     running
         .send(Command::Decide {
             call_id: "call_1".to_owned(),
@@ -1330,8 +1350,9 @@ async fn a_measured_review_takes_no_quote_from_what_came_with_a_message() {
 #[tokio::test]
 async fn a_measured_review_past_the_review_time_keeps_the_tokens_and_the_time() {
     let clock = clock();
-    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+    clock.advance(Duration::from_secs(45));
     let question = measured_question(vec![dbx_drop()]);
+    let profile = with_a_peak_soon();
 
     let review = measure_review(
         &TestModel::Silent,
@@ -1353,7 +1374,7 @@ async fn a_measured_review_past_the_review_time_keeps_the_tokens_and_the_time() 
     assert_eq!(measured.reply, None);
     assert_eq!(measured.quoted, None);
     assert_eq!(measured.usage, REVIEW_USAGE);
-    assert_eq!(measured.cost_usd, Some(0.00182));
+    assert_costs_the_peak(measured.cost_usd);
     assert_eq!(measured.took_ms, 30_000);
 }
 
