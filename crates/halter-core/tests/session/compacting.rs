@@ -168,6 +168,20 @@ async fn a_request_refused_as_too_long_is_compacted_and_tried_once_more() {
 }
 
 #[tokio::test]
+async fn a_refused_request_shows_that_a_long_output_has_less_room_than_the_window_says() {
+    let mut script = two_turns();
+    script.extend([
+        Err(ModelFailure::ContextTooLong),
+        asks("call_3", "seq 1 20000", 1_000, 100),
+        done("done"),
+    ]);
+    let (ended, _, _scratch) = run_with_window(Some(1_000_000), "fix the dates", script).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_kept(&ended.results().last().expect("three calls ran").2, 8192);
+}
+
+#[tokio::test]
 async fn a_request_refused_as_too_long_with_no_older_turn_ends_the_prompt() {
     let script = vec![
         asks("call_1", "echo one", 100_000, 100),

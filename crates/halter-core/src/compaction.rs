@@ -152,6 +152,15 @@ pub fn due_after_change(lines: &[Line], to: &ChangedProfile) -> Option<Compactio
     }
 }
 
+/// The most tokens that the session of `lines` is kept under, by the same limit as `due_before_turn`,
+/// also where nothing is compacted on its own. None when neither the profile nor a refusal tells.
+pub(crate) fn most_conversation_tokens(lines: &[Line]) -> Option<u64> {
+    own_limit(
+        profile_now(lines)?,
+        smallest_refused(lines, &active_path(lines)),
+    )
+}
+
 /// Puts `entry` at the end of `lines`, as if it had just been written.
 fn follow(lines: &mut Vec<Line>, entry: Entry) {
     let Some(last) = lines.last() else {
