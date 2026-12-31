@@ -82,6 +82,7 @@ fn a_piped_command_with_no_count_is_not_known_unless_it_only_shows_something() {
         ("find . -name '*.c' -exec wc -l {} + | tail", Ended),
         ("find . -name '*.c' -exec cc -c {} + | tail", NotKnown),
         ("find . -name '*.o' -delete | tail", NotKnown),
+        ("find . -exec ls {} + -delete | tail", NotKnown),
         ("find . -exec | tail", NotKnown),
         ("sed -n 1,5p notes.md | head", Ended),
         ("sed -i s/a/b/ notes.md | tail", NotKnown),
@@ -124,6 +125,14 @@ fn a_pipe_hides_no_exit_code_while_pipefail_is_set() {
     ] {
         assert_eq!(verdict(command, 0, ""), expected, "{command}");
     }
+}
+
+#[test]
+fn a_command_of_thousands_of_parts_is_read_like_a_short_one() {
+    let piped = format!("{}pytest | tail", "a|".repeat(30_000));
+    assert_eq!(verdict(&piped, 0, ""), NotKnown);
+    let nested = format!("{}ls | tail", "find -exec ".repeat(5_000));
+    assert_eq!(verdict(&nested, 0, ""), Ended);
 }
 
 #[test]
@@ -189,6 +198,11 @@ fn the_summary_of_pytest_is_read() {
         (
             "FAILED tests/test_dates.py::test_leap_year - assert 1 == 2",
             Some((0, 0, 0, 0, true)),
+        ),
+        // A number that no run has does not turn into none.
+        (
+            "18446744073709551615 failed, 1 failed in 0.1s\n1 failed in 0.1s",
+            Some((u64::MAX, 0, 0, 0, false)),
         ),
         ("2 skipped in 0.10s", None),
         ("FAILED to reach the server", None),

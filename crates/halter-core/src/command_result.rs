@@ -18,12 +18,8 @@ const SHOWING_PROGRAMS: [&str; 49] = [
     "wc", "yes",
 ];
 
-/// What `find` can do with a file beside showing it. A program stands after all but the first.
-const FIND_ACTIONS: [&str; 5] = ["-delete", "-exec", "-execdir", "-ok", "-okdir"];
-
-/// Programs that pass on the end of what they read. They hide no failure of a test program that
-/// tells of it in its last lines.
-const PROGRAMS_THAT_KEEP_THE_END: [&str; 3] = ["cat", "tail", "tee"];
+/// The words of `find` that start the program after them for the files it found.
+const FIND_STARTS: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
 
 /// How a command that ran to its end went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +115,7 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
     let has_passed = |call: &Call| {
         test_run(call) == Some(TestRun::Direct)
             && tests.is_some_and(|tests| {
-                tests.results >= direct_runs && (!tests.in_parts || keeps_the_end(&call.read_by))
+                tests.results >= direct_runs && (!tests.in_parts || !call.end_is_cut)
             })
     };
     let dropped = || walk.calls.iter().filter(|call| call.exit_code_is_dropped);
@@ -132,27 +128,31 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
     }
 }
 
-fn keeps_the_end(readers: &[String]) -> bool {
-    let keeps = |reader: &String| PROGRAMS_THAT_KEEP_THE_END.contains(&reader.as_str());
-    readers.iter().all(keeps)
-}
-
 /// Whether the program of `words` only shows something. `find` and `sed` can do more, and then what
 /// they do can fail.
-fn only_shows(words: &[Word]) -> bool {
-    let Some(Some(program)) = words.first() else {
-        return false;
-    };
-    let mut arguments = words[1..].iter().map(|word| word.as_deref().unwrap_or(""));
-    match program_name(program) {
-        "git" => git_only_reads(&words[1..]),
-        "find" => match arguments.position(|word| FIND_ACTIONS.contains(&word)) {
-            Some(action) => {
-                words[1 + action] != Some("-delete".to_owned()) && only_shows(&words[action + 2..])
+fn only_shows(mut words: &[Word]) -> bool {
+    loop {
+        let Some(Some(program)) = words.first() else {
+            return false;
+        };
+        let program = program_name(program);
+        let mut arguments = words[1..].iter().map(|word| word.as_deref().unwrap_or(""));
+        match program {
+            "git" => return git_only_reads(&words[1..]),
+            "find" => {
+                if arguments.clone().any(|word| word == "-delete") {
+                    return false;
+                }
+                let Some(start) = arguments.position(|word| FIND_STARTS.contains(&word)) else {
+                    return true;
+                };
+                words = &words[start + 2..];
             }
-            None => true,
-        },
-        "sed" => !arguments.any(|word| word.starts_with("-i") || word.starts_with("--in-place")),
-        program => SHOWING_PROGRAMS.contains(&program),
+            "sed" => {
+                return !arguments
+                    .any(|word| word.starts_with("-i") || word.starts_with("--in-place"));
+            }
+            program => return SHOWING_PROGRAMS.contains(&program),
+        }
     }
 }

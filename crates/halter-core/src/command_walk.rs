@@ -25,6 +25,10 @@ pub(crate) const DEEPEST_LEVEL: usize = 8;
 /// recurses once per block, so this bounds its stack, whatever the quoting.
 const MOST_OPENING_TOKENS: usize = 200;
 
+/// Programs that pass on the end of what they read. They hide no failure of a program that tells of
+/// it in its last lines.
+const PROGRAMS_THAT_KEEP_THE_END: [&str; 3] = ["cat", "tail", "tee"];
+
 /// One simple command: the program it really starts, after the wrappers in front of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Call {
@@ -42,8 +46,8 @@ pub(crate) struct Call {
     pub(crate) input: CallInput,
     /// Whether a pipe drops its exit code, as it does before its last part without `pipefail`.
     pub(crate) exit_code_is_dropped: bool,
-    /// The programs that come after it in its pipes, where one that can't be read has no name.
-    pub(crate) read_by: Vec<String>,
+    /// Whether a program after it in its pipes may leave out the end of what it prints.
+    pub(crate) end_is_cut: bool,
     /// What the whole command does when it fails.
     pub(crate) when_it_fails: WhenItFails,
 }
@@ -113,9 +117,10 @@ impl Walk {
         }
         match parse(text) {
             Ok(program) => {
-                let first = self.calls.len();
+                let mut last = self.calls.len();
                 for list in &program.complete_commands {
-                    self.can_go_unseen(first);
+                    self.can_go_unseen(last);
+                    last = self.calls.len();
                     self.walk_list(list, &CallInput::Inherited, level);
                 }
             }
@@ -148,25 +153,27 @@ impl Walk {
     }
 
     fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
-        let first = self.calls.len();
+        let mut last = self.calls.len();
         for CompoundListItem(and_or, separator) in &list.0 {
-            self.can_go_unseen(first);
+            self.can_go_unseen(last);
+            last = self.calls.len();
             self.walk_and_or(and_or, input, level);
             if matches!(separator, SeparatorOperator::Async) {
-                self.can_go_unseen(first);
+                self.can_go_unseen(last);
             }
         }
     }
 
     fn walk_and_or(&mut self, list: &AndOrList, input: &CallInput, level: usize) {
-        let first = self.calls.len();
+        let mut after_the_last_or = self.calls.len();
         for (operator, pipeline) in list {
             if matches!(operator, PipelineOperator::Or) {
-                for call in &mut self.calls[first..] {
+                for call in &mut self.calls[after_the_last_or..] {
                     if call.when_it_fails == WhenItFails::CommandFails {
                         call.when_it_fails = WhenItFails::AnotherRuns;
                     }
                 }
+                after_the_last_or = self.calls.len();
             }
             self.walk_pipeline(pipeline, input, level);
         }
@@ -174,15 +181,14 @@ impl Walk {
 
     fn walk_pipeline(&mut self, pipeline: &Pipeline, input: &CallInput, level: usize) {
         let (first, pipefail) = (self.calls.len(), self.pipefail);
+        let mut parts = Vec::new();
         for (index, command) in pipeline.seq.iter().enumerate() {
             let input = if index == 0 { input } else { &CallInput::Pipe };
-            let part = self.calls.len();
+            parts.push(self.calls.len());
             self.walk_part(command, input, level);
-            if index > 0 {
-                self.pipe_into(first, part, pipefail);
-            }
         }
-        if pipeline.seq.len() > 1 {
+        self.note_the_pipe(&parts, pipefail);
+        if parts.len() > 1 {
             // Each part ran in a shell of its own.
             self.pipefail = pipefail;
         }
@@ -191,22 +197,28 @@ impl Walk {
         }
     }
 
-    /// Notes that the calls from the one at `part` on read what those between it and `first` print.
-    fn pipe_into(&mut self, first: usize, part: usize, pipefail: bool) {
-        let (before, readers) = self.calls[first..].split_at_mut(part - first);
-        let mut names: Vec<String> = readers
-            .iter()
-            .map(|call| started_program(call).to_owned())
-            .collect();
-        if names.is_empty() {
-            names.push(String::new());
-        }
-        for call in before {
-            call.read_by.extend_from_slice(&names);
-            if !pipefail {
-                call.exit_code_is_dropped = true;
-                call.when_it_fails = WhenItFails::CanGoUnseen;
+    /// Notes on the calls of a pipe what its later parts do with their output and their exit codes.
+    /// `parts` holds where the calls of each part start. It goes through them once, from the end, since
+    /// a pipe can be as long as the longest command.
+    fn note_the_pipe(&mut self, parts: &[usize], pipefail: bool) {
+        let mut end_of_part = self.calls.len();
+        let mut end_is_cut = false;
+        for (after, start) in parts.iter().rev().enumerate() {
+            let calls = &mut self.calls[*start..end_of_part];
+            let keeps_the_end =
+                |call: &Call| PROGRAMS_THAT_KEEP_THE_END.contains(&started_program(call));
+            let cuts_the_end = calls.is_empty() || !calls.iter().all(keeps_the_end);
+            if after > 0 {
+                for call in calls {
+                    call.end_is_cut |= end_is_cut;
+                    if !pipefail {
+                        call.exit_code_is_dropped = true;
+                        call.when_it_fails = WhenItFails::CanGoUnseen;
+                    }
+                }
             }
+            end_is_cut |= cuts_the_end;
+            end_of_part = *start;
         }
     }
 
@@ -412,7 +424,7 @@ impl Walk {
             assignments,
             input,
             exit_code_is_dropped: false,
-            read_by: Vec::new(),
+            end_is_cut: false,
             when_it_fails: WhenItFails::CommandFails,
         });
     }

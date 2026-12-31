@@ -35,10 +35,10 @@ impl TestCounts {
     }
 
     fn add(&mut self, other: TestCounts) {
-        self.failed += other.failed;
-        self.errors += other.errors;
-        self.passed += other.passed;
-        self.packages_passed += other.packages_passed;
+        self.failed = self.failed.saturating_add(other.failed);
+        self.errors = self.errors.saturating_add(other.errors);
+        self.passed = self.passed.saturating_add(other.passed);
+        self.packages_passed = self.packages_passed.saturating_add(other.packages_passed);
         self.run_failed |= other.run_failed;
         self.in_parts |= other.in_parts;
         self.results += other.results;
@@ -47,9 +47,9 @@ impl TestCounts {
     /// Adds `number` of what a summary line calls `name`.
     fn count(&mut self, number: u64, name: &str) {
         match name {
-            "failed" | "subtests failed" => self.failed += number,
-            "error" | "errors" => self.errors += number,
-            "passed" => self.passed += number,
+            "failed" | "subtests failed" => self.failed = self.failed.saturating_add(number),
+            "error" | "errors" => self.errors = self.errors.saturating_add(number),
+            "passed" => self.passed = self.passed.saturating_add(number),
             _ => {}
         }
     }
