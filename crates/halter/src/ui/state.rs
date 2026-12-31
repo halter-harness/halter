@@ -3266,7 +3266,8 @@ impl State {
                     NoAnswerReason::TimedOut
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => self.ring(),
         }
     }

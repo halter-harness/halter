@@ -2796,7 +2796,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 result = &mut call => {
                     let (answered, usage) = match result {
                         Ok(reply) => (
-                            quoted_answer(&reply, &self.log.lines, findings),
+                            quoted_answer(
+                                &reply,
+                                &self.log.lines,
+                                findings,
+                                review.reviewer.words_count,
+                            ),
                             reply.usage.or_else(|| sink.usage_seen()),
                         ),
                         Err(_) => (
@@ -4861,6 +4866,7 @@ mod tests {
             .expect("the profile is valid"),
             fallback: Fallback::Person,
             send_files: true,
+            words_count: crate::used_words::WordsCount::Always,
         }
     }
 

@@ -215,15 +215,28 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
 /// Whether `part` appears in `text` without cutting a word of `text`: where `part` starts or
 /// ends with a letter, digit or underscore, the character of `text` beside it is none of those.
 fn holds_whole(text: &str, part: &str) -> bool {
+    first_whole(text, part).is_some()
+}
+
+/// The parts of `folded` before and after the first place where it holds `quote`, or none when it
+/// doesn't.
+pub(crate) fn around_quote(folded: &str, quote: &str) -> Option<(String, String)> {
+    let quote = folded_quote(quote);
+    let start = first_whole(folded, &quote)?;
+    let after = &folded[start + quote.len()..];
+    Some((folded[..start].to_owned(), after.to_owned()))
+}
+
+/// Where `part` first appears in `text` without cutting a word of it, as [`holds_whole`] says.
+fn first_whole(text: &str, part: &str) -> Option<usize> {
     let in_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let Some(first) = part.chars().next() else {
-        return false;
-    };
+    let first = part.chars().next()?;
     let open_start = !in_word(Some(first));
     let open_end = !in_word(part.chars().next_back());
     // Every start is tried, overlapping ones too, since an earlier match that cuts a word does
     // not rule out a later one that doesn't.
-    text.char_indices().any(|(start, _)| {
+    let mut starts = text.char_indices().map(|(start, _)| start);
+    starts.find(|&start| {
         text[start..].starts_with(part)
             && (open_start || !in_word(text[..start].chars().next_back()))
             && (open_end || !in_word(text[start + part.len()..].chars().next()))
