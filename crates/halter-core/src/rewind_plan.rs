@@ -904,7 +904,8 @@ mod tests {
     fn record(did: &[Did]) -> Vec<Line> {
         let started = |before: Option<&str>| {
             json!({"type": "tool_call_started", "call_id": "c", "name": "shell", "input": {},
-                "before_sha256": null, "after_sha256": null, "workspace_before": before})
+                "before_sha256": null, "after_sha256": null, "workspace_before": before,
+                "settled_by": "nothing_to_decide"})
         };
         let finished = |after: Option<&str>, late: bool| {
             json!({"type": "tool_call_finished", "call_id": "c", "status": "completed",
@@ -921,8 +922,7 @@ mod tests {
             ]
         };
         let both = "files_and_conversation";
-        let prompt = prompt();
-        let resumed = resumed();
+        let (prompt, resumed) = (prompt(), resumed());
         let mut job_call = started(None);
         job_call["name"] = json!("job");
         job_call["cannot_write_workspace"] = json!(true);

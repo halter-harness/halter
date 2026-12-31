@@ -17,6 +17,7 @@ use super::{
     Arrival, GatedCommand, MayStart, Session, SessionError, Shown, finished, last_snapshot, millis,
     unless_cancelled,
 };
+use crate::approval::SettledBy;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
@@ -169,11 +170,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             grants: &[],
             starts: Starts::Job { serves: &ports },
         };
-        let MayStart { before, reaches } = match self.pass_gate(&call_id, gated, allowed).await? {
+        let MayStart {
+            before,
+            reaches,
+            settled_by,
+        } = match self.pass_gate(&call_id, gated, allowed).await? {
             ControlFlow::Continue(may_start) => may_start,
             ControlFlow::Break(ends) => return Ok(ends),
         };
-        self.write(job_call_started(&call_id, &input)).await?;
+        self.write(job_call_started(&call_id, &input, Some(settled_by)))
+            .await?;
         let began = self.clock.awake();
         let job = next_job_number(&self.log.lines);
         let before = self.checkpoints.newest_before(before);
@@ -302,7 +308,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if recorded_job(&self.log.lines, call.job).is_none() {
             return self.refuse_unknown_job(call).await;
         }
-        self.write(job_call_started(&call.call_id, &call.input))
+        self.write(job_call_started(&call.call_id, &call.input, None))
             .await?;
         let began = self.clock.awake();
         let waits_for = call
@@ -322,7 +328,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if recorded_job(&self.log.lines, call.job).is_none() {
             return self.refuse_unknown_job(call).await;
         }
-        self.write(job_call_started(&call.call_id, &call.input))
+        self.write(job_call_started(&call.call_id, &call.input, None))
             .await?;
         let began = self.clock.awake();
         self.inbox.jobs.stop(call.job, JobEnding::StoppedByModel);
@@ -698,7 +704,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 }
 
 /// The intent line of a call to the job tool. What the job itself does has lines of its own.
-fn job_call_started(call_id: &str, input: &Value) -> Entry {
+/// `settled_by` is the check that let the command of a new job start.
+fn job_call_started(call_id: &str, input: &Value, settled_by: Option<SettledBy>) -> Entry {
     Entry::ToolCallStarted {
         call_id: call_id.to_owned(),
         name: JOB.to_owned(),
@@ -708,6 +715,7 @@ fn job_call_started(call_id: &str, input: &Value) -> Entry {
         workspace_before: None,
         server: None,
         cannot_write_workspace: true,
+        settled_by,
     }
 }
 
