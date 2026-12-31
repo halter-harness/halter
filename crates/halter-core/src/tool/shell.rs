@@ -74,6 +74,9 @@ pub(crate) use git_watch::SharedLook;
 // `{reason}` for why nothing was saved. They are fixed text the model sees, so the prompt
 // changelog lists them.
 
+/// What a result says in the place of the output of a command that printed nothing.
+pub(crate) const NO_OUTPUT: &str = "(no output)";
+
 /// The line for an output saved whole.
 pub(crate) const LEFT_OUT_SAVED_LINE: &str =
     "[{bytes} bytes left out. The full output is in $HALTER_OUTPUTS/{file}]";
@@ -1907,11 +1910,7 @@ fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
     if let Ending::CouldNotStart(_) = ending {
         return headline.to_string();
     }
-    let output = if output.is_empty() {
-        "(no output)"
-    } else {
-        output
-    };
+    let output = if output.is_empty() { NO_OUTPUT } else { output };
     format!("{headline}\n{output}")
 }
 

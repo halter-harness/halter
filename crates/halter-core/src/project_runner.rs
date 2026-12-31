@@ -65,16 +65,16 @@ pub(crate) fn is_project_runner(program: &str) -> bool {
 }
 
 /// Programs that run tests, by the names that stand in a command whatever starts them.
-const TEST_PROGRAMS: [&str; 5] = ["pytest", "py.test", "jest", "jest.js", "vitest"];
+pub(crate) const TEST_PROGRAMS: [&str; 5] = ["pytest", "py.test", "jest", "jest.js", "vitest"];
 
 /// Programs that start the program named after them, beside Python itself.
-const LAUNCHERS: [&str; 14] = [
+pub(crate) const LAUNCHERS: [&str; 14] = [
     "bunx", "coverage", "hatch", "node", "npx", "pdm", "pipenv", "pnpm", "poetry", "rye", "uv",
     "uvx", "xvfb-run", "yarn",
 ];
 
 /// Words that make a package manager fetch the program named after them, not run it.
-const FETCHING_WORDS: [&str; 5] = ["add", "i", "install", "pip", "remove"];
+pub(crate) const FETCHING_WORDS: [&str; 5] = ["add", "i", "install", "pip", "remove"];
 
 /// How a call runs tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

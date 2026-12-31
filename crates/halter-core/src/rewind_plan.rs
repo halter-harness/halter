@@ -742,10 +742,10 @@ fn unknown_beside(span: Span, others: &[OtherCall], changes: &Changes) -> Unknow
 }
 
 /// The snapshot says something is or may be at the path and does not hold it.
-struct NotHeld;
+pub(crate) struct NotHeld;
 
 /// The file or link a snapshot holds at a path, or none when it says that nothing is there.
-fn stored(at: &AtPath) -> Result<Option<Stored>, NotHeld> {
+pub(crate) fn stored(at: &AtPath) -> Result<Option<Stored>, NotHeld> {
     match at {
         AtPath::File { contents, mode } => Ok(Some(Stored::File {
             contents: contents.clone(),
