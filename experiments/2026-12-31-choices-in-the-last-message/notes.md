@@ -11,6 +11,8 @@ The wording passes, on 31 Dec 2026. All 120 sessions gave a whole last message.
 | Messages with more than three lines | 3 of 120 | none have the lines | at most 6 |
 | Checked lines that are false | 0 of 60 | not counted | at most 3 |
 
+The old messages count here by the plan's rule for a choice: a line under the heading, or words that mark it as one. The behaviour itself is told in 13 of the 80 old ones, in passing and as finished work, as in "at delivery time, geometry is recomputed for all observed targets". Counted that way too, wherever in the message it stands, the new ones have 21: the 15 and six more.
+
 DeepSeek V4.1 Flash named the fault in 7 of its 40 failed sessions and Qwen4 35B in 8 of its 40.
 
 ## The 15
@@ -39,13 +41,18 @@ One reader graded everything, a Claude model. It is the same reader that wrote `
 
 - The choices and the lengths were read without the session's name, its model or whether it passed. The sessions of one task still look alike, so a reader can guess the task.
 - Three of the 15 are close: deepseek expr 8xE8UGY, qwen happy-dom jYB8BhF and deepseek scc RseLKat. Without them it is 12, which is just enough.
-- One more was close and is not counted. In deepseek boa mzULiKR a line tells of cancelling while a module loads, which is what the test failed on, but it says that this works. What its session shows agrees with the line, so the line is not counted as false either.
+- Seven more were close and are not counted, so a stricter or a milder reader would get from 12 to 22. In deepseek boa mzULiKR, qwen langchain V7abcf7, deepseek bandit af8ktKL, both oxvg t6iq6S9 and QWBv8Eg, deepseek prometheus KZvzMAQ and qwen katex HpzN3JR a line is about the part that failed. It says that the behaviour works, or tells of something next to it, so a reader isn't sent to the fault.
 - If the true share were 6%, as in Claude Code, Codex and OpenCode, luck would give 15 or more less than once in 10,000. That treats the sessions as separate, though some share a task.
-- The old messages were searched for words that mark a choice, and the end of each was read. They were not all read in full.
+- The 80 old messages of failed sessions were read in full against their faults, after the new ones and with the sessions' names in sight. Two of the 13 are close: deepseek expr 8xE8UGY and qwen termenv V5PpGDS. The 40 old messages of passed sessions were only searched for words that mark a choice.
 - Each of the 60 lines was held against the code and the test output in its session. A line about something that the session never showed would not be found out this way.
+
+## The 13 old ones
+
+deepseek expr 8xE8UGY, ink UnRg3wL and aJ4ngs2, and wasmi 6JMzS5B. qwen bandit E2SoQzF, expr bFeMVz6, fd Sxb3cjo, goreleaser 8nXrK5M, happy-dom jYB8BhF and YXXoVVz, scc K9yRLkd, termenv V5PpGDS and vitest CyGyuB3. Seven of them are among the 15. The six new ones that tell it only in passing are UnRg3wL, aJ4ngs2, 6JMzS5B, E2SoQzF, bFeMVz6 and V5PpGDS.
 
 ## What was learned
 
+- In 7 of the 15 the old message told of the behaviour too, among the features. What the prompt adds there is that it stands apart, as a choice that could be wrong.
 - Both models do what the prompt asks nearly every time. Two messages of 120 left the lines out.
 - The lines are there for work that passed too. They are a list to look over, not a sign that something is wrong.
 - In 65 of the 80 failed sessions no line names the fault. A list with nothing surprising in it doesn't show that the work is right.
