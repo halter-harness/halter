@@ -50,7 +50,8 @@ fn the_example_profile_reads_with_every_value() {
             input: 0.5,
             output: 2.0,
             cache_read: 0.05,
-            cache_write: 0.6
+            cache_write: 0.6,
+            long_prompts: Vec::new(),
         })
     );
 }
@@ -143,6 +144,73 @@ fn a_whole_number_price_reads_as_a_price() {
     let text = example_with("output = 2.00", "output = 2");
     let prices = read(&text).unwrap().price_usd_per_million_tokens.unwrap();
     assert!((prices.output - 2.0).abs() < f64::EPSILON);
+}
+
+/// The example with other prices past 1,000 tokens and past 5,000.
+fn with_long_prompts() -> String {
+    format!(
+        "{EXAMPLE}
+[[price_usd_per_million_tokens.long_prompts]]
+over_tokens = 5000
+input = 3
+output = 4
+cache_read = 0.3
+cache_write = 3.6
+
+[[price_usd_per_million_tokens.long_prompts]]
+over_tokens = 1000
+input = 1
+output = 3
+cache_read = 0.1
+cache_write = 1.2
+"
+    )
+}
+
+#[test]
+fn a_prompt_gets_the_prices_of_the_longest_length_that_it_is_past() {
+    let profile = read(&with_long_prompts()).unwrap();
+    let prices = profile.price_usd_per_million_tokens.unwrap();
+    let of = |input, output, cache_read, cache_write| Prices {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        long_prompts: Vec::new(),
+    };
+    for (tokens, expected) in [
+        (0, of(0.5, 2.0, 0.05, 0.6)),
+        (1_000, of(0.5, 2.0, 0.05, 0.6)),
+        (1_001, of(1.0, 3.0, 0.1, 1.2)),
+        (5_000, of(1.0, 3.0, 0.1, 1.2)),
+        (5_001, of(3.0, 4.0, 0.3, 3.6)),
+    ] {
+        assert_eq!(prices.for_a_prompt_of(tokens), expected, "{tokens}");
+    }
+}
+
+#[test]
+fn a_mistake_in_the_prices_of_long_prompts_is_refused() {
+    let text = with_long_prompts();
+    for which in [
+        "input = 3",
+        "output = 4",
+        "cache_read = 0.3",
+        "cache_write = 3.6",
+    ] {
+        let name = which.split(' ').next().unwrap();
+        let error = read(&text.replace(which, &format!("{name} = -1"))).unwrap_err();
+        assert!(
+            matches!(error, ProfileError::BadPrice(found) if found == name),
+            "{which:?} gave {error}"
+        );
+    }
+    let misspelt = text.replace("over_tokens = 1000", "over_tokens = 1000\nabove = 1");
+    assert!(matches!(
+        read(&misspelt).unwrap_err(),
+        ProfileError::UnknownKey(path)
+            if path == "price_usd_per_million_tokens.long_prompts[1].above"
+    ));
 }
 
 #[test]

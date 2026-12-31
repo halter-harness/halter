@@ -4,13 +4,16 @@
 //! A catalog is models.dev's provider list in the shape its version 2 API serves one
 //! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}, "modalities":
 //! {"input": ["text", ...]}, "capabilities": {"tools": {"supported": true}, "reasoning": {"effort":
-//! ["low", ...]}}}}}` for each provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
-//! is made. Those are read so the price is never lower than the one charged, since a cost
-//! cap counts against it.
+//! ["low", ...]}}}}}` for each provider id. A price that depends on how long a call's prompt is gets
+//! read for each length, since a call says how long its own was. Prices can also depend on things
+//! Halter can't know ahead, such as the hour a call is made. Those are read so the price is never
+//! lower than the one charged, since a cost cap counts against it.
+
+use std::collections::BTreeSet;
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
-use halter_core::profile::{Prices, Profile};
+use halter_core::profile::{LongPromptPrices, Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{KnownProvider, SMALLEST_WINDOW};
 use serde_json::Value;
@@ -154,7 +157,8 @@ pub(crate) fn fill_from(
 pub(crate) struct ListedModel {
     /// The id a request names it by.
     pub(crate) id: String,
-    /// The highest prices a call can be charged, or none when they are not known.
+    /// The highest prices a call with a prompt of its length can be charged, or none when they are
+    /// not known.
     pub(crate) prices: Option<Prices>,
     /// Its context window in tokens, if the catalog gives it.
     pub(crate) window_tokens: Option<u64>,
@@ -242,9 +246,10 @@ fn efforts(model: &Value) -> Vec<Effort> {
 }
 
 /// What the catalog says about one model.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelFacts {
-    /// The highest prices a call can be charged, or none when the catalog has no text prices.
+    /// The highest prices a call with a prompt of its length can be charged, or none when the
+    /// catalog has no text prices.
     pub(crate) prices: Option<Prices>,
     /// The model's context window in tokens, if the catalog gives it.
     pub(crate) window_tokens: Option<u64>,
@@ -333,8 +338,49 @@ fn is_picture(kind: &str) -> bool {
     kind == "image" || kind.starts_with("image/")
 }
 
-/// The highest text prices a call can be charged under `cost`, as of `today`.
+/// The text prices under `cost` as of `today`: for a short prompt, and for each length from which
+/// others count.
 fn prices(cost: &Value, today: &str) -> Option<Prices> {
+    let mut prices = prices_for(cost, Call { today, prompt: 0 })?;
+    for over_tokens in prompt_steps(cost) {
+        let prompt = over_tokens.saturating_add(1);
+        let long = prices_for(cost, Call { today, prompt })?;
+        if long != prices.for_a_prompt_of(over_tokens) {
+            prices.long_prompts.push(LongPromptPrices {
+                over_tokens,
+                input: long.input,
+                output: long.output,
+                cache_read: long.cache_read,
+                cache_write: long.cache_write,
+            });
+        }
+    }
+    Some(prices)
+}
+
+/// The lengths of a prompt, in tokens and the shortest first, past which a condition somewhere in
+/// `cost` starts or stops to hold.
+fn prompt_steps(cost: &Value) -> BTreeSet<u64> {
+    let own = cost.get("context").and_then(Value::as_object);
+    let own = own.into_iter().flatten().filter_map(|(bound, tokens)| {
+        let tokens = tokens.as_u64()?;
+        match bound.as_str() {
+            "gt" | "lte" => Some(tokens),
+            "gte" | "lt" => tokens.checked_sub(1),
+            _ => None,
+        }
+    });
+    let inner: Vec<&Value> = match cost {
+        Value::Object(fields) => fields.values().collect(),
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    own.chain(inner.into_iter().flat_map(prompt_steps))
+        .collect()
+}
+
+/// The highest text prices that `call` can be charged under `cost`.
+fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     let input = cost.pointer("/text/input")?;
     let output = cost.pointer("/text/output")?;
     let base_input = number(input, "price")?;
@@ -345,6 +391,7 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
         output: number(output, "price")?.max(number(output, "reasoning").unwrap_or(0.0)),
         cache_read: read.unwrap_or(base_input),
         cache_write: write.unwrap_or(base_input),
+        long_prompts: Vec::new(),
     };
     for (side, entry) in [("input", input), ("output", output)] {
         for over in entry
@@ -353,11 +400,11 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
             .into_iter()
             .flatten()
         {
-            take_override(&mut prices, side, over, today);
+            take_override(&mut prices, side, over, call);
         }
     }
-    // Without a cache price, cached input is counted as fresh input at its highest tier,
-    // which it never costs more than.
+    // Without a cache price, cached input is counted as fresh input, which it never costs more
+    // than.
     if read.is_none() {
         prices.cache_read = prices.cache_read.max(prices.input);
     }
@@ -371,7 +418,7 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
         .flatten()
         .filter_map(|multiplier| {
             let factor = text_factor(multiplier.get("factor")?)?;
-            applies(multiplier.get("when")?, factor > 1.0, today).then_some(factor)
+            applies(multiplier.get("when")?, factor > 1.0, call).then_some(factor)
         })
         .product::<f64>();
     Some(Prices {
@@ -379,17 +426,18 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
         output: prices.output * factor,
         cache_read: prices.cache_read * factor,
         cache_write: prices.cache_write * factor,
+        long_prompts: Vec::new(),
     })
 }
 
 /// Applies one price override from the `side` ("input" or "output") of a model's prices.
-fn take_override(prices: &mut Prices, side: &str, over: &Value, today: &str) {
+fn take_override(prices: &mut Prices, side: &str, over: &Value, call: Call<'_>) {
     let Some(when) = over.get("when") else {
         return;
     };
     let take = |current: &mut f64, offered: Option<f64>| {
         if let Some(offered) = offered
-            && applies(when, offered > *current, today)
+            && applies(when, offered > *current, call)
         {
             *current = offered;
         }
@@ -405,18 +453,26 @@ fn take_override(prices: &mut Prices, side: &str, over: &Value, today: &str) {
             over.pointer("/cache/write").and_then(cache_write),
         );
     } else {
-        take(&mut prices.output, number(over, "price"));
-        take(&mut prices.output, number(over, "reasoning"));
+        let written = number(over, "price");
+        let thought = number(over, "reasoning");
+        take(
+            &mut prices.output,
+            written.into_iter().chain(thought).reduce(f64::max),
+        );
     }
 }
 
-/// The price of writing to the cache for five minutes, the time Halter's requests ask for, or
-/// the highest when the catalog doesn't name that one.
+/// How long the cache keeps what a request of Halter writes to it: five minutes at Anthropic, as
+/// the request asks, and half an hour at OpenAI, where it names no time.
+const CACHE_TIMES: [&str; 2] = ["5m", "30m"];
+
+/// The price of writing to the cache for the time Halter's requests get, or the highest when the
+/// catalog doesn't name that one.
 fn cache_write(write: &Value) -> Option<f64> {
     match write {
-        Value::Object(by_time) => by_time
-            .get("5m")
-            .and_then(Value::as_f64)
+        Value::Object(by_time) => CACHE_TIMES
+            .iter()
+            .find_map(|time| by_time.get(*time)?.as_f64())
             .or_else(|| by_time.values().filter_map(Value::as_f64).reduce(f64::max)),
         other => other.as_f64(),
     }
@@ -437,6 +493,15 @@ fn number(entry: &Value, key: &str) -> Option<f64> {
         .filter(|price| price.is_finite() && *price >= 0.0)
 }
 
+/// What Halter knows of a call that a price may depend on.
+#[derive(Debug, Clone, Copy)]
+struct Call<'a> {
+    /// The day its session started, as `YYYY-MM-DD`.
+    today: &'a str,
+    /// The length of its prompt in tokens.
+    prompt: u64,
+}
+
 /// Whether a condition holds for one of Halter's calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Truth {
@@ -448,8 +513,8 @@ enum Truth {
 
 /// Whether a price under condition `when` is used: when it holds, or when it may hold and
 /// using it is the careful side (`raises`), so the cost is never under-counted.
-fn applies(when: &Value, raises: bool, today: &str) -> bool {
-    match truth(when, today) {
+fn applies(when: &Value, raises: bool, call: Call<'_>) -> bool {
+    match truth(when, call) {
         Truth::Yes => true,
         Truth::No => false,
         Truth::Maybe => raises,
@@ -457,31 +522,32 @@ fn applies(when: &Value, raises: bool, today: &str) -> bool {
 }
 
 /// Whether every condition in `when` holds.
-fn truth(when: &Value, today: &str) -> Truth {
+fn truth(when: &Value, call: Call<'_>) -> Truth {
     let Some(conditions) = when.as_object() else {
         return Truth::Maybe;
     };
     conditions
         .iter()
-        .map(|(key, value)| condition(key, value, today))
+        .map(|(key, value)| condition(key, value, call))
         .fold(Truth::Yes, both)
 }
 
-fn condition(key: &str, value: &Value, today: &str) -> Truth {
+fn condition(key: &str, value: &Value, call: Call<'_>) -> Truth {
     match key {
-        "date" => date(value, today),
+        "date" => date(value, call.today),
+        "context" => context(value, call.prompt),
         // Halter asks for no service tier and no batch, and its requests go to a provider's
         // usual, global servers.
         "service_tier" => Truth::No,
         "batch" => matches(value, &Value::Bool(false)),
         "region" => matches(value, &Value::String("global".to_owned())),
-        "not" => match truth(value, today) {
+        "not" => match truth(value, call) {
             Truth::Yes => Truth::No,
             Truth::No => Truth::Yes,
             Truth::Maybe => Truth::Maybe,
         },
-        "all" => each(value, today).fold(Truth::Yes, both),
-        "any" => each(value, today).fold(Truth::No, either),
+        "all" => each(value, call).fold(Truth::Yes, both),
+        "any" => each(value, call).fold(Truth::No, either),
         _ => Truth::Maybe,
     }
 }
@@ -536,12 +602,35 @@ fn date(bounds: &Value, today: &str) -> Truth {
         .fold(Truth::Yes, both)
 }
 
-fn each<'a>(conditions: &'a Value, today: &'a str) -> impl Iterator<Item = Truth> + 'a {
+/// Whether every bound of a condition on the prompt's length holds for one of `prompt` tokens.
+fn context(bounds: &Value, prompt: u64) -> Truth {
+    let Some(bounds) = bounds.as_object() else {
+        return Truth::Maybe;
+    };
+    bounds
+        .iter()
+        .map(|(bound, tokens)| {
+            let Some(tokens) = tokens.as_u64() else {
+                return Truth::Maybe;
+            };
+            let holds = match bound.as_str() {
+                "gt" => prompt > tokens,
+                "gte" => prompt >= tokens,
+                "lt" => prompt < tokens,
+                "lte" => prompt <= tokens,
+                _ => return Truth::Maybe,
+            };
+            if holds { Truth::Yes } else { Truth::No }
+        })
+        .fold(Truth::Yes, both)
+}
+
+fn each<'a>(conditions: &'a Value, call: Call<'a>) -> impl Iterator<Item = Truth> + 'a {
     conditions
         .as_array()
         .into_iter()
         .flatten()
-        .map(move |when| truth(when, today))
+        .map(move |when| truth(when, call))
 }
 
 fn both(left: Truth, right: Truth) -> Truth {
@@ -602,6 +691,7 @@ mod tests {
                 output: 20.0,
                 cache_read: 0.2,
                 cache_write: 5.0,
+                long_prompts: Vec::new(),
             })
         );
         assert_eq!(claude.model.window_tokens, Some(1_000_000));
@@ -620,15 +710,41 @@ mod tests {
     }
 
     #[test]
+    fn a_long_prompt_has_prices_of_its_own_and_a_cache_write_costs_what_openai_takes_for_30_minutes()
+     {
+        let mut sol = profile("[model]\nprovider = \"openai-responses\"\nid = \"gpt-6.2-sol\"\n");
+
+        fill_from_built_in(&mut sol, TODAY);
+
+        assert_eq!(
+            sol.price_usd_per_million_tokens,
+            Some(Prices {
+                input: 2.0,
+                output: 10.0,
+                cache_read: 0.1,
+                cache_write: 2.5,
+                long_prompts: vec![LongPromptPrices {
+                    over_tokens: 272_000,
+                    input: 4.0,
+                    output: 15.0,
+                    cache_read: 0.2,
+                    cache_write: 5.0,
+                }],
+            })
+        );
+    }
+
+    #[test]
     fn what_the_profile_gives_is_kept() {
         let own = Prices {
             input: 1.0,
             output: 2.0,
             cache_read: 0.5,
             cache_write: 1.5,
+            long_prompts: Vec::new(),
         };
         let mut claude = claude();
-        claude.price_usd_per_million_tokens = Some(own);
+        claude.price_usd_per_million_tokens = Some(own.clone());
 
         let defaults = fill_from_built_in(&mut claude, TODAY);
 
@@ -692,6 +808,7 @@ mod tests {
                 cache_read: 0.006,
                 // DeepSeek has no cache write price, so writes count as fresh input.
                 cache_write: 0.3,
+                long_prompts: Vec::new(),
             })
         );
         assert_eq!(flash.model.window_tokens, Some(1_048_576));
@@ -899,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_context_tier_that_costs_more_is_counted() {
+    fn a_longer_context_tier_is_kept_apart_from_the_prices_of_short_prompts() {
         let cost = r#"{"text": {
             "input": {"price": 1, "cache": {"read": 0.1, "write": {"1h": 4, "5m": 2}},
                 "overrides": [{"when": {"context": {"gt": 200000}}, "price": 1.5,
@@ -910,23 +1027,113 @@ mod tests {
         assert_eq!(
             prices_of(cost, TODAY),
             Some(Prices {
-                input: 1.5,
-                output: 3.0,
+                input: 1.0,
+                output: 2.5,
                 cache_read: 0.1,
-                cache_write: 3.0,
+                cache_write: 2.0,
+                long_prompts: vec![LongPromptPrices {
+                    over_tokens: 200_000,
+                    input: 1.5,
+                    output: 3.0,
+                    cache_read: 0.05,
+                    cache_write: 3.0,
+                }],
             })
         );
     }
 
     #[test]
-    fn cached_input_without_its_own_price_costs_the_highest_input_tier() {
+    fn cached_input_without_its_own_price_costs_what_input_costs_at_its_length() {
         let cost = r#"{"text": {
             "input": {"price": 30,
                 "overrides": [{"when": {"context": {"gt": 272000}}, "price": 60}]},
             "output": {"price": 180}}}"#;
 
         let prices = prices_of(cost, TODAY).unwrap();
-        assert_eq!((prices.cache_read, prices.cache_write), (60.0, 60.0));
+        assert_eq!((prices.cache_read, prices.cache_write), (30.0, 30.0));
+        let long = prices.for_a_prompt_of(272_001);
+        assert_eq!((long.cache_read, long.cache_write), (60.0, 60.0));
+    }
+
+    /// What input costs under `cost` past each length at which that changes, from 0 on.
+    fn input_steps(cost: &str) -> Vec<(u64, f64)> {
+        let prices = prices_of(cost, TODAY).unwrap();
+        let long = prices.long_prompts.iter();
+        let long = long.map(|long| (long.over_tokens, long.input));
+        std::iter::once((0, prices.input)).chain(long).collect()
+    }
+
+    #[test]
+    fn each_length_that_changes_a_price_is_a_step_whichever_way_its_bound_is_written() {
+        let overrides = |list: &str| {
+            format!(
+                r#"{{"text": {{"input": {{"price": 1, "overrides": [{list}]}},
+                "output": {{"price": 2}}}}}}"#
+            )
+        };
+        for (list, steps) in [
+            (
+                r#"{"when": {"context": {"gt": 32000}}, "price": 2},
+                   {"when": {"context": {"gt": 128000}}, "price": 3}"#,
+                vec![(0, 1.0), (32_000, 2.0), (128_000, 3.0)],
+            ),
+            (
+                r#"{"when": {"context": {"gte": 200000}}, "price": 2}"#,
+                vec![(0, 1.0), (199_999, 2.0)],
+            ),
+            (
+                r#"{"when": {"context": {"lt": 1000}}, "price": 0.5}"#,
+                vec![(0, 0.5), (999, 1.0)],
+            ),
+            (
+                r#"{"when": {"context": {"gt": 1000, "lte": 2000}}, "price": 2}"#,
+                vec![(0, 1.0), (1_000, 2.0), (2_000, 1.0)],
+            ),
+            // A step at which nothing changes is none.
+            (
+                r#"{"when": {"context": {"gt": 1000}}, "price": 1}"#,
+                vec![(0, 1.0)],
+            ),
+            // A bound that Halter can't read may hold for any call.
+            (
+                r#"{"when": {"context": {"near": 1000}}, "price": 2}"#,
+                vec![(0, 2.0)],
+            ),
+            (
+                r#"{"when": {"context": "long"}, "price": 2}"#,
+                vec![(0, 2.0)],
+            ),
+            (
+                r#"{"when": {"context": {"gt": "long"}}, "price": 2}"#,
+                vec![(0, 2.0)],
+            ),
+        ] {
+            assert_eq!(input_steps(&overrides(list)), steps, "{list}");
+        }
+    }
+
+    #[test]
+    fn a_factor_counts_for_the_prices_of_long_prompts_too_and_can_depend_on_the_length_itself() {
+        let cost = r#"{"text": {
+                "input": {"price": 1,
+                    "overrides": [{"when": {"context": {"gt": 1000}}, "price": 2}]},
+                "output": {"price": 1}},
+            "multipliers": [
+                {"when": {"utc_hours": {"gte": "01:00"}}, "factor": 2},
+                {"when": {"context": {"gt": 5000}}, "factor": 3}]}"#;
+
+        assert_eq!(input_steps(cost), [(0, 2.0), (1_000, 4.0), (5_000, 12.0)]);
+    }
+
+    #[test]
+    fn a_longer_context_that_makes_thinking_dearer_than_writing_counts_as_thinking() {
+        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 1,
+            "overrides": [{"when": {"context": {"gt": 1000}}, "price": 2, "reasoning": 6},
+                {"when": {"context": {"gt": 2000}}, "price": 9, "reasoning": 6}]}}}"#;
+
+        let prices = prices_of(cost, TODAY).unwrap();
+        let output = |tokens| prices.for_a_prompt_of(tokens).output;
+        assert_eq!([1_000, 1_001, 2_001].map(output), [1.0, 6.0, 9.0]);
     }
 
     #[test]
@@ -1003,6 +1210,7 @@ mod tests {
             output: 2.0,
             cache_read: 0.1,
             cache_write: 1.5,
+            long_prompts: Vec::new(),
         };
         claude.price_usd_per_million_tokens = Some(own);
         claude.model.window_tokens = Some(200_000);

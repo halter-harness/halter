@@ -144,8 +144,30 @@ pub struct ModelSettings {
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Prices {
+    /// Input not read from the cache.
+    pub input: f64,
+    /// Output, thinking included.
+    pub output: f64,
+    /// Input read from the cache.
+    pub cache_read: f64,
+    /// Input written to the cache.
+    pub cache_write: f64,
+    /// The prices that take the place of these for a call with a long prompt, or empty when the
+    /// length makes no difference.
+    // Left out of the JSON when empty, so a profile without it keeps its hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub long_prompts: Vec<LongPromptPrices>,
+}
+
+/// The prices of a call whose prompt is longer than a number of tokens. They count for every token
+/// of the call, not only for those past that number.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LongPromptPrices {
+    /// The longest prompt, in tokens, that these prices don't count for yet. A prompt's length is
+    /// all of its input, read from the cache or not.
+    pub over_tokens: u64,
     /// Input not read from the cache.
     pub input: f64,
     /// Output, thinking included.
@@ -343,6 +365,7 @@ impl Profile {
             return Err(ProfileError::CompactionLimitTooLow);
         }
         self.price_usd_per_million_tokens
+            .as_ref()
             .map_or(Ok(()), Prices::check)
     }
 
@@ -386,14 +409,44 @@ impl Profile {
 }
 
 impl Prices {
-    fn check(self) -> Result<(), ProfileError> {
-        let prices = [
+    /// The prices of a call whose prompt is `tokens` long, counting all of its input.
+    #[must_use]
+    pub fn for_a_prompt_of(&self, tokens: u64) -> Prices {
+        let longer = self.long_prompts.iter();
+        let longer = longer.filter(|long| tokens > long.over_tokens);
+        match longer.max_by_key(|long| long.over_tokens) {
+            Some(long) => Prices {
+                input: long.input,
+                output: long.output,
+                cache_read: long.cache_read,
+                cache_write: long.cache_write,
+                long_prompts: Vec::new(),
+            },
+            None => Prices {
+                long_prompts: Vec::new(),
+                ..self.clone()
+            },
+        }
+    }
+
+    fn check(&self) -> Result<(), ProfileError> {
+        let of_long_prompts = self.long_prompts.iter().flat_map(|long| {
+            [
+                ("input", long.input),
+                ("output", long.output),
+                ("cache_read", long.cache_read),
+                ("cache_write", long.cache_write),
+            ]
+        });
+        let mut prices = [
             ("input", self.input),
             ("output", self.output),
             ("cache_read", self.cache_read),
             ("cache_write", self.cache_write),
-        ];
-        match prices.iter().find(|(_, price)| !is_amount(*price)) {
+        ]
+        .into_iter()
+        .chain(of_long_prompts);
+        match prices.find(|(_, price)| !is_amount(*price)) {
             Some((which, _)) => Err(ProfileError::BadPrice(which)),
             None => Ok(()),
         }

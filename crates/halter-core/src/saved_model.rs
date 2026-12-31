@@ -205,7 +205,7 @@ fn with_another_model(text: &str, to: &Profile, window: Option<u64>) -> Option<S
             ("reads_pictures", model.reads_pictures.map(written)),
         ],
     )?;
-    let text = match to.price_usd_per_million_tokens {
+    let text = match &to.price_usd_per_million_tokens {
         Some(prices) => with_prices(&text, prices)?,
         None => without_table(&text, PRICES)?,
     };
@@ -240,7 +240,7 @@ fn fitted(text: &str, window: Option<u64>) -> Option<String> {
 }
 
 /// `text` with its price table set to `prices`, which is added at the end when missing.
-fn with_prices(text: &str, prices: Prices) -> Option<String> {
+fn with_prices(text: &str, prices: &Prices) -> Option<String> {
     let mut text = text.to_owned();
     if !text.parse::<DocumentMut>().ok()?.contains_key(PRICES) {
         text = format!("{}\n\n[{PRICES}]\n", text.trim_end());
@@ -253,6 +253,10 @@ fn with_prices(text: &str, prices: Prices) -> Option<String> {
             ("output", Some(written(prices.output))),
             ("cache_read", Some(written(prices.cache_read))),
             ("cache_write", Some(written(prices.cache_write))),
+            (
+                "long_prompts",
+                (!prices.long_prompts.is_empty()).then(|| written(&prices.long_prompts)),
+            ),
         ],
     )
 }
@@ -260,7 +264,7 @@ fn with_prices(text: &str, prices: Prices) -> Option<String> {
 fn written(value: impl Serialize) -> Value {
     value
         .serialize(ValueSerializer::new())
-        .expect("a word or a number is written as it is")
+        .expect("a word, a number and a list of named prices all have a form in TOML")
 }
 
 /// `text` with each of `keys` set in `[table]`, or taken out where it has no value.

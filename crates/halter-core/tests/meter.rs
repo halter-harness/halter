@@ -646,6 +646,7 @@ const PRICES: Prices = Prices {
     output: 1.0,
     cache_read: 1.0,
     cache_write: 1.0,
+    long_prompts: Vec::new(),
 };
 
 #[test]

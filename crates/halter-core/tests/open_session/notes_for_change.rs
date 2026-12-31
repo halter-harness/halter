@@ -146,6 +146,7 @@ async fn no_notes_are_written_when_there_is_no_use_or_no_room_for_them() {
             output: 1.0,
             cache_read: 1.0,
             cache_write: 1.0,
+            long_prompts: Vec::new(),
         });
         let mut script = long_prompt(Vec::new());
         if let Some(Ok(last)) = script.last_mut() {

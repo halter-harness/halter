@@ -89,6 +89,7 @@ pub(crate) fn provider_on_this_machine(
             output: 0.0,
             cache_read: 0.0,
             cache_write: 0.0,
+            long_prompts: Vec::new(),
         });
         let asks = match (&address, known) {
             _ if model.leaves_this_machine == Some(true) => Asks::EachTime,
@@ -117,7 +118,7 @@ pub(crate) fn provider_on_this_machine(
                     reads_pictures: None,
                     file_sha256: None,
                 },
-                price_usd_per_million_tokens: prices,
+                price_usd_per_million_tokens: prices.clone(),
                 // Only a model with a known window can have old output cleared.
                 context: first.context.filter(|_| window_tokens.is_some()),
                 compaction: first.compaction,
