@@ -521,3 +521,13 @@ fn a_failure_before_a_run_that_passed_is_told_with_no_verdict_on_it() {
         assert_eq!(verdict(command, 1, output), Failed, "{command}");
     }
 }
+
+#[test]
+fn tests_that_an_alias_of_git_runs_fail_a_command_that_goes_on_after_them() {
+    let command = "git -c alias.check='!pytest -q' check; echo done";
+    assert_eq!(
+        verdict(command, 0, "1 failed, 5 passed in 0.06s\ndone\n"),
+        Failed
+    );
+    assert_eq!(verdict(command, 0, "6 passed in 0.06s\ndone\n"), Passed);
+}

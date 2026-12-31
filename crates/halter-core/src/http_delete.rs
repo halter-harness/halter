@@ -5,8 +5,8 @@ use crate::loopback_target::{all_loopback, url_hosts};
 use crate::tool_arguments::{ValueOptions, option_values, readings};
 use crate::wrapper_command::Word;
 
-const CURL: ValueOptions = ValueOptions {
-    short: "AHKTXbcdeEFouwxyYz",
+pub(crate) const CURL: ValueOptions = ValueOptions {
+    short: "ACDEFHKPQTUXYbcdemortuwxyz",
     long: &[
         "request",
         "url",
@@ -26,6 +26,7 @@ const CURL: ValueOptions = ValueOptions {
         "config",
         "upload-file",
         "proxy",
+        "proxy-user",
         "preproxy",
         "connect-to",
         "resolve",

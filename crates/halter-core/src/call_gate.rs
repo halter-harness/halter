@@ -525,6 +525,21 @@ mod tests {
     }
 
     #[test]
+    fn no_respelled_command_runs_with_a_credential_and_no_answer() {
+        let gate = granted(&[("SHOP_TOKEN", GrantUse::Ask)]);
+        let respelled = include_str!("../tests/fixtures/respelled_commands.jsonl");
+        let mut checked = 0;
+        for line in respelled.lines() {
+            let line: serde_json::Value = serde_json::from_str(line).expect("a line of JSON");
+            let command = line["command"].as_str().expect("a command");
+            let step = gate.check(command, &listed(&["SHOP_TOKEN"]), &Earlier::default());
+            assert!(matches!(step, GateStep::Ask(_)), "{command}: {step:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 120);
+    }
+
+    #[test]
     fn a_free_grant_runs_with_no_question() {
         let gate = granted(&[("READ_TOKEN", GrantUse::Free)]);
         assert_eq!(

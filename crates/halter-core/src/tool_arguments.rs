@@ -175,7 +175,7 @@ pub(crate) fn option_indexes(arguments: &[Word], options: &ValueOptions) -> Vec<
 
 /// What an option word does with the word after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Taken {
+pub(crate) enum Taken {
     /// It holds its value, or takes none.
     Inline,
     /// It takes the next word.
@@ -184,7 +184,8 @@ enum Taken {
     Unknown,
 }
 
-fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
+/// What `text` does with the word after it when it is an option, or none when it is not one.
+pub(crate) fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
     if text == "-" || !text.starts_with('-') {
         return None;
     }

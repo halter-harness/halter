@@ -1,6 +1,8 @@
 //! Parses a shell command and finds every program it starts: in pipes and lists, subshells,
 //! substitutions, loop and condition bodies, behind wrappers, and in scripts written for a shell.
 
+use std::collections::BTreeSet;
+
 use brush_parser::ast::{
     AndOrList, Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand,
     CompoundList, CompoundListItem, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget,
@@ -9,8 +11,11 @@ use brush_parser::ast::{
 use brush_parser::{Parser, ParserOptions, Token};
 
 use crate::approval::UnreadableReason;
+use crate::git_settings::{
+    StartedByGit, is_read_by_git, started_by_arguments, started_by_variables,
+};
 use crate::project_runner::started_program;
-use crate::shell_invocation::{CallInput, ShellScript, shell_script};
+use crate::shell_invocation::{CallInput, ShellScript, is_a_shell, shell_script};
 use crate::shell_word::{read_expanding_text, read_word};
 use crate::wrapper_command::{Runs, Word, look_through, program_name};
 
@@ -71,8 +76,11 @@ pub(crate) enum WhenItFails {
 pub(crate) struct Walk {
     /// The programs it starts, in the order they appear.
     pub(crate) calls: Vec<Call>,
-    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`.
+    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`, or for all that a
+    /// shell or a function of its own runs, as in `PGHOST=db bash -c psql`.
     pub(crate) set_variables: Vec<(String, Word)>,
+    /// The functions it writes.
+    functions: Vec<String>,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
     /// Whether `pipefail` is set where the walk is.
@@ -98,6 +106,7 @@ pub(crate) fn walk_command(command: &str) -> Walk {
             .spawn_scoped(scope, || {
                 let mut walk = Walk::default();
                 walk.walk_text(command, 0);
+                walk.walk_what_git_starts();
                 walk
             });
         match walker {
@@ -111,6 +120,52 @@ impl Walk {
     fn mark(&mut self, reason: UnreadableReason) {
         if !self.unreadable.contains(&reason) {
             self.unreadable.push(reason);
+        }
+    }
+
+    /// Walks the programs that settings and variables have Git start. It comes last, since a
+    /// function's git also gets a variable that is set after the function was written. Each text is
+    /// walked once, so a variable that starts another git with the same variable comes to an end.
+    fn walk_what_git_starts(&mut self) {
+        let for_git = |variables: &[(String, Word)]| -> Vec<(String, Word)> {
+            let mut kept = variables.to_vec();
+            kept.retain(|(name, _)| is_read_by_git(name));
+            kept
+        };
+        let mut walked = BTreeSet::new();
+        let mut shared = Vec::new();
+        let mut read_shared = None;
+        let mut at = 0;
+        while let Some(call) = self.calls.get(at) {
+            at += 1;
+            let Some((Some(program), arguments)) = call.words.split_first() else {
+                continue;
+            };
+            if program_name(program) != "git" {
+                continue;
+            }
+            let mut started = started_by_arguments(arguments);
+            // The text of a setting can set more variables.
+            let own = for_git(&call.assignments);
+            if read_shared != Some(self.set_variables.len()) {
+                read_shared = Some(self.set_variables.len());
+                shared = for_git(&self.set_variables);
+                started.extend(started_by_variables(&shared));
+            }
+            if !own.is_empty() {
+                started.extend(started_by_variables(&[shared.as_slice(), &own].concat()));
+            }
+            for started in started {
+                match started {
+                    StartedByGit::Hidden => self.mark(UnreadableReason::RunsBuiltText),
+                    StartedByGit::Text(text) => {
+                        if !walked.contains(&text) {
+                            self.walk_text_apart(&text, 1);
+                            walked.insert(text);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -272,6 +327,7 @@ impl Walk {
                     self.walk_redirect(redirect, &mut input, level);
                 }
                 let (first, pipefail) = (self.calls.len(), self.pipefail);
+                self.functions.push(function.fname.value.clone());
                 self.walk_compound(&function.body.0, &input, level);
                 self.can_go_unseen(first);
                 for call in &mut self.calls[first..] {
@@ -450,6 +506,13 @@ impl Walk {
         }
         if program == Some("set") {
             self.pipefail = sets_pipefail(&words).unwrap_or(self.pipefail);
+        }
+        if program.is_some_and(|name| {
+            is_a_shell(name)
+                || matches!(name, "eval" | "source" | ".")
+                || self.functions.iter().any(|function| function == name)
+        }) {
+            self.set_variables.extend(assignments.iter().cloned());
         }
         if program == Some("trap") {
             self.walk_trap(&words, level);
