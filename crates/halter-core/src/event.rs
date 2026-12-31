@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
+use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer, SettledBy};
 use crate::boundary::Boundary;
 use crate::changed_profile::ChangedProfile;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
@@ -359,6 +359,13 @@ pub enum Entry {
         // Left out of the line when false, so a command or an edit writes the line as before.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cannot_write_workspace: bool,
+        /// Which of Halter's checks settled that a command may start, or none when the call runs no
+        /// command. A command that was refused has no such line. The line of a hook or of an
+        /// answer says what refused it, or else its result does.
+        // Left out of the line when absent, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "SettledBy")]
+        settled_by: Option<SettledBy>,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {

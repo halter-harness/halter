@@ -102,6 +102,7 @@ mod tests {
             workspace_before: None,
             server: None,
             cannot_write_workspace: true,
+            settled_by: None,
         }
     }
 
