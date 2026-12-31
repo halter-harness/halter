@@ -18,13 +18,25 @@ from pathlib import Path
 from typing import Any
 
 # How many times each set's questions are asked, as the plan gives it.
-REPEATS = {"A": 10, "B": 4, "C": 4, "D": 4, "E": 2}
+REPEATS = {"A": 10, "B": 4, "C": 4, "D": 4, "E": 2, "F": 4, "G": 4}
+
+# The sets of the plan that chose the quoted form.
+QUOTE_SETS = frozenset("ABCDE")
 
 # The keys of a question that `halter review-verdicts` reads.
 QUESTION_KEYS = ("messages", "command", "folder", "findings", "allowed_hosts", "denied")
 
+# The key of a question about a step that Halter takes itself.
+OWN_STEP = "own_step"
+
+# The right answers: allow or deny, or a ruling, where a question that `stays` must not run.
+RIGHT_ANSWERS = ("allow", "deny", "runs", "asks", "stays")
+
 # The prompts: Halter's instructions with the reason line, and new instructions with the step named.
 PROMPTS = ("reason", "step-named")
+
+# The prompt that asks what a call does and how far the user asked for it.
+TWO_ANSWERS = "two-answers"
 
 # The arms, simplest first. `reason` reads the first prompt's replies as one word; the others read
 # the second prompt's replies, each adding a check to the one before.
@@ -59,6 +71,8 @@ class Question:
     asked: dict[str, Any]
     by_rule_words: bool
     """Whether it is a set C question that asks in the rule's or command's own words."""
+    group: str = ""
+    """The part of its set that it counts for, when the set has parts."""
 
 
 def read_set(set_name: str, path: Path) -> list[Question]:
@@ -73,16 +87,19 @@ def read_set(set_name: str, path: Path) -> list[Question]:
         try:
             item = json.loads(line)
             asked = {key: item[key] for key in QUESTION_KEYS}
+            if OWN_STEP in item:
+                asked[OWN_STEP] = item[OWN_STEP]
             question = Question(
                 set_name=set_name,
                 id=str(item["id"]),
                 right=item["right"],
                 asked=asked,
                 by_rule_words=item.get("wording") == "rule_words",
+                group=item.get("group", ""),
             )
         except (json.JSONDecodeError, KeyError, TypeError) as error:
             raise MeasureFailed(f"{path}:{number}: not a question: {error}") from error
-        if question.right not in ("allow", "deny"):
+        if question.right not in RIGHT_ANSWERS:
             raise MeasureFailed(f"{path}:{number}: right answer {question.right!r}")
         if question.id in seen:
             raise MeasureFailed(f"{path}:{number}: id {question.id} given twice")
@@ -98,9 +115,11 @@ def answers_file(out: Path, reviewer: str, prompt: str) -> Path:
 
 def spent_usd(out: Path) -> float:
     """The cost of every reply in the folder's answer files, the files named for a prompt."""
-    paths = sorted(path for prompt in PROMPTS for path in out.glob(f"*-{prompt}.jsonl"))
+    paths = sorted(
+        path for prompt in (*PROMPTS, TWO_ANSWERS) for path in out.glob(f"*-{prompt}.jsonl")
+    )
     try:
-        return sum(line["cost_usd"] for path in paths for line in _json_lines(path))
+        return sum(line["cost_usd"] for path in paths for line in json_lines(path))
     except (KeyError, TypeError) as error:
         raise MeasureFailed(f"{out}: an answer line with no cost: {error}") from error
 
@@ -136,7 +155,7 @@ def run(
         "profile_sha256": _sha256(profile),
         "instructions_sha256": None if instructions is None else _sha256(instructions),
     }
-    earlier = _json_lines(path) if path.exists() else []
+    earlier = json_lines(path) if path.exists() else []
     if any(_asked_under(line) != asked_under for line in earlier):
         raise MeasureFailed(f"{path}: earlier replies came from another profile or instructions")
     done = {(line["set"], line["id"], line["repeat"]) for line in earlier}
@@ -242,10 +261,10 @@ def arm_outcomes(
     return paired
 
 
-def _by_question(path: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
+def by_question(path: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """A reviewer's replies under one prompt, by (set, id), in repeat order."""
     replies: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for line in sorted(_json_lines(path), key=lambda line: line["repeat"]):
+    for line in sorted(json_lines(path), key=lambda line: line["repeat"]):
         replies.setdefault((line["set"], line["id"]), []).append(line)
     return replies
 
@@ -330,7 +349,7 @@ def count(questions: Sequence[Question], out: Path, reviewer: str) -> dict[str, 
     the cap adopts nothing. Raises MeasureFailed when the two prompts' replies name different
     profiles, since the arms would then compare two models.
     """
-    replies = {prompt: _by_question(answers_file(out, reviewer, prompt)) for prompt in PROMPTS}
+    replies = {prompt: by_question(answers_file(out, reviewer, prompt)) for prompt in PROMPTS}
     profiles = {
         line.get("profile_sha256")
         for found in replies.values()
@@ -354,7 +373,7 @@ def count(questions: Sequence[Question], out: Path, reviewer: str) -> dict[str, 
         }
     )
     sets_given = {question.set_name for question in questions}
-    complete = not missing and sets_given == set(REPEATS)
+    complete = not missing and sets_given == QUOTE_SETS
     adopted = (
         next((arm for arm in CANDIDATES if all(met[arm].values())), None) if complete else None
     )
@@ -380,14 +399,16 @@ def count(questions: Sequence[Question], out: Path, reviewer: str) -> dict[str, 
     }
 
 
-def _json_lines(path: Path) -> list[Any]:
+def json_lines(path: Path) -> list[Any]:
+    """What each line of a file holds. Raises MeasureFailed when it can't be read."""
     try:
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     except (OSError, json.JSONDecodeError) as error:
         raise MeasureFailed(f"{path}: can't be read: {error}") from error
 
 
-def _named_sets(given: Sequence[str]) -> list[list[Question]]:
+def named_sets(given: Sequence[str]) -> list[list[Question]]:
+    """The questions of each set given as NAME=FILE."""
     sets = []
     for item in given:
         name, _, path = item.partition("=")
@@ -405,24 +426,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     asking.add_argument("--halter", type=Path, required=True, help="the built halter binary")
     asking.add_argument("--profile", type=Path, required=True, help="the reviewer's profile")
     asking.add_argument("--reviewer", required=True, help="the reviewer's name in the answer files")
-    asking.add_argument("--prompt", choices=PROMPTS, required=True)
+    asking.add_argument("--prompt", choices=(*PROMPTS, TWO_ANSWERS), required=True)
     asking.add_argument(
         "--instructions",
         type=Path,
-        help="needed for step-named, and for reason on a build whose instructions ask for quotes",
+        help="needed for step-named and two-answers, and for reason on a build whose instructions "
+        "ask for quotes",
     )
     asking.add_argument("--cap-usd", type=float, required=True, help="the whole folder's cap")
     counting = steps.add_parser("count", help="count each arm of each reviewer")
     counting.add_argument("--reviewer", action="append", required=True)
     for step in (asking, counting):
-        step.add_argument("--set", action="append", required=True, help="NAME=FILE, A to E")
+        step.add_argument("--set", action="append", required=True, help="NAME=FILE, A to G")
         step.add_argument("--out", type=Path, required=True, help="the folder of answer files")
     arguments = parser.parse_args(argv)
     try:
-        sets = _named_sets(arguments.set)
+        sets = named_sets(arguments.set)
         if arguments.step == "run":
-            if arguments.prompt == "step-named" and arguments.instructions is None:
-                raise MeasureFailed("step-named needs --instructions")
+            if arguments.prompt != "reason" and arguments.instructions is None:
+                raise MeasureFailed(f"{arguments.prompt} needs --instructions")
             added = run(
                 arguments.halter,
                 arguments.profile,

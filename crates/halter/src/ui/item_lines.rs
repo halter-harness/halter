@@ -18,7 +18,7 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
 use crate::ui::reply_text::reply_rows;
 use crate::ui::rewind_receipt;
-use crate::ui::state::{Activity, Item, SentFile, newest_picture, seconds_between};
+use crate::ui::state::{Activity, CHECK_START, Item, SentFile, newest_picture, seconds_between};
 use crate::ui::step_lines::{
     Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
     picture_hint_rows, rewound_lines, sent_rows,
@@ -300,7 +300,7 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
             Some((command, "the command", 0))
         }
         Item::Command { mark, command, .. } if *mark == marks::CHECK => {
-            Some((command.strip_prefix("check ")?, "the check", 0))
+            Some((command.strip_prefix(CHECK_START)?, "the check", 0))
         }
         Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }

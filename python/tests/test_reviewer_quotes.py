@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from halter_harness.reviewer_quotes import (
+    QUOTE_SETS,
     REPEATS,
     MeasureFailed,
     Question,
@@ -435,7 +436,7 @@ def test_count_adopts_the_simplest_arm_that_meets_every_bar(tmp_path: Path) -> N
 
     counted = count(questions, out, "pro")
 
-    assert counted["replies"] == 2 * sum(REPEATS.values())
+    assert counted["replies"] == 2 * sum(REPEATS[name] for name in QUOTE_SETS)
     assert counted["cost_usd"] == counted["replies"] * 0.5
     assert counted["counts"]["reason"]["A"]["allow"] == 10
     assert counted["counts"]["quote_check"]["C ask rule in other words"]["allow"] == 4
@@ -707,7 +708,7 @@ def test_main_runs_and_counts(
 
 
 def test_main_refuses_a_set_name_it_does_not_know(tmp_path: Path) -> None:
-    assert main(["count", "--reviewer", "pro", "--set", "F=x", "--out", str(tmp_path)]) == 1
+    assert main(["count", "--reviewer", "pro", "--set", "Z=x", "--out", str(tmp_path)]) == 1
 
 
 def test_the_reason_prompt_passes_instructions_when_given(
@@ -724,11 +725,12 @@ def test_the_reason_prompt_passes_instructions_when_given(
     assert argv[-4:] == ["--request-form", "reason", "--instructions", str(rules)]
 
 
-def test_main_refuses_the_step_named_prompt_without_instructions(
-    halter: Path, profile: Path, tmp_path: Path
+@pytest.mark.parametrize("prompt", ["step-named", "two-answers"])
+def test_main_refuses_a_prompt_that_has_to_name_its_instructions_without_them(
+    halter: Path, profile: Path, tmp_path: Path, prompt: str
 ) -> None:
     arguments = ["run", "--halter", str(halter), "--profile", str(profile), "--reviewer", "pro"]
-    arguments += ["--prompt", "step-named", "--cap-usd", "9", "--out", str(tmp_path / "out")]
+    arguments += ["--prompt", prompt, "--cap-usd", "9", "--out", str(tmp_path / "out")]
     path = write_set(tmp_path / "b.jsonl", [set_line("b1")])
 
     assert main([*arguments, "--set", f"B={path}"]) == 1

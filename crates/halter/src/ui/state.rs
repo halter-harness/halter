@@ -21,9 +21,11 @@ use halter_core::attached_files::{
 };
 use halter_core::boundary::Boundary;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
+use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
 use halter_core::event::{
@@ -64,7 +66,7 @@ use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::user_check::{Verdict, check_now, verdict};
+use halter_core::user_check::check_now;
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use halter_core::when_asked::WhenAsked;
@@ -78,7 +80,7 @@ use serde_json::Value;
 
 use self::arriving_files::Arriving;
 pub(crate) use self::arriving_files::Taken;
-use self::background_jobs::{BesideJobs, OpeningAgain};
+use self::background_jobs::{BesideJobs, OpeningAgain, result_of_a_job};
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
@@ -318,7 +320,10 @@ pub(crate) struct StepEnd {
     pub(crate) duration_ms: Option<u64>,
     /// What the model was shown.
     pub(crate) output: String,
-    /// Whether it went well: a command by its exit code, any other tool by its word.
+    /// How the command went, when it ran to its end. For a call about a background job it is the
+    /// job's command, once that ended.
+    pub(crate) result: Option<CommandResult>,
+    /// Whether it went well: a command by its result, any other tool by its word.
     pub(crate) passed: bool,
     /// The picture that the model was shown, if it was shown one.
     pub(crate) picture: Option<SavedPicture>,
@@ -649,6 +654,9 @@ impl InspectorModel {
 /// What the steps of the check have in place of a tool call's id.
 const CHECK_STEP: &str = "check";
 
+/// What stands in front of the command in the steps of the check.
+pub(crate) const CHECK_START: &str = "check ";
+
 /// When the check runs, for the user who names one.
 pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and each time the model \
                                      says that it is done, so it has to be safe to repeat.";
@@ -693,7 +701,7 @@ pub(crate) struct State {
     /// The model the session was changed to while it is open, or none.
     changed_model: Option<ModelFacts>,
     /// What the last run of the check said of the work, until the next prompt or run.
-    pub(crate) check_verdict: Option<Verdict>,
+    pub(crate) check_said: Option<CheckSaid>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -980,7 +988,7 @@ impl State {
             cache_use: None,
             seen_cache_time: None,
             changed_model: None,
-            check_verdict: None,
+            check_said: None,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -1522,7 +1530,7 @@ impl State {
         self.cut_off = None;
         self.prompt_started = None;
         self.notes_proposed = 0;
-        self.check_verdict = None;
+        self.check_said = None;
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
         // Other text is about to stand where the user selected some.
@@ -1587,7 +1595,7 @@ impl State {
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
-            Entry::ToolCallFinished { .. } => self.call_ended(&line.entry),
+            Entry::ToolCallFinished { .. } => self.call_ended(record, line),
             Entry::PromptEnded {
                 end,
                 prompt_totals,
@@ -1762,6 +1770,7 @@ impl State {
                     exit_code: None,
                     duration_ms: None,
                     output: CHECK_CUT_OFF.to_owned(),
+                    result: None,
                     passed: false,
                     picture: None,
                 },
@@ -1771,20 +1780,20 @@ impl State {
 
     /// Adds a step for a run of the user's check.
     fn start_check(&mut self, seq: u64, at: Timestamp, command: &str) {
-        self.check_verdict = None;
+        self.check_said = None;
         self.items.push(Item::Command {
             mark: marks::CHECK,
             call_id: CHECK_STEP.to_owned(),
             seq,
-            command: format!("check {command}"),
+            command: format!("{CHECK_START}{command}"),
             started: at,
             live: String::new(),
             end: None,
         });
     }
 
-    /// Takes in how a tool call ended.
-    fn call_ended(&mut self, entry: &Entry) {
+    /// Takes in the `line` that says how a tool call ended. The lines before it are in `record`.
+    fn call_ended(&mut self, record: &[Line], line: &Line) {
         if let Entry::ToolCallFinished {
             call_id,
             status,
@@ -1793,8 +1802,10 @@ impl State {
             duration_ms,
             pictures,
             ..
-        } = entry
+        } = &line.entry
         {
+            let is_of_a_job = |call: &Call| call.id == *call_id && call.name == "job";
+            let is_done = *status == ToolStatus::Completed && self.calls.iter().any(is_of_a_job);
             self.end_call(
                 call_id,
                 StepEnd {
@@ -1802,7 +1813,10 @@ impl State {
                     exit_code: *exit_code,
                     duration_ms: *duration_ms,
                     output: output.clone(),
-                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    result: is_done
+                        .then(|| result_of_a_job(record, line, output))
+                        .flatten(),
+                    passed: false,
                     picture: pictures.last().cloned(),
                 },
             );
@@ -1821,19 +1835,19 @@ impl State {
         else {
             return;
         };
-        let said = verdict(*status, *exit_code);
-        self.check_verdict = Some(said);
-        self.end_step(
+        let result = self.end_step(
             CHECK_STEP,
             StepEnd {
                 status: *status,
                 exit_code: *exit_code,
                 duration_ms: *duration_ms,
                 output: output.clone(),
-                passed: said == Verdict::Passed,
+                result: None,
+                passed: false,
                 picture: None,
             },
         );
+        self.check_said = Some(CheckSaid::new(*status, *exit_code, result));
     }
 
     /// Whether the last run of the check has no end.
@@ -1856,7 +1870,7 @@ impl State {
             ),
             Some(CheckSetting::Off) => "The check is off.".to_owned(),
         };
-        self.check_verdict = None;
+        self.check_said = None;
         self.notice(words);
     }
 
@@ -2033,8 +2047,9 @@ impl State {
         }
     }
 
-    /// Puts a tool call's end on its step, or adds a step for a call that never started.
-    fn end_step(&mut self, call_id: &str, mut ended: StepEnd) {
+    /// Puts a tool call's end on its step, or adds a step for a call that never started. Gives how
+    /// its command went, or none when it ran none to its end.
+    fn end_step(&mut self, call_id: &str, mut ended: StepEnd) -> Option<CommandResult> {
         let running_edit = self.running_edit.take();
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
@@ -2051,10 +2066,23 @@ impl State {
             | Item::End { .. } => false,
         });
         let step = running.and_then(|index| match self.items.change(index) {
-            Item::Command { mark, end, .. } => {
+            Item::Command {
+                mark, command, end, ..
+            } => {
+                let is_completed = ended.status == ToolStatus::Completed;
                 // Only a command has an exit code, and the check is one.
-                if ![marks::COMMAND, marks::CHECK].contains(mark) {
-                    ended.passed = ended.status == ToolStatus::Completed;
+                let ran = match *mark {
+                    marks::COMMAND => Some(command.as_str()),
+                    marks::CHECK => command.strip_prefix(CHECK_START),
+                    _ => None,
+                };
+                if let Some(ran) = ran {
+                    let code = ended.exit_code.filter(|_| is_completed);
+                    ended.result = code.map(|code| CommandResult::new(ran, code, &ended.output));
+                    let verdict = ended.result.map(|result| result.verdict);
+                    ended.passed = verdict == Some(CommandVerdict::Passed);
+                } else {
+                    ended.passed = is_completed;
                 }
                 if *mark == marks::PICTURE {
                     ended.output = shown_to_a_person(&ended.output);
@@ -2068,7 +2096,7 @@ impl State {
         });
         let Some((end, edit)) = step else {
             self.add_unstarted_step(call_id, ended);
-            return;
+            return None;
         };
         if let (Some((path, diff)), Some(change)) = (edit, running_edit)
             && ended.status == ToolStatus::Completed
@@ -2086,7 +2114,9 @@ impl State {
                 change.early_diff,
             ));
         }
+        let result = ended.result;
         *end = Some(ended);
+        result
     }
 
     /// Adds a piece of a running command's output to its step, keeping only the newest part.
@@ -4509,7 +4539,7 @@ impl State {
         self.message_became_a_prompt(text, attached);
         self.is_compacted = false;
         self.prompt_started = Some(at);
-        self.check_verdict = None;
+        self.check_said = None;
         self.activity = Activity::Working;
         self.items.push(Item::Prompt {
             text: shown_words(text, attached),
@@ -6964,15 +6994,15 @@ mod tests {
     #[test]
     fn a_run_of_the_check_is_a_step_with_its_output_and_its_verdict() {
         for (status, exit_code, verdict) in [
-            ("completed", Some(0), Verdict::Passed),
-            ("completed", Some(2), Verdict::Failed),
-            ("completed", Some(127), Verdict::NotRun),
-            ("timed_out", None, Verdict::NotRun),
+            ("completed", Some(0), CheckSaid::Passed),
+            ("completed", Some(2), CheckSaid::Failed),
+            ("completed", Some(127), CheckSaid::NotRun),
+            ("timed_out", None, CheckSaid::NotRun),
         ] {
             let mut state = working();
             check(&mut state, status, exit_code);
 
-            assert_eq!(state.check_verdict, Some(verdict));
+            assert_eq!(state.check_said, Some(verdict));
             let Some(Item::Command {
                 mark,
                 command,
@@ -6983,7 +7013,7 @@ mod tests {
                 panic!("the check is a step: {:?}", state.items);
             };
             assert_eq!((*mark, command.as_str()), (marks::CHECK, "check make test"));
-            assert_eq!(end.passed, verdict == Verdict::Passed);
+            assert_eq!(end.passed, verdict == CheckSaid::Passed);
             assert_eq!(end.output, "2 of 9 tests ran");
             let layout = Layout {
                 view: View::Folded,
@@ -6997,6 +7027,50 @@ mod tests {
                 ("the check", "make test")
             );
         }
+    }
+
+    #[test]
+    fn a_check_whose_tests_failed_behind_a_pipe_does_not_say_that_it_passed() {
+        for (command, output, said) in [
+            ("pytest | tail", "1 failed in 0.1s", CheckSaid::Failed),
+            ("pytest | tail", "1 passed in 0.1s", CheckSaid::Passed),
+            ("make | tail", "", CheckSaid::NotKnown),
+            ("cat log | head", "", CheckSaid::Passed),
+        ] {
+            let mut state = working();
+            let started = serde_json::json!({"command": command});
+            state.take_event(line(3, "00:02.000", "check_started", started));
+            let ended = serde_json::json!({
+                "status": "completed", "output": output, "exit_code": 0, "duration_ms": 2000,
+                "bytes_left_out": 0,
+            });
+            state.take_event(line(4, "00:04.000", "check_finished", ended));
+
+            assert_eq!(state.check_said, Some(said), "{command}: {output}");
+        }
+    }
+
+    #[test]
+    fn the_result_of_a_step_comes_from_its_command_and_what_that_printed() {
+        use crate::ui::sample::{call_finished, command_started};
+        let mut state = working();
+        let failed = "exit code 0\n1 failed, 5 passed in 0.1s";
+        state.take_event(command_started(3, "00:02.000", "c1", "check pytest | tail"));
+        let ended = call_finished(4, "00:03.000", "c1", "completed", failed, Some(0), None);
+        state.take_event(ended);
+        let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+            panic!("the command has an end: {:?}", state.items);
+        };
+        let whole_command = CommandResult::new("check pytest | tail", 0, failed);
+        assert_eq!((end.passed, end.result), (false, Some(whole_command)));
+
+        state.take_event(command_started(5, "00:04.000", "c2", "pytest"));
+        let ended = call_finished(6, "00:05.000", "c2", "timed_out", failed, Some(0), None);
+        state.take_event(ended);
+        let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+            panic!("the command has an end: {:?}", state.items);
+        };
+        assert_eq!((end.passed, end.result), (false, None));
     }
 
     #[test]
@@ -7035,11 +7109,11 @@ mod tests {
             let mut state = working();
             check(&mut state, "completed", Some(1));
             state.take_event(turn_started(5, "00:04.500"));
-            assert_eq!(state.check_verdict, Some(Verdict::Failed));
+            assert_eq!(state.check_said, Some(CheckSaid::Failed));
 
             state.take_event(next);
 
-            assert_eq!(state.check_verdict, None);
+            assert_eq!(state.check_said, None);
         }
     }
 
@@ -7052,7 +7126,7 @@ mod tests {
 
         state.take_event(session_resumed(4, "50:00.000", &serde_json::json!({})));
 
-        assert_eq!(state.check_verdict, None);
+        assert_eq!(state.check_said, None);
         let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
             panic!("the check has an end: {:?}", state.items);
         };

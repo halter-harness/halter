@@ -20,8 +20,8 @@ mod model_costs;
 mod needs_a_look;
 mod time_spent;
 
+pub use crate::check_said::CheckSaid;
 pub use crate::past_calls::RefusedBy;
-pub use crate::user_check::Verdict;
 
 pub use asked::{Asked, AskedAs};
 pub(crate) use changed_files::edited_files;

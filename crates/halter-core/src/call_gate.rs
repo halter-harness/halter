@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use crate::approval::{DecidedBy, Effect, Finding, ScriptFile, UnreadableReason};
 use crate::cut_off_commands::{CutOffCommand, cut_off_commands};
 use crate::event::Line;
-use crate::gate::{Verdict, read_command};
+use crate::gate::{Verdict, read_command_with};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
 use crate::policy::SourcedRule;
@@ -229,7 +229,7 @@ impl CallGate {
             }
         }
         let environment = |name: &str| self.environment.get(name);
-        let findings = match read_command(command, &self.rules, &environment) {
+        let findings = match read_command_with(command, listed, &self.rules, &environment) {
             Verdict::Clear => Vec::new(),
             Verdict::Refused { words, from } => {
                 return GateStep::Refuse(
@@ -871,6 +871,73 @@ mod tests {
             gate.check("psql -c 'DROP TABLE t'", &[], &Earlier::default()),
             GateStep::Ask(_)
         ));
+    }
+
+    #[test]
+    fn a_credential_of_the_call_hides_nothing_and_a_variable_it_may_not_be_does() {
+        let mut gate = granted(&[("EX_KEY", GrantUse::Free)]);
+        gate.sandbox = SandboxSetting::Outside;
+        let check = |command: &str, listed_names: &[&str]| {
+            gate.check(command, &listed(listed_names), &Earlier::default())
+        };
+        let asks_for = |step: GateStep| match step {
+            GateStep::Ask(findings) => findings,
+            other => panic!("{other:?}"),
+        };
+        let post = "curl -X POST -H \"Authorization: Bearer $EX_KEY\" https://api.example.com/v1";
+        assert_eq!(check(post, &["EX_KEY"]), GateStep::Run);
+        let unreadable = Finding::Unreadable {
+            reason: UnreadableReason::WordNotLiteral,
+        };
+        assert_eq!(
+            asks_for(check(post, &[])),
+            std::slice::from_ref(&unreadable)
+        );
+        for command in [
+            "printf -v \"EX_\"KEY -- -XDELETE; curl \"$EX_KEY\" https://api.example.com/v1",
+            "read EX_\"\"KEY < f; curl \"$EX_KEY\" https://api.example.com/v1",
+            "EX_KEY=-XDELETE; curl \"$EX_KEY\" https://api.example.com/v1",
+            "env EX_\"\"KEY=destroy bash -c 'terraform \"$EX_KEY\"'",
+            "env $'EX\\x5fKEY=destroy' bash -c 'terraform \"$EX_KEY\"'",
+            "env EX_{KEY=destroy,A=1} bash -c 'terraform \"$EX_KEY\"'",
+            "EX_K\\\nEY=destroy; terraform \"$EX_KEY\"",
+            "for EX_K\\\nEY in destroy; do terraform \"$EX_KEY\"; done; echo \"$EX_KEY\"x",
+            "env -i HOME=/x bash -c 'terraform $EX_KEY destroy -auto-approve'",
+            "env -i bash -c 'r=EX_; r=${r}KEY; : \"${!r:=destroy}\"; terraform \"$EX_KEY\"'",
+            "zsh -c 'k=KEY; print -v EX_$k destroy; terraform \"$EX_KEY\"'",
+            "tcsh -c 'set k=KEY; setenv EX_$k destroy; terraform \"$EX_KEY\"'",
+            "sudo terraform $EX_KEY destroy",
+        ] {
+            let found = asks_for(check(command, &["EX_KEY"]));
+            assert!(found.contains(&unreadable), "{command} {found:?}");
+        }
+        let delete = "curl -X DELETE -H \"Bearer $EX_KEY\" https://api.example.com/v1";
+        let [Finding::Listed { words, .. }] = &asks_for(check(delete, &["EX_KEY"]))[..] else {
+            panic!("a delete is on the list");
+        };
+        assert!(words.contains(&"Bearer $EX_KEY".to_owned()), "{words:?}");
+        for command in [
+            "mysql -h 127.0.0.1 -p\"$EX_KEY\" -e 'DROP TABLE t'",
+            "redis-cli -h localhost -a \"$EX_KEY\" FLUSHALL",
+            "psql \"postgres://app:$EX_KEY@localhost/test\" -c 'TRUNCATE t'",
+            "curl -X DELETE https://user:$EX_KEY@localhost/x",
+        ] {
+            assert_eq!(check(command, &["EX_KEY"]), GateStep::Run, "{command}");
+        }
+        for command in [
+            "psql \"$EX_KEY\" -c 'DROP TABLE t'",
+            "psql -a \"$EX_KEY\" -c 'DROP TABLE t'",
+            "psql -U password \"$EX_KEY\" -c 'DROP TABLE t'",
+            "psql -d\"$EX_KEY\" -c 'DROP TABLE t'",
+            "psql -h $EX_KEY -c 'DROP TABLE t'",
+            "PGHOST=$EX_KEY psql -c 'DROP TABLE t'",
+        ] {
+            let found = asks_for(check(command, &["EX_KEY"]));
+            assert!(
+                matches!(found[..], [Finding::Listed { .. }]),
+                "{command} {found:?}"
+            );
+        }
     }
 
     #[test]
