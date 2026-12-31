@@ -128,6 +128,16 @@ pub(crate) enum WhoAnswers {
     WhenAsked(WhenAskedChoice),
 }
 
+impl WhoAnswers {
+    /// The flag that says it.
+    pub(crate) fn flag(self) -> &'static str {
+        match self {
+            WhoAnswers::Mode(..) => "--mode",
+            WhoAnswers::WhenAsked(_) => "--when-asked",
+        }
+    }
+}
+
 /// Who answers in a session: the flag's choice, else the policy's, else the person. The person
 /// answers as the question comes where they are at the terminal or in an editor, and later in a run,
 /// whichever of `ask` and `wait` names them. In the mode `allow` they answer everything when the
@@ -152,6 +162,11 @@ pub(crate) fn when_asked_setting(
         ) => WhenAsked::Ask,
         (WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow, _) => setting,
     })
+}
+
+/// Whether a command that Halter can't read is answered with no too. The older settings let it run.
+pub(crate) fn refuses_unreadable(flag: Option<WhoAnswers>) -> bool {
+    matches!(flag, Some(WhoAnswers::Mode(_, NobodyThere::Refuse)))
 }
 
 fn named_by_the_old_flag(choice: WhenAskedChoice, person: &PersonAt) -> Result<WhenAsked, Outcome> {
@@ -514,6 +529,8 @@ mod tests {
             let old = Some(WhoAnswers::WhenAsked(old));
             let said = about_who_answers(old, &policy, &person).unwrap();
             assert!(said.ends_with(&format!("Its new name is {name}")), "{said}");
+            assert_eq!(old.map(WhoAnswers::flag), Some("--when-asked"));
+            assert_eq!(same.flag(), "--mode");
             let setting = |flag| when_asked_setting(flag, &policy, &person).ok();
             assert_eq!(setting(old), setting(Some(same)));
             // Only a reviewer has somebody to fall back on.

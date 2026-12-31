@@ -133,6 +133,7 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
         os_sandbox.as_ref(),
     )?;
     let setup = SessionSetup {
+        refuses_unreadable: false,
         limits: args
             .caps
             .limits(&profile.model, &policy, &PersonAt::Nowhere),

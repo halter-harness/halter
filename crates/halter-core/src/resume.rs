@@ -40,9 +40,9 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
-    added_tools_in, boundary_with_sandbox, checks_finish, end_after, hidden_keys, hooks_in,
-    os_sandbox, recorded_allowed_hosts, review_setup, session_and_client, session_gate, spawn,
-    spawn_open, workspace_folder,
+    added_tools_in, answering_reviewer, boundary_with_sandbox, checks_finish, end_after,
+    hidden_keys, hooks_in, os_sandbox, recorded_allowed_hosts, review_setup, session_and_client,
+    session_gate, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -74,6 +74,9 @@ pub struct ResumeSetup<C> {
     /// Who answers a call that needs a decision from here on. The `session_resumed` line
     /// records it with the boundary when it differs from line 0's.
     pub when_asked: WhenAsked,
+    /// Whether a command that Halter can't read is refused, like any other question, when `when_asked` refuses.
+    /// It runs otherwise.
+    pub refuses_unreadable: bool,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
     /// The values in Halter's environment of the variables the gate reads. In the `os`
@@ -257,7 +260,8 @@ where
 ///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
 ///   leaves it cut off.
 /// - A question about a command or a tool call that was open when the session stopped is
-///   answered, under `ask`, with a `Decide` sent any time after the prompt is carried on. The
+///   answered by the setting as it is when the prompt is carried on, after what the person
+///   switched before that. Under `ask` they answer it with a `Decide` sent any time after. The
 ///   setup's `decision` is not used, since the person is there to give one. One that only a
 ///   certain person can answer, about the web search or an address, is refused when the setup's
 ///   `person` is not certain. A question about hosts is closed without an answer along with its
@@ -284,15 +288,11 @@ where
 {
     let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
         if let Some(step) = &mut step {
-            // An editor that may say yes by itself gets no question it could not have been asked.
-            let when_asked = if needs_a_person(step) && !setup.person.is_certain() {
-                WhenAsked::Refuse
-            } else {
-                setup.when_asked
-            };
-            // Under `ask` the question stays open, and the person answers it in the open session.
-            if when_asked != WhenAsked::Ask {
-                answer_open_question(step, None, when_asked)?;
+            if needs_a_person(step) && !setup.person.is_certain() {
+                // An editor that may say yes by itself gets no question it could not have been asked.
+                answer_open_question(step, None, WhenAsked::Refuse)?;
+            } else if setup.when_asked == WhenAsked::Wait {
+                answer_open_question(step, None, WhenAsked::Wait)?;
             }
         }
         let in_doubt = step.as_ref().and_then(call_in_doubt);
@@ -458,7 +458,7 @@ fn take_over<C: Clock, M, T>(
             setup.when_asked,
             setting,
             &setup.policy,
-            setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts),
+            sandbox.as_ref().map(SessionSandbox::public_hosts),
             reviewer,
         )?;
         Ok((planned, in_doubt, workspace, setting, sandbox, review))
@@ -481,12 +481,13 @@ fn take_over<C: Clock, M, T>(
         sandbox.as_ref(),
         review.as_ref(),
     );
-    let gate = session_gate(
+    let mut gate = session_gate(
         (setting, setup.when_asked),
         &setup.policy,
         std::mem::take(&mut setup.gate_environment),
         sandbox.as_ref(),
     );
+    gate.refuses_unreadable = setup.refuses_unreadable;
     let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
     let recorded_checkpoints =
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
@@ -581,7 +582,7 @@ fn needs_a_person(step: &Step) -> bool {
 /// `allow` setting. Under `review` the question stays open for the reviewer. Fails with
 /// `WaitingForDecision` when a question is open and nothing answers it, and with
 /// `DecisionDoesNotFit` when `given` names another call or no question is open.
-fn answer_open_question(
+pub(crate) fn answer_open_question(
     step: &mut Step,
     given: Option<ResumeDecision>,
     when_asked: WhenAsked,
@@ -681,7 +682,7 @@ fn changed_boundary<C, M>(
     );
     // The search runs when a session starts, so a resume keeps what it found.
     now.credential_files.clone_from(&first.credential_files);
-    now.reviewer = review.map(|review| review.reviewer.described(&manifest.profile.model.id));
+    now.reviewer = answering_reviewer(setup.when_asked, review, &manifest.profile);
     (now != *first).then(|| Box::new(now))
 }
 

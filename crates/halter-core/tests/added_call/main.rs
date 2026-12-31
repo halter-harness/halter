@@ -180,6 +180,7 @@ impl Scratch {
 
     fn setup(&self, added_tools: Vec<AddedTool>) -> SessionSetup<ManualClock> {
         SessionSetup {
+            refuses_unreadable: false,
             profile: Profile::from_toml(PROFILE).unwrap(),
             workspace: self.path("workspace"),
             limits: limits(),
@@ -207,6 +208,7 @@ impl Scratch {
 
     fn resume_setup(&self, added_tools: Vec<AddedTool>) -> ResumeSetup<ManualClock> {
         ResumeSetup {
+            refuses_unreadable: false,
             limits: limits(),
             halter: build(),
             clock: clock(),

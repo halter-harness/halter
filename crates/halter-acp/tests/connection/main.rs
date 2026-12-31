@@ -107,6 +107,7 @@ impl Drop for Scratch {
 
 fn setup(scratch: &Scratch, id: &str, workspace: PathBuf) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).unwrap(),
         workspace,
         limits: Limits {

@@ -46,6 +46,7 @@ mod key_names;
 mod layout;
 mod listed_helpers;
 mod listed_jobs;
+mod mode_switch;
 mod model_facts;
 pub(crate) mod model_page;
 mod model_wait;
@@ -164,6 +165,7 @@ use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
+use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::sandbox_setting;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
@@ -177,6 +179,7 @@ use crate::ui::driver::News;
 use crate::ui::file_answers::{FileAnswers, FileWork, MessageFiles};
 use crate::ui::first_start::{FirstStart, Machine};
 use crate::ui::glyphs::Glyphs;
+use crate::ui::mode_switch::ReadyReviewer;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
@@ -184,7 +187,7 @@ use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, InspectorModel, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{allow_warning, warn_of_allow};
+use crate::when_asked_choice::{WhoAnswers, allow_warning, warn_of_allow};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -859,7 +862,7 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
-    in_force.reviewer = settings_of(reviewer.as_ref());
+    in_force.reviewer_to_ask = reviewer_to_ask(&reviewer, &manifest.profile);
     in_force.missing = model.missing().cloned();
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
@@ -896,7 +899,7 @@ fn ready_again(
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
-        start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+        start: Box::new(move || reopen(stopped, setup, model, reviewer.ok())),
         shown: Shown {
             facts,
             session_dir: args.session.session_dir.clone(),
@@ -979,8 +982,8 @@ fn in_force(
         tools: words_on(tools),
         sandbox,
         when_asked,
-        when_asked_is_a_flag: args.who_answers.given().is_some(),
-        reviewer: None,
+        when_asked_flag: args.who_answers.given().map(WhoAnswers::flag),
+        reviewer_to_ask: Err(String::new()),
         missing: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
@@ -1028,9 +1031,42 @@ fn skills_given(manifest: &Manifest, offered: &[OfferedSkill]) -> Vec<SessionSki
         .collect()
 }
 
-/// The model of the reviewer that a session has.
-fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
-    reviewer.map(|reviewer| reviewer.profile.model.clone())
+/// Who answers once a session that the user switched to `who` has opened again, where it had the reviewer
+/// in `before` and has the one in `now`, and what they should know of it. Without a reviewer it is the
+/// user, whatever the flags say, since a flag may let every command run.
+fn who_goes_on_answering(
+    who: WhenAsked,
+    before: &Result<ReadyReviewer, String>,
+    now: &Result<ReadyReviewer, String>,
+) -> (WhenAsked, Vec<String>) {
+    match now {
+        Err(why) if who == WhenAsked::Review => (
+            WhenAsked::Ask,
+            vec![format!("Ask mode. You answer every question, since {why}.")],
+        ),
+        Err(_) => (who, Vec::new()),
+        // Also in ask mode, since a switch back to allow mode says nothing more.
+        Ok(now) => {
+            let said = before.as_ref().map_or(&[][..], |before| &before.warnings);
+            let new = now
+                .warnings
+                .iter()
+                .filter(|warning| !said.contains(warning));
+            (who, new.cloned().collect())
+        }
+    }
+}
+
+/// The `reviewer` that a session of `profile` can ask, or why it has none.
+fn reviewer_to_ask(
+    reviewer: &Result<Reviewer<Adapter>, String>,
+    profile: &Profile,
+) -> Result<ReadyReviewer, String> {
+    let reviewer = reviewer.as_ref().map_err(String::clone)?;
+    Ok(ReadyReviewer {
+        model: reviewer.profile.model.clone(),
+        warnings: reviewer_warnings(Some(reviewer), &profile.model.id),
+    })
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -1067,7 +1103,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .map(|skill| SessionSkill { skill, is_on: true })
                 .collect(),
             hooks: session_hooks(&setup.hooks),
-            reviewer: settings_of(reviewer.as_ref()),
+            reviewer_to_ask: reviewer_to_ask(&reviewer, &setup.profile),
             missing: model.missing().cloned(),
             ..in_force(
                 args,
@@ -1100,7 +1136,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     Ok(Opening {
-        start: Box::new(move || open_session(setup, model, reviewer)),
+        start: Box::new(move || open_session(setup, model, reviewer.ok())),
         shown: Shown {
             facts,
             session_dir,
@@ -1474,6 +1510,13 @@ async fn started_again(
     // One that the user turned off before they picked another advisor was about the old one.
     if turns_the_advisor_on {
         switched.tools.remove(ASK_ADVISOR);
+    }
+    if let Some(who) = switched.when_asked {
+        let before = &shown.facts.in_force.reviewer_to_ask;
+        let now = &opening.shown.facts.in_force.reviewer_to_ask;
+        let (who, said) = who_goes_on_answering(who, before, now);
+        switched.when_asked = Some(who);
+        opening.begins.in_place_of.extend(said);
     }
     opening.shown.began_with.clone_from(&shown.began_with);
     if last_prompt(&lines).is_some() {
@@ -2245,6 +2288,51 @@ mod tests {
                 keys.try_send(action).unwrap();
             }
             assert_eq!(quits_still(&mut actions), quits);
+        }
+    }
+
+    #[test]
+    fn a_session_opened_again_tells_what_is_new_about_its_reviewer_or_that_it_is_gone() {
+        let ready = |warnings: &[&str]| {
+            Ok(ReadyReviewer {
+                model: crate::model_choices::new_profile().model,
+                warnings: warnings.iter().map(|&said| said.to_owned()).collect(),
+            })
+        };
+        let gone = || Err("its profile is gone".to_owned());
+        for (was, before, now, who, said) in [
+            (
+                WhenAsked::Review,
+                ready(&["files"]),
+                ready(&["same", "files"]),
+                WhenAsked::Review,
+                vec!["same"],
+            ),
+            (
+                WhenAsked::Ask,
+                ready(&["files"]),
+                ready(&["same", "files"]),
+                WhenAsked::Ask,
+                vec!["same"],
+            ),
+            (
+                WhenAsked::Review,
+                gone(),
+                ready(&["files"]),
+                WhenAsked::Review,
+                vec!["files"],
+            ),
+            (
+                WhenAsked::Review,
+                ready(&[]),
+                gone(),
+                WhenAsked::Ask,
+                vec!["Ask mode. You answer every question, since its profile is gone."],
+            ),
+            (WhenAsked::Ask, ready(&[]), gone(), WhenAsked::Ask, vec![]),
+        ] {
+            let said: Vec<String> = said.into_iter().map(str::to_owned).collect();
+            assert_eq!(who_goes_on_answering(was, &before, &now), (who, said));
         }
     }
 

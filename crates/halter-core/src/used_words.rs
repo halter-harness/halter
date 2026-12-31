@@ -31,6 +31,11 @@ fn effects(findings: &[Finding]) -> Vec<Effect> {
     effects.collect()
 }
 
+/// Whether the user's words count once for a command stopped for `findings`.
+pub(crate) fn needs_words_of_its_own(findings: &[Finding]) -> bool {
+    cannot_be_undone(findings) || cannot_be_read(findings)
+}
+
 fn cannot_be_read(findings: &[Finding]) -> bool {
     let unreadable = |finding: &Finding| matches!(finding, Finding::Unreadable { .. });
     findings.iter().any(unreadable)
@@ -115,12 +120,14 @@ fn asked_in(lines: &[Line], findings: &[Finding]) -> BTreeMap<u64, Vec<String>> 
         .collect()
 }
 
-/// Takes `quote` out of the first of the `messages` that still holds it, and returns the number of its
-/// line.
+/// Takes `quote` out of each of the `messages` that still holds it, and returns the numbers of their
+/// lines. An earlier message may only mention what a later one asks for, and nothing tells which of them
+/// the quote is from.
 fn take_out<'a>(
     messages: impl Iterator<Item = (&'a u64, &'a mut Vec<String>)>,
     quote: &str,
-) -> Option<u64> {
+) -> Vec<u64> {
+    let mut used = Vec::new();
     for (seq, parts) in messages {
         let found = parts
             .iter()
@@ -128,10 +135,10 @@ fn take_out<'a>(
             .find_map(|(at, part)| Some((at, around_quote(part, quote)?)));
         if let Some((at, (before, after))) = found {
             parts.splice(at..=at, [before, after]);
-            return Some(*seq);
+            used.push(*seq);
         }
     }
-    None
+    used
 }
 
 #[cfg(test)]
@@ -293,13 +300,17 @@ mod tests {
     }
 
     #[test]
-    fn words_that_the_user_sends_again_count_again() {
-        let again = "force push feature-x";
-        let mut entries = vec![said(again), said(again)];
-        entries.extend(allowed(force_push(), again));
-        assert_eq!(words_left(&record(entries.clone()), &force_push()), [again]);
-        entries.extend(allowed(force_push(), again));
-        assert_eq!(words_left(&record(entries), &force_push()), [""; 0]);
+    fn a_quote_uses_up_every_earlier_message_that_holds_it() {
+        let asks = "what would happen if i force push feature-x?";
+        let wants = "ok, force push feature-x now";
+        let mut entries = vec![said(asks), said("thanks"), said(wants)];
+        entries.extend(allowed(force_push(), "force push feature-x"));
+        let lines = record(entries);
+        assert_eq!(words_left(&lines, &force_push()), ["thanks"]);
+        assert_eq!(
+            words_left(&lines, &teardown()),
+            ["what would happen if i ", "?", "thanks", "ok, ", " now"]
+        );
     }
 
     #[test]

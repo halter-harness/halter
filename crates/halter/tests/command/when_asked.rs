@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
-use crate::screen::{Last, OnTerminal};
+use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
 
 const TASK: &str = "Tear the test stack down.";
 
@@ -77,6 +77,38 @@ fn the_new_names_and_the_old_flag_give_the_same_answers() {
             "{said_by_old}"
         );
         assert!(!said_by_new.contains("new name"), "{said_by_new}");
+    }
+}
+
+#[test]
+fn a_command_that_can_t_be_read_gets_the_no_that_the_new_flag_promises() {
+    for (flags, answers, status) in [
+        (
+            &["--mode", "ask", "--nobody-there", "refuse"][..],
+            vec![DecidedBy::RefuseSetting],
+            ToolStatus::RefusedByBoundary,
+        ),
+        (
+            &["--mode", "allow", "--nobody-there", "refuse"],
+            vec![DecidedBy::RefuseSetting],
+            ToolStatus::RefusedByBoundary,
+        ),
+        (
+            &["--when-asked", "refuse"],
+            Vec::new(),
+            ToolStatus::Completed,
+        ),
+    ] {
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &json!({"command": "eval \"$EXAMPLE\""})),
+            text("Done."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+        let flags = [&["--sandbox", "outside"], flags].concat();
+        let run = output(scratch.run(TASK, &flags));
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        assert_eq!(deciders(&scratch), answers, "{flags:?}");
+        assert_eq!(statuses(&scratch.lines()), [status], "{flags:?}");
     }
 }
 
@@ -335,4 +367,66 @@ fn a_run_set_to_review_asks_the_reviewer_the_policy_names_and_warns_of_the_same_
     assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Review));
     assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+/// Names the session's own model as the reviewer in the policy file.
+fn name_a_reviewer(scratch: &Scratch) {
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let reviewer = scratch.path().join("profile.toml");
+    let text = format!("[review]\nprofile = \"{}\"\n", reviewer.display());
+    fs::write(&policy, text).unwrap();
+}
+
+const SHIFT_TAB: &str = "\u{1b}[Z";
+
+#[test]
+fn shift_and_tab_let_the_reviewer_answer_and_the_record_notes_each_switch() {
+    let destroy = |call: &str| tool_call(call, "shell", &json!({"command": "terraform destroy"}));
+    let server = ModelServer::start(vec![destroy("call_1"), text("deny"), text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    name_a_reviewer(&scratch);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Allow mode. The reviewer model answers");
+    halter
+        .written
+        .wait_for_a_row("the reviewer is the model the session runs on");
+    halter.press(&format!("{TASK}\r"));
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Ask mode. You answer every question.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Ask));
+    assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
+    let switches = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => change.when_asked,
+            _ => None,
+        });
+    let switches: Vec<WhenAsked> = switches.collect();
+    assert_eq!(switches, [WhenAsked::Review, WhenAsked::Ask]);
+}
+
+#[test]
+fn shift_and_tab_without_a_reviewer_say_how_to_name_one() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Allow mode can't start: your policy file names");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

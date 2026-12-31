@@ -37,7 +37,7 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::resume::who_answers;
-use crate::reviewer_choice::{hidden_keys, reviewer_warnings};
+use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
@@ -46,14 +46,16 @@ use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{WhoAnswers, about_who_answers};
+use crate::when_asked_choice::{WhoAnswers, about_who_answers, refuses_unreadable};
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
 pub(crate) struct ReadyToStart {
     pub(crate) setup: SessionSetup<SystemClock>,
     pub(crate) model: Adapter,
-    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The reviewer, which answers under the setting `review` or once the user switches to it, or
+    /// why there is none, as the end of a sentence.
+    pub(crate) reviewer: Result<Reviewer<Adapter>, String>,
     /// What the user should know before the first prompt, a sentence or two each.
     pub(crate) notices: Vec<String>,
     /// The file the profile came from.
@@ -154,6 +156,7 @@ fn ready_as(
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
+    let reviewer = or_one_to_switch_to(reviewer, &policy, &model, &session, &person, now);
     notices.extend(in_sandbox.map_or_else(Vec::new, |sandbox| grant_warning(sandbox.grants())));
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
@@ -163,6 +166,7 @@ fn ready_as(
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
+        refuses_unreadable: refuses_unreadable(when_asked),
         limits: args.caps.limits(&profile.model, &policy, &person),
         profile,
         workspace,

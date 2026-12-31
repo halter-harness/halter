@@ -97,6 +97,7 @@ fn setup(
     max_seconds: u64,
 ) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         workspace: scratch.0.join("workspace"),
         limits: Limits {
@@ -644,6 +645,7 @@ fn resume_setup(
     decision: Option<ResumeDecision>,
 ) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits: Limits {
             max_turns: 20,
             max_seconds: 600,

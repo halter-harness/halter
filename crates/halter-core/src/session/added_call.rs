@@ -283,15 +283,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let PersonAt::PerhapsEditor(_) = self.person {
             return false;
         }
-        match self.gate.when_asked {
+        match self.when_asked() {
             WhenAsked::Ask => true,
-            WhenAsked::Review => {
-                let review = self.review.as_ref();
-                review.is_some_and(|review| match review.reviewer.fallback {
-                    Fallback::Person => true,
-                    Fallback::Wait | Fallback::Refuse => false,
-                })
-            }
+            WhenAsked::Review => self.fallback() == Some(Fallback::Person),
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         }
     }
@@ -313,12 +307,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             server: tool.server.clone(),
             findings: findings.clone(),
         };
+        // A switch of who answers that came meanwhile counts for this question.
+        self.write_arrived().await?;
         if !self.write_question(call_id, input, question).await? {
             return Ok(Answer::Refused(None));
         }
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
-        let decided = match self.gate.when_asked {
+        let decided = match self.when_asked() {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
             WhenAsked::Wait => {

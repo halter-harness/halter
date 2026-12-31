@@ -24,7 +24,7 @@ use crate::review_reply::{CheckedQuote, QuoteChecked, check_quotes, quoted_reply
 use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
-use crate::used_words::{WordsCount, words_left};
+use crate::used_words::{WordsCount, needs_words_of_its_own, words_left};
 
 /// The reviewer's fixed instructions, its system prompt for every question. An allow must quote
 /// the user's own words, which Halter then looks for itself.
@@ -562,7 +562,10 @@ pub(crate) fn quoted_answer(
     let reply = quoted_reply(&text);
     let asked = texts(asking_words(lines, findings));
     let answered = taken(check_quotes(&reply, &asked, findings));
-    if words_count == WordsCount::Always || answered.0 != ReviewAnswer::Allow {
+    if words_count == WordsCount::Always
+        || answered.0 != ReviewAnswer::Allow
+        || !needs_words_of_its_own(findings)
+    {
         return answered;
     }
     let left = words_left(lines, findings);

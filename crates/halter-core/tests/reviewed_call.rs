@@ -15,7 +15,7 @@ use halter_core::boundary::BoundaryReviewer;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{EndReason, Entry, Line};
+use halter_core::event::{EndReason, Entry, Line, SessionChange};
 use halter_core::gate_environment::GateEnvironment;
 use halter_core::judgement::{AskedFor, Judgement, Ruling, WhatItDoes};
 use halter_core::limits::Limits;
@@ -149,6 +149,7 @@ fn setup(
     when_asked: WhenAsked,
 ) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         workspace: scratch.0.join("workspace"),
         limits: limits(),
@@ -812,6 +813,7 @@ fn record_entries(scratch: &Scratch) -> Vec<Entry> {
 
 fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits,
         halter: build(),
         clock: clock.clone(),
@@ -1590,4 +1592,131 @@ async fn one_request_never_backs_two_forced_pushes_where_words_count_once() {
         };
         assert_eq!(started.count(), runs);
     }
+}
+
+#[tokio::test]
+async fn used_words_still_back_a_command_that_can_be_undone() {
+    let scratch = Scratch::new();
+    let model = TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)]));
+    let reviewer = Reviewer {
+        words_count: WordsCount::Once,
+        ..reviewer(model, Fallback::Refuse)
+    };
+    let setup = setup(&scratch, &clock(), WhenAsked::Review);
+    // The folder is no repository, so the push goes nowhere.
+    let commands = script(&["git push --force a b", "echo deploy"]);
+
+    let lines = Running::start(setup, commands, reviewer).end().await;
+
+    let answers = lines.iter().filter_map(|line| match &line.entry {
+        Entry::ApprovalReviewed { answer, .. } => Some(*answer),
+        _ => None,
+    });
+    assert_eq!(answers.collect::<Vec<_>>(), [ReviewAnswer::Allow; 2]);
+}
+
+#[tokio::test]
+async fn a_switch_to_the_reviewer_and_back_counts_from_the_next_question_on() {
+    // The folder is no repository, so no push goes anywhere.
+    let pushes = [
+        "git push --force a b",
+        "git push --force a c",
+        "git push --force a d",
+        "git push --force a e",
+    ];
+    let scratch = Scratch::new();
+    // The switch is to the mode in which words count once and the person answers what is left,
+    // whatever the flags that the session began with said of its reviewer.
+    let reviewer = reviewer(
+        TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)])),
+        Fallback::Refuse,
+    );
+    let setup = setup(&scratch, &clock(), WhenAsked::Ask);
+    let mut running = Running::start(setup, script(&pushes), reviewer);
+    let asked = |call: &'static str| move |entry: &Entry| matches!(entry, Entry::ApprovalRequested { call_id, .. } if call_id == call);
+    let switched = |entry: &Entry| matches!(entry, Entry::SessionChanged(_));
+    let to = |when_asked| {
+        Command::Change(SessionChange {
+            when_asked: Some(when_asked),
+            ..SessionChange::default()
+        })
+    };
+    let answer = |call: &str, decision| Command::Decide {
+        call_id: call.to_owned(),
+        decision,
+    };
+
+    running.line_where(asked("call_1")).await;
+    running.send(to(WhenAsked::Review)).await;
+    running.line_where(switched).await;
+    running.send(answer("call_1", Decision::Refused)).await;
+    // The reviewer has the third question before the person does.
+    let used_up = |entry: &Entry| matches!(entry, Entry::ApprovalReviewed { call_id, .. } if call_id == "call_3");
+    running.line_where(used_up).await;
+    running.send(to(WhenAsked::Ask)).await;
+    running.line_where(switched).await;
+    running.send(answer("call_3", Decision::Refused)).await;
+    running.line_where(asked("call_4")).await;
+    running.send(answer("call_4", Decision::Refused)).await;
+    let lines = running.end().await;
+
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("the first line is {:?}", lines[0].entry);
+    };
+    let boundary = manifest.boundary.as_ref().expect("the session has one");
+    assert_eq!(boundary.reviewer, None, "nobody but the person answers yet");
+    let decided = |call: &str| {
+        let lines = call_lines(&entries(&lines), call);
+        let before_it_ran = lines.iter().take_while(|line| *line != "started");
+        before_it_ran.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(decided("call_1")[..2], ["asked", "Refused by Person"]);
+    assert_eq!(
+        decided("call_2"),
+        ["asked", "reviewed Allow", "Allowed by Reviewer"]
+    );
+    assert_eq!(
+        decided("call_3")[..3],
+        [
+            "asked",
+            "reviewed None { reason: QuoteUsedBefore }",
+            "Refused by Person"
+        ]
+    );
+    assert_eq!(decided("call_4")[..2], ["asked", "Refused by Person"]);
+}
+
+#[tokio::test]
+async fn a_switch_to_ask_takes_the_open_question_from_the_reviewer() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(
+        setup(&scratch, &clock(), WhenAsked::Review),
+        script(&["echo deploy"]),
+        reviewer(TestModel::Silent, Fallback::Refuse),
+    );
+    running
+        .line_where(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    running
+        .send(Command::Change(SessionChange {
+            when_asked: Some(WhenAsked::Ask),
+            ..SessionChange::default()
+        }))
+        .await;
+    running.line_where(is_review).await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let lines = call_lines(&entries(&running.end().await), "call_1");
+    assert_eq!(
+        lines[..3],
+        [
+            "asked",
+            "reviewed None { reason: Dropped }",
+            "Allowed by Person"
+        ]
+    );
 }

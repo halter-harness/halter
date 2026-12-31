@@ -449,6 +449,8 @@ pub(crate) enum ScreenAction {
     /// Keep this answer to a question in the user's policy file. It holds in the open session
     /// already.
     KeepAnswer(PolicyChange),
+    /// Switch the session between the modes ask and allow.
+    SwitchMode,
     /// Show the project's earlier sessions, and open the one the user picks with
     /// `open_session`.
     Sessions,
@@ -736,6 +738,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    /// Who answers a call that needs a decision, once the user switched it in the open session.
+    who_answers: Option<WhenAsked>,
     /// The MCP servers that the user approved on the settings page.
     servers_approved: BTreeSet<String>,
     // The hooks that the user switched on this screen, the last one last, for the same reason.
@@ -1022,6 +1026,7 @@ impl State {
             has_new_key: false,
             beside_jobs: BesideJobs::default(),
             servers_switched: BTreeMap::new(),
+            who_answers: None,
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
             skills_switched: BTreeMap::new(),
@@ -1107,12 +1112,13 @@ impl State {
     pub(crate) fn take_event(&mut self, event: Event) {
         // A new line in the record is a new step, which the status line's hints follow. Line 0
         // or the line of a session opened again comes as the screen opens, so a note from opening
-        // stays until the first real step.
+        // stays until the first real step. So does the note that says what a switch of the mode did.
         if let Event::Recorded(line) = &event
             && !matches!(
                 line.entry,
                 Entry::SessionStarted(_) | Entry::SessionResumed { .. }
             )
+            && !matches!(&line.entry, Entry::SessionChanged(change) if change.when_asked.is_some())
         {
             self.note = None;
             self.storing = None;
@@ -1576,8 +1582,11 @@ impl State {
         self.follow_the_newest();
         // The process that runs now keeps its boundary, whichever branch names it.
         let boundary = self.boundary.take();
+        // So does the user's last switch, wherever the rewind goes.
+        let who_answers = self.who_answers;
         self.show_path(lines);
         self.boundary = boundary;
+        self.who_answers = who_answers;
         if let Some(cut_off) = &mut self.cut_off {
             cut_off.open = true;
         }
@@ -1752,6 +1761,12 @@ impl State {
     fn session_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
         self.profile_changed(record, seq, change);
         self.check_changed(change);
+        if let Some(who) = change.when_asked {
+            self.who_answers = Some(who);
+            if let Some(boundary) = &mut self.boundary {
+                boundary.when_asked = Some(who);
+            }
+        }
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -1799,6 +1814,7 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+        self.who_answers = None;
         if self.check_runs() {
             self.end_step(
                 CHECK_STEP,
@@ -2271,6 +2287,10 @@ impl State {
         }
         let just_sent = std::mem::take(&mut self.just_sent);
         self.just_sent = just_sent && key.code == KeyCode::Enter;
+        if key.code == KeyCode::BackTab && (self.question.is_some() || self.page.is_none()) {
+            self.ask_to_switch_mode();
+            return None;
+        }
         if self.question.is_some() {
             return self.key_in_question(key);
         }
@@ -2336,6 +2356,14 @@ impl State {
             return self.escape(stop_armed);
         }
         self.key_in_writing(key, quit_armed, stop_armed)
+    }
+
+    /// Has the mode switched, unless the session is about to close: the switch would be lost with it.
+    fn ask_to_switch_mode(&mut self) {
+        match self.gives_way_to() {
+            Some(replaced_by) => self.note = Some(replaced_by.under_way().to_owned()),
+            None => self.screen_action = Some(ScreenAction::SwitchMode),
+        }
     }
 
     /// Esc with nothing running or typed asks for a second press, and the second press shows the
@@ -2692,9 +2720,15 @@ impl State {
         if self.page.is_some() {
             self.note = Some(words.clone());
         }
+        self.say(words);
+    }
+
+    /// Says `words` in the conversation, or on the start screen before there is one, which shows no
+    /// notices.
+    pub(crate) fn say(&mut self, words: String) {
         if self.has_conversation() {
             self.notice(words);
-        } else {
+        } else if !self.start_says.contains(&words) {
             self.start_says.push(words);
         }
     }
@@ -3010,6 +3044,20 @@ impl State {
         self.servers_switched.extend(servers.clone());
         Action::Change(SessionChange {
             servers,
+            ..SessionChange::default()
+        })
+    }
+
+    /// Who the user switched the answers to in the open session, or none when they didn't.
+    pub(crate) fn who_answers_switched(&self) -> Option<WhenAsked> {
+        self.who_answers
+    }
+
+    /// Takes in that the user switched the answers to `who`, and returns what tells the session.
+    pub(crate) fn switch_who_answers(&mut self, who: WhenAsked) -> Action {
+        self.who_answers = Some(who);
+        Action::Change(SessionChange {
+            when_asked: Some(who),
             ..SessionChange::default()
         })
     }
@@ -7548,6 +7596,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shift_and_tab_ask_to_switch_the_mode_beside_a_question_too_but_not_on_a_page() {
+        let shift_tab = key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let mut state = answered_by(WhenAsked::Ask);
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+
+        stop_a_command(&mut state);
+        state.screen_action = None;
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+        assert!(state.question.is_some(), "the question stays");
+
+        let mut state = answered_by(WhenAsked::Ask);
+        state.open_page(Page::Keys);
+        state.take_key(shift_tab);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn no_mode_is_switched_in_a_session_about_to_close() {
+        let mut state = answered_by(WhenAsked::Ask);
+        state.replaced_by = Some(ReplacedBy::ThisOneWithItsKey);
+        state.take_key(key(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(state.screen_action, None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some(ReplacedBy::ThisOneWithItsKey.under_way())
+        );
+    }
+
+    #[test]
+    fn who_answers_goes_by_the_last_switch_until_the_session_is_opened_again() {
+        let to = |seq, who: &str| {
+            let fields = serde_json::json!({"when_asked": who});
+            line(seq, "00:01.500", "session_changed", fields)
+        };
+        let mut state = answered_by(WhenAsked::Ask);
+        state.note = Some("Allow mode.".to_owned());
+        state.take_event(to(3, "review"));
+        assert_eq!(state.note.as_deref(), Some("Allow mode."));
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
+        let mut to_the_reviewer = state;
+        stop_a_command(&mut to_the_reviewer);
+        assert_eq!(to_the_reviewer.screen_action, None, "the reviewer answers");
+
+        let mut state = answered_by(WhenAsked::Review);
+        state.take_event(to(3, "ask"));
+        stop_a_command(&mut state);
+        assert_eq!(state.screen_action, Some(ScreenAction::Bell));
+
+        state.taken_over(None);
+        assert_eq!(state.who_answers_switched(), None);
+    }
+
     fn reviewed(seq: u64, mut answer: serde_json::Value) -> Event {
         answer["call_id"] = "call_7".into();
         answer["profile"] = "reviewer.toml".into();
@@ -10807,6 +10910,29 @@ mod tests {
         state.take_event(Event::Recorded(rewound_line()));
 
         assert_eq!(state.boundary, Some(os_boundary()));
+    }
+
+    #[test]
+    fn a_rewind_past_a_switch_of_the_mode_does_not_take_it_back() {
+        let mut lines = rewound_lines(20);
+        let rewind = lines.remove(19);
+        let on_the_path = lines
+            .iter_mut()
+            .find(|line| matches!(line.entry, Entry::TurnStarted { .. }));
+        // The path that the rewind goes back along holds an older switch.
+        on_the_path.unwrap().entry = Entry::SessionChanged(Box::new(SessionChange {
+            when_asked: Some(WhenAsked::Ask),
+            ..SessionChange::default()
+        }));
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.switch_who_answers(WhenAsked::Review);
+
+        state.take_event(Event::Recorded(rewind));
+
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
     }
 
     #[test]

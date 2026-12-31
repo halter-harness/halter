@@ -40,7 +40,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::AskingAboutSearch;
-use crate::when_asked_choice::{about_who_answers, warn_of_allow};
+use crate::when_asked_choice::{about_who_answers, refuses_unreadable, warn_of_allow};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -114,6 +114,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     warn_before_the_start(&added.notices);
     let caps = &args.common.caps;
     let setup = SessionSetup {
+        refuses_unreadable: refuses_unreadable(flag),
         limits: caps.limits(&profile.model, &policy, &PersonAt::Nowhere),
         profile,
         workspace,

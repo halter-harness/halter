@@ -29,6 +29,7 @@ use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
 use crate::shown_page::ShownPage;
 use crate::tool_word::ToolWord;
+use crate::when_asked::WhenAsked;
 
 /// The version of the record format this build writes.
 ///
@@ -139,6 +140,13 @@ pub struct SessionChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CheckSetting")]
     pub check: Option<CheckSetting>,
+    /// Who answers a call that needs a decision from here on, or none when it stays the same. The
+    /// person switched it at the terminal, so they answer what a reviewer model doesn't. It holds
+    /// in this process: a resume goes by its flags and the policy file again.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "WhenAsked")]
+    pub when_asked: Option<WhenAsked>,
 }
 
 /// The command that tells whether the work is done, as the user set it.
