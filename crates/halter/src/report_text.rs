@@ -9,9 +9,9 @@ use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
 use halter_core::receipt::RewindKind;
 use halter_core::report::{
-    Asked, AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, OpenQuestion,
-    ReachedBy, Reaching, RefusedBy, ReportedCheck, ReportedJob, ReportedRun, SessionReport,
-    SinceLastRun, TimeSpent, Verdict, session_report,
+    Asked, AskedAs, CallNamed, ChangesFrom, CheckRunAt, CheckSaid, ModelText, NeedsALook,
+    OpenQuestion, ReachedBy, Reaching, RefusedBy, ReportedCheck, ReportedJob, ReportedRun,
+    SessionReport, SinceLastRun, TimeSpent, session_report,
 };
 use halter_core::rewind::session_changes::SessionChanges;
 use halter_core::web_tools::WebTool;
@@ -255,7 +255,7 @@ fn asked(asked: &Asked) -> ReportRow {
     ReportRow::at(asked.seq, words).quoting(asked.text.clone())
 }
 
-fn prompt_end(end: &EndReason, check: Option<Verdict>) -> String {
+fn prompt_end(end: &EndReason, check: Option<CheckSaid>) -> String {
     let ended = if let EndReason::ModelError { failure } = end {
         format!("The model call failed: {failure}.")
     } else {
@@ -264,9 +264,10 @@ fn prompt_end(end: &EndReason, check: Option<Verdict>) -> String {
     let check = match (end, check) {
         // These ends are about the check themselves.
         (EndReason::CheckFailed | EndReason::CheckNotRun, _) | (_, None) => "",
-        (_, Some(Verdict::Passed)) => " The check passed.",
-        (_, Some(Verdict::Failed)) => " The check failed.",
-        (_, Some(Verdict::NotRun)) => " The check did not run to its end.",
+        (_, Some(CheckSaid::Passed)) => " The check passed.",
+        (_, Some(CheckSaid::Failed)) => " The check failed.",
+        (_, Some(CheckSaid::NotRun)) => " The check did not run to its end.",
+        (_, Some(CheckSaid::NotKnown)) => " The result of the check is not known.",
     };
     ended + check
 }
@@ -907,13 +908,17 @@ mod tests {
         assert_eq!(prompt(None, None), "It has not ended.");
         assert_eq!(prompt(done.clone(), None), "Done.");
         for (verdict, words) in [
-            (Verdict::Passed, "Done. The check passed."),
-            (Verdict::Failed, "Done. The check failed."),
-            (Verdict::NotRun, "Done. The check did not run to its end."),
+            (CheckSaid::Passed, "Done. The check passed."),
+            (CheckSaid::Failed, "Done. The check failed."),
+            (CheckSaid::NotRun, "Done. The check did not run to its end."),
+            (
+                CheckSaid::NotKnown,
+                "Done. The result of the check is not known.",
+            ),
         ] {
             assert_eq!(prompt(done.clone(), Some(verdict)), words);
         }
-        let failed = prompt(Some(EndReason::CheckFailed), Some(Verdict::Failed));
+        let failed = prompt(Some(EndReason::CheckFailed), Some(CheckSaid::Failed));
         assert_eq!(failed, "The check still fails.");
         let failure = ModelFailure::ConnectionLost;
         let words = format!("The model call failed: {failure}.");

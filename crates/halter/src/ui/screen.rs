@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use halter_core::check_said::CheckSaid;
 use halter_core::helper_run::HelperRole;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -26,7 +27,6 @@ use crate::page_lines::size_words;
 use crate::text_log::shown;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
-use crate::ui::check_said::CheckSaid;
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;

@@ -33,7 +33,8 @@ pub fn job_result<'a>(
                 call_id, output, ..
             } if calls.remove(call_id.as_str())
                 && output.starts_with(&format!("Job {job} ("))
-                && !shows_again(output, &printed) =>
+                // Such a result repeats what an earlier one showed.
+                && !output.lines().any(|line| line.starts_with(NO_NEW_OUTPUT)) =>
             {
                 printed.push_str(output);
                 printed.push('\n');
@@ -42,12 +43,4 @@ pub fn job_result<'a>(
         }
     }
     Some(CommandResult::new(started?, exit_code, &printed))
-}
-
-/// Whether `output` repeats the end of what was `printed` before, so that its counts were read.
-fn shows_again(output: &str, printed: &str) -> bool {
-    output.split_once(NO_NEW_OUTPUT).is_some_and(|(_, last)| {
-        let last = last.split_once('\n').map_or("", |(_, last)| last);
-        printed.trim_end().ends_with(last.trim_end())
-    })
 }

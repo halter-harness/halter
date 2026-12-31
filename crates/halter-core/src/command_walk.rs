@@ -46,8 +46,11 @@ pub(crate) struct Call {
     pub(crate) input: CallInput,
     /// Whether a pipe drops its exit code, as it does before its last part without `pipefail`.
     pub(crate) exit_code_is_dropped: bool,
-    /// Whether a program after it in its pipes may leave out the end of what it prints.
-    pub(crate) end_is_cut: bool,
+    /// Whether the lines in which it tells of a failure can be missing from the output: a program
+    /// after it in its pipes may leave out the end, or its errors go to a file.
+    pub(crate) may_hide_its_failure: bool,
+    /// Whether it can run more than once, as in a loop.
+    pub(crate) is_repeated: bool,
     /// What the whole command does when it fails.
     pub(crate) when_it_fails: WhenItFails,
 }
@@ -57,8 +60,8 @@ pub(crate) struct Call {
 pub(crate) enum WhenItFails {
     /// It fails too, as far as the walk can tell.
     CommandFails,
-    /// It runs what stands after `||`, and ends as that does.
-    AnotherRuns,
+    /// It runs what stands after `||`, whose first call is this one, and ends as that does.
+    AnotherRuns(usize),
     /// It can go on and end well, as after a `;`, in a loop or in a pipe.
     CanGoUnseen,
 }
@@ -144,6 +147,29 @@ impl Walk {
         self.pipefail = pipefail;
     }
 
+    /// Walks a part of a loop like a list that [`Self::walk_apart`] walks.
+    fn walk_repeated(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
+        let first = self.calls.len();
+        self.walk_apart(list, input, level);
+        for call in &mut self.calls[first..] {
+            call.is_repeated = true;
+        }
+    }
+
+    /// Notes that the errors of the calls from the one at `first` on go to a file, when one of the
+    /// `redirects` says so.
+    fn note_lost_errors<'a>(
+        &mut self,
+        first: usize,
+        redirects: impl IntoIterator<Item = &'a IoRedirect>,
+    ) {
+        if redirects.into_iter().any(sends_errors_to_a_file) {
+            for call in &mut self.calls[first..] {
+                call.may_hide_its_failure = true;
+            }
+        }
+    }
+
     /// Walks `text` like a list that [`Self::walk_apart`] walks.
     fn walk_text_apart(&mut self, text: &str, level: usize) {
         let (first, pipefail) = (self.calls.len(), self.pipefail);
@@ -166,17 +192,23 @@ impl Walk {
 
     fn walk_and_or(&mut self, list: &AndOrList, input: &CallInput, level: usize) {
         let mut after_the_last_or = self.calls.len();
+        let mut surely_pipefail = None;
         for (operator, pipeline) in list {
             if matches!(operator, PipelineOperator::Or) {
+                let next = self.calls.len();
                 for call in &mut self.calls[after_the_last_or..] {
                     if call.when_it_fails == WhenItFails::CommandFails {
-                        call.when_it_fails = WhenItFails::AnotherRuns;
+                        call.when_it_fails = WhenItFails::AnotherRuns(next);
                     }
                 }
-                after_the_last_or = self.calls.len();
+                after_the_last_or = next;
+                self.pipefail &= surely_pipefail.unwrap_or(true);
             }
             self.walk_pipeline(pipeline, input, level);
+            // Only the first part of the list is sure to run.
+            surely_pipefail.get_or_insert(self.pipefail);
         }
+        self.pipefail &= surely_pipefail.unwrap_or(true);
     }
 
     fn walk_pipeline(&mut self, pipeline: &Pipeline, input: &CallInput, level: usize) {
@@ -210,7 +242,7 @@ impl Walk {
             let cuts_the_end = calls.is_empty() || !calls.iter().all(keeps_the_end);
             if after > 0 {
                 for call in calls {
-                    call.end_is_cut |= end_is_cut;
+                    call.may_hide_its_failure |= end_is_cut;
                     if !pipefail {
                         call.exit_code_is_dropped = true;
                         call.when_it_fails = WhenItFails::CanGoUnseen;
@@ -230,7 +262,9 @@ impl Walk {
                 for redirect in redirects.iter().flat_map(|list| &list.0) {
                     self.walk_redirect(redirect, &mut input, level);
                 }
+                let first = self.calls.len();
                 self.walk_compound(compound, &input, level);
+                self.note_lost_errors(first, redirects.iter().flat_map(|list| &list.0));
             }
             Command::Function(function) => {
                 let mut input = input.clone();
@@ -240,6 +274,9 @@ impl Walk {
                 let (first, pipefail) = (self.calls.len(), self.pipefail);
                 self.walk_compound(&function.body.0, &input, level);
                 self.can_go_unseen(first);
+                for call in &mut self.calls[first..] {
+                    call.is_repeated = true;
+                }
                 self.pipefail = pipefail;
             }
         }
@@ -258,7 +295,7 @@ impl Walk {
                 {
                     self.walk_expanding_text(&expression.value, level);
                 }
-                self.walk_apart(&clause.body.list, input, level);
+                self.walk_repeated(&clause.body.list, input, level);
             }
             CompoundCommand::BraceGroup(group) => self.walk_list(&group.list, input, level),
             CompoundCommand::Subshell(subshell) => self.walk_list(&subshell.list, input, level),
@@ -266,7 +303,7 @@ impl Walk {
                 for value in clause.values.iter().flatten() {
                     self.read(&value.value, level);
                 }
-                self.walk_apart(&clause.body.list, input, level);
+                self.walk_repeated(&clause.body.list, input, level);
             }
             CompoundCommand::CaseClause(clause) => {
                 self.read(&clause.value.value, level);
@@ -290,8 +327,8 @@ impl Walk {
                 }
             }
             CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
-                self.walk_apart(&clause.0, input, level);
-                self.walk_apart(&clause.1.list, input, level);
+                self.walk_repeated(&clause.0, input, level);
+                self.walk_repeated(&clause.1.list, input, level);
             }
             CompoundCommand::Coprocess(coprocess) => {
                 let first = self.calls.len();
@@ -359,7 +396,17 @@ impl Walk {
                 other => self.walk_item(other, &mut input, level),
             }
         }
+        let first = self.calls.len();
         self.add_call(words, wildcard_starts, assignments, input, level);
+        let prefix = simple.prefix.iter().flat_map(|prefix| &prefix.0);
+        let suffix = simple.suffix.iter().flat_map(|suffix| &suffix.0);
+        self.note_lost_errors(
+            first,
+            prefix.chain(suffix).filter_map(|item| match item {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => Some(redirect),
+                _ => None,
+            }),
+        );
     }
 
     fn add_call(
@@ -424,7 +471,8 @@ impl Walk {
             assignments,
             input,
             exit_code_is_dropped: false,
-            end_is_cut: false,
+            may_hide_its_failure: false,
+            is_repeated: false,
             when_it_fails: WhenItFails::CommandFails,
         });
     }
@@ -549,6 +597,17 @@ impl Walk {
     fn walk_expanding_text(&mut self, raw: &str, level: usize) {
         self.read_expanding(raw, level);
     }
+}
+
+fn sends_errors_to_a_file(redirect: &IoRedirect) -> bool {
+    matches!(
+        redirect,
+        IoRedirect::File(
+            Some(2),
+            IoFileRedirectKind::Write | IoFileRedirectKind::Append | IoFileRedirectKind::Clobber,
+            IoFileRedirectTarget::Filename(_),
+        )
+    )
 }
 
 /// Whether the options of `set` or of a shell turn `pipefail` on or off, or none when they do neither.

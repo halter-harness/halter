@@ -6,7 +6,6 @@ mod background;
 mod branch_watch;
 mod cache_time;
 mod changes_page;
-mod check_said;
 pub(crate) mod checkpoint_words;
 mod clipboard;
 mod clipboard_picture;

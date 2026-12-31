@@ -83,13 +83,16 @@ impl CommandResult {
 /// Whether the exit code 0 of the command that `walk` is of proves that its last test run passed. The
 /// failures it printed are then those of an earlier try, as in `pytest || pytest --lf`.
 fn exit_code_tells_of_the_tests(walk: &Walk) -> bool {
+    let is_direct = |at: usize| walk.calls.get(at).and_then(test_run) == Some(TestRun::Direct);
     let mut ends_with_a_run = false;
     for call in &walk.calls {
         match (test_run(call), call.when_it_fails) {
-            (None, _) | (Some(TestRun::Direct), WhenItFails::AnotherRuns) => {}
+            (None, _) => {}
+            (Some(TestRun::Direct), WhenItFails::AnotherRuns(other)) if is_direct(other) => {}
             (Some(TestRun::Direct), WhenItFails::CommandFails) => ends_with_a_run = true,
             // A build tool can end well after its tests failed.
-            (Some(TestRun::ByAProject), _) | (_, WhenItFails::CanGoUnseen) => return false,
+            (Some(TestRun::ByAProject), _)
+            | (_, WhenItFails::AnotherRuns(_) | WhenItFails::CanGoUnseen) => return false,
         }
     }
     ends_with_a_run
@@ -113,12 +116,19 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
     let direct_runs = walk.calls.iter().filter(is_direct).count();
     let has_passed = |call: &Call| {
         is_direct(&call)
+            && !call.is_repeated
+            && !measures_coverage(call)
             && tests.is_some_and(|tests| {
-                tests.results >= direct_runs && (!tests.in_parts || !call.end_is_cut)
+                if tests.in_parts {
+                    // Nobody can tell which of two runs a part belongs to.
+                    direct_runs == 1 && !call.may_hide_its_failure
+                } else {
+                    tests.results >= direct_runs
+                }
             })
     };
     let dropped = || walk.calls.iter().filter(|call| call.exit_code_is_dropped);
-    if !dropped().all(|call| only_shows(&call.words) || has_passed(call)) {
+    if !dropped().all(|call| only_shows(call) || has_passed(call)) {
         CommandVerdict::NotKnown
     } else if tests.is_some() || dropped().next().is_none() {
         CommandVerdict::Passed
@@ -127,31 +137,60 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
     }
 }
 
-/// Whether the program of `words` only shows something. `find` and `sed` can do more, and then what
-/// they do can fail.
-fn only_shows(mut words: &[Word]) -> bool {
-    loop {
-        let Some(Some(program)) = words.first() else {
-            return false;
-        };
-        let program = program_name(program);
-        let mut arguments = words[1..].iter().map(|word| word.as_deref().unwrap_or(""));
-        match program {
-            "git" => return git_only_reads(&words[1..]),
-            "find" => {
-                if arguments.clone().any(|word| word == "-delete") {
-                    return false;
-                }
-                let Some(start) = arguments.position(|word| FIND_STARTS.contains(&word)) else {
-                    return true;
-                };
-                words = &words[start + 2..];
-            }
-            "sed" => {
-                return !arguments
-                    .any(|word| word.starts_with("-i") || word.starts_with("--in-place"));
-            }
-            program => return SHOWING_PROGRAMS.contains(&program),
+/// Whether `call` measures how much of the code its tests reach. Too little of that fails a run whose
+/// tests all passed, in a line that a pipe can cut.
+fn measures_coverage(call: &Call) -> bool {
+    let mut words = call.words.iter().flatten();
+    words.any(|word| word.starts_with("--cov") && !word.ends_with("=false"))
+}
+
+/// Whether `call` only shows something, so that nothing is lost when it fails.
+fn only_shows(call: &Call) -> bool {
+    let Some(first) = call.words.first() else {
+        return shows_as_a_wrapper(call);
+    };
+    match first.as_deref().map(program_name) {
+        Some("git") => git_only_reads(&call.words[1..]),
+        Some("find") => {
+            let mut parts = call.words.split(|word| {
+                let word = word.as_deref().unwrap_or("");
+                FIND_STARTS.contains(&word)
+            });
+            let itself = parts.next().unwrap_or_default();
+            !call.words.contains(&Some("-delete".to_owned())) && shows(itself) && parts.all(shows)
         }
+        _ => shows(&call.words),
+    }
+}
+
+/// Whether the program of `words` is one that shows something and none of its options makes it
+/// change a file or start another program.
+fn shows(words: &[Word]) -> bool {
+    let Some(Some(program)) = words.first() else {
+        return false;
+    };
+    let program = program_name(program);
+    let is_short = |word: &str, letters: &[char]| {
+        word.starts_with('-') && !word.starts_with("--") && word.contains(letters)
+    };
+    let does_more = |word: &str| match program {
+        "sed" => is_short(word, &['i']) || word.starts_with("--in-place"),
+        "awk" => word == "inplace",
+        "fd" => is_short(word, &['x', 'X']) || word.starts_with("--exec"),
+        "sort" => is_short(word, &['o']) || word.starts_with("--output"),
+        _ => false,
+    };
+    SHOWING_PROGRAMS.contains(&program) && !words[1..].iter().flatten().any(|word| does_more(word))
+}
+
+/// Whether `call` is `env` or `command -v`, which start the program after them when there is one.
+fn shows_as_a_wrapper(call: &Call) -> bool {
+    let last = call.wrapped.last().map_or(&[][..], Vec::as_slice);
+    match last {
+        [Some(program)] => program_name(program) == "env",
+        [Some(program), Some(option), ..] => {
+            program == "command" && matches!(option.as_str(), "-v" | "-V")
+        }
+        _ => false,
     }
 }

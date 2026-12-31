@@ -101,6 +101,8 @@ pub(crate) fn test_run(call: &Call) -> Option<TestRun> {
         ("cargo", "test" | "t") | ("go", "test") => Some(TestRun::Direct),
         ("cargo", "nextest" | "llvm-cov" | "tarpaulin" | "xtask") => Some(TestRun::ByAProject),
         ("cargo" | "go", _) => None,
+        ("docker", verb) if !["compose", "exec", "run"].contains(&verb) => None,
+        ("docker", _) if words.clone().any(|word| word == "logs") => None,
         (_, verb) if FETCHING_WORDS.contains(&verb) => None,
         _ if starts_another && words.any(|word| TEST_PROGRAMS.contains(&program_name(word))) => {
             Some(TestRun::Direct)

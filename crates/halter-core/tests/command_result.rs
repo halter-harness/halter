@@ -85,7 +85,26 @@ fn a_piped_command_with_no_count_is_not_known_unless_it_only_shows_something() {
         ("find . -name '*.o' -delete | tail", NotKnown),
         ("find . -exec ls {} + -delete | tail", NotKnown),
         ("find . -exec | tail", NotKnown),
+        ("find . -exec ls {} \\; -exec rm {} \\; | tail", NotKnown),
+        ("find . -exec rm {} \\; -exec ls {} \\; | tail", NotKnown),
+        ("find . -exec sed -i s/a/b/ {} + | tail", NotKnown),
         ("sed -n 1,5p notes.md | head", Ended),
+        ("sed --quiet 1,5p notes-i.md | head", Ended),
+        ("sed -Ei s/a/b/ notes.md | tail", NotKnown),
+        ("awk '{print $1}' notes.md | head", Ended),
+        ("awk -i inplace 1 notes.md | tail", NotKnown),
+        ("fd -e md | head", Ended),
+        ("fd -e o -x rm | tail", NotKnown),
+        ("fd -e o --exec-batch rm | tail", NotKnown),
+        ("sort -u notes.md | head", Ended),
+        ("sort -o notes.md notes.md | tail", NotKnown),
+        ("sort --output=notes.md notes.md | tail", NotKnown),
+        ("env | grep PATH", Ended),
+        ("env MODE=ci make | tail", NotKnown),
+        ("command -v node | head", Ended),
+        ("command -V node | head", Ended),
+        ("command make | tail", NotKnown),
+        ("exec -v | head", NotKnown),
         ("sed -i s/a/b/ notes.md | tail", NotKnown),
         ("sed --in-place s/a/b/ notes.md | tail", NotKnown),
         ("echo 'make | tail'", Passed),
@@ -117,7 +136,16 @@ fn a_pipe_hides_no_exit_code_while_pipefail_is_set() {
         ("ls | set -o pipefail; make | tail", NotKnown),
         ("set -o pipefail; bash -c 'make | tail'", NotKnown),
         ("bash -o pipefail -c 'ls | wc'; make | tail", NotKnown),
+        ("set -o pipefail || ls; make | tail", Passed),
+        ("set -o pipefail && make | tail", Passed),
         // Nobody knows whether these set it.
+        ("[ -n \"$CI\" ] && set -o pipefail; make | tail", NotKnown),
+        ("ls || set -o pipefail; make | tail", NotKnown),
+        ("ls && set -o pipefail || make | tail", NotKnown),
+        (
+            "set -o pipefail; ls && set +o pipefail; make | tail",
+            NotKnown,
+        ),
         (
             "if [ -f x ]; then set -o pipefail; fi; make | tail",
             NotKnown,
@@ -156,6 +184,8 @@ fn an_old_log_that_a_command_shows_is_not_taken_for_its_tests() {
         "cat old.log; npm install jest",
         "cat old.log; uv pip install pytest",
         "cat notes/pytest",
+        "docker logs ci",
+        "docker compose logs web",
     ] {
         assert_eq!(counts(command, log), None, "{command}");
         assert_eq!(verdict(command, 0, log), Passed, "{command}");
@@ -172,6 +202,8 @@ fn an_old_log_that_a_command_shows_is_not_taken_for_its_tests() {
         "cargo +nightly test",
         "cargo xtask ci",
         "make ci",
+        "docker run app make test",
+        "docker compose run web npm test",
     ] {
         assert_eq!(counts(command, log), Some((1, 0, 5, 0, false)), "{command}");
     }
@@ -355,6 +387,7 @@ fn too_little_coverage_fails_a_run_whose_tests_all_passed() {
 #[test]
 fn passes_show_that_a_run_passed_only_when_no_filter_can_have_hidden_a_failure() {
     let package = "ok  \tshop/dates\t0.010s";
+    let crates = "test result: ok. 3 passed; 0 failed; 0 ignored; finished in 0.01s";
     let files = "Test Suites: 1 passed, 1 total";
     let tests = "Tests:       3 passed, 3 total";
     let both = format!("{files}\n{tests}");
@@ -376,6 +409,22 @@ fn passes_show_that_a_run_passed_only_when_no_filter_can_have_hidden_a_failure()
             NotKnown,
         ),
         ("go test ./... | (( 1 ))", package, NotKnown),
+        // Either run can have printed it.
+        (
+            "go test ./api | tail; go test ./web | tail",
+            package,
+            NotKnown,
+        ),
+        ("go test ./api && go test ./web", package, Passed),
+        // Cargo says in its errors that a test program crashed.
+        ("cargo test 2>/dev/null | tail", crates, NotKnown),
+        ("cargo test 2>>log | tail", crates, NotKnown),
+        ("cargo test 2>|log | tail", crates, NotKnown),
+        ("2>log cargo test | tail", crates, NotKnown),
+        ("(cd api; cargo test) 2>log | tail", crates, NotKnown),
+        ("cargo test 2>&1 | tail", crates, Passed),
+        ("cargo test 3>log | tail", crates, Passed),
+        ("cargo test 2>log", crates, Passed),
         // Another pipe cuts nothing that the tests printed.
         ("git log | head -3; go test ./...", package, Passed),
         ("git log | head -3; go test ./... | tail", package, Passed),
@@ -410,6 +459,20 @@ fn passes_say_nothing_of_what_else_a_pipe_hid() {
         // The other run crashed before its summary.
         ("pytest web | tail; pytest api | tail", one, NotKnown),
         ("pytest web | tail; pytest api | tail", two, Passed),
+        (
+            "for each in web api; do pytest $each | tail; done",
+            one,
+            NotKnown,
+        ),
+        ("while ls; do pytest | tail; done", one, NotKnown),
+        ("while pytest | tail; do ls; done", one, NotKnown),
+        ("for ((;;)); do pytest | tail; done", one, NotKnown),
+        ("check() { pytest | tail; }; check", one, NotKnown),
+        ("for each in web api; do pytest $each; done", one, Passed),
+        // Too little coverage fails a run, in a line that is not among the last ones.
+        ("pytest --cov-fail-under=90 | tail -1", one, NotKnown),
+        ("pytest --cov-fail-under=90", one, Passed),
+        ("npx jest --coverage=false | tail", one, Passed),
     ] {
         assert_eq!(verdict(command, 0, output), expected, "{command}");
     }
@@ -430,6 +493,9 @@ fn a_failure_before_a_run_that_passed_is_told_with_no_verdict_on_it() {
         ("pytest || true", Failed),
         ("pytest -x || pytest --lf || true", Failed),
         ("pytest -x || pytest --lf | tail", Failed),
+        ("(pytest web || echo failed) && pytest api", Failed),
+        ("pytest web || true && pytest api", Failed),
+        ("pytest web || [[ x ]]", Failed),
         ("! pytest", Failed),
         ("if pytest; then ls; fi", Failed),
         ("if ls; then ls; elif pytest; then ls; fi", Failed),

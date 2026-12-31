@@ -8,8 +8,8 @@ use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
 use halter_core::receipt::{LeftAlonePath, LeftAloneReason, NotTracked, RewindKind};
 use halter_core::report::{
-    AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, ReachedBy, Reaching,
-    RefusedBy, ReportedJob, SessionReport, SinceLastRun, TimeSpent, Verdict, session_report,
+    AskedAs, CallNamed, ChangesFrom, CheckRunAt, CheckSaid, ModelText, NeedsALook, ReachedBy,
+    Reaching, RefusedBy, ReportedJob, SessionReport, SinceLastRun, TimeSpent, session_report,
 };
 use halter_core::rewind::differences::{FileDifference, FileDifferences};
 use halter_core::rewind::session_changes::SessionChanges;
@@ -59,7 +59,7 @@ fn asked(report: &SessionReport) -> Vec<(u64, &str, &AskedAs, bool)> {
         .collect()
 }
 
-fn ended(end: EndReason, check: Option<Verdict>) -> AskedAs {
+fn ended(end: EndReason, check: Option<CheckSaid>) -> AskedAs {
     AskedAs::Prompt {
         end: Some(end),
         check,
@@ -73,8 +73,8 @@ fn a_session_that_kept_failing_its_check_is_told_as_it_went() {
     assert_eq!(report.session_id, "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d95");
     assert_eq!(report.totals.turns, 6);
     assert_eq!(report.waiting, None);
-    let failed = ended(EndReason::CheckFailed, Some(Verdict::Failed));
-    let not_run = ended(EndReason::CheckNotRun, Some(Verdict::NotRun));
+    let failed = ended(EndReason::CheckFailed, Some(CheckSaid::Failed));
+    let not_run = ended(EndReason::CheckNotRun, Some(CheckSaid::NotRun));
     assert_eq!(
         asked(&report),
         [
@@ -836,6 +836,29 @@ fn a_command_that_ran_again_counts_by_its_last_run_as_a_call_or_as_a_job() {
 }
 
 #[test]
+fn the_check_of_a_prompt_is_told_by_its_counts_too() {
+    for (command, exit_code, output, said) in [
+        ("pytest | tail", 0, "1 failed in 0.10s", CheckSaid::Failed),
+        ("pytest | tail", 0, "1 passed in 0.10s", CheckSaid::Passed),
+        ("make | tail", 0, "", CheckSaid::NotKnown),
+        ("ls | tail", 0, "", CheckSaid::Passed),
+        ("make | tail", 1, "", CheckSaid::Failed),
+        ("make | tail", 127, "", CheckSaid::NotRun),
+    ] {
+        let mut record = Record::new();
+        record.prompt("fix it");
+        record.says("Done.");
+        record.check(command, exit_code, output);
+        record.end_prompt();
+
+        let told = session_report(&record.lines, None);
+
+        let ended = ended(EndReason::Completed, Some(said));
+        assert_eq!(told.asked[0].sent_as, ended, "{command}: {output}");
+    }
+}
+
+#[test]
 fn a_job_whose_tests_failed_behind_a_pipe_needs_a_look() {
     let command = "go test ./... | tee log";
     let input = json!({"action": "wait", "job": 1});
@@ -852,7 +875,7 @@ fn a_job_whose_tests_failed_behind_a_pipe_needs_a_look() {
         // A result about another job, and one that repeats what was shown.
         "Job 10 (pytest) ended after 7s with exit code 1.\n3 failed in 0.10s".to_owned(),
         failed,
-        format!("{ended}\n{shown}\n{web}"),
+        format!("{ended}\n{shown}\n{web}\nHalter refused it 1 host."),
         format!("{ended}\n{again}\n{web}"),
     ] {
         record.asks_for("job", &input);
@@ -1061,7 +1084,7 @@ fn a_prompt_goes_by_the_check_that_ran_on_its_own_work() {
 
     let told = session_report(&record.lines, None);
 
-    let passed = ended(EndReason::Completed, Some(Verdict::Passed));
+    let passed = ended(EndReason::Completed, Some(CheckSaid::Passed));
     assert_eq!(asked(&told)[0].2, &passed);
 }
 

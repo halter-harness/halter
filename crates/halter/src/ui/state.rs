@@ -21,6 +21,7 @@ use halter_core::attached_files::{
 };
 use halter_core::boundary::Boundary;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
+use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
@@ -65,7 +66,7 @@ use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::user_check::{check_now, verdict};
+use halter_core::user_check::check_now;
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use halter_core::when_asked::WhenAsked;
@@ -99,7 +100,6 @@ use crate::stored_keys::{is_key_of, variable_with_key};
 use crate::ui::background::Shade;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::ChangesPage;
-use crate::ui::check_said::CheckSaid;
 use crate::ui::clipboard::Copied;
 use crate::ui::closing_page::{ClosesFor, ClosingPage};
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
@@ -1847,8 +1847,7 @@ impl State {
                 picture: None,
             },
         );
-        let counted = verdict(*status, *exit_code);
-        self.check_said = Some(CheckSaid::new(counted, result.map(|result| result.verdict)));
+        self.check_said = Some(CheckSaid::new(*status, *exit_code, result));
     }
 
     /// Whether the last run of the check has no end.
