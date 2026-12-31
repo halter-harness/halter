@@ -663,4 +663,35 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn only_a_finished_call_about_a_job_that_ended_tells_how_its_command_went() {
+        use crate::ui::sample::{call_finished, own_call_started, reply_with_calls};
+        use crate::ui::state::Item;
+        let ended = "Job 1 (make) ended after 7s with exit code 0.";
+        let runs = "Job 1 (make) is running, 7s so far.";
+        for (tool, status, output, tells) in [
+            ("job", "completed", ended, true),
+            ("job", "completed", runs, false),
+            ("job", "failed", ended, false),
+            ("web_search", "completed", ended, false),
+        ] {
+            let mut state = with_two_jobs();
+            let input = json!({"action": "wait", "job": 1, "query": "make"});
+            let at = "00:50.000";
+            for event in [
+                job_started(6, at, 1, "make", &[]),
+                prompt_started(7, at, "wait for it"),
+                reply_with_calls(8, at, "", &[("c1", tool, input.clone())]),
+                own_call_started(9, at, "c1", (tool, &input)),
+                call_finished(10, at, "c1", status, output, None, None),
+            ] {
+                state.take_event(event);
+            }
+            let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+                panic!("the call is a step: {:?}", state.items);
+            };
+            assert_eq!(end.result.is_some(), tells, "{tool} {status}: {output}");
+        }
+    }
 }

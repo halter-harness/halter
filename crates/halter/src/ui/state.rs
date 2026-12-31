@@ -1835,7 +1835,7 @@ impl State {
         else {
             return;
         };
-        self.end_step(
+        let result = self.end_step(
             CHECK_STEP,
             StepEnd {
                 status: *status,
@@ -1847,10 +1847,6 @@ impl State {
                 picture: None,
             },
         );
-        let result = self.items.iter().rev().find_map(|item| match item {
-            Item::Command { mark, end, .. } if *mark == marks::CHECK => end.as_ref()?.result,
-            _ => None,
-        });
         let counted = verdict(*status, *exit_code);
         self.check_said = Some(CheckSaid::new(counted, result.map(|result| result.verdict)));
     }
@@ -2052,8 +2048,9 @@ impl State {
         }
     }
 
-    /// Puts a tool call's end on its step, or adds a step for a call that never started.
-    fn end_step(&mut self, call_id: &str, mut ended: StepEnd) {
+    /// Puts a tool call's end on its step, or adds a step for a call that never started. Gives how
+    /// its command went, or none when it ran none to its end.
+    fn end_step(&mut self, call_id: &str, mut ended: StepEnd) -> Option<CommandResult> {
         let running_edit = self.running_edit.take();
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
@@ -2100,7 +2097,7 @@ impl State {
         });
         let Some((end, edit)) = step else {
             self.add_unstarted_step(call_id, ended);
-            return;
+            return None;
         };
         if let (Some((path, diff)), Some(change)) = (edit, running_edit)
             && ended.status == ToolStatus::Completed
@@ -2118,7 +2115,9 @@ impl State {
                 change.early_diff,
             ));
         }
+        let result = ended.result;
         *end = Some(ended);
+        result
     }
 
     /// Adds a piece of a running command's output to its step, keeping only the newest part.

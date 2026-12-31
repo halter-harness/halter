@@ -797,6 +797,25 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_trap_is_walked_a_level_deeper_unless_it_is_an_option() {
+        assert_eq!(
+            programs("trap -- '-x now' EXIT"),
+            [vec!["-x", "now"], vec!["trap", "--", "-x now", "EXIT"]]
+        );
+        assert_eq!(
+            programs("trap '-x now' EXIT"),
+            [vec!["trap", "-x now", "EXIT"]]
+        );
+        let mut command = "ls".to_owned();
+        for _ in 1..DEEPEST_LEVEL {
+            command = format!("echo $({command})");
+        }
+        assert_eq!(reasons(&format!("trap '{command}' EXIT")), []);
+        let deeper = format!("trap 'echo $({command})' EXIT");
+        assert_eq!(reasons(&deeper), [UnreadableReason::TooDeep]);
+    }
+
+    #[test]
     fn a_thousand_nested_blocks_end_as_too_deep_without_a_crash() {
         for (open, close) in [("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi")] {
             let command = format!("{}b{}", open.repeat(1000), close.repeat(1000));

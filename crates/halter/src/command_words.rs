@@ -98,6 +98,21 @@ mod tests {
                 "test run failed, 1 package passed",
                 ", test run failed, 1 package passed",
             ),
+            // A number says more than the line that the run failed.
+            (
+                "go test ./...",
+                1,
+                "--- FAIL: TestLeap (0.00s)\nFAIL\tshop/dates\t0.1s",
+                "1 failed",
+                ", 1 failed",
+            ),
+            (
+                "npx vitest run",
+                1,
+                " Test Files  1 failed (1)\n     Errors  1 error",
+                "1 error",
+                ", 1 error",
+            ),
             (
                 "go test ./... | head",
                 0,

@@ -109,11 +109,10 @@ fn without_a_failure(command: &str, walk: &Walk, tests: Option<TestCounts>) -> C
     if is_unread && command.contains('|') {
         return CommandVerdict::NotKnown;
     }
-    let direct_runs = walk.calls.iter().map(test_run);
-    let direct_runs = direct_runs.filter(|run| *run == Some(TestRun::Direct));
-    let direct_runs = direct_runs.count();
+    let is_direct = |call: &&Call| test_run(call) == Some(TestRun::Direct);
+    let direct_runs = walk.calls.iter().filter(is_direct).count();
     let has_passed = |call: &Call| {
-        test_run(call) == Some(TestRun::Direct)
+        is_direct(&call)
             && tests.is_some_and(|tests| {
                 tests.results >= direct_runs && (!tests.in_parts || !call.end_is_cut)
             })

@@ -1220,7 +1220,7 @@ mod tests {
             command_started(1, at, "c1", "make"),
             ends(2, "c1", ""),
             command_started(3, at, "c1", "pytest | tail"),
-            command_started(4, at, "c2", "make | tail"),
+            command_started(4, at, "c2", "tar -x | tail"),
             ends(5, "c1", "1 failed in 0.1s"),
             ends(6, "c2", ""),
             line(7, at, "check_started", asked.clone()),
