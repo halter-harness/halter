@@ -531,18 +531,15 @@ fn the_record_says_which_check_let_each_command_start() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "true"})),
         tool_call("call_2", "shell", &grants),
-        tool_call(
-            "call_3",
-            "shell",
-            &json!({"command": "kubectl delete pod web"}),
-        ),
+        tool_call("call_3", "shell", &json!({"command": "date"})),
         text("Done."),
     ]);
     let scratch = Scratch::new(&server.base_url);
     let halter_home = scratch.path().join("home/.halter");
     fs::create_dir_all(&halter_home).unwrap();
     let policy = format!(
-        "[[project]]\npath = \"{}\"\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
+        "[rules]\nask = [[\"date\"]]\n\n\
+         [[project]]\npath = \"{}\"\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
         scratch.workspace().display()
     );
     fs::write(halter_home.join("policy.toml"), policy).unwrap();
