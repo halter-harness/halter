@@ -26,6 +26,7 @@ use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
+use halter_core::copy_out::COPY_OUT;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
     SwitchedSkill, ToolStatus, Totals,
@@ -1968,6 +1969,7 @@ impl State {
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
+                    COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
                     _ => format!("{name} {input}"),
                 },
                 started: at,

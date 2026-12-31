@@ -117,6 +117,8 @@ pub enum OwnTool {
     Web(WebTool),
     /// The one with which the model proposes a note about the project.
     ProposeNote,
+    /// The one that copies a file out of the project.
+    CopyOut,
     /// The one that shows the model a picture or a PDF.
     View,
     /// One that asks a helper.

@@ -1943,6 +1943,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
         "edit",
         "job",
         "view",
+        "copy_out",
         "web_search",
         "web_fetch",
         "propose_note",
@@ -1956,7 +1957,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter.written.wait_for(PROMPT_END_MARK);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let without = ["shell", "edit", "job", "view", "propose_note"];
+    let without = ["shell", "edit", "job", "view", "copy_out", "propose_note"];
     assert_eq!(offered(&server.requests()[2].body), without);
 }
 
@@ -2154,6 +2155,32 @@ fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
         said.contains("the policy file doesn't turn it on"),
         "{said}"
     );
+}
+
+#[test]
+fn a_yes_to_a_copy_can_be_given_to_a_resume_that_asks_nobody() {
+    let copy = json!({"from": "report.txt", "to": "~/Desktop/report.txt"});
+    let server = ModelServer::start(vec![tool_call("c1", "copy_out", &copy), text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    fs::write(scratch.path().join("workspace/report.txt"), "the report").unwrap();
+    let desktop = scratch.path().join("home/Desktop");
+    fs::create_dir(&desktop).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Put the report on my Desktop.\r");
+    halter
+        .written
+        .wait_for_a_row("Halter wants to copy a file out of the project:");
+    halter.child.kill().unwrap();
+    halter.child.wait().unwrap();
+    assert!(!desktop.join("report.txt").exists());
+
+    let resumed = output(scratch.resume(&["--allow", "c1"]));
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    let copied = fs::read_to_string(desktop.join("report.txt"));
+    assert_eq!(copied.unwrap(), "the report");
 }
 
 #[test]
@@ -2908,7 +2935,7 @@ fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_ke
     let run = output(scratch.run("say hello", &["--sandbox", "os"]));
     assert_eq!(run.status.code(), Some(0));
     let requests = server.requests();
-    let with_the_tool = ["shell", "edit", "job", "view", "propose_note"];
+    let with_the_tool = ["shell", "edit", "job", "view", "copy_out", "propose_note"];
     assert_eq!(offered(&requests[0].body), with_the_tool);
     assert_eq!(offered(&requests[2].body), ["shell", "edit", "job", "view"]);
     let sent = user_texts(&requests[2].body);
@@ -2979,7 +3006,7 @@ fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
         (
             "[search]\nenabled = false\n[notes]\npropose = false",
             &[][..],
-            &["shell", "edit", "job", "view"][..],
+            &["shell", "edit", "job", "view", "copy_out"][..],
         ),
         (
             "[search]\nenabled = false",

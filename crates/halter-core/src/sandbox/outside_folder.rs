@@ -1,0 +1,163 @@
+//! Tells which folders outside the project the user may be asked about, and why others are never
+//! offered: the computer runs or trusts what is in them.
+
+use std::path::{Path, PathBuf};
+
+use crate::sandbox::file_rules::{FileRules, resolved};
+
+/// The folders right below the home folder that the system or its programs trust, beside every one
+/// whose name starts with a dot.
+const TRUSTED_IN_HOME: [&str; 2] = ["Library", "Applications"];
+
+/// Where the disks lie that the user plugged in or connected. Outside the home folder nothing else
+/// is offered, since the rest of a disk is the system's.
+const OTHER_DISKS: [&str; 4] = ["/Volumes", "/media", "/run/media", "/mnt"];
+
+/// Why a folder is never offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NeverOffered {
+    /// It is the home folder or holds it.
+    #[error("it holds the whole home folder")]
+    HoldsHome,
+    /// A folder on the way to it has a name with a dot in front, such as `.config` or `.git`.
+    #[error("it lies in a folder whose name starts with a dot, where programs keep their settings")]
+    Settings,
+    /// It is one that the system or its programs trust.
+    #[error("the computer trusts what is in it")]
+    Trusted,
+    /// Programs are started from it by their name.
+    #[error("programs are started from it")]
+    Programs,
+    /// The session's rules keep commands from reading it.
+    #[error("it is hidden from commands")]
+    Hidden,
+    /// The user's policy keeps it as it is.
+    #[error("the user's policy keeps it read-only")]
+    KeptReadOnly,
+    /// It lies neither in the home folder nor on another disk.
+    #[error("it is one of the system's folders")]
+    System,
+}
+
+/// What the answer depends on beside the session's rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserFolders {
+    /// The user's home folder, with links followed.
+    pub(crate) home: PathBuf,
+    /// The folders that programs are found in by their name, with links followed.
+    pub(crate) programs: Vec<PathBuf>,
+}
+
+impl UserFolders {
+    /// The folders of the user whose home is `home` and whose commands get `path` as their `PATH`.
+    pub(crate) fn new(home: &Path, path: Option<&str>) -> UserFolders {
+        let programs = std::env::split_paths(path.unwrap_or_default());
+        UserFolders {
+            home: resolved(home),
+            programs: programs
+                .filter(|folder| folder.is_absolute())
+                .map(|folder| resolved(&folder))
+                .collect(),
+        }
+    }
+
+    /// Why the user is never asked about `folder`, whose links are followed, in a session with these
+    /// `rules`, or none when they may be.
+    pub(crate) fn never_offers(&self, folder: &Path, rules: &FileRules) -> Option<NeverOffered> {
+        if rules.hides(folder) {
+            return Some(NeverOffered::Hidden);
+        }
+        if self.home.starts_with(folder) {
+            return Some(NeverOffered::HoldsHome);
+        }
+        if self.programs.iter().any(|place| folder.starts_with(place)) {
+            return Some(NeverOffered::Programs);
+        }
+        if rules.protected.iter().any(|kept| folder.starts_with(kept)) {
+            return Some(NeverOffered::KeptReadOnly);
+        }
+        let below = match folder.strip_prefix(&self.home) {
+            Ok(below) if TRUSTED_IN_HOME.iter().any(|name| below.starts_with(name)) => {
+                return Some(NeverOffered::Trusted);
+            }
+            Ok(below) => below,
+            Err(_) => match OTHER_DISKS
+                .iter()
+                .find_map(|disks| folder.strip_prefix(disks).ok())
+            {
+                Some(disk) if disk != Path::new("") => disk,
+                Some(_) | None => return Some(NeverOffered::System),
+            },
+        };
+        let is_settings =
+            |part: std::path::Component<'_>| part.as_os_str().as_encoded_bytes().starts_with(b".");
+        below
+            .components()
+            .any(is_settings)
+            .then_some(NeverOffered::Settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::file_rules::WorkspaceAccess;
+
+    #[test]
+    fn a_folder_that_the_computer_runs_or_trusts_things_from_is_never_offered() {
+        let rules = FileRules {
+            workspace: PathBuf::from("/no-such/sam/code/shop"),
+            workspace_access: WorkspaceAccess::Writable,
+            temp: PathBuf::from("/no-such/temp"),
+            writable: Vec::new(),
+            apple_folders: Vec::new(),
+            readable: Vec::new(),
+            protected: vec![PathBuf::from("/no-such/sam/plans")],
+            hidden: vec![
+                PathBuf::from("/no-such/sam/.ssh"),
+                PathBuf::from("/no-such/sam/halter"),
+            ],
+        };
+        let folders = UserFolders::new(
+            Path::new("/no-such/sam"),
+            Some("/no-such/sam/tools/bin:relative:/usr/bin"),
+        );
+        for (folder, why) in [
+            ("/no-such/sam/Desktop", None),
+            ("/no-such/sam/Documents/2027/may", None),
+            ("/no-such/sam/tools", None),
+            ("/no-such/sam/Library books", None),
+            ("/Volumes/USB/photos", None),
+            ("/mnt/share", None),
+            ("/no-such/sam", Some(NeverOffered::HoldsHome)),
+            ("/no-such", Some(NeverOffered::HoldsHome)),
+            ("/", Some(NeverOffered::HoldsHome)),
+            ("/no-such/sam/.config", Some(NeverOffered::Settings)),
+            ("/no-such/sam/.local/bin", Some(NeverOffered::Settings)),
+            (
+                "/no-such/sam/code/x/.git/hooks",
+                Some(NeverOffered::Settings),
+            ),
+            ("/Volumes/USB/.Trashes", Some(NeverOffered::Settings)),
+            ("/no-such/sam/Library", Some(NeverOffered::Trusted)),
+            (
+                "/no-such/sam/Library/LaunchAgents",
+                Some(NeverOffered::Trusted),
+            ),
+            ("/no-such/sam/Applications", Some(NeverOffered::Trusted)),
+            ("/no-such/sam/tools/bin", Some(NeverOffered::Programs)),
+            ("/no-such/sam/.ssh", Some(NeverOffered::Hidden)),
+            ("/no-such/sam/halter/temp", Some(NeverOffered::Hidden)),
+            ("/no-such/sam/plans/may", Some(NeverOffered::KeptReadOnly)),
+            ("/etc", Some(NeverOffered::System)),
+            ("/Volumes", Some(NeverOffered::System)),
+            ("/no-such/kim/Desktop", Some(NeverOffered::System)),
+        ] {
+            assert_eq!(
+                folders.never_offers(Path::new(folder), &rules),
+                why,
+                "{folder}"
+            );
+        }
+    }
+}

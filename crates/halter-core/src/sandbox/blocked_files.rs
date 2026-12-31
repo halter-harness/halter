@@ -8,8 +8,9 @@ use crate::sandbox::file_rules::{ClosedPath, FileRules};
 /// The line for a file outside the folders that commands write. `{path}` is filled in. An error
 /// doesn't say whether the program was reading or writing, so the line doesn't either.
 pub(crate) const BLOCKED_OUTSIDE_LINE: &str = "Halter's sandbox stops every write to {path}, \
-    which lies outside the folders that commands can write in this session. To save something, \
-    use one of those folders and tell the user where it is.";
+    which lies outside the folders that commands can write in this session. To save something \
+    there, write it in the project first. Then copy it with the copy_out tool if you have it, or \
+    tell the user where it is.";
 
 /// The line for a file in the workspace that commands can't change. `{path}` is filled in.
 pub(crate) const BLOCKED_READ_ONLY_LINE: &str = "Halter's sandbox stops every write to {path}, \

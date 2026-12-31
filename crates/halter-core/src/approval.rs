@@ -67,7 +67,12 @@ impl Question {
 
 /// Whether one of the `findings` needs an answer that only a person can give.
 pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
-    findings.contains(&Finding::SearchNotChosen) || findings.contains(&Finding::AddressNotGiven)
+    findings.iter().any(|finding| {
+        matches!(
+            finding,
+            Finding::SearchNotChosen | Finding::AddressNotGiven | Finding::CopiesOut
+        )
+    })
 }
 
 /// One thing the gate found in a command or in a call to another tool.
@@ -135,6 +140,8 @@ pub enum Finding {
     SearchNotChosen,
     /// The call would open a web address that neither the user nor a search gave.
     AddressNotGiven,
+    /// The call would copy a file out of the project.
+    CopiesOut,
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {
@@ -290,4 +297,28 @@ pub enum DecidedBy {
 )]
 pub(crate) fn is_zero(count: &u64) -> bool {
     *count == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_could_send_text_anywhere_or_write_outside_needs_a_certain_person() {
+        let about = |finding| Question::ToolCall {
+            name: "made_up".to_owned(),
+            server: None,
+            findings: vec![Finding::ToolAsks, finding],
+        };
+        let copy = Finding::CopiesOut { opens: None };
+        for finding in [Finding::SearchNotChosen, Finding::AddressNotGiven, copy] {
+            assert!(
+                about(finding.clone()).needs_a_certain_person(),
+                "{finding:?}"
+            );
+        }
+        assert!(!about(Finding::ToolAsks).needs_a_certain_person());
+        let folder = "/home/sam/Desktop".to_owned();
+        assert!(Question::Folder { folder }.needs_a_certain_person());
+    }
 }
