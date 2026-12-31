@@ -93,7 +93,7 @@ fn the_profile_hash_is_of_the_profile_as_applied() {
 #[test]
 fn the_prompt_is_stored_with_its_version_and_the_hash_of_its_text() {
     let prompt = build(profile(), limits(None)).unwrap().prompt;
-    assert_eq!(prompt.version, 1);
+    assert_eq!(prompt.version, 2);
     assert!(
         prompt.text.starts_with("You are Halter, a coding agent"),
         "got {:?}",
