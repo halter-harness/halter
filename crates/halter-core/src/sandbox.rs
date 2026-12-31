@@ -30,3 +30,4 @@ pub mod seatbelt;
 pub mod session_sandbox;
 pub mod stand_in;
 pub mod startup_check;
+pub mod thin_wall;

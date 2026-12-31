@@ -49,4 +49,6 @@ mod session_changes;
 mod side_by_side;
 mod store;
 mod support;
+#[cfg(target_os = "linux")]
+mod thin_wall;
 mod view;
