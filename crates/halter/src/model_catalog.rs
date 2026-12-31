@@ -18,6 +18,7 @@ use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
 use halter_core::profile::{LongPromptPrices, Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{KnownProvider, SMALLEST_WINDOW};
+use serde::Deserialize;
 use serde_json::Value;
 
 /// The catalog built into Halter, used when no newer one is at hand.
@@ -630,9 +631,7 @@ fn condition(key: &str, value: &Value, call: Call<'_>) -> Truth {
     match key {
         "date" => date(value, call.today),
         "context" => context(value, call.prompt),
-        "utc_days" => call.hour.map_or(Truth::Maybe, |(day, _)| {
-            serde_json::to_value(day).map_or(Truth::Maybe, |day| matches(value, &day))
-        }),
+        "utc_days" => call.hour.map_or(Truth::Maybe, |(day, _)| days(value, day)),
         "utc_hours" => call
             .hour
             .map_or(Truth::Maybe, |(_, time)| hours(value, time)),
@@ -725,21 +724,41 @@ fn context(bounds: &Value, prompt: u64) -> Truth {
         .fold(Truth::Yes, both)
 }
 
-/// Whether every bound of a condition on the time of the day holds at `time` and up to the next
-/// bound.
+/// Whether a condition on the day of the week holds on `day`. One that names a day in a way Halter
+/// doesn't know may hold on any.
+fn days(condition: &Value, day: Day) -> Truth {
+    let listed = condition.get("in").and_then(Value::as_array);
+    let named = listed.into_iter().flatten().chain(condition.get("equals"));
+    let named: Option<Vec<Day>> = named.map(|name| Day::deserialize(name).ok()).collect();
+    match named {
+        Some(named) if named.contains(&day) => Truth::Yes,
+        Some(named) if !named.is_empty() => Truth::No,
+        Some(_) | None => Truth::Maybe,
+    }
+}
+
+/// Whether a condition on the time of the day holds at `time` and up to the next bound. One whose
+/// bounds Halter can't read, or that end before they start as when they go past midnight, may hold at
+/// any.
 fn hours(bounds: &Value, time: TimeOfDay) -> Truth {
     let Some(bounds) = bounds.as_object() else {
         return Truth::Maybe;
     };
-    bounds
-        .iter()
-        .map(|(bound, at)| match (bound.as_str(), time_of_day(at)) {
-            ("gte", Some(at)) if time >= at => Truth::Yes,
-            ("lt", Some(at)) if time < at => Truth::Yes,
-            ("gte" | "lt", Some(_)) => Truth::No,
-            _ => Truth::Maybe,
-        })
-        .fold(Truth::Yes, both)
+    let from = bounds
+        .get("gte")
+        .map_or(Some(TimeOfDay::START), time_of_day);
+    let to = bounds.get("lt").map_or(Some(TimeOfDay::END), time_of_day);
+    let has_others = bounds.keys().any(|bound| bound != "gte" && bound != "lt");
+    match from.zip(to) {
+        Some((from, to)) if from < to && !has_others => {
+            if (from..to).contains(&time) {
+                Truth::Yes
+            } else {
+                Truth::No
+            }
+        }
+        Some(_) | None => Truth::Maybe,
+    }
 }
 
 fn each<'a>(conditions: &'a Value, call: Call<'a>) -> impl Iterator<Item = Truth> + 'a {
@@ -1178,6 +1197,35 @@ mod tests {
             ),
             (
                 r#"{"when": {"utc_hours": {"gte": "2am"}}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+            // So may those that end before they start.
+            (
+                r#"{"when": {"utc_hours": {"gte": "22:00", "lt": "02:00"}}, "factor": 2}"#,
+                1.0,
+                vec![
+                    format!("{all} 00:00-02:00 x2"),
+                    format!("{all} 02:00-22:00 x2"),
+                    format!("{all} 22:00-24:00 x2"),
+                ],
+            ),
+            (
+                r#"{"when": {"utc_hours": {"gte": "02:00", "lt": "02:00"}}, "factor": 2}"#,
+                1.0,
+                vec![
+                    format!("{all} 00:00-02:00 x2"),
+                    format!("{all} 02:00-24:00 x2"),
+                ],
+            ),
+            // And so may days with a name that Halter doesn't know, or with none.
+            (
+                r#"{"when": {"utc_days": {"in": ["mon", "tuesday"]}}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+            (
+                r#"{"when": {"utc_days": {"after": "mon"}}, "factor": 2}"#,
                 1.0,
                 vec![format!("{all} 00:00-24:00 x2")],
             ),
