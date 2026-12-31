@@ -137,8 +137,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let mut allowed = allowed && (!only_the_user || the_user_answered_last(&self.log.lines));
         let findings = self.findings_of(&tool, &input);
         // A person can judge one address, and a setting that answers every question can't. A no
-        // to a question about the search as well would not say what it is a no to.
-        let can_ask = self.a_person_is_there() && findings.len() == 1;
+        // to a question about the search as well would not say what it is a no to. The mode bypass says
+        // yes to both.
+        let is_one = findings.len() == 1 || self.when_asked() == WhenAsked::Bypass;
+        let can_ask = self.a_yes_can_come() && is_one;
         if findings.contains(&Finding::AddressNotGiven) && !can_ask && !allowed {
             let text = REFUSED_ADDRESS.to_owned();
             self.write(finished(call_id, ToolStatus::RefusedByBoundary, text))
@@ -281,7 +283,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         allowed: &mut bool,
     ) -> Result<ControlFlow<Option<EndReason>, FirstLook>, SessionError> {
         if let ToolRunner::Push(pusher) = &tool.runner {
-            let can_ask = self.a_person_is_there();
+            let can_ask = self.a_yes_can_come();
             let looked = self
                 .look_before_pushing(call_id, input, pusher, can_ask)
                 .await?;
@@ -397,14 +399,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Whether a person answers this session's questions as they come. An editor that may say yes
-    /// by itself doesn't count.
-    fn a_person_is_there(&self) -> bool {
+    /// Whether a question that a setting must not say yes to can get a yes as it comes: from a person,
+    /// and not from an editor that may say yes by itself, or in the mode bypass, which the person chose
+    /// for all of them.
+    fn a_yes_can_come(&self) -> bool {
+        if self.when_asked() == WhenAsked::Bypass {
+            return true;
+        }
         if let PersonAt::PerhapsEditor(_) = self.person {
             return false;
         }
         match self.when_asked() {
-            WhenAsked::Ask => true,
+            WhenAsked::Ask | WhenAsked::Bypass => true,
             WhenAsked::Review => self.fallback() == Some(Fallback::Person),
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         }
@@ -439,6 +445,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 (Decision::Refused, DecidedBy::RefuseSetting)
             }
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+            WhenAsked::Bypass => (Decision::Allowed, DecidedBy::BypassSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
             WhenAsked::Wait => {
                 return Err(SessionError::WaitingForDecision {

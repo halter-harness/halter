@@ -2,8 +2,9 @@
 //! and the lines about them that a result gains.
 
 use crate::active_path::active_path;
-use crate::approval::{Decision, Question};
+use crate::approval::{DecidedBy, Decision, Question, still_opens};
 use crate::event::{Entry, Line};
+use crate::when_asked::WhenAsked;
 
 /// The line added to a call's result when the user opened a folder that its command could not write
 /// in. `{folder}` is filled in.
@@ -32,6 +33,11 @@ pub(crate) const CLOSED_AS_TOO_SLOW_LINE: &str = "Halter closes the folders outs
 pub(crate) const ASKED_WITHOUT_JOBS_LINE: &str = "Halter asks the user about writing in {folder} \
     only while no job runs.";
 
+/// The line added to a call's result when its command could not write in a folder that the mode bypass
+/// can't open yet. `{folder}` is filled in.
+pub(crate) const OPENED_WITHOUT_JOBS_LINE: &str = "Halter opens {folder} for commands to write in \
+    only while no job runs.";
+
 /// A folder that the user opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenedFolder {
@@ -43,14 +49,23 @@ pub(crate) struct OpenedFolder {
 }
 
 /// The folders that the user opened in the session of `lines`, in the order they did, each named
-/// once. One opened on a branch that they rewound away from is asked about again.
-pub fn recorded_open_folders(lines: &[Line]) -> Vec<String> {
-    let opened = opened_in(active_path(lines)).into_iter();
+/// once. One opened on a branch that they rewound away from is asked about again. One that the mode
+/// bypass opened counts only while the session, which `when_asked` answers now, is in it.
+pub fn recorded_open_folders(lines: &[Line], when_asked: WhenAsked) -> Vec<String> {
+    let opened = opened_now(lines, when_asked).into_iter();
     opened.map(|opened| opened.folder).collect()
 }
 
-/// The folders that the user opened in `lines`, in the order they did.
-pub(crate) fn opened_in<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<OpenedFolder> {
+/// The same folders with when the user opened them.
+pub(crate) fn opened_now(lines: &[Line], when_asked: WhenAsked) -> Vec<OpenedFolder> {
+    opened_in(active_path(lines), |by| still_opens(by, when_asked))
+}
+
+/// The folders that were opened in `lines`, in their order, by an answer of one who `counts`.
+pub(crate) fn opened_in<'a>(
+    lines: impl IntoIterator<Item = &'a Line>,
+    counts: impl Fn(DecidedBy) -> bool,
+) -> Vec<OpenedFolder> {
     // The question a decision answers: the last one asked, which is about a folder or not.
     let mut open: Option<(&str, Option<&String>)> = None;
     let mut opened: Vec<OpenedFolder> = Vec::new();
@@ -81,10 +96,12 @@ pub(crate) fn opened_in<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<Op
             Entry::ApprovalDecided {
                 call_id,
                 decision: Decision::Allowed,
+                decided_by,
                 ..
             } => {
                 if let Some((asked_id, Some(folder))) = open.take()
                     && asked_id == call_id
+                    && counts(*decided_by)
                 {
                     add(folder, line.seq);
                 }

@@ -304,6 +304,22 @@ async fn an_address_that_nobody_gave_never_shares_a_question_with_the_search() {
     assert_eq!(steps(&lines), ["RefusedByBoundary"]);
 }
 
+#[tokio::test]
+async fn in_bypass_an_address_that_nobody_gave_opens_with_the_search_not_chosen_too() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("The page")]);
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Bypass,
+        ..scratch.setup(not_chosen(&runner))
+    };
+    let calls = vec![vec![fetch("call_1", "https://linked.example/")]];
+
+    let (lines, _) = run(setup, calls).await;
+
+    let expected = ["asked", "Allowed by BypassSetting", "started", "Completed"];
+    assert_eq!(steps(&lines), expected);
+}
+
 /// The bytes of a record that ends with an open question about `asked`, a call to one of `tools`.
 async fn record_waiting_on(scratch: &Scratch, tools: Vec<AddedTool>, asked: Block) -> Vec<u8> {
     let setup = SessionSetup {
@@ -363,6 +379,38 @@ async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
         steps(scratch.stopped().lines()),
         ["asked", "Allowed by AllowSetting", "RefusedByBoundary"]
     );
+}
+
+#[tokio::test]
+async fn in_bypass_an_address_nobody_gave_and_a_search_nobody_chose_run_whoever_is_there() {
+    let nobody = StandIn::answering([]);
+    for person in [
+        PersonAt::Terminal,
+        PersonAt::PerhapsEditor("Example Editor".to_owned()),
+    ] {
+        for (tools, asked) in [
+            (
+                web_tools as fn(&Arc<StandIn>) -> Vec<AddedTool>,
+                fetch("call_1", "https://linked.example/"),
+            ),
+            (not_chosen, search("call_1")),
+        ] {
+            let scratch = Scratch::new();
+            let waiting = record_waiting_on(&scratch, tools(&nobody), asked).await;
+            std::fs::write(scratch.record(), &waiting).unwrap();
+            let runner = StandIn::answering([text("The page")]);
+            let setup = ResumeSetup {
+                when_asked: WhenAsked::Bypass,
+                person: person.clone(),
+                ..scratch.resume_setup(tools(&runner))
+            };
+            let handle = reopen(scratch.stopped(), setup, model(Vec::new()), None).unwrap();
+            carry_on_with(handle, Decision::Refused).await;
+            let steps = steps(scratch.stopped().lines());
+            assert_eq!(steps[..2], ["asked", "Allowed by BypassSetting"]);
+            assert_eq!(steps[steps.len() - 2..], ["started", "Completed"]);
+        }
+    }
 }
 
 #[tokio::test]

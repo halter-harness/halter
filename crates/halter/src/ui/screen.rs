@@ -1884,9 +1884,9 @@ fn status_line(
     if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
-    if who_answers_now(state, &facts.in_force) == WhenAsked::Review {
+    if let Some(mode) = mode_part(who_answers_now(state, &facts.in_force), theme) {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
-        parts.insert(before_the_cost, allow_mode_part(theme));
+        parts.insert(before_the_cost, mode);
     }
     if let Some(said) = state.check_said {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
@@ -1960,6 +1960,8 @@ enum Shows {
     Check,
     AllowMode,
     Cost,
+    /// It must not be forgotten that nobody is asked, so this goes last.
+    BypassMode,
 }
 
 /// One part of the meter.
@@ -2010,11 +2012,16 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
     Some(MeterPart::new(Shows::Helpers, spans))
 }
 
-/// That the reviewer model answers for the user. Without this part they answer themselves, unless an
-/// older flag said otherwise as the session began.
-fn allow_mode_part(theme: &Theme) -> MeterPart {
-    let spans = vec![Span::styled("allow mode", Style::new().fg(theme.amber))];
-    MeterPart::new(Shows::AllowMode, spans)
+/// The mode, where the reviewer model answers for the user or nobody is asked. Without this part they
+/// answer themselves, unless an older flag said otherwise as the session began.
+fn mode_part(when_asked: WhenAsked, theme: &Theme) -> Option<MeterPart> {
+    let (shows, words, colour) = match when_asked {
+        WhenAsked::Review => (Shows::AllowMode, "allow mode", theme.amber),
+        WhenAsked::Bypass => (Shows::BypassMode, "bypass mode", theme.red),
+        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return None,
+    };
+    let spans = vec![Span::styled(words, Style::new().fg(colour))];
+    Some(MeterPart::new(shows, spans))
 }
 
 /// What the last run of the user's check said of the work.
@@ -2298,10 +2305,15 @@ pub(crate) mod tests {
     }
 
     fn drawn(state: &mut State, width: u16, height: u16, now: &str) -> Buffer {
+        drawn_by(state, &facts(), width, height, now)
+    }
+
+    /// `state` drawn in a session that goes by `facts`.
+    fn drawn_by(state: &mut State, facts: &Facts, width: u16, height: u16, now: &str) -> Buffer {
         let mut terminal =
             Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
         terminal
-            .draw(|frame| draw(frame, state, &facts(), &LOOK.keys, at(now)))
+            .draw(|frame| draw(frame, state, facts, &LOOK.keys, at(now)))
             .expect("a test backend never fails");
         terminal.backend().buffer().clone()
     }
@@ -6372,6 +6384,18 @@ pub(crate) mod tests {
         }
         state.switch_who_answers(WhenAsked::Ask);
         assert!(!last(&mut state, 100).contains("mode"));
+    }
+
+    #[test]
+    fn the_status_line_says_bypass_mode_at_every_width() {
+        let mut state = with_jobs();
+        let mut facts = facts();
+        facts.in_force.when_asked = WhenAsked::Bypass;
+        for width in SMALLEST.0..120 {
+            let shown = text(&drawn_by(&mut state, &facts, width, 24, "43:10.000"));
+            let last = shown.lines().last().unwrap_or_default();
+            assert!(last.contains("bypass mode"), "{last}");
+        }
     }
 
     #[test]

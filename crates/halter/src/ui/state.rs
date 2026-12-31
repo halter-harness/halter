@@ -3477,10 +3477,14 @@ impl State {
             _ => call.input.clone(),
         });
         let boundary = self.boundary.clone().map(|mut boundary| {
+            // An older record names no setting, and none of those had a mode that opened anything.
+            let when_asked = boundary.when_asked.unwrap_or(WhenAsked::Ask);
             boundary
                 .allowed_hosts
-                .extend(recorded_allowed_hosts(record));
-            boundary.writable.extend(recorded_open_folders(record));
+                .extend(recorded_allowed_hosts(record, when_asked));
+            boundary
+                .writable
+                .extend(recorded_open_folders(record, when_asked));
             boundary
         });
         let job_ports = call.and_then(|call| {
@@ -4978,6 +4982,7 @@ impl State {
     fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
         let set = self.boundary.as_ref().and_then(|it| it.when_asked);
         match (question, set) {
+            (_, Some(WhenAsked::Bypass)) => false,
             (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
             | (Question::Keys { .. } | Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
@@ -8100,6 +8105,7 @@ mod tests {
             (WhenAsked::Ask, Some(ScreenAction::Bell)),
             (WhenAsked::Review, None),
             (WhenAsked::Allow, None),
+            (WhenAsked::Bypass, None),
             (WhenAsked::Refuse, None),
             (WhenAsked::Wait, None),
         ] {

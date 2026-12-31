@@ -169,9 +169,6 @@ impl EventUpdates {
         // No job outlives the process that ran it, and a rewind leaves the line about its end behind
         // on another branch.
         self.jobs_running.clear();
-        // What the user took back stays so on every branch of the record.
-        self.hosts_allowed = recorded_allowed_hosts(lines);
-        self.folders_opened = recorded_open_folders(lines);
         // The process that runs the session says in its own line what commands reach, and a
         // rewind it finished first leaves that line behind on another branch.
         let resumed = lines.iter().rev().find_map(|line| match &line.entry {
@@ -181,6 +178,9 @@ impl EventUpdates {
         if let Some(now) = resumed {
             self.runs_under(now);
         }
+        // What the user took back stays so on every branch of the record.
+        self.hosts_allowed = recorded_allowed_hosts(lines, self.when_asked);
+        self.folders_opened = recorded_open_folders(lines, self.when_asked);
         shown
     }
 
@@ -216,6 +216,10 @@ impl EventUpdates {
             WhenAsked::Allow => Some(
                 "It had a question for you. The answer is yes this time, as you set it with \
                  when_asked.",
+            ),
+            WhenAsked::Bypass => Some(
+                "It had a question for you. The answer is yes this time, since you started Halter in \
+                 bypass mode.",
             ),
             // Halter refuses this setting for an editor.
             WhenAsked::Wait => None,
@@ -1568,6 +1572,7 @@ mod tests {
         for (question, when_asked, part) in [
             (about_the_search(), ask, "only a person can answer"),
             (about_a_command(), WhenAsked::Allow, "The answer is yes"),
+            (about_a_command(), WhenAsked::Bypass, "The answer is yes"),
             (about_a_command(), WhenAsked::Refuse, "The answer is no"),
             (about_a_command(), WhenAsked::Review, "the reviewer you set"),
         ] {

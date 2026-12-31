@@ -2984,6 +2984,11 @@
           "const": "allow_setting"
         },
         {
+          "description": "The mode bypass, in which nobody is asked.",
+          "type": "string",
+          "const": "bypass_setting"
+        },
+        {
           "description": "A flag given to `halter resume`.",
           "type": "string",
           "const": "resume_flag"
@@ -6744,6 +6749,11 @@
           "description": "The call runs with no question.",
           "type": "string",
           "const": "allow"
+        },
+        {
+          "description": "Every call runs with no question, and what the sandbox kept closed opens when a command\nneeds it. Only the command line can set it, for one start of Halter.",
+          "type": "string",
+          "const": "bypass"
         }
       ]
     }

@@ -146,6 +146,7 @@ mod ui;
 mod view_setup;
 mod web_search_setup;
 mod when_asked_choice;
+mod yes_to_own_step;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
