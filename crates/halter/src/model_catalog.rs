@@ -394,10 +394,10 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
         long_prompts: Vec::new(),
     };
     let mut thinking = number(output, "reasoning").unwrap_or(0.0);
-    for over in overrides(input) {
+    for over in overrides(input, call) {
         take_input_override(&mut prices, over, call);
     }
-    for over in overrides(output) {
+    for over in overrides(output, call) {
         take(&mut prices.output, over, number(over, "price"), call);
         take(&mut thinking, over, number(over, "reasoning"), call);
     }
@@ -430,12 +430,18 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     })
 }
 
-/// The price overrides of one `side` of a model's prices. Where several hold for a call the last
-/// counts, so the one for the longest prompts comes last, whatever the catalog's order.
-fn overrides(side: &Value) -> Vec<&Value> {
+/// The price overrides of one `side` of a model's prices, in the order to apply them to `call`,
+/// whatever the catalog's. Where several hold the last counts, so the one for the longest prompts
+/// comes after the others. Those that only may hold come at the end, where they raise what the
+/// others left.
+fn overrides<'a>(side: &'a Value, call: Call<'_>) -> Vec<&'a Value> {
+    let may_hold = |over: &Value| {
+        let when = over.get("when");
+        when.is_some_and(|when| truth(when, call) == Truth::Maybe)
+    };
     let overrides = side.get("overrides").and_then(Value::as_array);
     let mut overrides: Vec<&Value> = overrides.into_iter().flatten().collect();
-    overrides.sort_by_key(|over| prompt_steps(over).pop_last());
+    overrides.sort_by_key(|over| (may_hold(over), prompt_steps(over).pop_last()));
     overrides
 }
 
@@ -1091,6 +1097,13 @@ mod tests {
                 r#"{"when": {"context": {"gt": 128000}}, "price": 3},
                    {"when": {"context": {"gt": 32000}}, "price": 2}"#,
                 vec![(0, 1.0), (32_000, 2.0), (128_000, 3.0)],
+            ),
+            // A price that may count at any length is not lowered by one that surely does.
+            (
+                r#"{"when": {"utc_hours": {"gte": "01:00"}}, "price": 5},
+                   {"when": {"context": {"gt": 1000}}, "price": 3},
+                   {"when": {"context": {"gt": 2000}}, "price": 7}"#,
+                vec![(0, 5.0), (2_000, 7.0)],
             ),
             // A step at which nothing changes is none.
             (
