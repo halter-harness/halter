@@ -152,6 +152,11 @@ fn short_form(times: &[DateTime]) -> Option<&'static str> {
 
 /// Some round times from `first` to `last`, with how each is written.
 fn named_times(first: DateTime, last: DateTime) -> Vec<(DateTime, String)> {
+    if first == last {
+        let is_a_day = first.time() == Time::midnight();
+        let form = if is_a_day { "%b %-d" } else { "%b %-d %H:%M" };
+        return vec![(first, first.strftime(form).to_string())];
+    }
     let seconds = last.duration_since(first).as_secs();
     let fits = |step: i64| seconds / step < i64::try_from(MOST_NAMES).unwrap_or(i64::MAX);
     let short_steps = [
@@ -310,7 +315,8 @@ mod tests {
                 "2026-10-02",
                 "2020, 2021, 2022, 2023, 2024, 2025, 2026",
             ),
-            ("2026-12-01", "2026-12-01", "00:00:00"),
+            ("2026-12-01", "2026-12-01", "Dec 1"),
+            ("2026-12-01 09:30", "2026-12-01 09:30", "Dec 1 09:30"),
         ] {
             assert_eq!(names(&[first, last]), wanted, "{first} to {last}");
         }

@@ -111,6 +111,8 @@ pub(crate) struct Layout {
     pub(crate) spacing: Spacing,
     /// How the newest picture is opened, or none where it can't be, as on paper.
     pub(crate) picture_hint: Option<PictureHint>,
+    /// The key that opens the newest page, or none where no key works, as on paper.
+    pub(crate) page_key: Option<&'static str>,
 }
 
 /// How the newest picture is opened.

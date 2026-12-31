@@ -14,7 +14,7 @@ use crate::ui::item_lines::{
 use crate::ui::item_shape::{Arranged, Turned};
 use crate::ui::layout::{Detail, Heading, View};
 use crate::ui::run_parts::ShownWork;
-use crate::ui::state::{Activity, Item, newest_picture};
+use crate::ui::state::{Activity, Item, opens};
 
 /// The items of a conversation, oldest first. They read as a slice. Only the methods here change
 /// them, so no change can leave the rows of an item as they were before it.
@@ -33,8 +33,8 @@ pub(crate) struct Items {
     stale: BTreeSet<usize>,
     /// The rows of the items that the last frame showed. A long session has too many to keep all.
     in_sight: BTreeMap<usize, ItemRows>,
-    /// The newest item with a picture among those that have a place.
-    newest_picture: Option<usize>,
+    /// The newest item with a picture or a page among those that have a place.
+    newest_that_opens: Option<usize>,
 }
 
 /// Where an item is among the conversation's rows.
@@ -80,10 +80,10 @@ impl Items {
         self.stale.remove(&left);
         self.turned.forget(left);
         self.in_sight.remove(&left);
-        if self.newest_picture == Some(left) {
-            self.newest_picture = newest_with_a_picture(&self.all);
-            // It has the hint on how to open the newest picture now.
-            self.stale.extend(self.newest_picture);
+        if self.newest_that_opens == Some(left) {
+            self.newest_that_opens = newest_that_opens(&self.all);
+            // It says how to open the newest picture or page now.
+            self.stale.extend(self.newest_that_opens);
         }
     }
 
@@ -201,12 +201,12 @@ impl Items {
         let laid_out = self.places.len();
         let mut changed = std::mem::take(&mut self.stale);
         changed.extend(laid_out..self.all.len());
-        let pictured = |index: &usize| newest_picture(&self.all[*index]).is_some();
-        let newest = changed.iter().copied().rfind(pictured);
-        if newest > self.newest_picture {
-            // The hint on how to open the newest picture moves on from the one before.
-            changed.extend(self.newest_picture);
-            self.newest_picture = newest;
+        let opens = |index: &usize| opens(&self.all[*index]);
+        let newest = changed.iter().copied().rfind(opens);
+        if newest > self.newest_that_opens {
+            // The words on how to open the newest one move on from the one before.
+            changed.extend(self.newest_that_opens);
+            self.newest_that_opens = newest;
         }
         self.places.resize(self.all.len(), Place::default());
         let mut moved = None;
@@ -357,11 +357,11 @@ impl Items {
         now: Timestamp,
         look: &ItemLook,
     ) -> ItemRows {
-        let has_newest_picture = self.newest_picture == Some(index);
+        let is_newest_to_open = self.newest_that_opens == Some(index);
         let unended = unended(activity, now);
         let shape = self.arranged().shape(index, look);
         let item = &self.all[index];
-        item_rows(item, index, &shape, has_newest_picture, unended, look)
+        item_rows(item, index, &shape, is_newest_to_open, unended, look)
     }
 
     /// The rows that show below the last item while the model has sent nothing back yet.
@@ -383,11 +383,9 @@ impl Items {
     }
 }
 
-/// The newest of `items` with a picture, or none.
-fn newest_with_a_picture(items: &[Item]) -> Option<usize> {
-    items
-        .iter()
-        .rposition(|item| newest_picture(item).is_some())
+/// The newest of `items` that has a picture or a page, or none.
+fn newest_that_opens(items: &[Item]) -> Option<usize> {
+    items.iter().rposition(opens)
 }
 
 /// The lines of a whole conversation.
@@ -397,7 +395,7 @@ pub(crate) fn all_lines(
     now: Timestamp,
     look: &ItemLook,
 ) -> Vec<Line<'static>> {
-    let newest = newest_with_a_picture(arranged.items);
+    let newest = newest_that_opens(arranged.items);
     let unended = unended(activity, now);
     let items = arranged.items.iter().enumerate();
     let mut lines: Vec<_> = items
@@ -456,6 +454,7 @@ mod tests {
                     key: "ctrl+s",
                     clicks: true,
                 }),
+                page_key: Some("ctrl+s"),
             },
             theme: DARK,
         }
@@ -582,7 +581,12 @@ mod tests {
                 assert_as_if_new(&mut state.items, activity, &summary, &case);
             }
         }
-        assert!(state.items.newest_picture.is_some(), "a picture was shown");
+        let newest = state.items.newest_that_opens;
+        let newest = newest.expect("a picture was shown");
+        assert!(
+            crate::ui::state::newest_picture(&state.items[newest]).is_some(),
+            "no step after the picture opens"
+        );
 
         let mut light = look(61, View::Summary);
         light.theme = LIGHT;
@@ -597,7 +601,7 @@ mod tests {
 
         state.items.pop();
         assert_as_if_new(&mut state.items, Activity::Idle, &summary, "popped");
-        while state.items.newest_picture.is_some() {
+        while state.items.newest_that_opens.is_some() {
             state.items.pop();
             assert_as_if_new(&mut state.items, Activity::Idle, &summary, "popped on");
         }

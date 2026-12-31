@@ -27,6 +27,7 @@ use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
 use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
+use crate::shown_page::ShownPage;
 use crate::tool_word::ToolWord;
 
 /// The version of the record format this build writes.
@@ -423,6 +424,12 @@ pub enum Entry {
         // Left out of the line when empty, so any other call writes the line as before.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pictures: Vec<SavedPicture>,
+        /// The page the call showed the user, or none when it showed none.
+        // Left out of the line when absent, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "ShownPage")]
+        // Boxed because few calls have one, and it would make every line larger.
+        page: Option<Box<ShownPage>>,
     },
     /// The user changed a setting of the open session.
     SessionChanged(Box<SessionChange>),

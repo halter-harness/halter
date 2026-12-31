@@ -32,6 +32,7 @@ use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
+use crate::shown_page::ShownPage;
 use crate::tool::ToolSpec;
 use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
 use crate::tool_findings::tool_findings;
@@ -49,6 +50,7 @@ pub(super) struct SavedAnswer {
     pub(super) outside_text: bool,
     pub(super) addresses: Vec<String>,
     pub(super) pictures: Vec<SavedPicture>,
+    pub(super) page: Option<Box<ShownPage>>,
 }
 
 impl SavedAnswer {
@@ -73,6 +75,7 @@ impl SavedAnswer {
             outside_text: self.outside_text,
             addresses: self.addresses,
             pictures: self.pictures,
+            page: self.page,
         }
     }
 }
@@ -159,7 +162,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let lasted = self.since(began);
         let answered = matches!(
             answer.ending,
-            CallEnding::Answered { .. } | CallEnding::Viewed(_)
+            CallEnding::Answered { .. } | CallEnding::Viewed(_) | CallEnding::Shown { .. }
         );
         if asked_to_stop && answered {
             // It ended before the cancel reached it, so the cancel is for the next step.
@@ -229,7 +232,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
             Some(
-                OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
+                OwnTool::ProposeNote
+                | OwnTool::View
+                | OwnTool::Show
+                | OwnTool::Helper
+                | OwnTool::ReportFinding,
             )
             | None => tool_findings(word, &tool.spec.name, input, lines),
         }
@@ -346,8 +353,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         seq: u64,
     ) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
+        let mut page = None;
         let (status, mut text) = match answer.ending {
             CallEnding::Viewed(viewed) => return self.keep_viewed(*viewed, seq),
+            CallEnding::Shown { text, page: shown } => {
+                let title = self.mask.text(&shown.title);
+                page = Some(Box::new(ShownPage { title, ..*shown }));
+                (ToolStatus::Completed, text)
+            }
             CallEnding::Answered { text, is_error } => {
                 let status = if is_error {
                     ToolStatus::Failed
@@ -388,6 +401,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             outside_text: answer.outside_text,
             addresses: answer.addresses,
             pictures: Vec::new(),
+            page,
         }
     }
 
@@ -437,7 +451,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            Some(OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding) | None => None,
+            Some(OwnTool::View | OwnTool::Show | OwnTool::Helper | OwnTool::ReportFinding)
+            | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -593,7 +608,7 @@ const NOW_TO_ASK: &str = "the user has just set this tool to ask before each cal
 /// Adds `line` to what the model reads of a call that ended so.
 fn add_line(ending: &mut CallEnding, line: &str) {
     let text = match ending {
-        CallEnding::Answered { text, .. } => text,
+        CallEnding::Answered { text, .. } | CallEnding::Shown { text, .. } => text,
         CallEnding::NotSent { why } | CallEnding::NoAnswer { why } => why,
         // Only Halter's own tool opens a file for the model.
         CallEnding::Viewed(_) => return,

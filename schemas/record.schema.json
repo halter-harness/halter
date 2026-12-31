@@ -614,6 +614,10 @@
           "description": "Whether the output is outside text: it came from the web tools or an MCP server, so\nanyone may have written it.",
           "type": "boolean"
         },
+        "page": {
+          "description": "The page the call showed the user, or none when it showed none.",
+          "$ref": "#/$defs/ShownPage"
+        },
         "pictures": {
           "description": "The pictures the model is shown with the output, in their order.",
           "type": "array",
@@ -4879,6 +4883,31 @@
         "outcome"
       ]
     },
+    "PageOpening": {
+      "description": "Whether a page opened.",
+      "oneOf": [
+        {
+          "description": "Halter opened it in the user's browser.",
+          "type": "string",
+          "const": "opened"
+        },
+        {
+          "description": "It opens when the user presses a key.",
+          "type": "string",
+          "const": "on_key"
+        },
+        {
+          "description": "Its browser didn't start.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "Halter runs where the user has no browser, as over SSH.",
+          "type": "string",
+          "const": "no_browser"
+        }
+      ]
+    },
     "PeakHours": {
       "description": "A stretch of some days of the week in which every price is a number of times higher.\n\nDays and times are in UTC, whatever the clock of the machine shows.",
       "type": "object",
@@ -5865,6 +5894,36 @@
       "required": [
         "seq",
         "digest"
+      ]
+    },
+    "ShownPage": {
+      "description": "One version of a page, as the result of the call that showed it names it.",
+      "type": "object",
+      "properties": {
+        "opening": {
+          "description": "Whether the user had it before them when the call ended.",
+          "$ref": "#/$defs/PageOpening"
+        },
+        "page": {
+          "description": "The page, as the project's store of pages names it.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version, from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "page",
+        "version",
+        "title",
+        "opening"
       ]
     },
     "SkillPlace": {

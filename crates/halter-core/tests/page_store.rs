@@ -476,3 +476,91 @@ async fn a_damaged_note_is_named_and_stops_nothing_else() {
     assert_eq!(listed(&store), [("About salt".to_owned(), vec![2, 3], 1)]);
     assert_eq!(store.pages().unwrap().damaged, [""; 0]);
 }
+
+#[tokio::test]
+async fn a_version_becomes_one_private_file_that_a_browser_can_open() {
+    let project = Project::new();
+    let store = project.with_limits(1, 1_000_000);
+    let name = project
+        .keep(&store, page("/work/report.md", "one"))
+        .await
+        .page;
+    let first = store
+        .file_to_open(&name, 1, &project.clock)
+        .await
+        .unwrap()
+        .unwrap();
+    let whole = fs::read_to_string(&first).unwrap();
+    assert!(whole.starts_with("<!doctype html>"), "{whole}");
+    assert!(whole.contains("one"), "{whole}");
+    let mode = fs::metadata(&first).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // The next version takes the place of the one before, in the store and for the browser.
+    project.keep(&store, page("/work/report.md", "two")).await;
+    assert_eq!(
+        store.file_to_open(&name, 1, &project.clock).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.file_to_open(&name, 2, &project.clock).await.unwrap(),
+        Some(first.clone())
+    );
+    assert!(fs::read_to_string(&first).unwrap().contains("two"));
+    assert_eq!(
+        store
+            .file_to_open("../kept", 1, &project.clock)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_file_for_the_browser_goes_with_the_last_version_of_its_page() {
+    let project = Project::new();
+    let store = project.with_limits(5, 59);
+    let old = project.keep(&store, page("/work/old.md", "old")).await.page;
+    let opened = store
+        .file_to_open(&old, 1, &project.clock)
+        .await
+        .unwrap()
+        .unwrap();
+    project.keep(&store, page("/work/new.md", "new")).await;
+    assert_eq!(store.content(&old, 1).unwrap(), None);
+    assert!(!opened.exists());
+}
+
+#[tokio::test]
+async fn a_version_that_can_not_be_read_is_not_called_gone() {
+    let project = Project::new();
+    let store = project.store();
+    let name = project
+        .keep(&store, page("/work/report.md", "one"))
+        .await
+        .page;
+    let content = project.kept(&name).join("1.html");
+    fs::remove_file(&content).unwrap();
+    fs::create_dir(&content).unwrap();
+    let error = store.content(&name, 1).unwrap_err().to_string();
+    assert!(error.contains("1.html"), "{error}");
+}
+
+#[tokio::test]
+async fn only_one_halter_at_a_time_writes_the_file_for_the_browser() {
+    let project = Project::new();
+    let store = project.store();
+    let name = project.keep(&store, page("/work/a.md", "tea")).await.page;
+    let lock = FileLock::try_take(&project.folder.join("lock"))
+        .unwrap()
+        .unwrap();
+    let opening = store.file_to_open(&name, 1, &project.clock);
+    let letting_go = async {
+        let pause = Duration::from_millis(20);
+        project.clock.advance_through_sleep(pause).await;
+        assert!(!project.folder.join("open").exists());
+        drop(lock);
+    };
+    let (opened, ()) = tokio::join!(opening, letting_go);
+    assert!(opened.unwrap().unwrap().exists());
+}

@@ -118,6 +118,7 @@ mod server_config;
 mod server_review;
 mod server_setup;
 mod session_hooks;
+mod show_setup;
 #[cfg(target_os = "linux")]
 mod shown_ports;
 mod signals;

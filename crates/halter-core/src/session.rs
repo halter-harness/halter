@@ -3043,6 +3043,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         }
         self.write(Entry::ToolCallFinished {
+            page: None,
             call_id,
             status: run.status(),
             exit_code: run.exit_code(),
@@ -4712,6 +4713,7 @@ fn started(
 /// The result line of an edit whose intent line is on disk.
 fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String>) -> Entry {
     Entry::ToolCallFinished {
+        page: None,
         call_id,
         status: made.status,
         output: made.output,
@@ -4731,6 +4733,7 @@ fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String
 /// The result line of a call that never ran a tool.
 pub(crate) fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
     Entry::ToolCallFinished {
+        page: None,
         call_id,
         status,
         output,

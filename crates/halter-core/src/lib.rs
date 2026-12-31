@@ -149,6 +149,8 @@ pub mod sha256;
 mod shared_watch;
 mod shell_invocation;
 mod shell_word;
+pub mod show_tool;
+pub mod shown_page;
 pub mod skills;
 mod staged_files;
 pub mod stand_in;

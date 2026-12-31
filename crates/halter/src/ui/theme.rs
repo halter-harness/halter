@@ -227,6 +227,8 @@ pub(crate) mod marks {
     pub(crate) const CHECK: &str = "◈";
     /// A picture or a PDF, which the model was shown.
     pub(crate) const PICTURE: &str = "◫";
+    /// A page, which the user was shown.
+    pub(crate) const PAGE: &str = "▤";
     /// A file edit.
     pub(crate) const EDIT: &str = "±";
     /// A notice from Halter itself, and a tool call that never ran.

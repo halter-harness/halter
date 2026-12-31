@@ -50,6 +50,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             outside_text: true,
             addresses: Vec::new(),
             pictures: told.picture.into_iter().collect(),
+            page: None,
         }
     }
 }

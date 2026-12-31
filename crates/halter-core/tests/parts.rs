@@ -1054,6 +1054,38 @@ fn the_last_command_is_the_newest_one_that_ran_with_every_change_made() {
 }
 
 #[test]
+fn what_only_makes_a_page_is_neither_a_change_nor_the_last_command() {
+    let writes = || passes("python3 runs.py > \"$HALTER_PAGES/runs.csv\"");
+    let page = || edit("$HALTER_PAGES/report.md");
+    for (done, last) in [
+        (vec![writes(), page()], None),
+        (
+            vec![edit("a.py"), passes("pytest"), writes(), page()],
+            Some(LastCommand::Ran(1)),
+        ),
+        (
+            vec![passes("pytest"), around(writes(), "1", "1")],
+            Some(LastCommand::Ran(0)),
+        ),
+        // It changed the project too.
+        (
+            vec![passes("pytest"), around(writes(), "1", "2")],
+            Some(LastCommand::NoneAfterTheChange),
+        ),
+        // A page beside it takes nothing from a test run.
+        (
+            vec![
+                edit("a.py"),
+                passes("pytest | tee \"$HALTER_PAGES/log.txt\""),
+            ],
+            Some(LastCommand::Ran(1)),
+        ),
+    ] {
+        assert_eq!(last_command(&steps(&done)), last, "{done:?}");
+    }
+}
+
+#[test]
 fn an_edit_while_the_work_is_put_away_is_a_change_and_moving_the_work_is_none() {
     let stash = || around(passes("git stash"), "1", "0");
     let pop = || around(passes("git stash pop"), "0", "1");

@@ -104,6 +104,18 @@ fn ran(items: &[&Item]) -> String {
             Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
                 format!("Ran {}", cut(&one_row(command), PIECE_WIDTH))
             }
+            Item::Command {
+                mark, command, end, ..
+            } if *mark == marks::PAGE => {
+                let did = match end {
+                    None => "Started to show",
+                    Some(end) if end.page.is_some() => "Showed",
+                    Some(_) => "Tried to show",
+                };
+                let words = one_row(command);
+                let file = words.split_once(' ').map_or("a page", |(_, file)| file);
+                cut(&format!("{did} {file}"), PIECE_WIDTH)
+            }
             Item::Command { mark, command, .. } => used(mark, &one_row(command)),
             Item::Edit { path, end, .. } => {
                 let did = match end {
@@ -280,6 +292,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use halter_core::command_result::CommandResult;
+    use halter_core::shown_page::{PageOpening, ShownPage};
 
     use super::*;
     use crate::ui::state::StepEnd;
@@ -343,6 +356,10 @@ mod tests {
             (
                 vec![&command(marks::CHECK, "check make test")],
                 "Ran the check make test",
+            ),
+            (
+                vec![&command(marks::PAGE, "show report.md")],
+                "Started to show report.md",
             ),
             (
                 vec![&command(marks::TOOL, "Wait for job 2")],
@@ -491,6 +508,37 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_shown_only_when_the_call_made_one() {
+        let show = |status, page| {
+            let mut item = command(marks::PAGE, "show report.md");
+            if let Item::Command { end, .. } = &mut item {
+                *end = Some(StepEnd {
+                    status,
+                    exit_code: None,
+                    duration_ms: None,
+                    output: String::new(),
+                    result: None,
+                    passed: false,
+                    picture: None,
+                    page,
+                });
+            }
+            item
+        };
+        let page = ShownPage {
+            page: "report-1a2b3c4d".to_owned(),
+            version: 1,
+            title: "December report".to_owned(),
+            opening: PageOpening::Opened,
+        };
+        let shown = show(ToolStatus::Completed, Some(page));
+        assert_eq!(ran(&[&shown]), "Showed report.md");
+        for status in [ToolStatus::Failed, ToolStatus::Cancelled] {
+            assert_eq!(ran(&[&show(status, None)]), "Tried to show report.md");
+        }
+    }
+
+    #[test]
     fn an_edit_is_told_by_how_it_went() {
         let edit = |status: Option<ToolStatus>| Item::Edit {
             call_id: String::new(),
@@ -504,6 +552,7 @@ mod tests {
                 result: None,
                 passed: false,
                 picture: None,
+                page: None,
             }),
         };
         for (status, title) in [
