@@ -82,7 +82,7 @@ const PLATFORM_LINES: PlatformLines = if cfg!(target_os = "macos") {
 /// text cannot change without it. The sandbox paragraph is pinned by its own hashes rather than
 /// a version: a session's text is told apart by the version with the sandbox setting and
 /// platform line 0 records, and exactly by the hash.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// The system prompt for a session in `sandbox`, which in the `os` setting also tells the model
 /// `facts`, with its version and hash, as line 0 stores it. The version is the base text's:
@@ -839,7 +839,7 @@ mod tests {
         for facts in [read_only, writable] {
             let prompt = sandbox_prompt(MACOS_LINES, &facts);
             assert!(
-                prompt.len() <= 2 * 1024,
+                prompt.len() <= 2 * 1024 + 256,
                 "system prompt in the sandbox is {} bytes",
                 prompt.len()
             );
@@ -859,10 +859,10 @@ mod tests {
     #[test]
     fn the_text_of_each_version_is_pinned() {
         let prompt = system_prompt(SandboxSetting::Outside, &PromptFacts::default());
-        assert_eq!(prompt.version, 1);
+        assert_eq!(prompt.version, 2);
         assert_eq!(
             prompt.sha256,
-            "f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c"
+            "90ac846dc3647c1f009945e0f9012654d274a6bbed4ec5c0299fafbbbd7e25b5"
         );
     }
 
@@ -871,20 +871,20 @@ mod tests {
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
             sha256_hex(sandbox_prompt(LINUX_LINES, &PromptFacts::default()).as_bytes()),
-            "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
+            "a445434a1b2fdd431be229f1852d412133f0f7a925dfd3e0233b6e74faa2a747"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(MACOS_LINES, &PromptFacts::default()).as_bytes()),
-            "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
+            "00b11c0560cf63b4a35fe2e1860cf5ad23545c1d9a17ade4fd74fd2f7281587e"
         );
     }
 
     #[test]
     fn a_session_in_the_sandbox_gets_the_text_pinned_for_its_platform() {
         let expected = if cfg!(target_os = "macos") {
-            "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
+            "00b11c0560cf63b4a35fe2e1860cf5ad23545c1d9a17ade4fd74fd2f7281587e"
         } else {
-            "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
+            "a445434a1b2fdd431be229f1852d412133f0f7a925dfd3e0233b6e74faa2a747"
         };
         let prompt = system_prompt(SandboxSetting::Os, &PromptFacts::default());
         assert_eq!(prompt.sha256, expected);
@@ -992,11 +992,11 @@ mod tests {
         };
         assert_eq!(
             sha256_hex(sandbox_prompt(LINUX_LINES, &read_only).as_bytes()),
-            "5096a60064e3f2e618e09222ebbe66996f7762ff0888853e31390ca4cf93e0d5"
+            "3cd9de73d05b7d2a092ed3dfbc24f480012d80715f9b2b0350069021b0c16f8f"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(MACOS_LINES, &read_only).as_bytes()),
-            "1d7bffb4041eb1dee1d02d7380d6ae921e2a12ba1538d4494a4abad37287a246"
+            "e71c42f35b256520a723919961e3c01754f9187492067cada09a84341c62eb7a"
         );
         let text = system_prompt(SandboxSetting::Os, &read_only).text;
         assert!(text.contains(SANDBOX_READ_ONLY_TEXT));

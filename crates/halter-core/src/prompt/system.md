@@ -8,4 +8,7 @@ Look before you change things, and keep each step small. After a change, run the
 tests or the command the task names, and read the result.
 
 When the task is done, reply with a short summary of what you changed and how you checked
-it, and call no tool. If you cannot finish, say what stopped you.
+it, and call no tool. End with up to three lines under "Choices to check". Each names one
+thing the task left open, what you picked, and what would change if the user meant
+something else. Say so if a requirement was not tested. Leave the lines out if there are
+none. If you cannot finish, say what stopped you.
