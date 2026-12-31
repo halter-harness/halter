@@ -285,6 +285,7 @@ impl Profile {
                 .or_insert(toml::Value::Integer(DEFAULT_MAX_OUTPUT_TOKENS.into()));
         }
         fill_context_defaults(&mut table)?;
+        drop_empty_long_prompts(&mut table);
         let given = serde_json::to_value(&table)
             .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
         let table = toml::Value::Table(table);
@@ -456,6 +457,17 @@ impl Prices {
 /// `percent` of a window, rounded down.
 fn share_of(window: u64, percent: u64) -> u64 {
     window.saturating_mul(percent) / 100
+}
+
+/// Takes out a list of prices for long prompts that has none in it. It says what leaving it out says,
+/// and the check for unknown keys looks for each key in the profile as written back, which has none.
+fn drop_empty_long_prompts(table: &mut toml::Table) {
+    let prices = table.get_mut("price_usd_per_million_tokens");
+    if let Some(prices) = prices.and_then(toml::Value::as_table_mut)
+        && prices.get("long_prompts") == Some(&toml::Value::Array(Vec::new()))
+    {
+        prices.remove("long_prompts");
+    }
 }
 
 /// Fills the values a `[context]` table leaves out from the window in `[model]`. A window that

@@ -217,12 +217,17 @@ fn prices_of_long_prompts_under_headings_of_their_own_are_left_to_the_user() {
          input = 2.0\noutput = 4.0\ncache_read = 0.2\ncache_write = 2.0\n"
     );
     let folder = Folder::with(&text);
-    let refused = block_on(save_model(&folder.file(), &claude(), None, &clock()));
-    assert!(
-        matches!(refused, Err(SaveModelError::Layout(_))),
-        "{refused:?}"
-    );
-    assert_eq!(folder.text(), text);
+    let without_prices = claude();
+    let mut with_long_prompts = Profile::from_toml(&text).unwrap();
+    "example-model-2".clone_into(&mut with_long_prompts.model.id);
+    for to in [without_prices, with_long_prompts] {
+        let refused = block_on(save_model(&folder.file(), &to, None, &clock()));
+        assert!(
+            matches!(refused, Err(SaveModelError::Layout(_))),
+            "{refused:?}"
+        );
+        assert_eq!(folder.text(), text);
+    }
 }
 
 #[test]

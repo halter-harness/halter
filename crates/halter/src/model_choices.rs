@@ -549,18 +549,18 @@ fn of_a_profile(
     listed: Option<ListedModel>,
     here: Option<&ModelChoice>,
 ) -> ModelChoice {
+    let prices = profile.price_usd_per_million_tokens.clone();
     let mut written = as_written(profile, filled);
     // The server may give the model another window than it had when the profile was made.
     let window_here = here.and_then(|here| here.window_tokens);
     written.model.window_tokens = window_here.or(written.model.window_tokens);
     ModelChoice {
         inherits_key: false,
-        prices: (written.price_usd_per_million_tokens.clone())
-            .or_else(|| listed.as_ref()?.prices.clone())
-            .or_else(|| profile.price_usd_per_million_tokens.clone())
-            .or_else(|| here?.prices.clone()),
         profile: written,
         runs_on: here.map_or_else(|| server_name(&profile.model), |here| here.runs_on.clone()),
+        prices: prices
+            .or_else(|| listed.as_ref()?.prices.clone())
+            .or_else(|| here?.prices.clone()),
         window_tokens: window_here
             .or(profile.model.window_tokens)
             .or(listed.as_ref().and_then(|it| it.window_tokens)),
@@ -1142,8 +1142,7 @@ pub(crate) mod tests {
             filled: names.iter().map(|&name| name.to_owned()).collect(),
             download_failed: None,
         };
-        let picked = |defaults: Option<&ProfileDefaults>,
-                      listed: &dyn Fn(&Profile) -> Option<ListedModel>| {
+        let picked = |defaults: Option<&ProfileDefaults>| {
             let sources = Sources {
                 session: &[(&first, defaults)],
                 of_new_sessions: None,
@@ -1153,7 +1152,7 @@ pub(crate) mod tests {
                 agreed: &[],
                 local: &[],
                 machine: "this Mac",
-                listed,
+                listed: &on_the_lists,
             };
             model_choices(&sources, TODAY).used.remove(0)
         };
@@ -1163,19 +1162,15 @@ pub(crate) mod tests {
             "model.reads_pictures",
         ]);
 
-        let choice = picked(Some(&all), &on_the_lists);
+        let choice = picked(Some(&all));
 
         assert_eq!(choice.profile.price_usd_per_million_tokens, None);
         assert_eq!(choice.profile.model.window_tokens, None);
         assert_eq!(choice.profile.model.reads_pictures, None);
-        // The page says what the list has now, and else what is known.
-        assert_eq!(choice.prices.unwrap().input, 0.25);
-        let unlisted = picked(Some(&all), &|_| None);
-        assert_eq!(unlisted.prices.unwrap().input, 9.0);
+        // The page still says what is known.
+        assert_eq!(choice.prices.unwrap().input, 9.0);
         // What the user wrote stays.
-        let own = picked(None, &on_the_lists);
-        assert_eq!(own.prices.unwrap().input, 9.0);
-        assert_eq!(own.profile, first);
+        assert_eq!(picked(None).profile, first);
     }
 
     #[test]

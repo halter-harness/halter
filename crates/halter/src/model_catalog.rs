@@ -388,21 +388,21 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     let write = input.pointer("/cache/write").and_then(cache_write);
     let mut prices = Prices {
         input: base_input,
-        output: number(output, "price")?.max(number(output, "reasoning").unwrap_or(0.0)),
+        output: number(output, "price")?,
         cache_read: read.unwrap_or(base_input),
         cache_write: write.unwrap_or(base_input),
         long_prompts: Vec::new(),
     };
-    for (side, entry) in [("input", input), ("output", output)] {
-        for over in entry
-            .get("overrides")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            take_override(&mut prices, side, over, call);
-        }
+    let mut thinking = number(output, "reasoning").unwrap_or(0.0);
+    for over in overrides(input) {
+        take_input_override(&mut prices, over, call);
     }
+    for over in overrides(output) {
+        take(&mut prices.output, over, number(over, "price"), call);
+        take(&mut thinking, over, number(over, "reasoning"), call);
+    }
+    // A call counts its thinking among its output, so the dearer of the two stands for both.
+    prices.output = prices.output.max(thinking);
     // Without a cache price, cached input is counted as fresh input, which it never costs more
     // than.
     if read.is_none() {
@@ -430,35 +430,32 @@ fn prices_for(cost: &Value, call: Call<'_>) -> Option<Prices> {
     })
 }
 
-/// Applies one price override from the `side` ("input" or "output") of a model's prices.
-fn take_override(prices: &mut Prices, side: &str, over: &Value, call: Call<'_>) {
-    let Some(when) = over.get("when") else {
-        return;
-    };
-    let take = |current: &mut f64, offered: Option<f64>| {
-        if let Some(offered) = offered
-            && applies(when, offered > *current, call)
-        {
-            *current = offered;
-        }
-    };
-    if side == "input" {
-        take(&mut prices.input, number(over, "price"));
-        take(
-            &mut prices.cache_read,
-            over.pointer("/cache/read").and_then(Value::as_f64),
-        );
-        take(
-            &mut prices.cache_write,
-            over.pointer("/cache/write").and_then(cache_write),
-        );
-    } else {
-        let written = number(over, "price");
-        let thought = number(over, "reasoning");
-        take(
-            &mut prices.output,
-            written.into_iter().chain(thought).reduce(f64::max),
-        );
+/// The price overrides of one `side` of a model's prices. Where several hold for a call the last
+/// counts, so the one for the longest prompts comes last, whatever the catalog's order.
+fn overrides(side: &Value) -> Vec<&Value> {
+    let overrides = side.get("overrides").and_then(Value::as_array);
+    let mut overrides: Vec<&Value> = overrides.into_iter().flatten().collect();
+    overrides.sort_by_key(|over| prompt_steps(over).pop_last());
+    overrides
+}
+
+/// Applies one override of a model's prices for input.
+fn take_input_override(prices: &mut Prices, over: &Value, call: Call<'_>) {
+    let read = over.pointer("/cache/read").and_then(Value::as_f64);
+    let write = over.pointer("/cache/write").and_then(cache_write);
+    take(&mut prices.input, over, number(over, "price"), call);
+    take(&mut prices.cache_read, over, read, call);
+    take(&mut prices.cache_write, over, write, call);
+}
+
+/// Puts the price that the override `over` has `offered` in place of `current`, when it counts for
+/// `call`.
+fn take(current: &mut f64, over: &Value, offered: Option<f64>, call: Call<'_>) {
+    if let Some(offered) = offered
+        && let Some(when) = over.get("when")
+        && applies(when, offered > *current, call)
+    {
+        *current = offered;
     }
 }
 
@@ -1089,6 +1086,12 @@ mod tests {
                 r#"{"when": {"context": {"gt": 1000, "lte": 2000}}, "price": 2}"#,
                 vec![(0, 1.0), (1_000, 2.0), (2_000, 1.0)],
             ),
+            // The longest length counts, whichever comes first in the catalog.
+            (
+                r#"{"when": {"context": {"gt": 128000}}, "price": 3},
+                   {"when": {"context": {"gt": 32000}}, "price": 2}"#,
+                vec![(0, 1.0), (32_000, 2.0), (128_000, 3.0)],
+            ),
             // A step at which nothing changes is none.
             (
                 r#"{"when": {"context": {"gt": 1000}}, "price": 1}"#,
@@ -1126,14 +1129,18 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_context_that_makes_thinking_dearer_than_writing_counts_as_thinking() {
-        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 1,
-            "overrides": [{"when": {"context": {"gt": 1000}}, "price": 2, "reasoning": 6},
-                {"when": {"context": {"gt": 2000}}, "price": 9, "reasoning": 6}]}}}"#;
+    fn output_costs_the_dearer_of_writing_and_thinking_at_each_length() {
+        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 1, "reasoning": 5,
+            "overrides": [{"when": {"context": {"gt": 1000}}, "price": 2},
+                {"when": {"context": {"gt": 2000}}, "price": 9},
+                {"when": {"context": {"gt": 3000}}, "reasoning": 12}]}}}"#;
 
         let prices = prices_of(cost, TODAY).unwrap();
         let output = |tokens| prices.for_a_prompt_of(tokens).output;
-        assert_eq!([1_000, 1_001, 2_001].map(output), [1.0, 6.0, 9.0]);
+        assert_eq!(
+            [1_000, 1_001, 2_001, 3_001].map(output),
+            [5.0, 5.0, 9.0, 12.0]
+        );
     }
 
     #[test]

@@ -190,6 +190,15 @@ fn a_prompt_gets_the_prices_of_the_longest_length_that_it_is_past() {
 }
 
 #[test]
+fn an_empty_list_of_prices_for_long_prompts_reads_as_none() {
+    let text = example_with(
+        "cache_write = 0.60",
+        "cache_write = 0.60\nlong_prompts = []",
+    );
+    assert_eq!(read(&text).unwrap(), read(EXAMPLE).unwrap());
+}
+
+#[test]
 fn a_mistake_in_the_prices_of_long_prompts_is_refused() {
     let text = with_long_prompts();
     for which in [
