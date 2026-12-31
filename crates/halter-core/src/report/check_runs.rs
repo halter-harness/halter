@@ -2,58 +2,14 @@
 
 use std::collections::BTreeSet;
 
+use crate::command_result::CommandResult;
 use crate::command_walk::walk_command;
 use crate::event::{Entry, Guard, Line, ToolStatus};
 use crate::helper_run::HelperRole;
+use crate::project_runner::{is_project_runner, started_program};
 use crate::receipt::RewindKind;
 use crate::tool_call::{Checked, check};
 use crate::user_check::check_now;
-use crate::wrapper_command::program_name;
-
-/// Programs that run a project's own files by rules of their own, so nobody can tell from the
-/// command which files those are.
-const RUNNERS: [&str; 40] = [
-    "ant",
-    "bazel",
-    "bun",
-    "bundle",
-    "cargo",
-    "cmake",
-    "composer",
-    "ctest",
-    "dart",
-    "deno",
-    "docker",
-    "dotnet",
-    "flutter",
-    "go",
-    "gradle",
-    "gradlew",
-    "hatch",
-    "jest",
-    "just",
-    "make",
-    "meson",
-    "mix",
-    "mvn",
-    "mvnw",
-    "ninja",
-    "nox",
-    "npm",
-    "npx",
-    "nx",
-    "pnpm",
-    "poetry",
-    "pre-commit",
-    "pytest",
-    "rake",
-    "sbt",
-    "swift",
-    "task",
-    "tox",
-    "uv",
-    "yarn",
-];
 
 /// The user's check in a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +36,8 @@ pub struct ReportedRun {
     pub command: String,
     /// How it ended, or none when nothing says so, as when Halter died with it.
     pub status: Option<ToolStatus>,
-    /// The exit code, or none when it did not run to its end.
-    pub exit_code: Option<i32>,
+    /// How it went, or none when it did not run to its end.
+    pub result: Option<CommandResult>,
     /// How long it ran, or none when that isn't known.
     pub duration_ms: Option<u64>,
     /// What it ran on.
@@ -151,7 +107,7 @@ fn runs(lines: &[Line]) -> Vec<ReportedRun> {
                     seq: line.seq,
                     command: command.clone(),
                     status: None,
-                    exit_code: None,
+                    result: None,
                     duration_ms: None,
                     at: if !has_worked {
                         CheckRunAt::BeforeAnyWork
@@ -165,12 +121,14 @@ fn runs(lines: &[Line]) -> Vec<ReportedRun> {
             Entry::CheckFinished {
                 status,
                 exit_code,
+                output,
                 duration_ms,
                 ..
             } => {
                 if let Some(run) = runs.last_mut() {
                     run.status = Some(*status);
-                    run.exit_code = *exit_code;
+                    run.result =
+                        exit_code.map(|code| CommandResult::new(&run.command, code, output));
                     run.duration_ms = *duration_ms;
                 }
             }
@@ -404,14 +362,9 @@ fn files_and_runners(command: &str, workspace: &str) -> (Vec<NamedFile>, Vec<Str
     for call in &walk.calls {
         let wrapped = call.wrapped.iter().flatten();
         words.extend(wrapped.chain(&call.words).flatten());
-        let mut started = call.words.iter().map(|word| word.as_deref().unwrap_or(""));
-        let program = program_name(started.next().unwrap_or(""));
-        let program = match started.next() {
-            Some("-m") if program.starts_with("python") => started.next().unwrap_or(""),
-            _ => program,
-        };
+        let program = started_program(call);
         from_any_folder |= matches!(program, "cd" | "pushd");
-        if RUNNERS.contains(&program) && !runners.iter().any(|runner| runner == program) {
+        if is_project_runner(program) && !runners.iter().any(|runner| runner == program) {
             runners.push(program.to_owned());
         }
     }

@@ -8,6 +8,7 @@ mod advisor_setup;
 mod apple_tools;
 mod checkpoint_setup;
 mod closed_session;
+mod command_words;
 mod credential_warning;
 mod credentials;
 mod drive;

@@ -1,12 +1,13 @@
 //! Turns the steps on a prompt's rail into styled lines: commands, edits with their diffs,
 //! notices and tool calls that never ran.
 
-use halter_core::event::ToolStatus;
+use halter_core::command_result::CommandVerdict;
 use halter_core::receipt::{Receipt, RewindKind};
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::command_words::result_words;
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::{PictureHint, View};
@@ -459,21 +460,16 @@ fn command_result(
     let job_call = job_outcome.is_some();
     let (mark, words, colour) = if let Some(outcome) = job_outcome {
         outcome
+    } else if let Some(result) = &end.result {
+        let (mark, colour) = verdict_mark(result.verdict, theme);
+        (mark, result_words(result), colour)
+    } else if end.passed && tool == marks::PICTURE {
+        let sent = what_was_sent(command, &end.output);
+        (marks::PASSED, sent, theme.green)
+    } else if end.passed {
+        (marks::PASSED, "finished".to_owned(), theme.green)
     } else {
-        match (end.status, end.exit_code) {
-            _ if end.passed && tool == marks::PICTURE => (
-                marks::PASSED,
-                what_was_sent(command, &end.output),
-                theme.green,
-            ),
-            _ if end.passed => (marks::PASSED, "finished".to_owned(), theme.green),
-            (ToolStatus::Completed, Some(code)) => (
-                marks::FAILED,
-                format!("failed with exit code {code}"),
-                theme.red,
-            ),
-            _ => (marks::FAILED, reason(&end.output), theme.red),
-        }
+        (marks::FAILED, reason(&end.output), theme.red)
     };
     let words = if mark.is_empty() {
         words
@@ -498,6 +494,35 @@ fn command_result(
         ],
         theme,
     )
+}
+
+/// The mark in front of how a command went, and its colour. Only what is known to have worked has
+/// the green one.
+pub(crate) fn verdict_mark(
+    verdict: CommandVerdict,
+    theme: &Theme,
+) -> (&'static str, ratatui::style::Color) {
+    match verdict {
+        CommandVerdict::Passed => (marks::PASSED, theme.green),
+        CommandVerdict::Failed => (marks::FAILED, theme.red),
+        CommandVerdict::Ended => ("", theme.quiet),
+        CommandVerdict::NotKnown => ("", theme.amber),
+    }
+}
+
+/// The number and the exit code of the job that `output` tells of, when it says that the job ended
+/// with one.
+pub(crate) fn ended_job(output: &str) -> Option<(u32, i32)> {
+    let state = plain(output.lines().next()?);
+    let (number, ending) = job_ending(&state)?;
+    Some((number, exit_code_in(ending?)?))
+}
+
+/// The exit code in the words on how a job ended.
+fn exit_code_in(ending: &str) -> Option<i32> {
+    let ended = ending.strip_prefix("ended")?;
+    let (_, code) = ended.rsplit_once(" with exit code ")?;
+    code.trim_end_matches('.').parse().ok()
 }
 
 /// A job result starts with Halter's job state line before any process output. Use the
@@ -526,14 +551,7 @@ pub(crate) fn job_result(
     let ending = details
         .and_then(|(_, ending)| ending)
         .map(|ending| ending.trim_end_matches('.'));
-    let code = end.exit_code.or_else(|| {
-        ending?
-            .strip_prefix("ended")?
-            .rsplit_once(" with exit code ")?
-            .1
-            .parse()
-            .ok()
-    });
+    let code = end.exit_code.or_else(|| exit_code_in(ending?));
     if let Some(code) = code.filter(|code| *code != 0) {
         return Some((
             marks::FAILED,
@@ -568,8 +586,12 @@ pub(crate) fn job_result(
     if let Some(wait) = wait_result(command, lines.next(), theme) {
         return Some(wait);
     }
-    if code == Some(0) {
-        return Some((marks::PASSED, format!("{name} finished"), theme.green));
+    if let Some(result) = &end.result {
+        let (mark, colour) = verdict_mark(result.verdict, theme);
+        // Without it a count would read as the number of the job.
+        let colon = if result.tests.is_some() { ":" } else { "" };
+        let words = format!("{name}{colon} {}", result_words(result));
+        return Some((mark, words, colour));
     }
     Some(("", format!("{name} {ending}"), theme.quiet))
 }
@@ -649,11 +671,13 @@ pub(crate) fn reason(output: &str) -> String {
 }
 
 /// How long a step took, to follow the `words` on how it ended: ` in 0.8s` for one that
-/// passed and ` after 0.8s` for one that did not. Nothing when that is not known or the words
+/// went well and ` after 0.8s` for one that did not. Nothing when that is not known or the words
 /// say it themselves, as those of a time limit do. After a whole sentence it is one too.
 pub(crate) fn took(end: &StepEnd, words: &str) -> String {
+    let verdict = end.result.map(|result| result.verdict);
+    let went_well = end.passed || verdict == Some(CommandVerdict::Ended);
     match end.duration_ms.map(run_time) {
-        Some(time) if end.passed => format!(" in {time}"),
+        Some(time) if went_well => format!(" in {time}"),
         Some(time) if words.ends_with('.') => format!(" It took {time}."),
         Some(time) if !words.contains(" after ") => format!(" after {time}"),
         Some(_) | None => String::new(),
@@ -797,6 +821,10 @@ pub(crate) fn cut_front(path: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::command_result::CommandResult;
+    use halter_core::event::ToolStatus;
+    use ratatui::style::Color;
+
     use super::*;
     use crate::ui::theme::DARK;
 
@@ -964,6 +992,10 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: output.to_owned(),
+            result: (status == ToolStatus::Completed)
+                .then_some(exit_code)
+                .flatten()
+                .map(|code| CommandResult::new("make", code, "")),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
             picture: None,
         }
@@ -1269,5 +1301,74 @@ mod tests {
 
         assert_eq!(display_width(&rows[0]), 100);
         assert!(rows[0].ends_with("/a.png   sent at 1385x866"), "{rows:?}");
+    }
+
+    /// The row on how `command` went and the colour of its words, in the steps and in the outline.
+    fn shown_result(command: &str, exit_code: i32, output: &str) -> [(String, Color); 2] {
+        let mut end = ended(ToolStatus::Completed, Some(exit_code), output);
+        let result = CommandResult::new(command, exit_code, output);
+        end.result = Some(result);
+        end.passed = result.verdict == CommandVerdict::Passed;
+        let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
+        let (mark, unended) = (marks::COMMAND, Unended::Running(at));
+        let run = Run {
+            mark,
+            started: at,
+            live: "",
+            unended,
+        };
+        let step = command_lines(command, &run, Some(&end), View::Folded, 100, &DARK).remove(1);
+        let outline = crate::ui::outline_lines::command_line(
+            mark,
+            command,
+            at,
+            Some(&end),
+            unended,
+            120,
+            &DARK,
+        );
+        let step_words = step.spans[3..].iter().map(|span| span.content.as_ref());
+        let outline_words = outline.spans[5..].iter().map(|span| span.content.as_ref());
+        [
+            (step_words.collect(), step.spans[3].style.fg.unwrap()),
+            (outline_words.collect(), outline.spans[5].style.fg.unwrap()),
+        ]
+    }
+
+    #[test]
+    fn only_a_command_that_is_known_to_have_worked_has_the_green_mark() {
+        let failed = "1 failed, 5 passed in 0.06s";
+        for (command, exit_code, output, words, colour) in [
+            (
+                "pytest | tail",
+                0,
+                failed,
+                "✗ 1 failed, 5 passed, exit code 0 after",
+                DARK.red,
+            ),
+            ("pytest", 1, failed, "✗ 1 failed, 5 passed after", DARK.red),
+            (
+                "pytest | tail",
+                0,
+                "6 passed in 0.06s",
+                "✓ 6 passed in",
+                DARK.green,
+            ),
+            ("make", 0, "", "✓ finished in", DARK.green),
+            ("make | tail", 0, "", "result not known after", DARK.amber),
+            ("rg dates | head", 0, "", "finished in", DARK.quiet),
+        ] {
+            let shown = (format!("{words} 0.8s"), colour);
+            assert_eq!(
+                shown_result(command, exit_code, output),
+                [shown.clone(), shown]
+            );
+        }
+        let [step, outline] = shown_result("make", 2, "");
+        assert_eq!(
+            step,
+            ("✗ failed with exit code 2 after 0.8s".to_owned(), DARK.red)
+        );
+        assert_eq!(outline, ("✗ failed after 0.8s".to_owned(), DARK.red));
     }
 }

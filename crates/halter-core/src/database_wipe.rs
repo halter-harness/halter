@@ -2,7 +2,7 @@
 //! server that is not this machine.
 
 use crate::loopback_target::{all_loopback, is_loopback_host, url_hosts};
-use crate::tool_arguments::{ValueOptions, option_values, readings};
+use crate::tool_arguments::{ValueOptions, option_indexes, option_values, readings};
 use crate::wrapper_command::Word;
 
 /// Where a call's statement text comes from besides its words.
@@ -36,6 +36,7 @@ pub(crate) fn database_call(
     variable: &dyn Fn(&str) -> Vec<Word>,
 ) -> DatabaseCall {
     let client = database_client(program);
+    let arguments = &without_passwords(program, arguments, &client.options)[..];
     let statements = statements(&client, arguments, text);
     let from_file = !option_values(arguments, &client.options, client.file_options).is_empty();
     // Statements the gate cannot see, or a client command that may run more of them or
@@ -68,6 +69,35 @@ pub(crate) const SERVER_VARIABLES: &[&str] = &[
     "DATABASE_URL",
     "MYSQL_HOST",
 ];
+
+/// `arguments` of the client `program` with each password left out. One is no address, whatever it looks
+/// like.
+fn without_passwords(program: &str, arguments: &[Word], options: &ValueOptions) -> Vec<Word> {
+    // The options whose next word is a password, and the ones it is joined to.
+    let (before_it, joined_to_it): (&[&str], &[&str]) = match program {
+        "psql" | "dropdb" => (&[], &[]),
+        "mysql" | "mariadb" => (&[], &["-p", "--password="]),
+        "mongosh" => (&["-p", "--password"], &["--password="]),
+        _ => (&["-a", "--pass"], &[]),
+    };
+    let mut without = arguments.to_vec();
+    for index in option_indexes(arguments, options) {
+        let Some(option) = arguments[index].as_deref() else {
+            continue;
+        };
+        if before_it.contains(&option) {
+            if let Some(value) = without.get_mut(index + 1) {
+                *value = Some(String::new());
+            }
+        } else if let Some(joined) = joined_to_it
+            .iter()
+            .find(|joined| option.starts_with(**joined))
+        {
+            without[index] = Some((*joined).to_owned());
+        }
+    }
+    without
+}
 
 /// How a database client is pointed at its server and given its statements.
 struct DatabaseClient {
@@ -541,5 +571,50 @@ mod tests {
                 assert!(SERVER_VARIABLES.contains(name), "{program}: {name}");
             }
         }
+    }
+
+    #[test]
+    fn only_the_word_that_is_a_password_is_left_out() {
+        let reads = |program: &str, words: &[&str]| {
+            let words: Vec<Word> = words
+                .iter()
+                .map(|word| (*word != "?").then(|| (*word).to_owned()))
+                .collect();
+            database_call(program, &words, CallText::None, &|_| Vec::new())
+        };
+        let url = "redis://db.example.com";
+        for words in [
+            &["-a", url, "FLUSHALL"][..],
+            &["--pass", url, "FLUSHALL"],
+            &["-h", "localhost", "-a", "?", "FLUSHALL"],
+        ] {
+            assert_eq!(reads("redis-cli", words), DatabaseCall::Clear, "{words:?}");
+        }
+        for words in [
+            &["-a", "?", "-h", "db.example.com", "FLUSHALL"][..],
+            &["-a", "-a", "-h", "db.example.com", "FLUSHALL"],
+            &["-a", "x", "-u", url, "FLUSHALL"],
+            &["-n", "-a", "-h", "db.example.com", "FLUSHALL"],
+        ] {
+            assert_eq!(reads("redis-cli", words), DatabaseCall::Wipe, "{words:?}");
+        }
+        let drop = "DROP TABLE t";
+        let mysql = "mysql://db.example.com/x";
+        let joined = ["-h", "localhost", &format!("-p{mysql}"), "-e", drop];
+        assert_eq!(reads("mysql", &joined), DatabaseCall::Clear);
+        let apart = ["-h", "db.example.com", "-p", "x", "-e", drop];
+        assert_eq!(reads("mysql", &apart), DatabaseCall::Wipe);
+        let statement = ["-h", "db.example.com", "-e", "-p; DROP TABLE t"];
+        assert_eq!(reads("mysql", &statement), DatabaseCall::Wipe);
+        let mongo = "mongodb://db.example.com/x";
+        let wipe = "db.a.deleteMany({})";
+        assert_eq!(
+            reads("mongosh", &["-p", mongo, "--eval", wipe]),
+            DatabaseCall::Clear
+        );
+        assert_eq!(
+            reads("mongosh", &["-p", "x", mongo, "--eval", wipe]),
+            DatabaseCall::Wipe
+        );
     }
 }

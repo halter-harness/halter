@@ -1,0 +1,19 @@
+[package]
+name = "halter-pages"
+description = "Turns Markdown into web pages for Halter, an open-source agent harness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+jiff.workspace = true
+percent-encoding.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
+syntect.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
