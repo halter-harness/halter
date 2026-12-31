@@ -88,7 +88,7 @@ async fn server_gets(sent: &str, end: &str) -> String {
     let got = passed.server_reads_until(end).await;
     passed
         .server
-        .write_all(b"made-up answer")
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         .await
         .expect("the proxy takes the answer");
     drop(passed.server);
@@ -98,7 +98,10 @@ async fn server_gets(sent: &str, end: &str) -> String {
         .read_to_string(&mut answer)
         .await
         .expect("the answer is text");
-    assert_eq!(answer, "made-up answer");
+    assert_eq!(
+        answer,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    );
     passed
         .passing
         .await
@@ -119,6 +122,10 @@ async fn a_request_is_written_anew_with_the_key_in_its_login_header_only() {
              Proxy-Connection: keep-alive\r\n\
              Connection: keep-alive\r\n\
              TE: trailers\r\n\
+             Accept-Encoding: gzip, br\r\n\
+             Range: bytes=20-\r\n\
+             Accept-Charset: utf-16\r\n\
+             If-Range: made-up\r\n\
              content-length: {}\r\n\r\n{stand_in}",
             stand_in.len()
         );
@@ -129,6 +136,7 @@ async fn a_request_is_written_anew_with_the_key_in_its_login_header_only() {
                  Host: registry.example\r\n\
                  authorization: Bearer {KEY}\r\n\
                  X-Made-Up: {stand_in}\r\n\
+                 Accept-Encoding: identity\r\n\
                  Content-Length: {}\r\n\
                  Connection: close\r\n\r\n{stand_in}",
                 stand_in.len()
@@ -152,7 +160,8 @@ async fn a_body_in_chunks_is_sent_in_chunks_without_what_follows_it() {
         assert_eq!(
             got,
             "POST /upload HTTP/1.1\r\nHost: registry.example\r\n\
-             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+             Accept-Encoding: identity\r\nTransfer-Encoding: chunked\r\n\
+             Connection: close\r\n\r\n\
              5\r\nhello\r\n0\r\n\r\n"
         );
     })
@@ -170,7 +179,8 @@ async fn what_follows_a_request_does_not_reach_the_server() {
         .await;
         assert_eq!(
             got,
-            "GET /first HTTP/1.1\r\nHost: registry.example\r\nConnection: close\r\n\r\n"
+            "GET /first HTTP/1.1\r\nHost: registry.example\r\nAccept-Encoding: identity\r\n\
+             Connection: close\r\n\r\n"
         );
     })
     .await;
@@ -296,6 +306,30 @@ async fn a_client_that_waits_for_a_go_ahead_gets_it_and_the_server_never_sees_it
 }
 
 #[tokio::test]
+async fn a_server_gets_the_rest_of_a_body_that_it_has_answered() {
+    within_3_seconds(async {
+        let mut passed = PassedOn::start(
+            "PUT /big HTTP/1.1\r\nHost: registry.example\r\nContent-Length: 10\r\n\r\nhello",
+            4096,
+        )
+        .await;
+        passed.server_reads_until("hello").await;
+        passed
+            .server
+            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        passed.client.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 202 "), "{answer}");
+        passed.client.write_all(b"world").await.unwrap();
+        passed.server_reads_until("world").await;
+        passed.passing.await.unwrap().unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_answer_arrives_before_the_body_has_been_sent_whole() {
     within_3_seconds(async {
         let mut passed = PassedOn::start(
@@ -304,11 +338,15 @@ async fn an_answer_arrives_before_the_body_has_been_sent_whole() {
         )
         .await;
         passed.server_reads_until("hello").await;
-        passed.server.write_all(b"too large").await.unwrap();
+        passed
+            .server
+            .write_all(b"HTTP/1.1 413 Too large\r\n\r\n")
+            .await
+            .unwrap();
         drop(passed.server);
         let mut answer = String::new();
         passed.client.read_to_string(&mut answer).await.unwrap();
-        assert_eq!(answer, "too large");
+        assert!(answer.starts_with("HTTP/1.1 413 Too large\r\n"), "{answer}");
         passed.passing.await.unwrap().unwrap();
     })
     .await;
@@ -327,11 +365,14 @@ async fn an_answer_arrives_from_a_server_that_reads_no_more_of_the_body() {
         let (mut from_proxy, mut to_proxy) = tokio::io::split(passed.client);
         // More than the buffers hold, so sending is under way when the answer comes.
         let sending = tokio::spawn(async move { to_proxy.write_all(&[b'x'; 1000]).await });
-        writing.write_all(b"too large").await.unwrap();
+        writing
+            .write_all(b"HTTP/1.1 413 Too large\r\n\r\n")
+            .await
+            .unwrap();
         writing.shutdown().await.unwrap();
         let mut answer = String::new();
         from_proxy.read_to_string(&mut answer).await.unwrap();
-        assert_eq!(answer, "too large");
+        assert!(answer.starts_with("HTTP/1.1 413 Too large\r\n"), "{answer}");
         drop((reading, writing));
         sending.abort();
     })

@@ -93,6 +93,11 @@ impl HeldKey {
         &self.stand_in
     }
 
+    /// The key itself, for the code that takes it out of a server's answer.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
     /// Puts the key in place of its stand-in in the first of `headers`, names with their values,
     /// where it may stand, and says whether there was one.
     ///
