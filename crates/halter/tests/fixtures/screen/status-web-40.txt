@@ -18,6 +18,10 @@
         so repeated input tokens cost
         less.
 
+      Halter doesn't know how long an
+      unused cache is kept here, so
+      it shows no countdown.
+
       The model made 1 web search and
       asked for 1 web page so far, 2
       of the 100 web calls a session
@@ -32,10 +36,6 @@
       They don't cover node_modules/.
 
 
-      To see this table again once
-      the session is closed, run:
-      halter meter
-      0193f2a1-6c1e-7b3a-9d2f-4e5a6b7
 
    esc close             cost $0.0041
 --- fills
