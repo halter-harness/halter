@@ -724,11 +724,17 @@ fn context(bounds: &Value, prompt: u64) -> Truth {
         .fold(Truth::Yes, both)
 }
 
-/// Whether a condition on the day of the week holds on `day`. One that names a day in a way Halter
-/// doesn't know may hold on any.
+/// Whether a condition on the day of the week holds on `day`. One that Halter can't read in full may
+/// hold on any.
 fn days(condition: &Value, day: Day) -> Truth {
-    let listed = condition.get("in").and_then(Value::as_array);
-    let named = listed.into_iter().flatten().chain(condition.get("equals"));
+    let Some(asked) = condition.as_object() else {
+        return Truth::Maybe;
+    };
+    if asked.keys().any(|key| key != "equals" && key != "in") {
+        return Truth::Maybe;
+    }
+    let listed = asked.get("in").and_then(Value::as_array);
+    let named = listed.into_iter().flatten().chain(asked.get("equals"));
     let named: Option<Vec<Day>> = named.map(|name| Day::deserialize(name).ok()).collect();
     match named {
         Some(named) if named.contains(&day) => Truth::Yes,
@@ -1225,7 +1231,17 @@ mod tests {
                 vec![format!("{all} 00:00-24:00 x2")],
             ),
             (
-                r#"{"when": {"utc_days": {"after": "mon"}}, "factor": 2}"#,
+                r#"{"when": {"utc_days": "mon"}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+            (
+                r#"{"when": {"utc_days": {"in": []}}, "factor": 2}"#,
+                1.0,
+                vec![format!("{all} 00:00-24:00 x2")],
+            ),
+            (
+                r#"{"when": {"utc_days": {"in": ["mon"], "or_after": "fri"}}, "factor": 2}"#,
                 1.0,
                 vec![format!("{all} 00:00-24:00 x2")],
             ),
