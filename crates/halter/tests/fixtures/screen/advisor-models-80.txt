@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Choose the advisor's model
+
+      This session: deepseek-flash, high
+      Pick a stronger model than the session's. Its provider gets your
+      messages, what ran and a diff of what changed.
+
+                                                   Price per 1M tokens
+      Model              Runs on          Effort   Input     Output
+
+   ❯  example-local      localhost:8080            unknown   unknown
+      API key: No key needed
+      claude-example-5   Anthropic        max      $4.00     $20.00
+
+
+      Provider    Models
+
+      return   make it the advisor
+      /        search all models
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+

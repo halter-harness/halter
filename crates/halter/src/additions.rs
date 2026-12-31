@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use halter_core::added_tool::AddedTool;
+use halter_core::advisor::ASK_ADVISOR;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
 use halter_core::manifest::Manifest;
@@ -266,6 +267,9 @@ fn added(
                     .tools
                     .extend(Some(tool).filter(|tool| !is_told_of(tool)));
             }
+            // A session that has an advisor asks the one that the policy file names once it is open
+            // again. Where that one can't be used, the session says why then and goes on without.
+            Addition::Advisor if manifest.tools.iter().any(|spec| spec.name == ASK_ADVISOR) => {}
             Addition::Advisor => {
                 let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
                 let now = SystemClock.now();
@@ -273,10 +277,7 @@ fn added(
                 let tool = advisor(policy, person, &utc_day(now), &session, list_for);
                 let tool = tool.map_err(Outcome::CannotRun)?;
                 let off = || Outcome::CannotRun("the advisor is off".to_owned());
-                let tool = tool.ok_or_else(off)?;
-                added
-                    .tools
-                    .extend(Some(tool).filter(|tool| !is_told_of(tool)));
+                added.tools.push(tool.ok_or_else(off)?);
             }
             Addition::Server(name) => {
                 let servers =

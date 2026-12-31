@@ -173,14 +173,16 @@ With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in t
 
 ## The advisor
 
-Your policy file can name a stronger model that the model in the terminal UI may ask for advice, such as a frontier model beside a cheap one that does the work:
+The model in the terminal UI can ask a stronger one for advice, such as a frontier model beside a cheap one that does the work. To set it up, open `/settings`, go to the Advisor row, press `return` and pick a model. The open session has it from the next prompt on, and new ones start with it. The Advisor model row picks another one later.
+
+Halter saves the pick in `~/.halter/advisor.toml` and names that file in your policy file, which you can also do by hand:
 
 ```toml
 [advisor]
 profile = "~/.halter/advisor.toml"
 ```
 
-The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you name one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
+The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. A model that Halter itself runs on your machine can't advise, since Halter runs one at a time. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you pick one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
 
 ## The inspector
 

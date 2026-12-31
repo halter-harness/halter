@@ -93,6 +93,7 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::added_tool::AddedTool;
+use halter_core::advisor::ASK_ADVISOR;
 use halter_core::changed_profile::ChangedProfile;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
@@ -959,6 +960,7 @@ fn in_force(
         has_outside_text: false,
         told_of: tools.iter().map(|tool| tool.spec.name.clone()).collect(),
         joining: BTreeSet::new(),
+        outdated: BTreeSet::new(),
         uncached_once: None,
         skills: Vec::new(),
         may_get_skills: false,
@@ -1406,6 +1408,8 @@ async fn started_again(
     let session_id = shown.facts.session_id.clone();
     let model_from = shown.facts.model_from.clone();
     let before = shown.model.clone();
+    let turns_the_advisor_on =
+        matches!(&anew, Anew::WithMore(additions) if additions.contains(&Addition::Advisor));
     let ready = tokio::task::spawn_blocking(move || {
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
@@ -1455,6 +1459,10 @@ async fn started_again(
     let mut switched = switched_since_opened(&lines);
     let tools = &opening.shown.facts.in_force.tools;
     switched.tools.retain(|name, _| tools.contains_key(name));
+    // One that the user turned off before they picked another advisor was about the old one.
+    if turns_the_advisor_on {
+        switched.tools.remove(ASK_ADVISOR);
+    }
     opening.shown.began_with.clone_from(&shown.began_with);
     if last_prompt(&lines).is_some() {
         opening.shown.warned.clone_from(&shown.warned);
@@ -1793,6 +1801,8 @@ fn show_session(
         skills: begins.skills,
         hooks: begins.hooks,
         credentials: RefCell::new(begins.credentials),
+        granted: args.session.grant.clone(),
+        has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };

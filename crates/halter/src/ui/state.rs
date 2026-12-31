@@ -395,7 +395,7 @@ pub(crate) enum Action {
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ScreenAction {
     /// Show the whole conversation in the user's pager.
     Pager,
@@ -441,11 +441,13 @@ pub(crate) enum ScreenAction {
 }
 
 /// What a key asks of the models that Halter can work with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModelsAsk {
     /// Find those that the session can change to, and give them to `show_models` with this, what
     /// the user typed of a name.
     Show(Option<String>),
+    /// Find those that can advise, and give the page to `show_models_for_the_advisor`.
+    ShowForTheAdvisor,
     /// Make the model that the session uses the one new sessions start with.
     Keep,
     /// Open the profile file in the user's editor.
@@ -477,7 +479,7 @@ pub(crate) enum NotesAsk {
 }
 
 /// What a key asks of the user's policy file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SettingsAsk {
     /// Open the API key manager from the model page.
     NamedKeys,
@@ -524,6 +526,8 @@ pub(crate) enum SettingsAsk {
     SwitchSearch(bool),
     /// Make this change in the open session alone, since the policy file has it that way already.
     SwitchHere(PolicyChange),
+    /// Make this model the advisor's and turn the advisor on.
+    NameAdvisor(Box<Picked>),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
     /// A request to the account manager.
@@ -733,6 +737,8 @@ pub(crate) struct State {
     has_notes_for_the_next: bool,
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
+    /// What the session has as it was before a change that it gets only once it is opened again.
+    pub(crate) outdated: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
     /// The key that the user pasted, while its provider is asked about it.
@@ -788,6 +794,8 @@ pub(crate) struct State {
     pub(crate) page: Option<Page>,
     /// The model picker while the add-key form stands in its place.
     key_picker: Option<Box<ModelPage>>,
+    /// The settings as the user left them to pick the advisor.
+    settings_left: Option<Box<SettingsPage>>,
     /// The first line of the page shown, for a window too short to show all of it. The screen
     /// keeps it within the page as it draws.
     pub(crate) page_top: usize,
@@ -1003,6 +1011,7 @@ impl State {
             picked_once_notes_are_written: None,
             has_notes_for_the_next: false,
             joining: BTreeSet::new(),
+            outdated: BTreeSet::new(),
             picked: None,
             key_test: None,
             hub: HubWork::new(),
@@ -1027,6 +1036,7 @@ impl State {
             bell: Bell::On,
             page: None,
             key_picker: None,
+            settings_left: None,
             page_top: 0,
             page_fits: true,
             chosen: 0,
@@ -2422,6 +2432,7 @@ impl State {
             return;
         };
         self.note = None;
+        let is_for_the_advisor = page.is_for_the_advisor();
         let asked = page.take_key(code);
         if !page.is_testing_a_key() {
             self.key_test = None;
@@ -2431,10 +2442,18 @@ impl State {
         }
         match asked {
             model_page::Asked::Nothing => {}
+            model_page::Asked::Close if is_for_the_advisor => self.return_to_settings(),
             model_page::Asked::Close => self.page = None,
+            model_page::Asked::Use(picked) if is_for_the_advisor => {
+                self.return_to_settings();
+                self.screen_action = Some(ScreenAction::Settings(SettingsAsk::NameAdvisor(picked)));
+            }
             model_page::Asked::Use(picked) => {
                 self.page = None;
                 self.pick(picked);
+            }
+            model_page::Asked::FindAgain if is_for_the_advisor => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::ShowForTheAdvisor));
             }
             model_page::Asked::FindAgain => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
@@ -2479,6 +2498,22 @@ impl State {
             None => self.open_page(Page::Models(Box::new(page))),
             Some(Named::Page(page)) => self.open_page(Page::Models(page)),
             Some(Named::One(picked)) => self.pick(picked),
+        }
+    }
+
+    /// Shows the `page` where the user picks the advisor, in the place of the settings.
+    pub(crate) fn show_models_for_the_advisor(&mut self, page: ModelPage) {
+        if let Some(Page::Settings(settings)) = self.page.take() {
+            self.settings_left = Some(settings);
+        }
+        self.open_page(Page::Models(Box::new(page)));
+    }
+
+    /// Goes back from the choice of an advisor to the row that led there.
+    fn return_to_settings(&mut self) {
+        self.page = None;
+        if let Some(settings) = self.settings_left.take() {
+            self.open_page(Page::Settings(settings));
         }
     }
 
@@ -2804,6 +2839,10 @@ impl State {
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
             settings_page::Asked::SwitchHere(change) => SettingsAsk::SwitchHere(change),
+            settings_page::Asked::PickAdvisor => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::ShowForTheAdvisor));
+                return None;
+            }
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
             settings_page::Asked::ApiKey(ask) => SettingsAsk::ApiKey(ask),
         };

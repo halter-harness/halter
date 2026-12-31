@@ -44,11 +44,14 @@ const HIDDEN: &str = "Models without tool calling are hidden, because Halter nee
 const EFFORT_COSTS: &str = "Another reasoning effort can empty the prompt cache, and then the \
                             next request costs more.";
 
+/// What the page says where the user picks the advisor.
+const WHAT_THE_ADVISOR_IS: &str = "Pick a stronger model than the session's. Its provider gets your \
+                                   messages, what ran and a diff of what changed.";
+
 /// The models to choose from, and the row the user is on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelPage {
-    /// The profile that the session goes by, or none before the first session.
-    now: Option<Profile>,
+    picks_for: PicksFor,
     choices: ModelChoices,
     /// The row the keys act on: a model used before, a provider below those, or the way to another
     /// one at the end.
@@ -68,6 +71,26 @@ pub(crate) struct ModelPage {
     question: Option<Question>,
     /// Why the session takes no prompt, in a sentence or two, when it takes none.
     pub(super) held: Option<String>,
+}
+
+/// What the model is for that the user picks.
+#[derive(Debug, Clone, PartialEq)]
+enum PicksFor {
+    /// The open session, which goes by this profile.
+    Session(Profile),
+    /// The first session, and so new ones.
+    FirstSession,
+    /// The advisor of sessions.
+    Advisor(BesideTheAdvisor),
+}
+
+/// The models that the page names while the user picks an advisor.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct BesideTheAdvisor {
+    /// The one that the open session goes by, or none before its first line is there.
+    pub(crate) session: Option<ModelSettings>,
+    /// The advisor that the policy file names now, when its profile can be read.
+    pub(crate) advisor: Option<ModelSettings>,
 }
 
 /// The credential to use for a model the user chose.
@@ -169,26 +192,68 @@ pub(crate) enum Named {
 impl ModelPage {
     /// The page for a session that goes by the profile `now`, on the row of its model.
     pub(crate) fn new(now: Profile, choices: ModelChoices) -> ModelPage {
-        ModelPage::of(Some(now), choices)
+        ModelPage::of(PicksFor::Session(now), choices)
     }
 
     /// The page before the first session, whose model becomes that of new sessions.
     /// A model that the user is asked about each time can't be that one.
     pub(crate) fn before_the_first_session(mut choices: ModelChoices) -> ModelPage {
-        let listed = choices.providers.iter_mut().flat_map(|it| &mut it.models);
-        for choice in choices.used.iter_mut().chain(listed) {
-            if let Some(here) = &mut choice.on_this_machine
-                && here.asks == Asks::EachTime
-            {
-                here.cannot = here.cannot.or(Some(WhyNot::AskedEachTime));
-            }
-        }
-        ModelPage::of(None, choices)
+        rule_out_those_asked_about_each_time(&mut choices, WhyNot::AskedEachTime);
+        ModelPage::of(PicksFor::FirstSession, choices)
     }
 
-    fn of(now: Option<Profile>, choices: ModelChoices) -> ModelPage {
+    /// The page where the user picks the advisor. The one of now comes first. The session's own
+    /// model is only in the list of its provider, since a stronger one is wanted.
+    ///
+    /// Halter runs one model at a time, so those that it runs itself are left out. A model that the
+    /// user is asked about each time can't advise, since the advisor is asked without a question.
+    pub(crate) fn for_the_advisor(
+        mut choices: ModelChoices,
+        beside: BesideTheAdvisor,
+    ) -> ModelPage {
+        choices.downloads = None;
+        let is_it = |choice: &ModelChoice, model: &Option<ModelSettings>| {
+            let model = model.as_ref();
+            model.is_some_and(|model| is_one_model(&choice.profile.model, model))
+        };
+        let runs_it = |choice: &ModelChoice| choice.profile.model.provider == Provider::Local;
+        let mut all = choices.all().into_iter();
+        let now = all.find(|choice| is_it(choice, &beside.advisor) && !runs_it(choice));
+        let now = now.cloned();
+        choices.used.retain(|choice| {
+            !runs_it(choice) && !is_it(choice, &beside.session) && !is_it(choice, &beside.advisor)
+        });
+        if let (Some(mut now), Some(advisor)) = (now, &beside.advisor) {
+            let model = &mut now.profile.model;
+            model.effort = advisor.effort;
+            // A key goes nowhere but to the address it was named for.
+            if crate::stored_keys::address(model) == crate::stored_keys::address(advisor) {
+                model.key.clone_from(&advisor.key);
+                model.api_key_env.clone_from(&advisor.api_key_env);
+                now.inherits_key = false;
+            }
+            choices.used.insert(0, now);
+        }
+        rule_out_those_asked_about_each_time(&mut choices, WhyNot::NoAdvisor);
+        ModelPage::of(PicksFor::Advisor(beside), choices)
+    }
+
+    /// Whether the user picks the advisor here.
+    pub(crate) fn is_for_the_advisor(&self) -> bool {
+        matches!(self.picks_for, PicksFor::Advisor(_))
+    }
+
+    /// The profile that the session goes by, on the page for its model.
+    fn now(&self) -> Option<&Profile> {
+        match &self.picks_for {
+            PicksFor::Session(now) => Some(now),
+            PicksFor::FirstSession | PicksFor::Advisor(_) => None,
+        }
+    }
+
+    fn of(picks_for: PicksFor, choices: ModelChoices) -> ModelPage {
         ModelPage {
-            now,
+            picks_for,
             choices,
             chosen: 0,
             search: None,
@@ -311,7 +376,7 @@ impl ModelPage {
     }
 
     fn manages_keys(&self) -> bool {
-        self.now.is_some() && self.choices.may_manage_keys
+        self.now().is_some() && self.choices.may_manage_keys
     }
 
     fn can_add_a_key(&self) -> bool {
@@ -427,12 +492,12 @@ impl ModelPage {
 
     /// Whether the user can choose between this session alone and new ones too.
     fn saves(&self) -> bool {
-        self.now.is_some() && matches!(self.choices.of_new_sessions, OfNewSessions::Saved(_))
+        self.now().is_some() && matches!(self.choices.of_new_sessions, OfNewSessions::Saved(_))
     }
 
     /// Where a model that is picked with the return key counts.
     fn by_return(&self) -> PickedFor {
-        if self.saves() || self.now.is_none() {
+        if self.saves() || self.now().is_none() {
             PickedFor::NewSessionsToo
         } else {
             PickedFor::ThisSession
@@ -496,10 +561,10 @@ impl ModelPage {
     }
 
     fn key_in_account(&mut self, code: KeyCode) -> Asked {
+        let can_use_here = self.now().is_some();
         let Some(page) = &mut self.account else {
             return Asked::Nothing;
         };
-        let can_use_here = self.now.is_some();
         match code {
             KeyCode::Esc => self.account = None,
             KeyCode::Up => page.chosen = page.chosen.saturating_sub(1),
@@ -590,11 +655,14 @@ impl ModelPage {
             crate::stored_keys::address(other).as_ref() == Some(&address)
                 && (other.key.is_some() || other.api_key_env.is_some())
         };
-        let current = self
-            .now
-            .as_ref()
-            .map(|profile| &profile.model)
-            .filter(matches);
+        let current = match &self.picks_for {
+            PicksFor::Session(now) => Some(&now.model).filter(matches),
+            PicksFor::FirstSession => None,
+            PicksFor::Advisor(beside) => {
+                let advisor = beside.advisor.as_ref().filter(matches);
+                advisor.or(beside.session.as_ref().filter(matches))
+            }
+        };
         let saved = match &self.choices.of_new_sessions {
             OfNewSessions::Saved(Some(saved)) => Some(saved).filter(matches),
             _ => None,
@@ -657,7 +725,7 @@ impl ModelPage {
     }
 
     fn pick_choice(&mut self, choice: &ModelChoice, counts: PickedFor) -> Asked {
-        self.question = Question::about(choice, self.now.as_ref(), counts);
+        self.question = Question::about(choice, &self.picks_for, counts);
         if self.question.is_some() {
             Asked::Nothing
         } else {
@@ -800,7 +868,7 @@ impl ModelPage {
             let mut keys = vec![KeyHint::new("↑ ↓", "choose a key")];
             if matches!(account.rows().get(account.chosen), Some(KeyRow::Add(_))) {
                 keys.push(KeyHint::new(send, "add a key"));
-            } else if account.counts == PickedFor::NewSessionsToo && self.now.is_some() {
+            } else if account.counts == PickedFor::NewSessionsToo && self.now().is_some() {
                 let scope = if narrow {
                     "use here + new sessions"
                 } else {
@@ -809,10 +877,10 @@ impl ModelPage {
                 keys.push(KeyHint::new(send, scope));
                 keys.push(KeyHint::new("s", "use here only"));
             } else {
-                let scope = if self.now.is_some() {
-                    "use in this session only"
-                } else {
-                    "start with this key"
+                let scope = match &self.picks_for {
+                    PicksFor::Session(_) => "use in this session only",
+                    PicksFor::FirstSession => "start with this key",
+                    PicksFor::Advisor(_) => "use this key for the advisor",
                 };
                 keys.push(KeyHint::new(send, scope));
             }
@@ -830,12 +898,13 @@ impl ModelPage {
         let mut keys = Vec::new();
         let on = self.on();
         if on.is_some_and(|choice| choice.cannot().is_none()) {
-            let uses = match (self.saves(), narrow) {
-                _ if self.now.is_none() => "start with this model",
-                (true, false) => "use this model, here and in new sessions",
-                (true, true) => "use it",
-                (false, false) => "use this model in this session",
-                (false, true) => "use this model",
+            let uses = match (&self.picks_for, self.saves(), narrow) {
+                (PicksFor::FirstSession, ..) => "start with this model",
+                (PicksFor::Advisor(_), ..) => "make it the advisor",
+                (PicksFor::Session(_), true, false) => "use this model, here and in new sessions",
+                (PicksFor::Session(_), true, true) => "use it",
+                (PicksFor::Session(_), false, false) => "use this model in this session",
+                (PicksFor::Session(_), false, true) => "use this model",
             };
             if let Some(choice) = on {
                 let model = self.selector_for(choice);
@@ -920,8 +989,11 @@ impl ModelPage {
         match &self.search {
             Some(search) if !search.typed.is_empty() => "clear the search",
             Some(_) => "go back",
-            None if self.now.is_none() => "leave Halter",
-            None => "close",
+            None => match &self.picks_for {
+                PicksFor::Session(_) => "close",
+                PicksFor::FirstSession => "leave Halter",
+                PicksFor::Advisor(_) => "go back",
+            },
         }
     }
 
@@ -1018,7 +1090,23 @@ impl ModelPage {
 
     /// The model and key used here and those used by new sessions.
     fn draw_selection(&self, page: &mut Drawn) {
-        if let Some(now) = &self.now {
+        if let PicksFor::Advisor(beside) = &self.picks_for {
+            let named = [
+                ("This session", &beside.session),
+                ("Advisor", &beside.advisor),
+            ];
+            for (whose, model) in named {
+                if let Some(model) = model {
+                    let effort = model.effort.map(|effort| format!(", {}", effort.name()));
+                    page.sentence(&format!(
+                        "{whose}: {}{}",
+                        plain(&model.id),
+                        effort.unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        if let Some(now) = self.now() {
             let now = &now.model;
             page.sentence(&format!(
                 "This session: {} · {}",
@@ -1112,28 +1200,32 @@ impl ModelPage {
 
     fn draw_list(&self, now: Timestamp, time_zone: &TimeZone, page: &mut Drawn) {
         let theme = page.theme;
-        page.title(match &self.now {
-            Some(_) => "Choose a model",
-            None => "Choose a model to start with",
+        page.title(match &self.picks_for {
+            PicksFor::Session(_) => "Choose a model",
+            PicksFor::FirstSession => "Choose a model to start with",
+            PicksFor::Advisor(_) => "Choose the advisor's model",
         });
         self.draw_selection(page);
-        if self.now.is_none() {
-            page.sentence(&self.what_was_found());
+        match &self.picks_for {
+            PicksFor::Session(_) => {}
+            PicksFor::FirstSession => page.sentence(&self.what_was_found()),
+            PicksFor::Advisor(_) => {
+                page.sentence(WHAT_THE_ADVISOR_IS);
+                if self.choices.only_local.is_on() || self.choices.all().is_empty() {
+                    page.sentence(&self.what_was_found());
+                }
+            }
         }
         if let Some(held) = &self.held {
             page.sentence(held);
         }
-        if self.now.is_some() && self.choices.only_local.is_on() {
+        if self.now().is_some() && self.choices.only_local.is_on() {
             page.sentence(self.only_local());
         }
-        if self
-            .on()
-            .zip(self.now.as_ref())
-            .is_some_and(|(choice, now)| {
-                is_one_model(&choice.profile.model, &now.model)
-                    && choice.profile.model.effort != now.model.effort
-            })
-        {
+        if self.on().zip(self.now()).is_some_and(|(choice, now)| {
+            is_one_model(&choice.profile.model, &now.model)
+                && choice.profile.model.effort != now.model.effort
+        }) {
             page.sentence(EFFORT_COSTS);
         }
         let on = self.on();
@@ -1322,6 +1414,18 @@ impl Search {
             }
             (Of::Server, None) => page.sentence(&count),
             (Of::All | Of::Provider, _) => page.sentence(&format!("{count} {HIDDEN}")),
+        }
+    }
+}
+
+/// Marks the models that the user is asked about each time as ones that can't be picked, since `why`.
+fn rule_out_those_asked_about_each_time(choices: &mut ModelChoices, why: WhyNot) {
+    let listed = choices.providers.iter_mut().flat_map(|it| &mut it.models);
+    for choice in choices.used.iter_mut().chain(listed) {
+        if let Some(here) = &mut choice.on_this_machine
+            && here.asks == Asks::EachTime
+        {
+            here.cannot = here.cannot.or(Some(why));
         }
     }
 }
@@ -1669,11 +1773,19 @@ mod tests {
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
+    use crate::open_models::tests::made_up_downloads;
     use crate::ui::theme::DARK;
 
     fn page() -> ModelPage {
         let choices = made_up_choices();
         ModelPage::new(choices.used[0].profile.clone(), choices)
+    }
+
+    fn session_model(picks_for: &mut PicksFor) -> &mut ModelSettings {
+        match picks_for {
+            PicksFor::Session(now) => &mut now.model,
+            PicksFor::FirstSession | PicksFor::Advisor(_) => panic!("the page has a session"),
+        }
     }
 
     fn press(page: &mut ModelPage, keys: &[KeyCode]) -> Asked {
@@ -1820,7 +1932,7 @@ mod tests {
 
     fn page_with_accounts() -> ModelPage {
         let mut page = page();
-        let current = &mut page.now.as_mut().unwrap().model;
+        let current = session_model(&mut page.picks_for);
         current.api_key_env = None;
         current.key = Some("work".to_owned());
         page.choices.used[0].profile.model.clone_from(current);
@@ -1937,7 +2049,7 @@ mod tests {
         page.choices.key_variables.insert(0, other);
         page.choices.may_manage_keys = true;
         for model in [
-            &mut page.now.as_mut().unwrap().model,
+            session_model(&mut page.picks_for),
             &mut page.choices.used[0].profile.model,
         ] {
             model.key = None;
@@ -1959,7 +2071,7 @@ mod tests {
     #[test]
     fn before_the_first_session_no_key_is_for_this_session_only() {
         let mut page = page_with_accounts_and_a_variable();
-        page.now = None;
+        page.picks_for = PicksFor::FirstSession;
         press(&mut page, &[Char('a')]);
         assert_eq!(press(&mut page, &[Char('s')]), Asked::Nothing);
         assert!(shown(&page).contains("Choose an API key"));
@@ -2022,7 +2134,7 @@ mod tests {
     fn a_missing_account_opens_the_picker_and_saving_a_key_does_not_apply_it() {
         let mut page = page_with_accounts();
         page.choices.may_manage_keys = true;
-        page.now.as_mut().unwrap().model.key = Some("missing".to_owned());
+        session_model(&mut page.picks_for).key = Some("missing".to_owned());
         page.choices.used[0].profile.model.key = Some("missing".to_owned());
         assert!(shown(&page).contains("Choose a key"));
         assert_eq!(press(&mut page, &[Enter]), Asked::Nothing);
@@ -2031,10 +2143,7 @@ mod tests {
             Asked::AddAccount("DeepSeek")
         );
         page.account_added("extra");
-        assert_eq!(
-            page.now.as_ref().unwrap().model.key.as_deref(),
-            Some("missing")
-        );
+        assert_eq!(page.now().unwrap().model.key.as_deref(), Some("missing"));
         let Asked::Use(pick) = press(&mut page, &[Char('s')]) else {
             panic!("expected a pick")
         };
@@ -2764,5 +2873,176 @@ mod tests {
         let first = shown(&ModelPage::before_the_first_session(none));
         assert!(first.contains("Start a model server"), "{first}");
         assert!(!first.contains("OPENAI_API_KEY"), "{first}");
+    }
+
+    /// The page for the advisor of a session on `deepseek-flash`, with `advisor` as the one of now.
+    fn page_for_the_advisor(choices: ModelChoices, advisor: Option<ModelSettings>) -> ModelPage {
+        let session = Some(choices.used[0].profile.model.clone());
+        ModelPage::for_the_advisor(choices, BesideTheAdvisor { session, advisor })
+    }
+
+    fn top_list(page: &ModelPage) -> Vec<&str> {
+        let used = page.choices.used.iter();
+        used.map(|choice| choice.profile.model.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_advisor_of_now_comes_first_and_the_sessions_own_model_is_left_out() {
+        let choices = made_up_choices();
+        assert_eq!(choices.used[0].profile.model.id, "deepseek-flash");
+        let mut other = choices.used[1].profile.model.clone();
+        let before = page_for_the_advisor(choices.clone(), None);
+        assert!(!top_list(&before).contains(&"deepseek-flash"));
+        assert_eq!(top_list(&before)[0], other.id);
+
+        // One that no session has used is found in the list of its provider.
+        let mut listed = choices.providers.iter().flat_map(|it| &it.models);
+        let used = |id: &str| choices.used.iter().any(|it| it.profile.model.id == id);
+        let listed = listed.find(|it| !used(&it.profile.model.id)).unwrap();
+        other.clone_from(&listed.profile.model);
+        other.effort = Some(Effort::Low);
+        other.api_key_env = Some("ADVICE_KEY".to_owned());
+        let mut page = page_for_the_advisor(choices, Some(other.clone()));
+        assert_eq!(top_list(&page)[0], other.id);
+        assert_eq!(top_list(&page).len(), top_list(&before).len() + 1);
+        let words = in_a_row(&page);
+        assert!(words.contains("Choose the advisor's model"), "{words}");
+        assert!(words.contains("This session: deepseek-flash"), "{words}");
+        assert!(
+            words.contains(&format!("Advisor: {}, low", other.id)),
+            "{words}"
+        );
+        let Asked::Use(picked) = page.take_key(Enter) else {
+            panic!("return uses the advisor of now");
+        };
+        // It keeps its own key, whatever sessions use for the same model.
+        assert_eq!(picked.profile.model, other);
+    }
+
+    #[test]
+    fn the_advisor_of_now_keeps_its_own_key_for_a_model_that_sessions_use_with_another() {
+        let choices = made_up_choices();
+        let mut advisor = choices.used[1].profile.model.clone();
+        assert!(!choices.used[1].inherits_key);
+        advisor.api_key_env = None;
+        advisor.key = Some("advice".to_owned());
+        let page = page_for_the_advisor(choices, Some(advisor));
+        let first = &page.choices.used[0].profile.model;
+        assert_eq!(first.key.as_deref(), Some("advice"));
+        assert_eq!(first.api_key_env, None);
+    }
+
+    #[test]
+    fn a_key_is_called_the_advisors_only_on_its_page() {
+        let mut of_the_session = page_with_accounts();
+        let session = of_the_session.now().map(|now| now.model.clone());
+        let mut page = page_for_the_advisor(of_the_session.choices.clone(), session);
+        let second = |page: &mut ModelPage| {
+            press(page, &[Char('a')]);
+            page.keys("return", true)[1].does.clone()
+        };
+        assert_eq!(second(&mut page), "use this key for the advisor");
+        assert_eq!(second(&mut of_the_session), "use here + new sessions");
+    }
+
+    #[test]
+    fn the_advisors_page_says_where_only_local_models_are_allowed_and_where_there_is_none() {
+        let only_local = OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let says = "allows only local models";
+        let kept = made_up_choices_with_servers().kept_to(only_local);
+        let kept = ModelPage::for_the_advisor(kept, BesideTheAdvisor::default());
+        assert!(in_a_row(&kept).contains(says));
+        let all = page_for_the_advisor(made_up_choices_with_servers(), None);
+        assert!(!in_a_row(&all).contains(says));
+        let none = ModelChoices {
+            providers: Vec::new(),
+            used: Vec::new(),
+            ..made_up_choices()
+        };
+        let none = ModelPage::for_the_advisor(none, BesideTheAdvisor::default());
+        assert!(
+            in_a_row(&none).contains("OPENAI_API_KEY"),
+            "{}",
+            in_a_row(&none)
+        );
+    }
+
+    #[test]
+    fn the_advisors_page_has_no_key_for_one_session_and_goes_back_where_it_came_from() {
+        let page = page_for_the_advisor(made_up_choices_with_keys_to_add(), None);
+        let keys = page.keys("return", false).into_iter();
+        let keys: Vec<_> = keys
+            .map(|hint| format!("{} {}", hint.key, hint.does))
+            .collect();
+        assert_eq!(keys[0], "return make it the advisor");
+        for key in ["s ", "e ", "k "] {
+            assert!(!keys.iter().any(|it| it.starts_with(key)), "{keys:?}");
+        }
+        assert_eq!(page.escape(), "go back");
+        assert!(shown(&page).contains("Add an API key"));
+    }
+
+    #[test]
+    fn no_model_that_halter_runs_or_asks_about_each_time_can_advise() {
+        let mut choices = made_up_choices_with_servers();
+        let mut own = choices.used[1].clone();
+        own.profile.model.id = "example-own".to_owned();
+        own.profile.model.provider = Provider::Local;
+        choices.used.push(own);
+        choices.downloads = Some(made_up_downloads());
+        let named = Some(choices.used.last().unwrap().profile.model.clone());
+        let page = page_for_the_advisor(choices, named);
+        assert!(!top_list(&page).contains(&"example-own"));
+        assert!(page.downloads().is_none());
+        let of_each = page.choices.providers.iter().flat_map(|it| &it.models);
+        let cloud = of_each.filter(|it| it.profile.model.id == "example-cloud:397b");
+        let cannot: Vec<_> = cloud.map(ModelChoice::cannot).collect();
+        assert_eq!(cannot, [Some(WhyNot::NoAdvisor)]);
+    }
+
+    #[test]
+    fn a_yes_to_a_server_for_the_advisor_is_not_one_for_whole_conversations() {
+        let mut page = page_for_the_advisor(made_up_choices_with_servers(), None);
+        press(&mut page, &[Char('/')]);
+        write(&mut page, "example-coder:35b");
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        let words = in_a_row(&page);
+        assert!(
+            words.contains("Let a model in Ollama on this Mac advise?"),
+            "{words}"
+        );
+        assert!(words.contains("each time the model asks"), "{words}");
+        assert!(!words.contains("remembers your yes"), "{words}");
+        page.drawn_at(at(0), true);
+        let Asked::Use(picked) = page.take_key(Char('y')) else {
+            panic!("a yes uses the model");
+        };
+        assert_eq!(picked.agreed, None);
+    }
+
+    #[test]
+    fn a_listed_model_gets_the_advisors_key_before_the_sessions() {
+        let choices = made_up_choices();
+        let mut session = choices.used[0].profile.model.clone();
+        session.api_key_env = None;
+        session.key = Some("work".to_owned());
+        let mut advisor = session.clone();
+        advisor.key = Some("advice".to_owned());
+        let mut listed = choices.used[0].clone();
+        listed.inherits_key = true;
+        listed.profile.model.key = None;
+        listed.profile.model.api_key_env = None;
+        for (advisor, key) in [(None, "work"), (Some(advisor), "advice")] {
+            let beside = BesideTheAdvisor {
+                session: Some(session.clone()),
+                advisor,
+            };
+            let page = ModelPage::for_the_advisor(choices.clone(), beside);
+            assert_eq!(page.selector_for(&listed).key.as_deref(), Some(key));
+        }
     }
 }

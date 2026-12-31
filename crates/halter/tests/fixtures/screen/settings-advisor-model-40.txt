@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Advisor model   example-local
+
+
+      Set in
+      ↑ ↓ choose a row
+      return choose the advisor's model
+      e open policy.toml in your editor
+
+   esc close             cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

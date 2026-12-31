@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::policy::{
-    ChangeError, ChangeOutcome, LocalServer, Policy, PolicyChange, ServerPlace, ServerWorkspace,
-    change_policy, read_policy,
+    AdvisorSettings, ChangeError, ChangeOutcome, LocalServer, Policy, PolicyChange, ServerPlace,
+    ServerWorkspace, change_policy, read_policy,
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
@@ -116,6 +116,13 @@ fn tool(tool: &str, word: ToolWord) -> PolicyChange {
         tool: tool.to_owned(),
         word,
     }
+}
+
+fn named_advisor(profile: impl Into<PathBuf>) -> PolicyChange {
+    PolicyChange::NamedAdvisor(AdvisorSettings {
+        profile: profile.into(),
+        enabled: true,
+    })
 }
 
 /// The first hook that counts in the workspace, switched on or off.
@@ -253,6 +260,16 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             "[advisor]\nprofile = \"/srv/advisor.toml\"\n",
             PolicyChange::Advisor(false),
             "[advisor]\nprofile = \"/srv/advisor.toml\"\nenabled = false\n",
+        ),
+        (
+            "# mine\n",
+            named_advisor("/srv/advisor.toml"),
+            "# mine\n\n[advisor]\nprofile = \"/srv/advisor.toml\"\nenabled = true\n",
+        ),
+        (
+            "[advisor]\nprofile = \"/srv/old.toml\" # strong\nenabled = false # for now\n",
+            named_advisor("/srv/advisor.toml"),
+            "[advisor]\nprofile = \"/srv/advisor.toml\" # strong\nenabled = true # for now\n",
         ),
         (
             "[rules] # mine\nask = []\n",
@@ -718,6 +735,40 @@ async fn a_yes_to_one_advisor_sends_nothing_to_another() {
 
     scratch.change(&on).await.unwrap();
     assert!(scratch.read().advisor.unwrap().enabled);
+}
+
+#[tokio::test]
+async fn an_advisor_is_named_from_the_home_folder_and_never_from_the_workspace() {
+    let scratch = Scratch::with("");
+    let profile = scratch.home().join(".halter/advisor.toml");
+    scratch.change(&named_advisor(&profile)).await.unwrap();
+    assert!(
+        scratch
+            .text()
+            .contains("profile = \"~/.halter/advisor.toml\"")
+    );
+    assert_eq!(scratch.read().advisor.unwrap().profile, profile);
+
+    let before = scratch.text();
+    let in_reach = scratch.workspace().join("advisor.toml");
+    let refused = scratch.change(&named_advisor(in_reach)).await;
+    assert!(
+        matches!(refused, Err(ChangeError::Policy(_))),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.text(), before);
+}
+
+#[tokio::test]
+async fn an_advisor_that_was_named_meanwhile_is_not_replaced() {
+    let scratch = Scratch::with("");
+    let shown = scratch.read();
+    let theirs = "[advisor]\nprofile = \"/srv/theirs.toml\"\nenabled = false\n";
+    fs::write(scratch.file(), theirs).unwrap();
+    let mine = named_advisor("/srv/mine.toml");
+    let outcome = scratch.change_shown(&shown, &mine).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
+    assert_eq!(scratch.text(), theirs);
 }
 
 #[tokio::test]
