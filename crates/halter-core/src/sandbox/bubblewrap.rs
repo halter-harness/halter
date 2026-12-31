@@ -742,7 +742,8 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
         WorkspaceAccess::ReadOnly => Mount::Readable(rules.workspace.clone()),
     });
     mounts.push(Mount::Writable(rules.temp.clone()));
-    mounts.extend(rules.writable.iter().cloned().map(Mount::Writable));
+    let writable = rules.writable.iter().chain(&rules.pages);
+    mounts.extend(writable.cloned().map(Mount::Writable));
     mounts.extend(rules.readable.iter().cloned().map(Mount::Readable));
     for path in &rules.protected {
         // Binding a path in a hidden folder would show it again.
@@ -959,6 +960,7 @@ mod tests {
 
     fn rules(workspace: &Path) -> FileRules {
         FileRules {
+            pages: None,
             workspace: workspace.to_owned(),
             workspace_access: WorkspaceAccess::Writable,
             temp: workspace.join("tmp"),

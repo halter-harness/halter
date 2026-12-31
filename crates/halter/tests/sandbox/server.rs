@@ -100,6 +100,7 @@ impl Place {
             fs::write(scratch.path(file), text).expect("the scratch folder is writable");
         }
         let paths = SessionPaths {
+            pages: None,
             workspace: scratch.path("work"),
             temp: scratch.path("home/.halter/temp/s1"),
             cache: scratch.path("home/.halter/cache"),

@@ -642,6 +642,7 @@ async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
     );
     fs::write(scratch.path("home/.rd/docker.sock"), "").unwrap();
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp: scratch.path("temp"),
         cache: scratch.path("outside/cache"),

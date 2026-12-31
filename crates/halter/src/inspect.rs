@@ -102,6 +102,7 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
         profile: &profile_file,
         workspace_access: WorkspaceAccess::Writable,
         may_have_skills: false,
+        may_have_pages: false,
         credentials: &credentials,
     };
     // The keys of the session's models stay the user's, whichever model inspects.

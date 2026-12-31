@@ -86,6 +86,7 @@ pub mod network_use;
 pub mod newest_job_output;
 pub mod notes;
 mod outside_actions;
+pub mod page_store;
 mod past_calls;
 pub mod peak_hours;
 pub mod person_at;

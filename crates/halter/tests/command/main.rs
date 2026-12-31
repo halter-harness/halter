@@ -53,6 +53,8 @@ mod named_files;
 mod new_folder;
 mod notes;
 mod only_local;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod pages;
 mod recall_answers;
 mod report;
 mod resume;

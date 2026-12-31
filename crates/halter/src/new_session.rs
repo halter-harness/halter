@@ -135,6 +135,7 @@ fn ready_as(
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        may_have_pages: person == PersonAt::Terminal,
         credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
@@ -157,8 +158,7 @@ fn ready_as(
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
-    let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
-    notices.extend(granted.unwrap_or_default());
+    notices.extend(in_sandbox.map_or_else(Vec::new, |sandbox| grant_warning(sandbox.grants())));
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     notices.extend(no_checkpoints);
