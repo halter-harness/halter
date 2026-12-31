@@ -110,6 +110,40 @@ fn every_command_of_an_os_session_runs_in_the_sandbox_line_0_describes() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_c_compiler_works_in_folders_of_the_sessions_own_that_go_with_it() {
+    let build = "echo 'int main(void) { return 7; }' > seven.c && cc seven.c -o seven; ./seven; \
+                 echo \"ran=$?\"; getconf DARWIN_USER_TEMP_DIR; getconf DARWIN_USER_CACHE_DIR; \
+                 for name in TEMP CACHE; do \
+                 touch \"$(getconf DARWIN_USER_${name}_DIR)\"/../halter-test-beside && echo beside; \
+                 done; true";
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": build})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let printed = &outputs(&scratch)[0];
+    assert!(printed.contains("ran=7"), "{printed}");
+    assert!(!printed.contains("\nbeside"), "{printed}");
+    let own: Vec<&Path> = printed
+        .lines()
+        .filter(|line| line.starts_with("/var/folders/"))
+        .map(Path::new)
+        .collect();
+    assert_eq!(own.len(), 2, "{printed}");
+    for folder in own {
+        let name = folder.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("halter-session-"), "{printed}");
+        assert!(folder.parent().unwrap().is_dir(), "{printed}");
+        assert!(!folder.exists(), "{} is left", folder.display());
+    }
+}
+
 #[test]
 fn commands_can_neither_read_nor_change_the_policy_file_behind_its_link() {
     let probe = "cat ../dotfiles/policy.toml ~/.halter/policy.toml; \

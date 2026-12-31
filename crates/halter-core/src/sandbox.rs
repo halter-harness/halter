@@ -1,5 +1,6 @@
 //! Runs the model's commands inside the operating system's sandbox.
 
+pub mod apple_folders;
 pub(crate) mod bare_repository;
 pub mod bubblewrap;
 pub(crate) mod changeable_link;

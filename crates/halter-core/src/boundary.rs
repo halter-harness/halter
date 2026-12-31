@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::credential_files::CredentialFiles;
+use crate::sandbox::apple_folders::is_apple_folder_of;
 use crate::sandbox_setting::SandboxSetting;
 use crate::when_asked::WhenAsked;
 
@@ -61,10 +62,20 @@ pub struct Boundary {
 }
 
 impl Boundary {
+    /// Whether `folder` is one that Halter itself keeps for the commands of the session
+    /// `session_id`: one in Halter's home, or one for Apple's programs. Every command can write
+    /// there, so that it could says nothing about what it did.
+    #[must_use]
+    pub fn is_halters_own(&self, folder: &Path, session_id: &str) -> bool {
+        is_apple_folder_of(folder, session_id)
+            || self
+                .halter_home(session_id)
+                .is_some_and(|home| folder.starts_with(home))
+    }
+
     /// Halter's home, which the session's temporary folder in it gives away, or none when no
     /// sandbox gave the session `session_id` such a folder.
-    #[must_use]
-    pub fn halter_home(&self, session_id: &str) -> Option<&Path> {
+    fn halter_home(&self, session_id: &str) -> Option<&Path> {
         let temporary = Path::new("temp").join(session_id);
         self.writable
             .iter()

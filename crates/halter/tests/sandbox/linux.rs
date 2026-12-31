@@ -650,6 +650,7 @@ async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
         outputs: scratch.path("home/.halter/sessions/s1/outputs"),
         skills: None,
         profile: scratch.path("home/.halter/profile.toml"),
+        apple_folders: None,
     };
     fs::create_dir(&paths.cache).unwrap();
     let rules =

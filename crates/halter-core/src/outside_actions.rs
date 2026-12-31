@@ -474,14 +474,13 @@ fn add_reach(
 ) {
     reach.network_known &= goes_through_the_proxy(boundary);
     let writable = boundary.map_or(&[][..], |boundary| &boundary.writable);
-    let halter_home = boundary.and_then(|boundary| boundary.halter_home(session));
     for folder in writable {
         let path = Path::new(folder);
         if path.starts_with(workspace) || reach.folders.contains(folder) {
             continue;
         }
         reach.folders.push(folder.clone());
-        if halter_home.is_some_and(|home| path.starts_with(home)) {
+        if boundary.is_some_and(|boundary| boundary.is_halters_own(path, session)) {
             reach.own_folders.push(folder.clone());
         }
     }
@@ -633,6 +632,18 @@ mod tests {
         ];
         assert_eq!(reach.own_folders, own);
         assert_eq!(reach.folders, [own[1], own[0], "/var/cache"]);
+    }
+
+    #[test]
+    fn a_sessions_folders_for_apples_programs_are_halters_own_and_another_sessions_are_not() {
+        let folders = ["/T/halter-session-s1", "/T/halter-session-s2"];
+        let mut first = first_line();
+        first["boundary"]["writable"] = json!(folders);
+        let mut lines = record(vec![ran("c1", "cc a.c", &[])]);
+        lines[0] = serde_json::from_value(first).unwrap();
+        let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+        assert_eq!(reach.folders, folders);
+        assert_eq!(reach.own_folders, [folders[0]]);
     }
 
     /// A line 0 or a resume's servers: GitHub's tools with the user's word on each.

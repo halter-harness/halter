@@ -103,6 +103,7 @@ impl Scratch {
             readable: Vec::new(),
             protected: vec![self.path("work/.git/hooks"), self.path("work/.git/config")],
             hidden: vec![self.path("home/.ssh")],
+            apple_folders: Vec::new(),
         }
     }
 

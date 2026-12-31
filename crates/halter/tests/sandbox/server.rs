@@ -109,6 +109,7 @@ impl Place {
             outputs: scratch.path("home/.halter/sessions/s1/outputs"),
             skills: None,
             profile: scratch.path("home/.halter/profile.toml"),
+            apple_folders: None,
         };
         Place {
             scratch,
