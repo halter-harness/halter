@@ -546,13 +546,21 @@ fn on_a_mac_another_build_lists_the_names_without_a_question() {
 #[test]
 fn on_a_mac_names_copied_from_an_older_entry_are_not_used() {
     let scratch = Scratch::new();
-    let _entry = KeychainEntry::of(&scratch);
+    let entry = KeychainEntry::of(&scratch);
     let store = KeyStore::of_this_system(&scratch.home());
     let server = KeyAddress::of("https://api.example.com").unwrap();
     store.add(&KeyOwner::Address(server.clone()), KEY).unwrap();
     let copy = scratch.home().join("key-names.json");
     let good = fs::read_to_string(&copy).unwrap();
     assert!(!good.contains(KEY));
+    // The copy has the entry's own date, which another tool shows as 14 digits.
+    let kept: serde_json::Value = serde_json::from_str(&good).unwrap();
+    let date = kept["entry_changed"].as_str().unwrap().chars();
+    let date: String = date.filter(char::is_ascii_digit).take(14).collect();
+    let shown = entry.security("find-generic-password").stdout;
+    let shown = String::from_utf8_lossy(&shown);
+    let changed = shown.lines().find(|line| line.contains("mdat")).unwrap();
+    assert!(date.len() == 14 && changed.contains(&date), "{changed}");
 
     let older = r#"{"entry_changed":"2001-01-01 00:00:00 +0000","addresses":{}}"#;
     fs::write(&copy, older).unwrap();
