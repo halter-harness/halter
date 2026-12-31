@@ -8,6 +8,7 @@ use std::sync::Arc;
 use halter_core::helper_run::HelperRole;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::user_check::{Verdict, check_now};
 use halter_core::web_tools::WebTool;
@@ -469,10 +470,12 @@ fn cache_time_on_the_page(state: &State, facts: &Facts, now: Timestamp) -> Optio
         );
     }
     let time = state.cache_time(&facts.model, now)?;
-    let tokens = used.request_tokens;
-    let prices = model.prices.as_ref();
-    let price_of_a_miss = prices.map(|prices| price_of_a_cache_miss(prices, tokens));
-    Some(time.sentences(tokens, price_of_a_miss))
+    // The next request carries the last reply too, so it can have the prices of a long prompt where
+    // the last one had not.
+    let next = conversation_tokens(state.lines());
+    let prices = model.prices.as_ref().zip(next);
+    let price_of_a_miss = prices.map(|(prices, tokens)| price_of_a_cache_miss(prices, tokens));
+    Some(time.sentences(used.request_tokens, price_of_a_miss))
 }
 
 /// The rows of the status page, and those a click copies the meter's command from.
@@ -2848,8 +2851,10 @@ pub(crate) mod tests {
             cache_time_on_the_page(&state, &facts, at("07:00.000")).expect("the cache has a time")
         };
         let long = format!("about ${}.0000 more", used.request_tokens);
-        assert!(said(used.request_tokens - 1).contains(&long), "{long}");
-        assert!(!said(used.request_tokens).contains(&long), "{long}");
+        // The next request is longer than the last by the reply, which had 60 tokens.
+        let next = used.request_tokens + 60;
+        assert!(said(next - 1).contains(&long), "{long}");
+        assert!(!said(next).contains(&long), "{long}");
     }
 
     #[test]
