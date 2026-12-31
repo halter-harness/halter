@@ -390,7 +390,10 @@ fn findings_are_written_under_finding_with_their_details() {
             Finding::AddressNotGiven,
             json!({"finding": "address_not_given"}),
         ),
-        (Finding::CopiesOut, json!({"finding": "copies_out"})),
+        (
+            Finding::CopiesOut { opens: None },
+            json!({"finding": "copies_out"}),
+        ),
         (
             Finding::RepeatsUnanswered {
                 started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
@@ -410,7 +413,7 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::GrantAfterOutsideText { .. }
             | Finding::SearchNotChosen
             | Finding::AddressNotGiven
-            | Finding::CopiesOut
+            | Finding::CopiesOut { .. }
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);
@@ -471,6 +474,17 @@ fn unreadable_reasons_have_their_written_names() {
 }
 
 #[test]
+fn a_copy_names_the_folder_that_can_be_opened_instead() {
+    let finding = Finding::CopiesOut {
+        opens: Some("/home/user/Desktop".to_owned()),
+    };
+    assert_eq!(
+        written(&finding),
+        json!({"finding": "copies_out", "opens": "/home/user/Desktop"})
+    );
+}
+
+#[test]
 fn questions_are_written_under_kind() {
     let hosts = Question::Hosts {
         hosts: vec!["cdn.example.org".to_owned()],
@@ -478,6 +492,13 @@ fn questions_are_written_under_kind() {
     assert_eq!(
         written(&hosts),
         json!({"kind": "hosts", "hosts": ["cdn.example.org"]})
+    );
+    let folder = Question::Folder {
+        folder: "/home/user/Desktop".to_owned(),
+    };
+    assert_eq!(
+        written(&folder),
+        json!({"kind": "folder", "folder": "/home/user/Desktop"})
     );
     let command = Question::Command {
         findings: Vec::new(),
@@ -519,7 +540,10 @@ fn questions_are_written_under_kind() {
             "findings": [{"finding": "tool_asks"}]})
     );
     match command {
-        Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => {}
+        Question::Command { .. }
+        | Question::Hosts { .. }
+        | Question::Folder { .. }
+        | Question::ToolCall { .. } => {}
     }
 }
 
