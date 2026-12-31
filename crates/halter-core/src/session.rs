@@ -56,7 +56,7 @@ use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::clearing::batch_before_turn;
 use crate::clock::Clock;
-use crate::compaction::{can_shorten, largest_after_compaction};
+use crate::compaction::{can_shorten, largest_after_compaction, most_conversation_tokens};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
@@ -3149,7 +3149,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
         self.shell.open_job_ports_next(reaches.answering);
-        self.shell.show_for_window(self.window_tokens());
+        self.shell
+            .show_for_room(most_conversation_tokens(&self.log.lines));
         let (stop, stopped) = oneshot::channel::<()>();
         let moved = self.paused_job_moves();
         let stop_for = async {
@@ -3190,11 +3191,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             run.output.push_str(&unknown_ports_line(&reaches.unknown));
         }
         Ok(run)
-    }
-
-    /// The window of the model that the session runs with now, or none when nobody knows it.
-    fn window_tokens(&self) -> Option<u64> {
-        profile_now(&self.log.lines)?.model.window_tokens
     }
 
     /// The record number of the line written last.

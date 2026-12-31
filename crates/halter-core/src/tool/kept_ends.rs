@@ -5,18 +5,18 @@ use crate::tool::error_lines::ErrorLines;
 /// How much of the start and of the end of an output is kept, unless more is asked for.
 pub(crate) const KEPT_BYTES: usize = 8 * 1024;
 
-/// How much is kept of each for a model with a large window.
-const KEPT_BYTES_IN_A_LARGE_WINDOW: usize = 16 * 1024;
+/// How much is kept of each in a session with room for it.
+const KEPT_BYTES_WITH_ROOM: usize = 16 * 1024;
 
-/// The fewest tokens of a large window. Ten outputs at their longest take about 80,000 tokens, and a
-/// reply can take 64,000, so a smaller window would fill up with a few outputs.
-const LARGE_WINDOW_TOKENS: u64 = 200_000;
+/// The fewest tokens a conversation must be able to grow to for that. Ten outputs at their longest
+/// take about 80,000 tokens, so a smaller one would be full after a few.
+const ENOUGH_TOKENS: u64 = 128_000;
 
-/// How much of the start and of the end of an output is kept for a model with this window, or with
-/// one that nobody knows.
-pub(crate) fn kept_bytes_for(window_tokens: Option<u64>) -> usize {
-    if window_tokens.is_some_and(|tokens| tokens >= LARGE_WINDOW_TOKENS) {
-        KEPT_BYTES_IN_A_LARGE_WINDOW
+/// How much of the start and of the end of an output is kept in a conversation that can grow to
+/// `most_tokens`, or to a size that nobody knows.
+pub(crate) fn kept_bytes_for(most_tokens: Option<u64>) -> usize {
+    if most_tokens.is_some_and(|tokens| tokens >= ENOUGH_TOKENS) {
+        KEPT_BYTES_WITH_ROOM
     } else {
         KEPT_BYTES
     }

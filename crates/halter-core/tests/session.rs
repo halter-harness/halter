@@ -39,7 +39,7 @@ use halter_core::model::{
 };
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
-use halter_core::profile::{ContextSettings, Profile};
+use halter_core::profile::{CompactionSettings, ContextSettings, Profile};
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
@@ -2378,14 +2378,24 @@ where
     running.end().await
 }
 
-/// What `command` gives in a session that changed to a model with this window: the text the model is
-/// shown, and the file with the whole output.
-async fn shown_with_window(window: Option<u64>, command: &str) -> (String, Option<String>) {
+/// What `command` gives in a session whose model has this window and that is compacted from
+/// `limit_tokens`: the text the model is shown, and the file with the whole output.
+async fn shown_with(
+    window: Option<u64>,
+    limit_tokens: Option<u64>,
+    command: &str,
+) -> (String, Option<String>) {
     let script = vec![
         reply(StopReason::ToolUse, vec![shell("call_1", command)]),
         done("ok"),
     ];
-    let change = |profile: &mut Profile| profile.model.window_tokens = window;
+    let change = |profile: &mut Profile| {
+        profile.model.window_tokens = window;
+        profile.compaction = limit_tokens.map(|limit_tokens| CompactionSettings {
+            on: true,
+            limit_tokens: Some(limit_tokens),
+        });
+    };
     let ended = run_changed(limits(), change, ScriptedModel::new(script)).await;
     let finished = ended.entries().into_iter().find_map(|entry| match entry {
         Entry::ToolCallFinished {
@@ -2398,28 +2408,41 @@ async fn shown_with_window(window: Option<u64>, command: &str) -> (String, Optio
     finished.expect("the command ran")
 }
 
-#[tokio::test]
-async fn a_long_output_shows_twice_as_much_to_a_model_with_a_large_window() {
+/// `shown` as it must be for `seq 1 20000` with the first and the last `kept` bytes in it.
+#[track_caller]
+fn assert_kept(shown: &str, kept: usize) {
     let numbers: Vec<String> = (1..=20_000).map(|number| format!("{number}\n")).collect();
     let whole = numbers.concat();
-    for (window, kept) in [(None, 8192), (Some(199_999), 8192), (Some(200_000), 16_384)] {
-        let (shown, _) = shown_with_window(window, "seq 1 20000").await;
-        let left_out = whole.len() - 2 * kept;
-        let start = format!(
-            "exit code 0\n{}\n[{left_out} bytes left out.",
-            &whole[..kept]
-        );
-        assert!(shown.starts_with(&start), "{window:?}");
-        let end = format!(".txt]\n{}", &whole[whole.len() - kept..]);
-        assert!(shown.ends_with(&end), "{window:?}");
+    let left_out = whole.len() - 2 * kept;
+    let start = format!(
+        "exit code 0\n{}\n[{left_out} bytes left out.",
+        &whole[..kept]
+    );
+    assert!(shown.starts_with(&start), "{}", &shown[..100]);
+    let end = format!(".txt]\n{}", &whole[whole.len() - kept..]);
+    assert!(shown.ends_with(&end), "{kept}");
+}
+
+#[tokio::test]
+async fn a_long_output_shows_twice_as_much_where_the_conversation_can_grow() {
+    // A reply can take 64,000 tokens of the window.
+    for (window, limit_tokens, kept) in [
+        (None, None, 8192),
+        (Some(191_999), None, 8192),
+        (Some(192_000), None, 16_384),
+        (Some(1_000_000), Some(127_999), 8192),
+        (Some(1_000_000), Some(128_000), 16_384),
+    ] {
+        let (shown, _) = shown_with(window, limit_tokens, "seq 1 20000").await;
+        assert_kept(&shown, kept);
     }
 }
 
 #[tokio::test]
-async fn a_key_in_the_middle_of_32_kb_is_seen_by_a_model_with_a_large_window() {
+async fn a_key_in_the_middle_of_32_kb_is_seen_where_the_conversation_can_grow() {
     let command = "head -c 16000 /dev/zero | tr '\\0' a; printf made-up-key; \
                    head -c 16757 /dev/zero | tr '\\0' b";
-    let (shown, file) = shown_with_window(Some(200_000), command).await;
+    let (shown, file) = shown_with(Some(200_000), None, command).await;
     let whole = format!("{}made-up-key{}", "a".repeat(16_000), "b".repeat(16_757));
     assert_eq!(whole.len(), 32_768);
     assert_eq!(shown, format!("exit code 0\n{whole}"));

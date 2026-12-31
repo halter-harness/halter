@@ -657,7 +657,7 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
 }
 
 #[tokio::test]
-async fn a_long_answer_shows_twice_as_much_to_a_model_with_a_large_window() {
+async fn a_long_answer_shows_twice_as_much_where_the_conversation_can_grow() {
     let scratch = Scratch::new();
     let long = format!("{}{}", "a".repeat(20_000), "b".repeat(20_000));
     let runner = StandIn::answering([text(&long)]);

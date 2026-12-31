@@ -409,10 +409,10 @@ impl Shell {
         self.job_ports_open_next = ports;
     }
 
-    /// Shows as much of the long outputs and answers from now on as suits a model whose window is
-    /// `window_tokens`, or is not known.
-    pub(crate) fn show_for_window(&mut self, window_tokens: Option<u64>) {
-        self.kept_bytes = kept_bytes_for(window_tokens);
+    /// Shows as much of the long outputs and answers from now on as suits a conversation that can
+    /// grow to `most_tokens`, or to a size that nobody knows.
+    pub(crate) fn show_for_room(&mut self, most_tokens: Option<u64>) {
+        self.kept_bytes = kept_bytes_for(most_tokens);
     }
 
     /// This shell, for a job that serves `ports`.
@@ -613,9 +613,9 @@ impl Shell {
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
     ///   stopped from inside.
-    /// - The output keeps its first and last 8 KB, or 16 KB in a session whose model has a large
-    ///   window, and the first lines in between that name an error. It never splits a character, and
-    ///   shows bytes that are not UTF-8 as U+FFFD.
+    /// - The output keeps its first and last 8 KB, or 16 KB in a session whose conversation can grow
+    ///   to 128,000 tokens, and the first lines in between that name an error. It never splits a
+    ///   character, and shows bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
     ///   up to the limits, and the line in its middle names the file through `HALTER_OUTPUTS`.
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot

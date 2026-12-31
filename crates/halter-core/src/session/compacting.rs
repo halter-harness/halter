@@ -147,8 +147,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Whether a call for notes has a point when the conversation holds `tokens`: its model has a
     /// window for them, and the record holds no notes that the next compaction can use already.
     fn can_write_notes(&self, tokens: u64, keep: Option<&str>) -> bool {
-        self.window_tokens().is_none_or(|window| tokens <= window)
-            && !has_waiting_notes(&self.log.lines, keep)
+        let window = profile_now(&self.log.lines).and_then(|now| now.model.window_tokens);
+        window.is_none_or(|window| tokens <= window) && !has_waiting_notes(&self.log.lines, keep)
     }
 
     /// The conversation as it stands, with the ask for notes below it.

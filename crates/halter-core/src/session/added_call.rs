@@ -20,6 +20,7 @@ use crate::added_tool::{
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
 use crate::clock::Clock;
+use crate::compaction::most_conversation_tokens;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
 use crate::more_tools::offered_tools;
@@ -376,7 +377,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let Some(network) = &mut network {
             self.mask.network(network);
         }
-        self.shell.show_for_window(self.window_tokens());
+        self.shell
+            .show_for_room(most_conversation_tokens(&self.log.lines));
         SavedAnswer {
             status,
             was_sent,
