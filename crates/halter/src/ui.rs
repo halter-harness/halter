@@ -829,7 +829,7 @@ fn ready_again(
             session_id,
             granted,
             additions,
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             person: PersonAt::Terminal,
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
@@ -844,6 +844,7 @@ fn ready_again(
         model,
         reviewer,
         no_checkpoints: _,
+        flag: _,
         extension_notices: _,
         credentials,
     } = ready;
@@ -978,7 +979,7 @@ fn in_force(
         tools: words_on(tools),
         sandbox,
         when_asked,
-        when_asked_is_a_flag: args.when_asked.is_some(),
+        when_asked_is_a_flag: args.who_answers.given().is_some(),
         reviewer: None,
         missing: None,
         checkpoints_off: match checkpoints {
@@ -1044,7 +1045,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     } = ready_to_start(
         &args.session,
         workspace,
-        args.when_asked,
+        args.who_answers.given(),
         PersonAt::Terminal,
     )?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1174,7 +1175,7 @@ fn more_for(
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let flag = args.when_asked;
+        let flag = args.who_answers.given();
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithMore(additions)))
     })
@@ -1194,7 +1195,7 @@ fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, 
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let (nothing, flag) = (BTreeSet::new(), args.when_asked);
+        let (nothing, flag) = (BTreeSet::new(), args.who_answers.given());
         additions::check(&nothing, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithItsKey))
     })
@@ -1215,7 +1216,7 @@ fn another_model_for(
         let manifest = first_line(&sessions_folder, &session_id)?;
         let opens_with = OpensWith {
             granted: &granted_in_both(&args.session.grant, &manifest),
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         };
         let to = &picked.profile;

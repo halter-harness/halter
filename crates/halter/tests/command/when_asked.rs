@@ -1,4 +1,4 @@
-//! The `--when-asked` flag: who answers when the gate stops a command, as line 0 records it and
+//! The flags `--mode`, `--nobody-there` and `--when-asked`: who answers when the gate stops a command, as line 0 records it and
 //! as a headless run answers.
 
 use std::fs;
@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
+use crate::screen::{Last, OnTerminal};
 
 const TASK: &str = "Tear the test stack down.";
 
@@ -46,6 +47,59 @@ fn a_run_with_the_refuse_setting_refuses_a_listed_command_and_goes_on() {
     assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Refuse));
     assert_eq!(deciders(&scratch), [DecidedBy::RefuseSetting]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+/// What a run that sends a listed command says before it starts, and how each question of it was
+/// answered.
+fn run_with(flags: &[&str]) -> (String, Vec<DecidedBy>, Option<WhenAsked>) {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "terraform destroy"})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let run = output(scratch.run(TASK, flags));
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    (said, deciders(&scratch), when_asked_in_line_0(&scratch))
+}
+
+#[test]
+fn the_new_names_and_the_old_flag_give_the_same_answers() {
+    for (old, new) in [
+        ("wait", ["--mode", "ask", "--nobody-there", "wait"]),
+        ("refuse", ["--mode", "ask", "--nobody-there", "refuse"]),
+    ] {
+        let (said_by_old, answers, setting) = run_with(&["--when-asked", old]);
+        let (said_by_new, new_answers, new_setting) = run_with(&new);
+        assert_eq!((answers, setting), (new_answers, new_setting));
+        let name = new.join(" ");
+        assert!(
+            said_by_old.contains(&format!("Its new name is {name}")),
+            "{said_by_old}"
+        );
+        assert!(!said_by_new.contains("new name"), "{said_by_new}");
+    }
+}
+
+#[test]
+fn the_mode_allow_without_a_reviewer_says_so_and_keeps_the_question() {
+    let (said, answers, setting) = run_with(&["--mode", "allow"]);
+    assert!(
+        said.contains("--mode allow has no reviewer to ask"),
+        "{said}"
+    );
+    assert_eq!((answers, setting), (Vec::new(), Some(WhenAsked::Wait)));
+}
+
+#[test]
+fn flags_that_contradict_each_other_or_mean_nothing_alone_are_refused() {
+    for flags in [
+        &["--mode", "ask", "--when-asked", "ask"][..],
+        &["--nobody-there", "refuse"],
+    ] {
+        let scratch = Scratch::new("http://127.0.0.1:9");
+        let run = output(scratch.run(TASK, flags));
+        assert_eq!(run.status.code(), Some(2), "{run:?}");
+    }
 }
 
 #[test]
@@ -164,6 +218,50 @@ fn a_resume_with_allow_runs_the_waiting_call_once() {
     assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
     assert_eq!(deciders(&scratch), [DecidedBy::ResumeFlag]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+}
+
+#[test]
+fn a_resume_says_what_to_know_about_who_answers_from_then_on() {
+    for has_reviewer in [false, true] {
+        let server = deploy_then_done();
+        let scratch = waiting_run(&server);
+        if has_reviewer {
+            let reviewer = scratch.path().join("profile.toml");
+            fs::write(
+                scratch.path().join("home/.halter/policy.toml"),
+                format!("[review]\nprofile = \"{}\"\n", reviewer.display()),
+            )
+            .unwrap();
+        }
+
+        let resumed = output(scratch.resume(&["--allow", "call_1", "--mode", "allow"]));
+
+        let said = String::from_utf8_lossy(&resumed.stderr);
+        for (words, are_said) in [
+            ("--mode allow has no reviewer to ask", !has_reviewer),
+            (
+                "the reviewer is the model the session runs on",
+                has_reviewer,
+            ),
+        ] {
+            assert_eq!(said.contains(words), are_said, "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_resume_at_the_terminal_says_that_the_mode_allow_has_no_reviewer() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let id = scratch.session_id();
+    let flags = ["--resume", &id, "--mode", "allow"];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
+    halter
+        .written
+        .wait_for_a_row("--mode allow has no reviewer to ask");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

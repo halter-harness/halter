@@ -59,7 +59,7 @@ use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
-use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{WhoAnswers, about_who_answers, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
@@ -79,6 +79,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         model,
         reviewer,
         no_checkpoints,
+        flag,
         extension_notices,
         credentials: _,
     } = get_ready(
@@ -87,7 +88,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
             session_id: &args.session_id,
             granted: &args.grant,
             additions: &BTreeSet::new(),
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             person: PersonAt::Nowhere,
             decision: resume_decision(args.allow, args.refuse),
             no_checkpoints: args.no_checkpoints,
@@ -97,6 +98,8 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     setup.check = args.common.check;
     let sandbox = recorded_sandbox(stopped.manifest());
     warn_of_allow(setup.when_asked, sandbox);
+    let about_the_answers = about_who_answers(flag, &setup.policy, &setup.person);
+    warn_before_the_start(about_the_answers.as_slice());
     warn_of_unapplied_settings(sandbox, &setup.policy);
     warn_before_the_start(readable_keys_warning(sandbox).as_slice());
     if let Some(sandbox) = &setup.os_sandbox {
@@ -129,6 +132,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) reviewer: Option<Reviewer<Adapter>>,
     /// The warning for the user when no checkpoints are taken and that is not their choice.
     pub(crate) no_checkpoints: Option<String>,
+    /// What the command's flags say about who answers.
+    pub(crate) flag: Option<WhoAnswers>,
     /// A sentence for the user about each extension of the session that is off now.
     pub(crate) extension_notices: Vec<String>,
     /// The credentials that its servers and its search get.
@@ -136,11 +141,16 @@ pub(crate) struct ReadyToResume {
 }
 
 impl ReadyToResume {
+    fn about_who_answers(&self) -> Option<String> {
+        about_who_answers(self.flag, &self.setup.policy, &self.setup.person)
+    }
+
     /// What the user should know before the session carries on, a sentence or two each.
     pub(crate) fn start_notices(&self) -> Vec<String> {
         let manifest = self.stopped.manifest();
         let unapplied = unapplied_settings_warning(recorded_sandbox(manifest), &self.setup.policy);
-        let mut notices = Vec::from_iter(unapplied);
+        let mut notices = Vec::from_iter(self.about_who_answers());
+        notices.extend(unapplied);
         notices.extend(readable_keys_warning(recorded_sandbox(manifest)));
         notices.extend(reviewer_warnings(
             self.reviewer.as_ref(),
@@ -171,7 +181,7 @@ pub(crate) struct AskedOfAResume<'a> {
     /// What the user has turned on for it since, and it goes without so far.
     pub(crate) additions: &'a BTreeSet<Addition>,
     /// The flag `--when-asked`.
-    pub(crate) when_asked: Option<WhenAskedChoice>,
+    pub(crate) when_asked: Option<WhoAnswers>,
     /// Where somebody answers questions while it runs, if anywhere.
     pub(crate) person: PersonAt,
     /// The answer to the question the session waits on, if one was given.
@@ -208,7 +218,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         session_id,
         granted,
         additions,
-        when_asked,
+        when_asked: flag,
         person,
         decision,
         no_checkpoints,
@@ -220,7 +230,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         let session = ForSession::of(session_id, setting_of(sandbox));
-        who_answers(when_asked, policy, &session, &person, now)
+        who_answers(flag, policy, &session, &person, now)
     };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
@@ -230,10 +240,9 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         None => (None, None),
     };
     let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
-    let (manifest, lines) = (stopped.manifest(), stopped.lines());
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare_to_run(manifest, lines, sessions_dir, granted)?,
+        None => prepare_to_run(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
     };
     drop(prepare_to_run);
     let (skills, os_sandbox) = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox)
@@ -297,6 +306,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         model,
         reviewer,
         no_checkpoints,
+        flag,
         extension_notices: [
             skills.notices,
             servers.notices,
@@ -384,7 +394,7 @@ fn own_tools(
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives
 /// where `person` is, and the reviewer model when it is one.
 pub(crate) fn who_answers(
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     policy: &Policy,
     session: &ForSession<'_>,
     person: &PersonAt,

@@ -39,7 +39,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::AskingAboutSearch;
-use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{about_who_answers, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -69,12 +69,14 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let session = ForSession::of(&session_id, sandbox);
     let model = Adapter::new(&profile.model, &session).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
-    let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
+    let when_asked = when_asked_setting(args.who_answers.given(), &policy, &PersonAt::Nowhere)?;
     warn_of_allow(when_asked, sandbox);
+    let about = about_who_answers(args.who_answers.given(), &policy, &PersonAt::Nowhere);
+    warn_before_the_start(about.as_slice());
     let mut reviewer = reviewer(
         when_asked,
         &policy,
-        fallback(args.when_asked, &PersonAt::Nowhere),
+        fallback(args.who_answers.given(), &PersonAt::Nowhere),
         &utc_day(now),
         &session,
         |provider| price_list::newest_in_home(provider, now),
