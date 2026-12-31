@@ -104,7 +104,6 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
         sessions: sessions(scratch),
         profile: halter_home.join("profile.toml"),
         halter_home,
-        apple_folders: None,
     };
     let environment = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
     let access = WorkspaceAccess::Writable;

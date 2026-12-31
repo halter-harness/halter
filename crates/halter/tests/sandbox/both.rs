@@ -82,7 +82,6 @@ fn session_rules(scratch: &Scratch) -> FileRules {
         skills: None,
         profile: halter_home.join("profile.toml"),
         halter_home,
-        apple_folders: None,
     };
     FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable)
         .expect("the scratch folders hold no links")

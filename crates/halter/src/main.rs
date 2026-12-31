@@ -5,6 +5,7 @@ mod acp;
 mod adapter;
 mod additions;
 mod advisor_setup;
+mod apple_tools;
 mod checkpoint_setup;
 mod closed_session;
 mod credential_warning;

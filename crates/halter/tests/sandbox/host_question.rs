@@ -107,7 +107,6 @@ impl Scratch {
             sessions: self.sessions(),
             profile: halter_home.join("profile.toml"),
             halter_home,
-            apple_folders: None,
         };
         SessionSandbox::new(
             program,
