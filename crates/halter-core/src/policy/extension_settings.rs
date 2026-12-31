@@ -20,6 +20,7 @@ use crate::extensions::{HookTime, SearchService};
 use crate::policy::project_extensions::ProjectExtensions;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
+use crate::push::push_tool::PUSH;
 use crate::show_tool::SHOW;
 use crate::tool_word::ToolWord;
 
@@ -45,7 +46,7 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 10] = [
+const OWN_TOOLS: [&str; 11] = [
     "shell",
     "edit",
     "view",
@@ -53,6 +54,7 @@ const OWN_TOOLS: [&str; 10] = [
     "web_fetch",
     "propose_note",
     COPY_OUT,
+    PUSH,
     EXPLORE,
     ASK_ADVISOR,
     SHOW,

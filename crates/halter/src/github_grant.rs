@@ -36,7 +36,7 @@ const SAVE_WAIT: Duration = Duration::from_secs(5);
 /// How long it waits between two tries.
 const SAVE_AGAIN: Duration = Duration::from_millis(50);
 
-/// How long a server waits for its sign-in, which can hang on a question that macOS asks.
+/// How long a server or a push waits for its sign-in, which can hang on a question that macOS asks.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(20);
 
 /// The longest that the request and the storing take together.
@@ -361,6 +361,25 @@ impl<C: Clock + Clone + 'static> SignIn<C> {
             .ok_or(NoSignIn::SignedOut)
     }
 
+    /// As [`SignIn::current`], and fails when it takes too long.
+    pub(crate) async fn current_in_time(&self) -> Result<Grant, NoSignIn> {
+        let grant = async { self.current().await.map(|(_, grant)| grant) };
+        self.in_time(grant).await
+    }
+
+    async fn in_time(
+        &self,
+        grant: impl Future<Output = Result<Grant, NoSignIn>>,
+    ) -> Result<Grant, NoSignIn> {
+        tokio::select! {
+            biased;
+            grant = grant => grant,
+            () = self.clock.sleep(SIGN_IN_WAIT) => Err(NoSignIn::NotNow(
+                "Halter couldn't get the GitHub sign-in in time.".to_owned(),
+            )),
+        }
+    }
+
     /// The sign-in, renewed first when it has run out.
     ///
     /// GitHub takes the old tokens back as it gives new ones. So a renewal that began goes on to
@@ -499,13 +518,7 @@ impl<C: Clock + Clone + fmt::Debug + 'static> GitHubServer<C> {
                 None => self.sign_in.current().await.map(|(_, grant)| grant),
             }
         };
-        tokio::select! {
-            biased;
-            grant = grant => grant,
-            () = self.sign_in.clock.sleep(SIGN_IN_WAIT) => Err(NoSignIn::NotNow(
-                "Halter couldn't get the GitHub sign-in in time.".to_owned(),
-            )),
-        }
+        self.sign_in.in_time(grant).await
     }
 }
 

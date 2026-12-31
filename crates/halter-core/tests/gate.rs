@@ -42,6 +42,7 @@ fn effects(command: &str) -> Vec<Effect> {
                 | Finding::SearchNotChosen
                 | Finding::AddressNotGiven
                 | Finding::CopiesOut { .. }
+                | Finding::Pushes(_)
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
@@ -756,6 +757,7 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
                 | Finding::SearchNotChosen
                 | Finding::AddressNotGiven
                 | Finding::CopiesOut { .. }
+                | Finding::Pushes(_)
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),

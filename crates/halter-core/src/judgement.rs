@@ -99,6 +99,7 @@ pub(crate) fn at_least(findings: &[Finding]) -> WhatItDoes {
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
         | Finding::CopiesOut { .. }
+        | Finding::Pushes(_)
         | Finding::RepeatsUnanswered { .. } => WhatItDoes::OnlyReads,
     });
     each.max().unwrap_or(WhatItDoes::OnlyReads)

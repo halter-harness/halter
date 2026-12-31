@@ -24,8 +24,10 @@ mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
 mod git_watch_entry;
+mod git_wire;
 mod github_app;
 mod github_grant;
+mod github_push;
 mod github_repositories;
 mod github_setup;
 mod github_sign_in;
@@ -90,6 +92,7 @@ mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
 mod push_entry;
+mod push_setup;
 mod reader_entry;
 mod recall_answers;
 mod receipt_text;

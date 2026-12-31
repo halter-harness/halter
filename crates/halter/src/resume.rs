@@ -9,7 +9,7 @@ use halter_core::approval::Decision;
 use halter_core::changed_profile::{key_variables, profile_now};
 use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
-use halter_core::extensions::OfferedSkill;
+use halter_core::extensions::{OfferedServer, OfferedSkill};
 use halter_core::manifest::Manifest;
 use halter_core::page_store::PAGES_VARIABLE;
 use halter_core::person_at::PersonAt;
@@ -48,6 +48,7 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
+use crate::push_setup::push_for_a_resume;
 use crate::resumed_skills::{ResumedSkills, skills_for_a_resume};
 use crate::reviewer_choice::{
     fallback, hidden_keys, or_one_to_switch_to, reviewer, reviewer_warnings, warn_about_reviewer,
@@ -270,7 +271,14 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         AskingAboutSearch::in_a_session(&asked.person, when_asked, fallback),
         asked.decision.as_ref(),
     );
-    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &asked)?;
+    let own = own_tools(
+        (&policy, &credentials, &servers.offered),
+        sandbox,
+        &stopped,
+        &model,
+        sessions_dir,
+        &asked,
+    )?;
     let added = given(
         asked.additions,
         &policy,
@@ -396,9 +404,10 @@ struct OwnTools {
     pages: Option<Arc<PageBrowser>>,
 }
 
-/// Halter's own tools for the session `stopped`, by the policy as it is now and what was `asked`.
+/// Halter's own tools for the session `stopped`, by the policy as it is now, the servers that are
+/// `offered` to it and what was `asked`.
 fn own_tools(
-    policy: &Policy,
+    (policy, credentials, offered): (&Policy, &Credentials, &[OfferedServer]),
     sandbox: Option<&SessionSandbox>,
     stopped: &StoppedSession,
     model: &Adapter,
@@ -426,11 +435,21 @@ fn own_tools(
         asked.page_browser.clone(),
     );
     let (show, pages) = show.unzip();
-    let copy = copy_for_a_resume(sandbox, stopped, &folder, person, asked.decision.as_ref());
+    let decision = asked.decision.as_ref();
+    let copy = copy_for_a_resume(sandbox, stopped, &folder, person, decision);
+    let push = push_for_a_resume(
+        (policy, offered),
+        sandbox,
+        credentials,
+        stopped,
+        person,
+        decision,
+    );
     let tools = view
         .into_iter()
         .chain(show)
         .chain(copy)
+        .chain(push)
         .chain(proposals)
         .chain(explorer);
     Ok(OwnTools {

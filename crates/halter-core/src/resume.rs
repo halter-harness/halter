@@ -1238,6 +1238,40 @@ fn real_target(given: &Path) -> Option<PathBuf> {
     Some(folder.join(given.file_name()?))
 }
 
+/// Whether a call to the tool `asked` that the session's record `lines` holds still waits to be made
+/// after the user's yes: with `decision`, given as the stopped session goes on, or with one from before
+/// it stopped. The session needs the tool then, even when nobody can be asked any more.
+pub fn allows_an_open_call(asked: &str, lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
+    let waits_allowed = |id: &str, after: &[Line]| {
+        let mut said = decision
+            .filter(|given| given.call_id == id)
+            .map(|given| given.decision);
+        for line in after {
+            match &line.entry {
+                Entry::ApprovalDecided {
+                    call_id, decision, ..
+                } if call_id == id => said = Some(*decision),
+                Entry::ToolCallStarted { call_id, .. }
+                | Entry::ToolCallFinished { call_id, .. }
+                    if call_id == id =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        said == Some(Decision::Allowed)
+    };
+    (1..).zip(lines).any(|(next, line)| match &line.entry {
+        Entry::ApprovalRequested {
+            call_id,
+            question: Question::ToolCall { name, .. },
+            ..
+        } => name == asked && waits_allowed(call_id, &lines[next..]),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -2468,6 +2502,72 @@ mod tests {
             matches!(&step, Step::CloseCalls { in_doubt: None, not_started, .. } if not_started.is_empty()),
             "{step:?}"
         );
+    }
+
+    #[test]
+    fn a_tool_is_needed_from_the_yes_to_a_call_until_it_begins_or_ends() {
+        let asked = |name: &str| Entry::ApprovalRequested {
+            call_id: "call_1".to_owned(),
+            input_sha256: "a".repeat(64),
+            question: Question::ToolCall {
+                name: name.to_owned(),
+                server: None,
+                findings: Vec::new(),
+            },
+        };
+        let said = |call_id: &str, decision| Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by: DecidedBy::Person,
+            waited_ms: 5,
+            editor: None,
+        };
+        let begun = || {
+            let entry = json!({
+                "type": "tool_call_started",
+                "call_id": "call_1",
+                "name": "push",
+                "input": {},
+                "before_sha256": null,
+                "after_sha256": null
+            });
+            serde_json::from_value::<Entry>(entry).unwrap()
+        };
+        let waits = |entries: Vec<Entry>, given: Option<(&str, Decision)>| {
+            let lines: Vec<Line> = (0..)
+                .zip(entries)
+                .map(|(seq, entry): (u64, _)| Line {
+                    seq,
+                    parent: seq.checked_sub(1),
+                    ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+                    entry,
+                })
+                .collect();
+            let given = given.map(|(call_id, decision)| ResumeDecision {
+                call_id: call_id.to_owned(),
+                decision,
+            });
+            allows_an_open_call("push", &lines, given.as_ref())
+        };
+        let (yes, no) = (Decision::Allowed, Decision::Refused);
+        let push = || asked("push");
+
+        assert!(waits(vec![push()], Some(("call_1", yes))));
+        assert!(waits(vec![push(), said("call_1", yes)], None));
+        // An earlier call of another reply can have had the same id.
+        let again = vec![push(), said("call_1", yes), begun(), push()];
+        assert!(waits(again, Some(("call_1", yes))));
+
+        assert!(!waits(vec![push()], None));
+        assert!(!waits(vec![push()], Some(("call_1", no))));
+        assert!(!waits(vec![push()], Some(("call_2", yes))));
+        assert!(!waits(vec![push(), said("call_1", no)], None));
+        assert!(!waits(vec![push(), said("call_2", yes)], None));
+        assert!(!waits(vec![push(), said("call_1", yes), begun()], None));
+        let ended =
+            crate::session::finished("call_1".to_owned(), ToolStatus::Failed, String::new());
+        assert!(!waits(vec![push(), said("call_1", yes), ended], None));
+        assert!(!waits(vec![asked("other"), said("call_1", yes)], None));
     }
 
     #[test]

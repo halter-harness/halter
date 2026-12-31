@@ -12,7 +12,7 @@ const fn known(start: &'static str, rest: usize, what: &'static str) -> Known {
     Known { start, rest, what }
 }
 
-const KNOWN: [Known; 24] = [
+const KNOWN: [Known; 32] = [
     known("ghp_", 30, "a GitHub token"),
     known("gho_", 30, "a GitHub token"),
     known("ghu_", 30, "a GitHub token"),
@@ -37,6 +37,15 @@ const KNOWN: [Known; 24] = [
     known("pypi-", 50, "a PyPI token"),
     known("hf_", 30, "a Hugging Face token"),
     known("dop_v1_", 40, "a DigitalOcean token"),
+    known("dckr_pat_", 20, "a Docker token"),
+    known("xapp-", 20, "a Slack token"),
+    known("sk_test_", 20, "a Stripe key"),
+    known("rk_test_", 20, "a Stripe key"),
+    known("sk-svcacct-", 30, "an OpenAI API key"),
+    known("sk-admin-", 30, "an OpenAI API key"),
+    // Older keys of OpenAI, and those of many services that took over its form.
+    known("sk-", 32, "an API key"),
+    known("gsk_", 40, "a Groq API key"),
 ];
 
 /// The names of files that hold passwords by what they are for.
@@ -110,6 +119,16 @@ fn memchr_all(bytes: &[u8], wanted: &[u8]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stand_in::KNOWN_STARTS;
+
+    #[test]
+    fn every_start_that_a_stand_in_keeps_is_found() {
+        for start in KNOWN_STARTS {
+            let file = format!("KEY={start}{}", "a1B2".repeat(20));
+            assert!(key_in(file.as_bytes()).is_some(), "{start}");
+        }
+        assert_eq!(key_in(b"class=\"sk-circle sk-fading-circle\""), None);
+    }
 
     #[test]
     fn a_key_is_known_by_its_start_and_its_length() {

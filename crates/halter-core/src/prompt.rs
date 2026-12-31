@@ -720,6 +720,16 @@ mod tests {
                 crate::copy_out::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
             ),
             (
+                "Spec of the tool that pushes a branch",
+                bytes(vec![crate::push::push_tool::tool_spec()]),
+            ),
+            (
+                "Refusal of a push with nobody to ask",
+                crate::push::push_tool::REFUSED_NOBODY_TO_PUSH
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (
                 "Spec of the tool that asks an explorer",
                 bytes(vec![crate::explorer::spec()]),
             ),
