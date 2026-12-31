@@ -378,6 +378,12 @@ impl FileRules {
         self.hides_real(&resolved(path))
     }
 
+    /// As [`FileRules::hides`], with nothing in a hidden folder looked at, so the answer never says
+    /// whether something is there or where a link in it leads.
+    pub(crate) fn hides_by_name(&self, path: &Path) -> bool {
+        self.hides_real(&self.real_outside_hidden(path))
+    }
+
     /// As [`FileRules::hides`], for a path that has no link in it.
     fn hides_real(&self, path: &Path) -> bool {
         let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());

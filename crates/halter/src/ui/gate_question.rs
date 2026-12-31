@@ -15,6 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::text_log::shown;
 use crate::ui::checkpoint_words::size;
+use crate::ui::copy_question::copy_question;
 use crate::ui::key_hints::KeyHint;
 use crate::ui::tool_question::tool_question;
 use crate::ui::web_question::web_question;
@@ -70,6 +71,8 @@ pub(crate) enum Asking {
     Search,
     /// Whether to open a web address that nobody gave, once.
     Address,
+    /// Whether to copy a file out of the project.
+    Copy,
 }
 
 /// A command or a call the gate stopped, or hosts the proxy refused, waiting for the person's
@@ -158,9 +161,11 @@ impl GateQuestion {
                     server,
                     findings,
                 } => {
-                    return web_question(call_id, name, findings, command).unwrap_or_else(|| {
-                        tool_question(call_id, name, server.as_ref(), findings, command)
-                    });
+                    return web_question(call_id, name, findings, command)
+                        .or_else(|| copy_question(call_id, name, command))
+                        .unwrap_or_else(|| {
+                            tool_question(call_id, name, server.as_ref(), findings, command)
+                        });
                 }
             };
         GateQuestion {
@@ -196,6 +201,7 @@ impl GateQuestion {
                 "keep it off",
             ),
             Asking::Address => ("open it this once", "don't open it"),
+            Asking::Copy => ("copy this one file", "don't copy it"),
         }
     }
 

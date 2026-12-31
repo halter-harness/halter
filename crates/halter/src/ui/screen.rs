@@ -1465,7 +1465,7 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall | Asking::Address => theme.red,
+        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy => theme.red,
         Asking::Hosts | Asking::Search => theme.green,
     }
 }
@@ -1733,6 +1733,18 @@ fn opening_keys(state: &State, keys: &KeyNames) -> Vec<KeyHint> {
     ]
 }
 
+/// What the keys that scroll a question for `asking` do.
+fn more_of(asking: Asking) -> &'static str {
+    match asking {
+        Asking::Command => "show more of the command",
+        Asking::ToolCall => "show more of the arguments",
+        Asking::Hosts => "show more of the hosts",
+        Asking::Search => "show more of the search",
+        Asking::Address => "show more of the address",
+        Asking::Copy => "show more of the paths",
+    }
+}
+
 /// What the left of the status line has at `now`, where all of the line is `width` columns wide.
 fn status_words(
     state: &State,
@@ -1772,16 +1784,9 @@ fn status_words(
         return StatusWords::Said(plain(note));
     }
     StatusWords::Keys(if let Some(question) = &state.question {
-        let more = match question.asking {
-            Asking::Command => "show more of the command",
-            Asking::ToolCall => "show more of the arguments",
-            Asking::Hosts => "show more of the hosts",
-            Asking::Search => "show more of the search",
-            Asking::Address => "show more of the address",
-        };
         let mut keys = vec![stop()];
         if question.scrolls {
-            keys.insert(0, KeyHint::new("↑ ↓", more));
+            keys.insert(0, KeyHint::new("↑ ↓", more_of(question.asking)));
         }
         keys
     } else if let Some(page) = &state.page {
@@ -6638,9 +6643,9 @@ pub(crate) mod tests {
         assert!(state.question.unwrap().seen_all);
     }
 
-    /// A session that waits on the question about a call to the web tool `name` with `input`, asked
-    /// for `finding`.
-    fn asked_about_the_web(name: &str, input: serde_json::Value, finding: &str) -> State {
+    /// A session that waits on the question about a call to Halter's own tool `name` with `input`,
+    /// asked for `finding`.
+    fn asked_about_halters_tool(name: &str, input: serde_json::Value, finding: &str) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
@@ -6686,7 +6691,7 @@ pub(crate) mod tests {
             ),
         ] {
             for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state = asked_about_the_web(name, input.clone(), finding);
+                let mut state = asked_about_halters_tool(name, input.clone(), finding);
                 let buffer = drawn(&mut state, width, height, "00:03.000");
                 assert_fixture(&format!("{fixture}{size}"), &buffer);
                 let first = writing_rows(&buffer)[0];
@@ -6695,6 +6700,22 @@ pub(crate) mod tests {
                 let fits = width > 40;
                 assert_eq!(state.question.unwrap().seen_all, fits, "{fixture}{size}");
             }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_copy_shows_both_paths_whole() {
+        let input = json!({"from": "out/report.pdf", "to": "~/Desktop/quarterly report.pdf"});
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let mut state = asked_about_halters_tool("copy_out", input.clone(), "copies_out");
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("copy-question{size}"), &buffer);
+            let screen = text(&buffer);
+            assert!(screen.contains("don't copy it"), "{screen}");
+            // The smallest window has no room for both paths, so it takes no yes.
+            let fits = width > 40;
+            assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
+            assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
         }
     }
 
