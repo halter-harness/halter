@@ -50,6 +50,12 @@ impl ToolSwitch {
         in_force.tools.contains_key(self.tool)
     }
 
+    /// Whether turning it on takes effect now, and not once the session is opened again, as for
+    /// another advisor than the one it has.
+    fn comes_on_now(&self, in_force: &InForce) -> bool {
+        self.is_there(in_force) && !in_force.outdated.contains(&self.addition)
+    }
+
     /// The switch. Return acts on the open session where that has the tool, and on new ones alone
     /// where it doesn't. Where new ones could not use it, it is turned on in this session alone.
     pub(super) fn settings_row(&self, policy: &Policy, in_force: &InForce) -> Row {
@@ -57,9 +63,9 @@ impl ToolSwitch {
         let here = word.is_some_and(|word| *word != ToolWord::Off);
         let in_file = self.in_file;
         let is_usable = !self.needs_sandbox || policy.sandbox != Some(SandboxSetting::Outside);
-        let is_getting_it = in_force.is_getting(&self.addition);
+        let is_getting_it = in_force.is_getting(&self.addition) && !here;
         let turns_on = !(if word.is_some() {
-            here
+            here || is_getting_it
         } else if self.why_not_here.is_none() && is_usable {
             is_getting_it
         } else {
@@ -105,8 +111,13 @@ impl ToolSwitch {
     }
 
     /// What the switch does in the open session, and what it costs.
-    fn effect(&self, turns_on: bool, in_force: &InForce) -> String {
-        let effect = match (turns_on, self.is_there(in_force)) {
+    pub(super) fn effect(&self, turns_on: bool, in_force: &InForce) -> String {
+        let is_there = if turns_on {
+            self.comes_on_now(in_force)
+        } else {
+            self.is_there(in_force)
+        };
+        let effect = match (turns_on, is_there) {
             (true, true) => {
                 "Turning it on takes effect now and costs nothing. The tool is still in the prompt."
             }
@@ -130,7 +141,12 @@ impl ToolSwitch {
     /// `in_force`.
     pub(super) fn saved(&self, on: bool, in_force: &InForce) -> String {
         let lets = self.lets;
-        let now = match (on, self.is_there(in_force)) {
+        let is_there = if on {
+            self.comes_on_now(in_force)
+        } else {
+            self.is_there(in_force)
+        };
+        let now = match (on, is_there) {
             (true, true) => format!("The model can {lets} in this session and in new ones."),
             (true, false) => match self.why_not_here {
                 Some(why) => format!("{} are on. {why}", capitalized(self.brings)),
@@ -152,8 +168,13 @@ impl ToolSwitch {
     pub(super) fn switched_here(&self, on: bool, in_force: &InForce) -> String {
         let brings = capitalized(self.brings);
         match (self.is_there(in_force), on) {
-            (true, _) => format!("{brings} are {} in this session now.", on_or_off(on)),
-            (false, true) => format!("{brings} are on in this session from the next prompt on."),
+            (true, false) => format!("{brings} are off in this session now."),
+            (true, true) if self.comes_on_now(in_force) => {
+                format!("{brings} are on in this session now.")
+            }
+            (true | false, true) => {
+                format!("{brings} are on in this session from the next prompt on.")
+            }
             (false, false) => format!("{brings} stay off in this session."),
         }
     }

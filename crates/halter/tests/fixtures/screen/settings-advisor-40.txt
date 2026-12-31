@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Advisor         Off
+
+
+      Lets the model ask a stronger
+      ↑ ↓ choose a row
+      return choose the advisor's model
+      e open policy.toml in your editor
+
+   esc close             cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

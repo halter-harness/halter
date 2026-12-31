@@ -92,8 +92,12 @@ fn why_not(to: &Profile, manifest: &Manifest, has_cost_cap: bool) -> Option<Stri
     if let Err(error) = to.check() {
         return Some(error.to_string());
     }
-    let no_prices = to.price_usd_per_million_tokens.is_none();
-    (has_cost_cap && no_prices).then(|| {
+    has_cost_cap.then(|| no_prices_for_the_cap(to)).flatten()
+}
+
+/// Why a session with a cost cap can't use the profile `to`, or none when it has prices.
+pub(crate) fn no_prices_for_the_cap(to: &Profile) -> Option<String> {
+    to.price_usd_per_million_tokens.is_none().then(|| {
         format!(
             "this session has a cost cap, and Halter has no prices for {}",
             to.model.id

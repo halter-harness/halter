@@ -74,6 +74,7 @@ mod web_search;
 
 use add_server::{AddServer, Stepped};
 use advisor::advisor;
+pub(crate) use advisor::advisor_named;
 pub(crate) use allowed_hosts::taken_back;
 use explorers::explorers;
 use github::RepositoryAccess;
@@ -138,8 +139,10 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
         // The review of a new server follows, which says what comes of it. The question about files
-        // comes before a session, so it is not on this page.
+        // comes before a session, so it is not on this page. The choice of an advisor saves its model
+        // too and says so itself.
         PolicyChange::NewServer { .. }
+        | PolicyChange::NamedAdvisor(_)
         | PolicyChange::GitHubConnection(_)
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::HideFiles { .. }
@@ -181,7 +184,8 @@ pub(crate) fn own_tool_switched_here(change: &PolicyChange, in_force: &InForce) 
         PolicyChange::Advisor(on) => {
             Some(advisor(&Policy::default(), in_force).switched_here(*on, in_force))
         }
-        PolicyChange::WhenAsked(_)
+        PolicyChange::NamedAdvisor(_)
+        | PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::WaitForModel(_)
@@ -217,6 +221,9 @@ pub(crate) struct PolicyFile {
     pub(crate) skills: Vec<ListedSkill>,
     /// The hooks in it that count in the project, and those that only the open session has.
     pub(crate) hooks: Vec<ListedHook>,
+    /// The model of the advisor in it, or why its profile can't be read. None where it names no
+    /// advisor, or a profile that isn't there.
+    pub(crate) advisor: Option<Result<ModelSettings, String>>,
     /// What would keep new sessions from the web search with it turned on.
     pub(crate) search_problem: Option<SearchProblem>,
     /// Where the keys that the user gives are stored, in words that follow "goes into".
@@ -267,6 +274,9 @@ pub(crate) struct InForce {
     pub(crate) told_of: BTreeSet<String>,
     /// What the user turned on in it that it has from its next prompt on.
     pub(crate) joining: BTreeSet<Addition>,
+    /// What it has as it was before a change that it gets only once it is opened again, such as an
+    /// advisor that the user has picked another one for.
+    pub(crate) outdated: BTreeSet<Addition>,
     /// What a model call costs more once the conversation is read without the cache, in words, or
     /// none before there is a conversation.
     pub(crate) uncached_once: Option<String>,
@@ -444,6 +454,8 @@ pub(crate) enum Asked {
     SwitchSearch(bool),
     /// To make this change in the open session alone, since the policy file has it that way already.
     SwitchHere(PolicyChange),
+    /// To choose the advisor's model.
+    PickAdvisor,
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -681,6 +693,8 @@ enum OnReturn {
     SwitchSearch(bool),
     /// To make this change in the open session alone, since the policy file has it that way already.
     SwitchHere(PolicyChange),
+    /// To choose the advisor's model.
+    PickAdvisor,
     /// To confirm removing or renaming a saved account.
     RetireAccount {
         address: KeyAddress,
@@ -1497,6 +1511,7 @@ impl SettingsPage {
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
             Some(OnReturn::SwitchHere(change)) => Asked::SwitchHere(change),
+            Some(OnReturn::PickAdvisor) => Asked::PickAdvisor,
             Some(OnReturn::RetireAccount {
                 address,
                 name,
@@ -2198,7 +2213,7 @@ fn settings_rows(
         .map_or("spacing by window height".to_owned(), |spacing| {
             format!("{} spacing", spacing_name(spacing))
         });
-    vec![
+    let mut rows = vec![
         web_search::settings_row(policy, file.search_problem.as_ref(), in_force),
         note_proposals(policy.extensions.notes.propose, in_force).settings_row(policy, in_force),
         Row {
@@ -2240,8 +2255,13 @@ fn settings_rows(
         model_outages::settings_row(policy, in_force),
         local_models::settings_row(policy, in_force),
         explorers(policy.explore, in_force).settings_row(policy, in_force),
-        advisor(policy, in_force).settings_row(policy, in_force),
-    ]
+    ];
+    rows.extend(advisor::settings_rows(
+        policy,
+        file.advisor.as_ref(),
+        in_force,
+    ));
+    rows
 }
 
 /// Whether checkpoints are on in the open session, and in new ones where they differ.
@@ -2944,6 +2964,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             skills: Vec::new(),
             hooks: Vec::new(),
+            advisor: None,
             search_problem: None,
             keys_go_to: "the key store".to_owned(),
         }
@@ -2963,6 +2984,7 @@ pub(crate) mod tests {
             has_outside_text: false,
             told_of: BTreeSet::new(),
             joining: BTreeSet::new(),
+            outdated: BTreeSet::new(),
             uncached_once: None,
             skills: Vec::new(),
             may_get_skills: true,

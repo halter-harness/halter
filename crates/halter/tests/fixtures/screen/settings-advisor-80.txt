@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      API keys        None
+      Appearance      Auto theme, spacing by window height
+      Model outages   Wait 1h
+      Local only      Off
+      Explorers       Off
+   ❯  Advisor         Off
+
+
+      Lets the model ask a stronger one for advice, three times a prompt at
+      most. The advisor's provider gets your messages, what ran and a diff of
+      what changed.
+
+      Choosing a model turns the advisor on. This session gets it from the
+      next prompt on, with the rest of policy.toml as it is now.
+
+      ↑ ↓      choose a row
+      return   choose the advisor's model
+      e        open policy.toml in your editor
+
+   esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
