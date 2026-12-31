@@ -1,16 +1,17 @@
 //! Turns a step into the one line the outline view shows for it: its mark, the start of its
 //! text, and how it ended at the right edge.
 
-use halter_core::event::ToolStatus;
+use halter_core::command_result::CommandVerdict;
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::command_words::result_words;
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::reply_text::unmarked;
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, reason, took};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, reason, took, verdict_mark};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -130,10 +131,16 @@ fn cut_off(theme: &Theme) -> Span<'static> {
 
 /// How a command ended, shortly: finished or failed, and how long it ran.
 fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
-    let (words, colour) = if end.passed {
+    let (words, colour) = if let Some(result) = &end.result {
+        let (mark, colour) = verdict_mark(result.verdict, theme);
+        let words = match (result.verdict, result.tests) {
+            // The exit code is left to the other views.
+            (CommandVerdict::Failed, None) => "failed".to_owned(),
+            _ => cut(&result_words(result), REASON_WIDTH),
+        };
+        (format!("{mark} {words}").trim_start().to_owned(), colour)
+    } else if end.passed {
         (format!("{} finished", marks::PASSED), theme.green)
-    } else if end.status == ToolStatus::Completed {
-        (format!("{} failed", marks::FAILED), theme.red)
     } else {
         let reason = reason(&end.output);
         // The time goes on in the same row, so a whole sentence loses its full stop.
@@ -196,6 +203,9 @@ fn step_line(
 
 #[cfg(test)]
 mod tests {
+    use halter_core::command_result::CommandResult;
+    use halter_core::event::ToolStatus;
+
     use super::*;
     use crate::ui::theme::DARK;
 
@@ -209,6 +219,10 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: format!("exit code {}\nF.", exit_code.unwrap_or_default()),
+            result: (status == ToolStatus::Completed)
+                .then_some(exit_code)
+                .flatten()
+                .map(|code| CommandResult::new("make", code, "")),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
             picture: None,
         }
@@ -274,6 +288,7 @@ mod tests {
     #[test]
     fn a_command_that_did_not_exit_says_why() {
         let end = StepEnd {
+            result: None,
             passed: false,
             status: ToolStatus::TimedOut,
             exit_code: None,
@@ -381,6 +396,7 @@ mod tests {
     #[test]
     fn a_long_reason_is_cut_so_the_command_still_shows() {
         let end = StepEnd {
+            result: None,
             passed: false,
             status: ToolStatus::Failed,
             exit_code: None,

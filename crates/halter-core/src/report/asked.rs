@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use crate::attached_files::without_called_skill;
+use crate::check_said::CheckSaid;
+use crate::command_result::CommandResult;
 use crate::event::{EndReason, Entry, Line};
-use crate::user_check::{Verdict, verdict};
 
 /// A message of the user's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub enum AskedAs {
         end: Option<EndReason>,
         /// What the last run of the check that ended in the prompt, after a reply of the model's,
         /// said of the work. None when there was no such run.
-        check: Option<Verdict>,
+        check: Option<CheckSaid>,
     },
     /// It came while a prompt ran.
     WhileItWorked,
@@ -42,6 +43,7 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
     let mut prompt = None;
     let mut has_replied = false;
+    let mut check_command = "";
     for line in lines {
         let (text, sent_as) = match &line.entry {
             Entry::PromptStarted { text, .. } => {
@@ -58,11 +60,20 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
                 has_replied = true;
                 continue;
             }
+            Entry::CheckStarted { command, .. } => {
+                check_command = command;
+                continue;
+            }
             Entry::CheckFinished {
-                status, exit_code, ..
+                status,
+                exit_code,
+                output,
+                ..
             } => {
                 if has_replied && let Some((_, check)) = running(&mut asked, prompt) {
-                    *check = Some(verdict(*status, *exit_code));
+                    let result =
+                        exit_code.map(|code| CommandResult::new(check_command, code, output));
+                    *check = Some(CheckSaid::new(*status, *exit_code, result));
                 }
                 continue;
             }
@@ -88,7 +99,7 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
 fn running(
     asked: &mut [Asked],
     prompt: Option<usize>,
-) -> Option<(&mut Option<EndReason>, &mut Option<Verdict>)> {
+) -> Option<(&mut Option<EndReason>, &mut Option<CheckSaid>)> {
     match &mut asked.get_mut(prompt?)?.sent_as {
         AskedAs::Prompt { end, check } => Some((end, check)),
         AskedAs::WhileItWorked => None,

@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use crate::command_result::CommandVerdict;
 use crate::event::{Entry, Line};
 use crate::job_ending::JobEnding;
+use crate::job_result::job_result;
 use crate::report::NeedsALook;
 
 /// A background job of a session.
@@ -69,14 +71,25 @@ pub(super) fn runs_as_jobs(
     let runs = reported_jobs(lines)
         .into_iter()
         .filter(|job| job.ending == Some(JobEnding::CutOff) || on_path.contains(&job.seq));
-    runs.map(|job| {
-        let ending = job.ending.filter(needs_a_look);
+    runs.map(move |job| {
+        let result = match job.ending {
+            Some(JobEnding::Exited {
+                exit_code: Some(code),
+                ..
+            }) => job_result(lines, job.job, code),
+            _ => None,
+        };
+        let tests_failed = result.is_some_and(|result| result.verdict == CommandVerdict::Failed);
+        let ending = job
+            .ending
+            .filter(|ending| tests_failed || needs_a_look(ending));
         let look = ending.map(|ending| NeedsALook::JobEnded {
             seq: job.seq,
             job: job.job,
             command: job.command.clone(),
             ending,
             ran_ms: job.ran_ms,
+            result,
         });
         (job.seq, job.command, look)
     })

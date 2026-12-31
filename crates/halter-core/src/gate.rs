@@ -7,6 +7,7 @@ use crate::approval::{Finding, UnreadableReason};
 use crate::command_walk::{Call, walk_command};
 use crate::database_wipe::CallText;
 use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list, verb_rules_out};
+use crate::granted_words::{as_written, keeps_its_variables, with_granted_words};
 use crate::policy::{PolicyRule, SourcedRule};
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
@@ -53,6 +54,37 @@ pub fn read_programs(command: &str) -> ProgramReading {
     ProgramReading {
         programs: walk.calls.into_iter().map(|call| call.words).collect(),
         unreadable: walk.unreadable,
+    }
+}
+
+/// Reads a command as [`read_command`] does, when it was given the credentials named in `granted`.
+/// Their variables count as known words where nothing in the command can have changed them.
+pub(crate) fn read_command_with(
+    command: &str,
+    granted: &[String],
+    rules: &[SourcedRule],
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Verdict {
+    let Some(known) = with_granted_words(command, granted) else {
+        return read_command(command, rules, environment);
+    };
+    if !keeps_its_variables(&walk_command(&known)) {
+        return read_command(command, rules, environment);
+    }
+    match read_command(&known, rules, environment) {
+        Verdict::Findings { findings } => Verdict::Findings {
+            findings: findings
+                .into_iter()
+                .map(|finding| match finding {
+                    Finding::Listed { effect, words } => Finding::Listed {
+                        effect,
+                        words: as_written(&words, granted),
+                    },
+                    other => other,
+                })
+                .collect(),
+        },
+        other => other,
     }
 }
 

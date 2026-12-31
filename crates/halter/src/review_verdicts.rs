@@ -9,7 +9,9 @@ use std::path::Path;
 use clap::ValueEnum;
 use halter_core::approval::Finding;
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::reviewer::{REVIEWER_INSTRUCTIONS, RequestForm, ReviewQuestion, measure_review};
+use halter_core::reviewer::{
+    REVIEWER_INSTRUCTIONS, RequestForm, ReviewQuestion, TWO_ANSWERS_INSTRUCTIONS, measure_review,
+};
 use serde::Deserialize;
 
 use crate::adapter::{Adapter, ForSession};
@@ -25,6 +27,8 @@ pub(crate) enum RequestFormChoice {
     Reason,
     /// A line naming the step each finding stopped, and an answer in the instructions' forms.
     StepNamed,
+    /// The same lines, and two answers that Halter's table turns into a ruling.
+    TwoAnswers,
 }
 
 impl From<RequestFormChoice> for RequestForm {
@@ -32,6 +36,7 @@ impl From<RequestFormChoice> for RequestForm {
         match choice {
             RequestFormChoice::Reason => RequestForm::Reason,
             RequestFormChoice::StepNamed => RequestForm::StepNamed,
+            RequestFormChoice::TwoAnswers => RequestForm::TwoAnswers,
         }
     }
 }
@@ -72,6 +77,7 @@ impl Line {
                 from: "the measurement".to_owned(),
             }],
             command,
+            own_step: None,
             folder: ".".to_owned(),
             allowed_hosts: None,
             denied: Vec::new(),
@@ -80,7 +86,7 @@ impl Line {
 }
 
 /// Puts each question read from standard input to the reviewer `profile_path` names, one at a
-/// time, under the instructions in `instructions_path` or Halter's own, with the request in
+/// time, under the instructions in `instructions_path` or Halter's own for that form, with the request in
 /// `form`, and prints a line for each as soon as it is answered. A reply later than the review
 /// time counts as no answer, with the tokens it had reported, as in a session.
 pub(crate) fn review_verdicts(
@@ -101,6 +107,7 @@ pub(crate) fn review_verdicts(
         Err(outcome) => return outcome,
     };
     let instructions = match instructions_path {
+        None if form == RequestForm::TwoAnswers => TWO_ANSWERS_INSTRUCTIONS.to_owned(),
         None => REVIEWER_INSTRUCTIONS.to_owned(),
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => text,

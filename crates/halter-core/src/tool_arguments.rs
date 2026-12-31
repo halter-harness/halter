@@ -156,7 +156,25 @@ pub(crate) fn option_values(
     values
 }
 
+/// Where the words stand that are options themselves, and no option's value.
+pub(crate) fn option_indexes(arguments: &[Word], options: &ValueOptions) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while let Some(word) = arguments.get(index) {
+        if word.as_deref() == Some("--") {
+            break;
+        }
+        let taken = word.as_deref().and_then(|text| option_value(text, options));
+        if taken.is_some() {
+            found.push(index);
+        }
+        index += if taken == Some(Taken::Next) { 2 } else { 1 };
+    }
+    found
+}
+
 /// What an option word does with the word after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taken {
     /// It holds its value, or takes none.
     Inline,
