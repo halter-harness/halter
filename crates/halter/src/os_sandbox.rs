@@ -11,7 +11,7 @@ use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{
-    HOOK_FOLDER_ENDING, SandboxProgram, SessionSandbox, WATCH_FOLDER_ENDING,
+    HOOK_FOLDER_ENDING, PUSH_FOLDER_ENDING, SandboxProgram, SessionSandbox, WATCH_FOLDER_ENDING,
 };
 use halter_core::sandbox::stand_in::remove_left_stand_ins;
 use halter_core::sandbox_setting::SandboxSetting;
@@ -194,7 +194,7 @@ fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str)
     }
 }
 
-/// What was left beside `temp`: the folder for the watch's markers, and from servers and hooks that
+/// What was left beside `temp`: the folders for the watch's markers and for the look at a push, and from servers and hooks that
 /// were killed their own folders and the sockets of the servers' proxies.
 fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let (Some(beside), Some(name)) = (temp.parent(), temp.file_name()) else {
@@ -203,13 +203,17 @@ fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let name = name.to_string_lossy();
     let of_hooks = format!("{name}{HOOK_FOLDER_ENDING}");
     let of_the_watch = format!("{name}{WATCH_FOLDER_ENDING}");
+    let of_a_push = format!("{name}{PUSH_FOLDER_ENDING}");
     let of_a_server = format!("{name}.mcp-");
     let entries = fs::read_dir(beside).into_iter().flatten().flatten();
     entries
         .filter(|entry| {
             let found = entry.file_name();
             let found = found.to_string_lossy();
-            found == of_hooks || found == of_the_watch || found.starts_with(&of_a_server)
+            found == of_hooks
+                || found == of_the_watch
+                || found == of_a_push
+                || found.starts_with(&of_a_server)
         })
         .map(|entry| entry.path())
         .collect()
@@ -476,6 +480,8 @@ mod tests {
             "s1.mcp-github/cache",
             "s1.hook",
             "s1.watch/markers",
+            "s1.push/project",
+            "s2.push",
             "s2.mcp-github",
             "s2.hook",
             "s10",
@@ -490,7 +496,10 @@ mod tests {
             .collect();
         left.sort();
         fs::remove_dir_all(&scratch).unwrap();
-        assert_eq!(left, ["s10", "s2.hook", "s2.mcp-github", "sessions"]);
+        assert_eq!(
+            left,
+            ["s10", "s2.hook", "s2.mcp-github", "s2.push", "sessions"]
+        );
     }
 
     #[test]

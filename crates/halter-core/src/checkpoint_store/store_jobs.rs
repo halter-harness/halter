@@ -55,6 +55,29 @@ pub enum StorePlace {
     Outside(PathBuf),
 }
 
+impl StorePlace {
+    /// The command that starts the halter binary's hidden `mode` here, or why there is none.
+    pub(crate) fn start(&self, mode: &str) -> Result<Command, String> {
+        Ok(match self {
+            StorePlace::Bubblewrap(bubblewrap) => {
+                let mut program = Command::new(bubblewrap.program());
+                program.args(bubblewrap.start_mode(mode)?.arguments());
+                program
+            }
+            StorePlace::Seatbelt(seatbelt) => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program.args(seatbelt.mode_arguments(mode));
+                program
+            }
+            StorePlace::Outside(entry) => {
+                let mut program = Command::new(entry);
+                program.arg(mode);
+                program
+            }
+        })
+    }
+}
+
 /// The jobs Halter has done on one store.
 ///
 /// A caller can rely on this for every job:
@@ -430,23 +453,7 @@ impl StoreJobs {
 
     /// The command that starts the snapshot mode in its place, or why there is none.
     fn program(&self) -> Result<Command, String> {
-        let mut program = match &self.place {
-            StorePlace::Bubblewrap(bubblewrap) => {
-                let mut program = Command::new(bubblewrap.program());
-                program.args(bubblewrap.start_mode(SNAPSHOT_MODE)?.arguments());
-                program
-            }
-            StorePlace::Seatbelt(seatbelt) => {
-                let mut program = Command::new(SANDBOX_EXEC);
-                program.args(seatbelt.mode_arguments(SNAPSHOT_MODE));
-                program
-            }
-            StorePlace::Outside(entry) => {
-                let mut program = Command::new(entry);
-                program.arg(SNAPSHOT_MODE);
-                program
-            }
-        };
+        let mut program = self.place.start(SNAPSHOT_MODE)?;
         program
             .arg("--git")
             .arg(&self.paths.git)
