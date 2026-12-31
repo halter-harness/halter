@@ -1105,6 +1105,11 @@ mod tests {
                    {"when": {"context": {"gt": 2000}}, "price": 7}"#,
                 vec![(0, 5.0), (2_000, 7.0)],
             ),
+            (
+                r#"{"when": {"context": {"gte": 1000}}, "price": 2},
+                   {"when": {"context": {"gt": 1000}}, "price": 3}"#,
+                vec![(0, 1.0), (999, 2.0), (1_000, 3.0)],
+            ),
             // A step at which nothing changes is none.
             (
                 r#"{"when": {"context": {"gt": 1000}}, "price": 1}"#,
