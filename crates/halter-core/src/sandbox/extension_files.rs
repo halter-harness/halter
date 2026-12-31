@@ -149,7 +149,6 @@ pub(crate) fn extension_files(
         workspace_access: access.unwrap_or(WorkspaceAccess::Writable),
         temp: temp.to_owned(),
         writable: Vec::new(),
-        apple_folders: Vec::new(),
         readable: shown,
         protected,
         hidden,
@@ -407,7 +406,6 @@ mod tests {
                     self.path("work/lock.json"),
                 ],
                 hidden: vec![self.path(".ssh"), self.path(".halter")],
-                apple_folders: Vec::new(),
             }
         }
 

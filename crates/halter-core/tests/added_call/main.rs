@@ -138,7 +138,6 @@ impl Scratch {
             sessions: self.path("halter/sessions"),
             profile: self.path("halter/profile.toml"),
             halter_home: self.path("halter"),
-            apple_folders: None,
         };
         SessionSandbox::new(
             SandboxProgram::Seatbelt {
@@ -654,6 +653,29 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
     assert_eq!(*addresses, ["https://example.org/?key=[CI_TOKEN]"]);
     assert_eq!(network.reached, ["[CI_TOKEN].example.org"]);
     assert_eq!(network.refused[0].host, "a.[CI_TOKEN].example.net");
+}
+
+#[tokio::test]
+async fn a_long_answer_shows_twice_as_much_where_the_conversation_can_grow() {
+    let scratch = Scratch::new();
+    let long = format!("{}{}", "a".repeat(20_000), "b".repeat(20_000));
+    let runner = StandIn::answering([text(&long)]);
+    let mut setup = scratch.setup(vec![issue_tool(&runner)]);
+    setup.profile.model.window_tokens = Some(200_000);
+
+    let (lines, _) = run(setup, vec![vec![issue("call_1")]]).await;
+
+    let shown = &results(&lines)[0].1;
+    let start = format!(
+        "{}\n[{} bytes left out.",
+        "a".repeat(16_384),
+        40_000 - 32_768
+    );
+    assert!(shown.starts_with(&start), "{shown}");
+    assert!(
+        shown.ends_with(&format!("]\n{}", "b".repeat(16_384))),
+        "{shown}"
+    );
 }
 
 #[tokio::test]

@@ -984,7 +984,6 @@ mod tests {
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
-            apple_folders: Vec::new(),
         }
     }
 

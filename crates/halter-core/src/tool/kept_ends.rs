@@ -2,12 +2,30 @@
 
 use crate::tool::error_lines::ErrorLines;
 
-/// How much of the start and of the end of an output is kept.
+/// How much of the start and of the end of an output is kept, unless more is asked for.
 pub(crate) const KEPT_BYTES: usize = 8 * 1024;
 
-/// The first and the last `KEPT_BYTES` of a stream.
-#[derive(Debug, Default)]
+/// How much is kept of each in a session with room for it.
+const KEPT_BYTES_WITH_ROOM: usize = 16 * 1024;
+
+/// The fewest tokens a conversation must be able to grow to for that. Ten outputs at their longest
+/// take about 80,000 tokens, so a smaller one would be full after a few.
+const ENOUGH_TOKENS: u64 = 128_000;
+
+/// How much of the start and of the end of an output is kept in a conversation that can grow to
+/// `most_tokens`, or to a size that nobody knows.
+pub(crate) fn kept_bytes_for(most_tokens: Option<u64>) -> usize {
+    if most_tokens.is_some_and(|tokens| tokens >= ENOUGH_TOKENS) {
+        KEPT_BYTES_WITH_ROOM
+    } else {
+        KEPT_BYTES
+    }
+}
+
+/// The first and the last bytes of a stream, as many of each as it was made to keep.
+#[derive(Debug)]
 pub(crate) struct KeptEnds {
+    kept_bytes: usize,
     head: Vec<u8>,
     // The last bytes after the head, oldest first once rotated by `start`.
     tail: Vec<u8>,
@@ -30,28 +48,46 @@ pub(crate) struct Shown {
     pub(crate) end: String,
 }
 
+impl Default for KeptEnds {
+    fn default() -> KeptEnds {
+        KeptEnds::keeping(KEPT_BYTES)
+    }
+}
+
 impl KeptEnds {
+    /// Keeps the first and the last `kept_bytes` of a stream.
+    pub(crate) fn keeping(kept_bytes: usize) -> KeptEnds {
+        KeptEnds {
+            kept_bytes,
+            head: Vec::new(),
+            tail: Vec::new(),
+            start: 0,
+            total: 0,
+            errors: ErrorLines::default(),
+        }
+    }
+
     /// Takes the next bytes of the stream.
     pub(crate) fn push(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
-        let room = KEPT_BYTES - self.head.len();
+        let room = self.kept_bytes - self.head.len();
         let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
         self.head.extend_from_slice(to_head);
         bytes = rest;
         self.errors.push(bytes);
-        if bytes.len() >= KEPT_BYTES {
+        if bytes.len() >= self.kept_bytes {
             self.tail.clear();
             self.tail
-                .extend_from_slice(&bytes[bytes.len() - KEPT_BYTES..]);
+                .extend_from_slice(&bytes[bytes.len() - self.kept_bytes..]);
             self.start = 0;
             return;
         }
         for &byte in bytes {
-            if self.tail.len() < KEPT_BYTES {
+            if self.tail.len() < self.kept_bytes {
                 self.tail.push(byte);
             } else {
                 self.tail[self.start] = byte;
-                self.start = (self.start + 1) % KEPT_BYTES;
+                self.start = (self.start + 1) % self.kept_bytes;
             }
         }
     }

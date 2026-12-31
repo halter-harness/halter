@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::model::{Effort, Provider};
-use halter_core::profile::{Prices, Profile};
+use halter_core::profile::{LongPromptPrices, Prices, Profile};
 use halter_core::saved_model::{SaveModelError, Saved, save_model};
 use jiff::Timestamp;
 
@@ -175,6 +175,62 @@ fn another_effort_of_the_saved_model_changes_only_that() {
 }
 
 #[test]
+fn the_prices_of_long_prompts_come_and_go_with_their_model() {
+    let folder = Folder::with(PROFILE);
+    let mut to = claude();
+    let prices = Prices {
+        input: 0.1,
+        output: 0.5,
+        cache_read: 0.01,
+        cache_write: 0.125,
+        long_prompts: vec![LongPromptPrices {
+            over_tokens: 100_000,
+            input: 0.5,
+            output: 2.5,
+            cache_read: 0.05,
+            cache_write: 0.625,
+        }],
+    };
+    to.price_usd_per_million_tokens = Some(prices.clone());
+    let saved = |to: &Profile| {
+        let saved = Profile::from_toml(&folder.save(to, None)).unwrap();
+        saved.price_usd_per_million_tokens
+    };
+    assert_eq!(saved(&to), Some(prices));
+
+    "claude-example-6".clone_into(&mut to.model.id);
+    let same_for_all = Prices {
+        input: 1.0,
+        output: 5.0,
+        cache_read: 0.1,
+        cache_write: 1.25,
+        long_prompts: Vec::new(),
+    };
+    to.price_usd_per_million_tokens = Some(same_for_all.clone());
+    assert_eq!(saved(&to), Some(same_for_all));
+}
+
+#[test]
+fn prices_of_long_prompts_under_headings_of_their_own_are_left_to_the_user() {
+    let text = format!(
+        "{PROFILE}\n[[price_usd_per_million_tokens.long_prompts]]\nover_tokens = 1000\n\
+         input = 2.0\noutput = 4.0\ncache_read = 0.2\ncache_write = 2.0\n"
+    );
+    let folder = Folder::with(&text);
+    let without_prices = claude();
+    let mut with_long_prompts = Profile::from_toml(&text).unwrap();
+    "example-model-2".clone_into(&mut with_long_prompts.model.id);
+    for to in [without_prices, with_long_prompts] {
+        let refused = block_on(save_model(&folder.file(), &to, None, &clock()));
+        assert!(
+            matches!(refused, Err(SaveModelError::Layout(_))),
+            "{refused:?}"
+        );
+        assert_eq!(folder.text(), text);
+    }
+}
+
+#[test]
 fn a_model_with_facts_of_its_own_brings_them_along() {
     let folder = Folder::with(
         "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"claude-example-5\"\neffort = \"high\"\n",
@@ -187,8 +243,9 @@ fn a_model_with_facts_of_its_own_brings_them_along() {
         output: 0.5,
         cache_read: 0.0,
         cache_write: 0.0,
+        long_prompts: Vec::new(),
     };
-    to.price_usd_per_million_tokens = Some(free);
+    to.price_usd_per_million_tokens = Some(free.clone());
     let text = folder.save(&to, None);
     let saved = Profile::from_toml(&text).unwrap();
     assert_eq!(saved.price_usd_per_million_tokens, Some(free));

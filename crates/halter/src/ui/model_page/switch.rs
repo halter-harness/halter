@@ -269,8 +269,9 @@ impl SwitchPage {
 
     /// What it costs per million tokens to read what is in no cache yet.
     fn price(&self) -> Option<f64> {
+        let prices = self.picked.prices.as_ref()?;
+        let prices = prices.for_a_prompt_of(self.sent().unwrap_or(0));
         // A provider that charges nothing extra for a write may list no price for it.
-        let prices = self.picked.prices?;
         Some(prices.input.max(prices.cache_write))
     }
 
@@ -537,6 +538,8 @@ mod tests {
     use halter_core::session::Event;
     use serde_json::json;
 
+    use halter_core::profile::LongPromptPrices;
+
     use super::*;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::made_up_choices;
@@ -595,6 +598,7 @@ mod tests {
                 output: 9.0,
                 cache_read: 0.1,
                 cache_write: 0.0,
+                long_prompts: Vec::new(),
             });
             assert_eq!(page(picked.clone(), &record(9_820)).short_length(), says);
         }
@@ -612,6 +616,7 @@ mod tests {
                     output: 9.0,
                     cache_read: 0.1,
                     cache_write: 0.0,
+                    long_prompts: Vec::new(),
                 })
                 .input = input;
             assert_eq!(page(picked.clone(), &record(0)[..3]).short_length(), says);
@@ -673,6 +678,7 @@ mod tests {
                 output: 9.0,
                 cache_read: 0.1,
                 cache_write: 0.0,
+                long_prompts: Vec::new(),
             });
             page(picked, &lines)
         };
@@ -791,6 +797,7 @@ mod tests {
                 output: 9.0,
                 cache_read: 0.1,
                 cache_write,
+                long_prompts: Vec::new(),
             })
         };
         let mut picked = picked();
@@ -808,6 +815,18 @@ mod tests {
             );
             assert!(words.contains(says), "{words}");
         }
+        // 9,820 tokens and the reply's 180 are past the length from which others count.
+        picked.prices = prices(1.0, 2.0);
+        let known = picked.prices.as_mut().unwrap();
+        known.long_prompts.push(LongPromptPrices {
+            over_tokens: 9_999,
+            input: 3.0,
+            output: 9.0,
+            cache_read: 0.1,
+            cache_write: 0.0,
+        });
+        let words = page(picked.clone(), &record(9_820)).length();
+        assert!(words.contains("costs about $0.0300."), "{words}");
         // 9,820 tokens and the last reply at 290 tokens/s, rounded up.
         picked.prices = prices(0.0, 0.0);
         picked.speed = Some(ModelSpeed {
