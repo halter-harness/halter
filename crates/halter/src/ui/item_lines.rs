@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
+use crate::ui::comment_rows::{Writer, prompt_rows};
 use crate::ui::end_block::end_block;
 use crate::ui::failure_reason::failure_reason;
 use crate::ui::item_shape::{Gap, Shape};
@@ -600,14 +601,14 @@ fn band(
 ) -> Vec<Line<'static>> {
     let padding = usize::from(spacing.padding());
     let mut lines = vec![band_row(String::new(), width, theme); padding];
-    lines.extend(
-        wrap(&plain(text), band_words_width(width))
-            .into_iter()
-            .map(|words| band_row(words, width, theme)),
-    );
+    let quiet = Style::new().fg(theme.quiet);
+    let rows = prompt_rows(text, band_words_width(width)).into_iter();
+    lines.extend(rows.map(|(writer, words)| match writer {
+        Writer::User => band_row(words, width, theme),
+        Writer::Other => styled_band_row(words, quiet, width, theme),
+    }));
     if !files.is_empty() {
         lines.extend(vec![band_row(String::new(), width, theme); padding]);
-        let quiet = Style::new().fg(theme.quiet);
         lines.extend(
             sent_rows(files, band_words_width(width))
                 .into_iter()

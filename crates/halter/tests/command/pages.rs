@@ -110,6 +110,7 @@ struct OpenPage {
     port: u16,
     path: String,
     cookie: String,
+    secret: String,
 }
 
 impl OpenPage {
@@ -131,7 +132,28 @@ fn followed(place: &Path) -> OpenPage {
         port,
         path: format!("/page/{}", between("/page/", "\"")),
         cookie: between("set-cookie: ", ";"),
+        secret: between("data-secret=\"", "\""),
     }
+}
+
+/// What the server answers when `page` sends it `comments`.
+fn send_comments(page: &OpenPage, comments: &str) -> io::Result<String> {
+    let OpenPage {
+        port,
+        path,
+        cookie,
+        secret,
+    } = page;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, *port))?;
+    write!(
+        stream,
+        "POST {path}/comments HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\
+         Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Dest: empty\r\nX-Halter: {secret}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+         {comments}",
+        comments.len()
+    )?;
+    io::read_to_string(stream)
 }
 
 /// Halter at the terminal of a user with a desktop. A file it opens is named in the given file.
@@ -224,6 +246,42 @@ fn an_open_page_goes_on_when_the_session_opens_again_on_another_model() {
     assert!(shown.contains("data-version=\"2\""), "{shown}");
     assert!(!opened.exists(), "it opened a second tab");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn comments_on_a_page_are_the_next_prompt() {
+    let write = "printf '# Three agents\\n\\nThe gap grew.\\n' > \"$HALTER_PAGES/report.md\"";
+    let show = json!({"path": "$HALTER_PAGES/report.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": write})),
+        tool_call("call_2", "show", &show),
+        text("It is there."),
+        text("I read them."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let (mut halter, opened) = on_a_desktop(&scratch, &[]);
+    halter.press("write a report\r");
+    let (_, page) = browser_comes(&mut halter, &opened);
+    halter.written.wait_for("It is there.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    halter.press("half a thought");
+    let comments = r#"{"version":1,"comments":[
+        {"quote":"The gap grew.","words":"Say when."},{"quote":null,"words":"Shorter."}]}"#;
+    let answer = send_comments(&page, comments).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    halter.written.wait_for("I read them.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    let messages = server.requests()[3].body["messages"].clone();
+    let last = messages.as_array().unwrap().last().unwrap().clone();
+    let prompt = "[1] Say when.\n\n[2] Shorter.\n\n<commented_page version=\"1\">\n\
+                  \"Three agents\"\n[1] is on \"The gap grew.\"\n[2] is on the whole page\n\
+                  </commented_page>";
+    assert_eq!(last, json!({"role": "user", "content": prompt}));
+    // What the user was typing is still in the box, so the first key empties it.
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 

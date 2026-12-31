@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use halter_core::active_path::active_path;
 use halter_core::attached_files::{Attached, with_attached};
 use halter_core::called_skill::with_skill;
+use halter_core::page_comments::{PageComment, PageComments};
 use halter_core::user_words::user_words;
 use serde_json::{Value, json};
 
@@ -40,6 +41,33 @@ fn the_users_words_stand_whole_and_in_order_with_nothing_of_halters() {
     assert!(words.text.ends_with("Add no dependency.\n"));
     let none = user_words(&path, 0, 1_000, &BTreeSet::new());
     assert_eq!((none.text.as_str(), none.messages), ("", 0));
+}
+
+#[test]
+fn what_a_comment_on_a_page_is_on_stays_beside_the_users_words() {
+    let all = PageComments {
+        title: "Report".to_owned(),
+        version: 2,
+        comments: vec![PageComment {
+            quote: Some("The gap grew".to_owned()),
+            words: "Say when.".to_owned(),
+        }],
+    };
+    let prompt = all.prompt();
+    let mut record = Record::new();
+    record.prompt(&prompt);
+    let (whole, _) = written(&record, 1_000, &[]);
+    let page = "<commented_page version=\"2\">\n\"Report\"\n[1] is on \"The gap grew\"\n\
+        </commented_page>";
+    let heading = "What the user wrote, word for word\n";
+    assert_eq!(whole, format!("{heading}#1 [1] Say when.\n{page}\n"));
+
+    let (cut, _) = written(&record, 40, &[1]);
+    assert!(cut.starts_with(&format!("{heading}#1 [1] Say when.\n<commented_page")));
+    assert!(
+        cut.contains("characters left out. All of it is in $HALTER_OUTPUTS/1.txt]"),
+        "{cut}"
+    );
 }
 
 #[test]
