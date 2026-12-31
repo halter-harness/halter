@@ -1161,6 +1161,15 @@ mod tests {
                 1.0,
                 vec!["[Sat, Sun] 00:00-24:00 x2".to_owned()],
             ),
+            (
+                r#"{"when": {"any": [{"utc_hours": {"lt": "02:00"}}, {"utc_hours": {"gte": "23:00"}}]},
+                    "factor": 2}"#,
+                1.0,
+                vec![
+                    format!("{all} 00:00-02:00 x2"),
+                    format!("{all} 23:00-24:00 x2"),
+                ],
+            ),
             // Two that hold at once count together.
             (
                 r#"{"when": {"utc_hours": {"lt": "02:00"}}, "factor": 2},
