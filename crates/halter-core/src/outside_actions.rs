@@ -12,6 +12,7 @@ use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
 use crate::open_folders::opened_in;
 use crate::page_store::PAGES_VARIABLE;
+use crate::push::push_tool::push_as_a_server_call;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
 use crate::sandbox_setting::SandboxSetting;
 use crate::show_tool::SHOW;
@@ -107,6 +108,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     && words.on(name) != Some(ToolWord::Read)
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
+                }
+                if let Some(push) = push_as_a_server_call(name, input) {
+                    calling = Some((call_id, sent(line.seq, &push, allowed_when_asked)));
                 }
             }
             Entry::ToolCallFinished {
@@ -1215,6 +1219,24 @@ mod tests {
         assert_eq!(names_it(vec![command(), opens.clone()], 0), 0);
         // The command ran before the line.
         assert_eq!(names_it(vec![opens, command()], 3), 0);
+    }
+
+    #[test]
+    fn a_push_is_named_with_its_branch_unless_it_was_never_sent() {
+        let pushed = |status: &str, took: Option<u64>| {
+            let mut call = started("c1", &json!({"branch": "fix"}));
+            call["name"] = json!("push");
+            let mut end = finished("c1", status, &[]);
+            end["duration_ms"] = json!(took);
+            reach(vec![call, end]).outside_calls
+        };
+        let [call] = &pushed("completed", Some(5))[..] else {
+            panic!("one push was made");
+        };
+        assert_eq!(call.server.name, "GitHub");
+        assert_eq!(call.server.tool, "push of fix to origin");
+        assert_eq!(call.outcome, CallOutcome::Done);
+        assert_eq!(pushed("failed", None), []);
     }
 
     #[test]

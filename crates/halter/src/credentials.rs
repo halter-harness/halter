@@ -29,7 +29,7 @@ impl Credentials {
         Credentials::with_store(stored_keys(SandboxSetting::Os))
     }
 
-    fn with_store(store: Option<KeyStore>) -> Credentials {
+    pub(crate) fn with_store(store: Option<KeyStore>) -> Credentials {
         Credentials {
             store,
             stored: Arc::default(),

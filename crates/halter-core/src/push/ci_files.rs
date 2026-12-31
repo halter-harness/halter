@@ -1,15 +1,18 @@
 //! Knows the files of a project that a CI server goes by.
 
 /// The folders whose every file counts.
-pub(crate) const CI_FOLDERS: [&str; 4] = [
+pub(crate) const CI_FOLDERS: [&str; 7] = [
     ".github/workflows",
     ".github/actions",
     ".circleci",
     ".buildkite",
+    ".semaphore",
+    ".woodpecker",
+    ".gitlab/ci",
 ];
 
 /// The files that count.
-pub(crate) const CI_FILES: [&str; 11] = [
+pub(crate) const CI_FILES: [&str; 20] = [
     ".travis.yml",
     ".appveyor.yml",
     "appveyor.yml",
@@ -21,6 +24,15 @@ pub(crate) const CI_FILES: [&str; 11] = [
     "bitbucket-pipelines.yml",
     "cloudbuild.yaml",
     "Jenkinsfile",
+    ".travis.yaml",
+    ".cirrus.star",
+    ".drone.yaml",
+    ".drone.star",
+    ".woodpecker.yaml",
+    "azure-pipelines.yaml",
+    "buildkite.yml",
+    "cloudbuild.yml",
+    "cloudbuild.json",
 ];
 
 /// Whether a CI server can go by the file at `path`, from the top of the project on.
@@ -52,6 +64,9 @@ mod tests {
             (".github/actions/build/action.yml", true),
             (".circleci/config.yml", true),
             ("Jenkinsfile", true),
+            (".semaphore/semaphore.yml", true),
+            (".woodpecker/build.yaml", true),
+            ("cloudbuild.yml", true),
             // One that is a link or a file where the folder should be.
             (".github/workflows", true),
             (".github/workflows-old/test.yml", false),

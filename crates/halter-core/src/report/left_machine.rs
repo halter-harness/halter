@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::event::{CalledServer, Entry, Line};
 use crate::helper_run::HelperRole;
 use crate::outside_actions::outside_reach;
+use crate::push::push_tool::push_as_a_server_call;
 use crate::tool_findings::never_sent;
 use crate::web_tools::WebTool;
 
@@ -39,7 +40,7 @@ pub struct Reaching {
 pub enum ReachedBy {
     /// A command, also one that ran as a background job, or a run of the user's check.
     Command(String),
-    /// A call to a tool of an MCP server.
+    /// A call to a tool of an MCP server, or a push to GitHub.
     Server(CalledServer),
     /// One of Halter's own web tools.
     Web(WebTool),
@@ -91,15 +92,23 @@ fn questions_to_the_advisor(lines: &[Line]) -> impl Iterator<Item = Reaching> {
     })
 }
 
-/// The calls to MCP servers that reached a host, and the web tools' calls that were sent.
+/// The calls to MCP servers that reached a host, the pushes to GitHub and the web tools' calls that
+/// were sent.
 fn tool_calls(lines: &[Line]) -> Vec<Reaching> {
     let mut calls = Vec::new();
     // Calls run one at a time, so a result belongs to the call that started last.
     let mut started = None;
     for line in lines {
         match &line.entry {
-            Entry::ToolCallStarted { name, server, .. } => {
-                let by = server.clone().map(ReachedBy::Server);
+            Entry::ToolCallStarted {
+                name,
+                server,
+                input,
+                ..
+            } => {
+                let server = server.clone();
+                let server = server.or_else(|| push_as_a_server_call(name, input));
+                let by = server.map(ReachedBy::Server);
                 let by = by.or_else(|| WebTool::named(name).map(ReachedBy::Web));
                 started = by.map(|by| (line.seq, by));
             }

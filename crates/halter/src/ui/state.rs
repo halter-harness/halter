@@ -56,6 +56,7 @@ use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::{ModelSettings, Profile};
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::push::push_tool::PUSH;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
@@ -2128,6 +2129,8 @@ impl State {
             VIEW => format!("{name} {}", asked_for(input)),
             SHOW => format!("{name} {}", show_tool::asked_for(input)),
             COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
+            PUSH if input["force"] == true => format!("{name} {} with force", text("branch")),
+            PUSH => format!("{name} {}", text("branch")),
             _ => format!("{name} {input}"),
         };
         Item::Command {
@@ -7349,6 +7352,16 @@ mod tests {
                 COPY_OUT,
                 json!({"from": "report.md", "to": "~/Desktop/report.md"}),
                 "copy_out report.md to ~/Desktop/report.md",
+            ),
+            (
+                PUSH,
+                json!({"branch": "fix-dates", "force": false}),
+                "push fix-dates",
+            ),
+            (
+                PUSH,
+                json!({"branch": "fix-dates", "force": true}),
+                "push fix-dates with force",
             ),
         ] {
             let mut state = working();

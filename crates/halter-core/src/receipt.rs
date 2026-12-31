@@ -238,7 +238,8 @@ pub struct OutsideAction {
     pub cut_off: bool,
 }
 
-/// A call to an MCP server's tool that may have changed something outside the workspace.
+/// A call to an MCP server's tool, or a push to GitHub, that may have changed something outside the
+/// workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutsideCall {
     /// The `seq` of the call's `tool_call_started` line.
