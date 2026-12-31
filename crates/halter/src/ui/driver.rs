@@ -345,7 +345,7 @@ fn look_at_jobs(
         return false;
     };
     let outputs = sessions.join(&facts.session_id).join(OUTPUTS_FOLDER);
-    state.look_at_jobs(&outputs, &facts.workspace, now)
+    state.look_at_jobs(&outputs, now)
 }
 
 /// Does what the last key asked of the screen itself, if anything.

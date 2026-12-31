@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use halter_core::job_ending::JobEnding;
 use halter_core::newest_job_output::job_output_size;
-use halter_core::sandbox::stand_in::is_stand_in;
 use halter_core::unseen_characters::with_unseen_written_out;
 use jiff::Timestamp;
 use nix::sys::signal::Signal;
@@ -52,8 +51,6 @@ pub(crate) struct JobsPage {
     stopping: BTreeSet<u32>,
     /// The output of the chosen job, while that is shown.
     output: Option<ShownOutput>,
-    /// Whether an empty file of Halter's stands in the project where `.halter` would be.
-    has_stand_in: bool,
     read_at: Option<Timestamp>,
 }
 
@@ -92,7 +89,6 @@ impl JobsPage {
             sizes: BTreeMap::new(),
             stopping: BTreeSet::new(),
             output: None,
-            has_stand_in: false,
             read_at: None,
         }
     }
@@ -115,9 +111,9 @@ impl JobsPage {
         self.jobs.iter().any(|job| job.end.is_none())
     }
 
-    /// Looks at what the jobs have printed into the session's `outputs` folder, and at the project
-    /// in `workspace`, unless it did so just before `now`. Says whether it did.
-    pub(crate) fn look(&mut self, outputs: &Path, workspace: &Path, now: Timestamp) -> bool {
+    /// Looks at what the jobs have printed into the session's `outputs` folder, unless it did so
+    /// just before `now`. Says whether it did.
+    pub(crate) fn look(&mut self, outputs: &Path, now: Timestamp) -> bool {
         let is_fresh = |read_at: Timestamp| {
             let ago = Duration::try_from(now.duration_since(read_at));
             ago.is_ok_and(|ago| ago < READ_AGAIN_AFTER)
@@ -136,7 +132,6 @@ impl JobsPage {
             .filter(|job| job.end.is_none())
             .filter_map(|job| Some((job.number, job_output_size(outputs, job.number).ok()?)))
             .collect();
-        self.has_stand_in = is_stand_in(&workspace.join(".halter"));
         if let (Some(output), Some(job)) = (&mut self.output, self.jobs.get(self.chosen)) {
             output.read(outputs, job.number);
         }
@@ -370,11 +365,14 @@ impl JobsPage {
         lines.extend(self.table(now, width, theme));
         let first_job = 3;
         let chosen = first_job + self.chosen;
-        for group in self.notes() {
+        let addresses = self.addresses();
+        if !addresses.is_empty() {
             lines.extend([Line::default(), Line::default()]);
-            for note in group {
-                lines.extend(said(&note, width, quiet));
-            }
+            let reach = "The page runs in your browser, which can reach any site.";
+            lines.extend(said(reach, width, quiet));
+        }
+        for address in addresses {
+            lines.extend(said(&address, width, quiet));
         }
         PageRows {
             lines: lines.into(),
@@ -382,28 +380,13 @@ impl JobsPage {
         }
     }
 
-    /// What there is to say under the table while jobs run, in groups.
-    fn notes(&self) -> Vec<Vec<String>> {
-        let running = || self.jobs.iter().filter(|job| job.end.is_none());
-        let addresses: Vec<String> = running()
+    /// Where the jobs that run can be reached, each as a sentence.
+    fn addresses(&self) -> Vec<String> {
+        let running = self.jobs.iter().filter(|job| job.end.is_none());
+        running
             .flat_map(|job| job.ports.iter().map(move |port| (job.number, port)))
             .map(|(job, port)| format!("Job {job} is at http://localhost:{port}"))
-            .collect();
-        let mut groups = Vec::new();
-        if !addresses.is_empty() {
-            let mut group =
-                vec!["The page runs in your browser, which can reach any site.".to_owned()];
-            group.extend(addresses);
-            groups.push(group);
-        }
-        if self.has_stand_in && self.counting() {
-            groups.push(vec![
-                "The empty file .halter in your project is Halter's. It goes away with the last \
-                 job, so don't commit it."
-                    .to_owned(),
-            ]);
-        }
-        groups
+            .collect()
     }
 
     /// The table with its heading. Where the window has no room for every column, the output goes
@@ -753,11 +736,11 @@ mod tests {
         let quarter = Duration::from_millis(250);
         let mut page = JobsPage::new(vec![job(1, None)]);
         page.take_key(KeyCode::Enter);
-        assert!(page.look(&scratch.0, &scratch.0, at(1)));
+        assert!(page.look(&scratch.0, at(1)));
         assert!(text(&mut page, 1).contains("It has printed nothing so far."));
         scratch.write("job-1.txt", "10%\r20%\rready\n");
-        assert!(!page.look(&scratch.0, &scratch.0, at(1)));
-        assert!(page.look(&scratch.0, &scratch.0, at(1) + quarter));
+        assert!(!page.look(&scratch.0, at(1)));
+        assert!(page.look(&scratch.0, at(1) + quarter));
         let shown = text(&mut page, 2);
         assert!(
             shown.contains("running for 2s, 14 bytes of output"),
@@ -767,14 +750,14 @@ mod tests {
 
         page.changed(vec![job(1, Some(JobEnding::StoppedByUser))]);
         scratch.write("job-1.txt", "bye\n");
-        assert!(page.look(&scratch.0, &scratch.0, at(3)));
+        assert!(page.look(&scratch.0, at(3)));
         let shown = text(&mut page, 9);
         assert!(
             shown.contains("stopped by you after 3m 12s, 10 bytes"),
             "{shown}"
         );
         assert!(shown.ends_with("\nbye"), "{shown}");
-        assert!(!page.look(&scratch.0, &scratch.0, at(9)));
+        assert!(!page.look(&scratch.0, at(9)));
     }
 
     #[test]
@@ -783,7 +766,7 @@ mod tests {
         scratch.write("job-1.txt", "one\n");
         let mut page = JobsPage::new(vec![job(1, None)]);
         page.take_key(KeyCode::Enter);
-        page.look(&scratch.0, &scratch.0, at(1));
+        page.look(&scratch.0, at(1));
         assert!(page.follows_the_end());
         for up in [KeyCode::Up, KeyCode::PageUp] {
             page.take_key(KeyCode::End);
@@ -791,22 +774,22 @@ mod tests {
             assert!(!page.follows_the_end());
         }
         scratch.write("job-1.txt", "one\ntwo\n");
-        page.look(&scratch.0, &scratch.0, at(2));
+        page.look(&scratch.0, at(2));
         assert!(text(&mut page, 2).ends_with("one"));
         page.drawn(false);
         assert!(!page.follows_the_end());
         page.drawn(true);
         assert!(page.follows_the_end(), "the user came back to the end");
-        page.look(&scratch.0, &scratch.0, at(3));
+        page.look(&scratch.0, at(3));
         assert!(text(&mut page, 3).ends_with("two"));
 
         page.take_key(KeyCode::Up);
         scratch.write("job-1.txt", "one\ntwo\nthree\n");
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
-        page.look(&scratch.0, &scratch.0, at(4));
+        page.look(&scratch.0, at(4));
         assert!(text(&mut page, 4).ends_with("two"));
         page.take_key(KeyCode::End);
-        assert!(page.look(&scratch.0, &scratch.0, at(5)));
+        assert!(page.look(&scratch.0, at(5)));
         assert!(text(&mut page, 5).ends_with("three"));
     }
 
@@ -815,7 +798,7 @@ mod tests {
         let scratch = Scratch::new("whole");
         let mut page = JobsPage::new(vec![job(1, Some(JobEnding::CutOff))]);
         page.take_key(KeyCode::Enter);
-        page.look(&scratch.0, &scratch.0, at(1));
+        page.look(&scratch.0, at(1));
         assert!(text(&mut page, 1).contains("No output was saved."));
 
         let mut silent = job(1, Some(JobEnding::CutOff));
@@ -825,13 +808,13 @@ mod tests {
 
         fs::create_dir(scratch.0.join("job-1.txt")).unwrap();
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
-        page.look(&scratch.0, &scratch.0, at(2));
+        page.look(&scratch.0, at(2));
         assert!(text(&mut page, 2).contains("Halter can't read the output: "));
         fs::remove_dir(scratch.0.join("job-1.txt")).unwrap();
 
         scratch.write("job-1.txt", &"a line\n".repeat(40_000));
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
-        page.look(&scratch.0, &scratch.0, at(3));
+        page.look(&scratch.0, at(3));
         let shown = text(&mut page, 3);
         assert!(shown.contains("Only the newest part is shown here."));
         let lines = shown.matches("a line").count();
@@ -839,37 +822,17 @@ mod tests {
 
         scratch.write("job-1.not-saved.txt", "the disk is nearly full");
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
-        page.look(&scratch.0, &scratch.0, at(4));
+        page.look(&scratch.0, at(4));
         let shown = text(&mut page, 4);
         let why = "What it printed after this is not saved: the disk is nearly full.";
         assert!(shown.contains(why), "{shown}");
         fs::remove_file(scratch.0.join("job-1.txt")).unwrap();
         page.changed(vec![job(1, None)]);
-        page.look(&scratch.0, &scratch.0, at(5));
+        page.look(&scratch.0, at(5));
         let shown = text(&mut page, 5);
         assert!(
             shown.contains("The output is not saved: the disk"),
             "{shown}"
         );
-    }
-
-    #[test]
-    fn halters_empty_file_is_named_only_while_a_job_keeps_it() {
-        let scratch = Scratch::new("stand-in");
-        scratch.write(".halter", "");
-        let mut page = JobsPage::new(vec![job(1, None)]);
-        page.look(&scratch.0, &scratch.0, at(1));
-        assert!(
-            !text(&mut page, 1).contains(".halter"),
-            "the user can write it"
-        );
-        let file = scratch.0.join(".halter");
-        let mut permissions = file.metadata().unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&file, permissions).unwrap();
-        page.look(&scratch.0, &scratch.0, at(2));
-        assert!(text(&mut page, 2).contains("The empty file .halter"));
-        page.changed(vec![job(1, Some(JobEnding::StoppedByUser))]);
-        assert!(!text(&mut page, 2).contains(".halter"));
     }
 }

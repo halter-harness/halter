@@ -24,6 +24,10 @@ use crate::sha256::sha256_hex;
 /// one left behind would break Git and the project's rules. Elsewhere it could be the user's own.
 const NEVER_THE_USERS: [&str; 3] = [".git", ".halter", "HEAD"];
 
+/// The places in a workspace where the stand-in is an empty folder. Git passes over one, where it stops
+/// at a file: `git add -A` fails at the device that is bound over it.
+pub(crate) const STAND_IN_FOLDERS: [&str; 2] = [".git", ".halter"];
+
 /// The lock every sandbox in one workspace holds while its stand-ins are in use.
 ///
 /// It is a file in Halter's home, which commands cannot see, so no command can hold it. Two
@@ -72,6 +76,12 @@ impl StandInLock {
         let file = self.open()?;
         file.lock_shared()?;
         Ok(HeldStandIns(ManuallyDrop::new(file)))
+    }
+
+    /// Whether no sandbox holds the lock.
+    #[cfg(test)]
+    pub(crate) fn is_free(&self) -> bool {
+        self.open().is_ok_and(|file| file.try_lock().is_ok())
     }
 
     fn open(&self) -> io::Result<File> {
@@ -198,16 +208,14 @@ pub(crate) fn open_parent_to_owner(path: &Path) {
     }
 }
 
-/// Makes an empty folder at the missing `git`, the `.git` of a workspace, for a sandbox that closes
-/// all of it. Git passes over such a folder, and `git init` fills it, where an empty file would stop
-/// both for as long as the sandbox runs. Returns whether it made one.
+/// Makes an empty folder at the missing `path`, one of [`STAND_IN_FOLDERS`], for a sandbox that closes
+/// all of it. One that another session's sandbox made meanwhile does as well.
 ///
-/// List `git` first, so that it is removed with the stand-ins if nothing was put in it.
-pub(crate) fn make_git_folder(git: &Path) -> io::Result<bool> {
-    match fs::create_dir(git) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
+/// List `path` first, so that it is removed with the stand-ins if nothing was put in it.
+pub(crate) fn make_stand_in_folder(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -227,14 +235,14 @@ pub(crate) fn make_stand_in(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes `path` when it is a stand-in or a `.git` folder with nothing in it, and leaves anything
-/// else alone. A folder a command locked around it is opened to its owner again.
+/// Removes `path` when it is a stand-in or one of [`STAND_IN_FOLDERS`] with nothing in it, and leaves
+/// anything else alone. A folder a command locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
     open_parent_to_owner(path);
     if is_stand_in(path) {
         // One that cannot be removed stays, and its path still counts as missing.
         let _ = fs::remove_file(path);
-    } else if path.ends_with(".git") {
+    } else if STAND_IN_FOLDERS.iter().any(|name| path.ends_with(name)) {
         // It fails, and is meant to, when there is anything in the folder.
         let _ = fs::remove_dir(path);
     }
@@ -249,6 +257,14 @@ pub(crate) fn is_left_stand_in(workspace: &Path, path: &Path) -> bool {
         && is_stand_in(path)
 }
 
+/// Whether `path` is one of [`STAND_IN_FOLDERS`] at the top of `workspace` with nothing in it.
+pub(crate) fn is_empty_stand_in_folder(workspace: &Path, path: &Path) -> bool {
+    STAND_IN_FOLDERS
+        .iter()
+        .any(|name| path == workspace.join(name))
+        && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 /// Whether a stand-in may still be at `path`, which is so too when the path cannot be looked at.
 fn may_be_stand_in(path: &Path) -> bool {
     match fs::symlink_metadata(path) {
@@ -259,7 +275,7 @@ fn may_be_stand_in(path: &Path) -> bool {
 
 /// Whether `path` looks like a file bubblewrap made: a plain empty file nobody may write.
 /// bubblewrap makes it with mode 0444, less whatever the user's umask takes away.
-pub fn is_stand_in(path: &Path) -> bool {
+pub(crate) fn is_stand_in(path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -430,8 +446,8 @@ mod tests {
     fn a_git_folder_that_was_made_goes_unless_somebody_filled_it() {
         let scratch = Scratch::new("folder");
         let git = scratch.0.join(".git");
-        assert!(make_git_folder(&git).unwrap());
-        assert!(!make_git_folder(&git).unwrap());
+        make_stand_in_folder(&git).unwrap();
+        make_stand_in_folder(&git).unwrap();
         fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         remove_stand_in(&git);
         assert!(git.join("HEAD").exists());
@@ -439,7 +455,7 @@ mod tests {
         fs::remove_file(git.join("HEAD")).unwrap();
         remove_stand_in(&git);
         assert!(!git.exists());
-        assert!(make_git_folder(&scratch.0.join("missing/.git")).is_err());
+        assert!(make_stand_in_folder(&scratch.0.join("missing/.git")).is_err());
     }
 
     #[test]
