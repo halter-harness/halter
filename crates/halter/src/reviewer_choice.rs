@@ -16,7 +16,7 @@ use crate::model_catalog::{ProviderList, Wanted};
 use crate::only_local::check_is_local;
 use crate::policy_profiles::policy_profiles;
 use crate::run::profile;
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::when_asked_choice::{NobodyThere, WhenAskedChoice, WhoAnswers};
 
 /// Said when the reviewer is the session's own model.
 pub(crate) const SAME_MODEL_WARNING: &str = "the reviewer is the model the session \
@@ -28,10 +28,16 @@ the script files a questioned command runs, up to 64 KiB, at its own provider; s
 false under [review] in the policy file stops that";
 
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
-/// says `review,refuse` or an editor runs the session, else the person, at the terminal or later.
-pub(crate) fn fallback(flag: Option<WhenAskedChoice>, person: &PersonAt) -> Fallback {
+/// says `review,refuse` or `--nobody-there refuse`, or an editor runs the session, else the person, at the terminal or later.
+pub(crate) fn fallback(flag: Option<WhoAnswers>, person: &PersonAt) -> Fallback {
     match (flag, person) {
-        (Some(WhenAskedChoice::ReviewRefuse), _)
+        (
+            Some(
+                WhoAnswers::WhenAsked(WhenAskedChoice::ReviewRefuse)
+                | WhoAnswers::Mode(_, NobodyThere::Refuse),
+            ),
+            _,
+        )
         | (_, PersonAt::Editor(_) | PersonAt::PerhapsEditor(_)) => Fallback::Refuse,
         (_, PersonAt::Terminal) => Fallback::Person,
         (_, PersonAt::Nowhere) => Fallback::Wait,
@@ -225,12 +231,18 @@ mod tests {
     fn the_flag_review_refuse_refuses_what_the_reviewer_does_not_answer() {
         for person in [PersonAt::Terminal, PersonAt::Nowhere] {
             assert_eq!(
-                fallback(Some(WhenAskedChoice::ReviewRefuse), &person),
+                fallback(
+                    Some(WhoAnswers::WhenAsked(WhenAskedChoice::ReviewRefuse)),
+                    &person
+                ),
                 Fallback::Refuse
             );
         }
         assert_eq!(
-            fallback(Some(WhenAskedChoice::Review), &PersonAt::Terminal),
+            fallback(
+                Some(WhoAnswers::WhenAsked(WhenAskedChoice::Review)),
+                &PersonAt::Terminal
+            ),
             Fallback::Person
         );
         assert_eq!(fallback(None, &PersonAt::Nowhere), Fallback::Wait);
