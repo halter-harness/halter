@@ -671,12 +671,20 @@ fn apply_user_file(
         problem,
     };
     policy.sandbox = file.sandbox;
-    if file.when_asked == Some(WhenAsked::Allow) {
+    let only_on_the_command_line = match file.when_asked {
+        Some(WhenAsked::Allow) => Some("allow runs every questioned call with no answer"),
+        Some(WhenAsked::Bypass) => Some("bypass asks nothing and opens what a command needs"),
+        Some(WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Review) | None => {
+            None
+        }
+    };
+    if let Some(what_it_does) = only_on_the_command_line {
         return Err(bad(
             "when_asked",
-            "allow runs every questioned call with no answer, so only the command line may set \
-             it; use ask, wait, refuse or review"
-                .to_owned(),
+            format!(
+                "{what_it_does}, so only the command line may set it; use ask, wait, refuse or \
+                 review"
+            ),
         ));
     }
     if file.when_asked == Some(WhenAsked::Review) && file.review.is_none() {
@@ -1059,10 +1067,17 @@ fn check_public_hosts(hosts: &[String]) -> Result<(), BadValue> {
     }
 }
 
-/// Checks a rule's words: at least one, and none empty.
+/// How many words a rule may have. Each option that no table knows is read with and without a value,
+/// so the readings of a rule double with every one of them.
+const MOST_RULE_WORDS: usize = 24;
+
+/// Checks a rule's words: at least one, not too many, and none empty.
 fn check_words(words: &[String]) -> Result<(), String> {
     if words.is_empty() || words.iter().any(String::is_empty) {
         return Err("each rule needs at least one word, and no word may be empty".to_owned());
+    }
+    if words.len() > MOST_RULE_WORDS {
+        return Err(format!("a rule has at most {MOST_RULE_WORDS} words"));
     }
     Ok(())
 }
@@ -1152,5 +1167,7 @@ mod tests {
         );
         assert!(check_words(&[]).is_err());
         assert!(check_words(&["npm".to_owned(), String::new()]).is_err());
+        assert_eq!(check_words(&vec!["a".to_owned(); 24]), Ok(()));
+        assert!(check_words(&vec!["a".to_owned(); 25]).is_err());
     }
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halter_core::added_tool::StopCall;
-use halter_core::approval::{Decision, Question};
+use halter_core::approval::{Decision, Question, SettledBy};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Guard, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SetHook};
@@ -361,6 +361,7 @@ async fn the_record_holds_a_line_for_the_start_and_the_end_of_a_job() {
         Entry::ToolCallStarted {
             call_id,
             cannot_write_workspace,
+            settled_by,
             ..
         },
         job_started,
@@ -375,6 +376,7 @@ async fn the_record_holds_a_line_for_the_start_and_the_end_of_a_job() {
         panic!("{about_calls:?}");
     };
     assert!(*cannot_write_workspace);
+    assert_eq!(*settled_by, Some(SettledBy::NothingToDecide));
     assert_eq!(
         *job_started,
         Entry::JobStarted {
@@ -982,7 +984,7 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
 
     let results = completed(&scratch);
     let allowed = format!(
-        "The user then allowed localhost:{port} for the rest of this session, so a command can \
+        "Halter then opened localhost:{port} for the rest of this session, so a command can \
         reach them now."
     );
     assert!(results[2].ends_with(&allowed), "{}", results[2]);

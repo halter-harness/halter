@@ -178,16 +178,19 @@ mod tests {
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
     use crate::call_gate::{
-        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
-        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
-        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
-        REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_NOT_ASKED_FOR,
+        CALL_REFUSED_WITH_NOBODY_TO_ASK, FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE,
+        REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN,
+        REFUSED_NOT_ASKED_FOR, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
+        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
+        STOPPED_AFTER_REFUSALS, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
+    use crate::earlier_no::REFUSED_BEFORE;
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
+    use crate::first_key_use::REFUSED_KEY;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
         CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT,
@@ -202,10 +205,14 @@ mod tests {
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
+    use crate::open_folders::{
+        ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, NOT_OPENED_LINE,
+        OPENED_FOLDER_LINE,
+    };
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
-    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
+    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, HOSTS_REFUSED_BEFORE_LINE, REFUSED_HOSTS_LINE};
     use crate::reply_reminder::{CUT_OFF_REPLY_TEXT, EMPTY_REPLY_TEXT, TYPED_CALL_TEXT};
     use crate::reviewer::{ATTACHED_NAMES, REVIEWER_INSTRUCTIONS};
     use crate::rewind::message::{
@@ -358,7 +365,12 @@ mod tests {
                 "Line naming hosts the user allowed",
                 ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
             ),
+            (
+                "Line naming hosts the user refused before",
+                HOSTS_REFUSED_BEFORE_LINE.as_bytes().to_vec(),
+            ),
         ]);
+        texts.extend(folder_lines());
         texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
@@ -366,6 +378,32 @@ mod tests {
         texts.extend(job_texts());
         texts.extend(check_texts());
         texts
+    }
+
+    /// The lines about a folder outside the project that a command could not write in.
+    fn folder_lines() -> [(&'static str, Vec<u8>); 5] {
+        [
+            (
+                "Line naming what stays closed since nobody asked for it",
+                NOT_OPENED_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder the user opened",
+                OPENED_FOLDER_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder the user opened that Halter can't open",
+                COULD_NOT_OPEN_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder the user kept closed before",
+                KEPT_CLOSED_FOLDER_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder nobody is asked about while a job runs",
+                ASKED_WITHOUT_JOBS_LINE.as_bytes().to_vec(),
+            ),
+        ]
     }
 
     /// The lines about files that the sandbox closed to a command.
@@ -597,6 +635,10 @@ mod tests {
                 CALL_REFUSED_WITH_NOBODY_TO_ASK,
             ),
             (
+                "Refusal of a tool call that the user did not ask for",
+                CALL_REFUSED_NOT_ASKED_FOR,
+            ),
+            (
                 "Refusal of a tool call by the user",
                 CALL_REFUSED_BY_THE_USER,
             ),
@@ -670,6 +712,50 @@ mod tests {
             (
                 "Spec of the tool that shows a file",
                 bytes(vec![crate::view_tool::spec()]),
+            ),
+            (
+                "Spec of the tool that copies a file out",
+                bytes(vec![crate::copy_out::tool_spec()]),
+            ),
+            (
+                "Refusal of a copy with nobody to ask",
+                crate::copy_out::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
+            ),
+            (
+                "Spec of the tool that pushes a branch",
+                bytes(vec![crate::push::push_tool::tool_spec()]),
+            ),
+            (
+                "Spec of the tool that installs a program",
+                bytes(vec![crate::brew::tool_spec()]),
+            ),
+            (
+                "Refusal of an install with nobody to ask",
+                crate::brew::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
+            ),
+            (
+                "Spec of the tool that runs a command outside",
+                bytes(vec![crate::run_outside::tool_spec()]),
+            ),
+            (
+                "Refusal of a command outside that did not fail before",
+                crate::run_outside::REFUSED_NOT_TRIED.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a command outside that can't be read",
+                crate::run_outside::REFUSED_UNREADABLE.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a command outside in another mode",
+                crate::run_outside::REFUSED_NOT_IN_BYPASS
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (
+                "Refusal of a push with nobody to ask",
+                crate::push::push_tool::REFUSED_NOBODY_TO_PUSH
+                    .as_bytes()
+                    .to_vec(),
             ),
             (
                 "Spec of the tool that asks an explorer",
@@ -764,8 +850,24 @@ mod tests {
                 REFUSED_BY_THE_USER.as_bytes().to_vec(),
             ),
             (
+                "Refusal of a call the user refused before",
+                REFUSED_BEFORE.as_bytes().to_vec(),
+            ),
+            (
                 "Refusal by the reviewer",
                 REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a credential the user kept back",
+                REFUSED_KEY.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of what the user did not ask for",
+                REFUSED_NOT_ASKED_FOR.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal after three refusals in a row",
+                STOPPED_AFTER_REFUSALS.as_bytes().to_vec(),
             ),
             (
                 "Refusal of a credential not granted",

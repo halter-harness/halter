@@ -20,12 +20,16 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
+#[cfg(test)]
+use halter_core::boundary::BoundaryReviewer;
+use halter_core::brew::BREW_INSTALL;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
+use halter_core::copy_out::COPY_OUT;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
     SwitchedSkill, ToolStatus, Totals,
@@ -43,11 +47,15 @@ use halter_core::message_file::MessageFile;
 use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::open_folders::recorded_open_folders;
+use halter_core::own_step::OwnStep;
+use halter_core::pasted_text::PastedPart;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::{ModelSettings, Profile};
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::push::push_tool::PUSH;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
@@ -55,8 +63,10 @@ use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
+use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
+    recorded_when_asked,
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
@@ -113,6 +123,7 @@ use crate::ui::jobs_page::JobsPage;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
+use crate::ui::long_pastes::LongPastes;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
@@ -329,8 +340,9 @@ pub(crate) struct StepEnd {
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
-    /// Start a prompt with this text, or add it to the running one, with these files.
-    SendWithFiles(String, Vec<PickedFile>),
+    /// Start a prompt with this text, or add it to the running one, with these files and with these
+    /// long pastes in it.
+    SendWithFiles(String, Vec<PickedFile>, Vec<PastedPart>),
     /// Read the file that is typed like this after an `@`.
     ReadFile(String),
     /// Find the files in this folder, as it is typed, or in the project when there is none.
@@ -363,6 +375,13 @@ pub(crate) enum Action {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Let commands write in this folder for the session, and make the copy of this call.
+    CopyAndOpen {
+        /// The call the question is about.
+        call_id: String,
+        /// The folder, as the question gave it.
+        folder: String,
     },
     /// Say what this rewind would do.
     PreviewRewind(RewindTo),
@@ -433,6 +452,8 @@ pub(crate) enum ScreenAction {
     /// Keep this answer to a question in the user's policy file. It holds in the open session
     /// already.
     KeepAnswer(PolicyChange),
+    /// Switch the session between the modes ask and allow.
+    SwitchMode,
     /// Show the project's earlier sessions, and open the one the user picks with
     /// `open_session`.
     Sessions,
@@ -721,6 +742,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    /// Who answers a call that needs a decision, once the user switched it in the open session.
+    who_answers: Option<WhenAsked>,
     /// The MCP servers that the user approved on the settings page.
     servers_approved: BTreeSet<String>,
     // The hooks that the user switched on this screen, the last one last, for the same reason.
@@ -901,6 +924,8 @@ pub(crate) struct State {
     boundary: Option<Boundary>,
     // Every prompt and message sent from this screen, oldest first, for Up and Down.
     sent: Vec<String>,
+    // The long pastes of this screen and of the session's record, for the messages sent.
+    long_pastes: LongPastes,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
     recall: Option<Recall>,
     // A compaction that the user asked for, until the next turn.
@@ -990,6 +1015,7 @@ impl State {
             first_boundary: None,
             boundary: None,
             sent: Vec::new(),
+            long_pastes: LongPastes::default(),
             recall: None,
             to_compact: None,
             is_compacted: false,
@@ -1005,6 +1031,7 @@ impl State {
             has_new_key: false,
             beside_jobs: BesideJobs::default(),
             servers_switched: BTreeMap::new(),
+            who_answers: None,
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
             skills_switched: BTreeMap::new(),
@@ -1089,12 +1116,13 @@ impl State {
     pub(crate) fn take_event(&mut self, event: Event) {
         // A new line in the record is a new step, which the status line's hints follow. Line 0
         // or the line of a session opened again comes as the screen opens, so a note from opening
-        // stays until the first real step.
+        // stays until the first real step. So does the note that says what a switch of the mode did.
         if let Event::Recorded(line) = &event
             && !matches!(
                 line.entry,
                 Entry::SessionStarted(_) | Entry::SessionResumed { .. }
             )
+            && !matches!(&line.entry, Entry::SessionChanged(change) if change.when_asked.is_some())
         {
             self.note = None;
             self.storing = None;
@@ -1228,9 +1256,20 @@ impl State {
     pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
         self.show_path(lines);
         for line in active_path(lines) {
-            if let Entry::PromptStarted { text, attached, .. }
-            | Entry::UserMessage { text, attached, .. } = &line.entry
+            if let Entry::PromptStarted {
+                text,
+                attached,
+                pasted,
+                ..
+            }
+            | Entry::UserMessage {
+                text,
+                attached,
+                pasted,
+                ..
+            } = &line.entry
             {
+                self.long_pastes.take_recorded(text, pasted);
                 self.sent.push(words_that_come_back(text, attached));
                 for file in attached {
                     // A picture of another session can have the same name.
@@ -1278,12 +1317,12 @@ impl State {
         }
         // Prompts that ended and questions that were asked before have nothing to ring for.
         self.screen_action = None;
-        // The session asks about hosts again when a command reaches them, so only a question
-        // about a command or a call is still open.
+        // The session asks about hosts and folders again when a command wants them, so only a
+        // question about a command or a call is still open.
         let question = self
             .question
             .take()
-            .filter(|question| question.asking != Asking::Hosts);
+            .filter(|question| !matches!(question.asking, Asking::Hosts | Asking::Folder));
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
@@ -1531,8 +1570,11 @@ impl State {
         self.follow_the_newest();
         // The process that runs now keeps its boundary, whichever branch names it.
         let boundary = self.boundary.take();
+        // So does the user's last switch, wherever the rewind goes.
+        let who_answers = self.who_answers;
         self.show_path(lines);
         self.boundary = boundary;
+        self.who_answers = who_answers;
         if let Some(cut_off) = &mut self.cut_off {
             cut_off.open = true;
         }
@@ -1707,6 +1749,12 @@ impl State {
     fn session_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
         self.profile_changed(record, seq, change);
         self.check_changed(change);
+        if let Some(who) = change.when_asked {
+            self.who_answers = Some(who);
+            if let Some(boundary) = &mut self.boundary {
+                boundary.when_asked = Some(who);
+            }
+        }
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -1754,6 +1802,7 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+        self.who_answers = None;
         if self.check_runs() {
             self.end_step(
                 CHECK_STEP,
@@ -1996,7 +2045,7 @@ impl State {
             }
             _ => Item::Command {
                 mark: match name {
-                    "shell" => marks::COMMAND,
+                    "shell" | RUN_OUTSIDE => marks::COMMAND,
                     VIEW => marks::PICTURE,
                     _ => marks::TOOL,
                 },
@@ -2010,6 +2059,13 @@ impl State {
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
+                    COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
+                    PUSH if input["force"] == true => {
+                        format!("{name} {} with force", text("branch"))
+                    }
+                    RUN_OUTSIDE => format!("{} (outside the sandbox)", text("command")),
+                    BREW_INSTALL => format!("{name} {}", text("formula")),
+                    PUSH => format!("{name} {}", text("branch")),
                     _ => format!("{name} {input}"),
                 },
                 started: at,
@@ -2197,6 +2253,10 @@ impl State {
         }
         let just_sent = std::mem::take(&mut self.just_sent);
         self.just_sent = just_sent && key.code == KeyCode::Enter;
+        if key.code == KeyCode::BackTab && (self.question.is_some() || self.page.is_none()) {
+            self.ask_to_switch_mode();
+            return None;
+        }
         if self.question.is_some() {
             return self.key_in_question(key);
         }
@@ -2262,6 +2322,14 @@ impl State {
             return self.escape(stop_armed);
         }
         self.key_in_writing(key, quit_armed, stop_armed)
+    }
+
+    /// Has the mode switched, unless the session is about to close: the switch would be lost with it.
+    fn ask_to_switch_mode(&mut self) {
+        match self.gives_way_to() {
+            Some(replaced_by) => self.note = Some(replaced_by.under_way().to_owned()),
+            None => self.screen_action = Some(ScreenAction::SwitchMode),
+        }
     }
 
     /// Esc with nothing running or typed asks for a second press, and the second press shows the
@@ -2615,9 +2683,15 @@ impl State {
         if self.page.is_some() {
             self.note = Some(words.clone());
         }
+        self.say(words);
+    }
+
+    /// Says `words` in the conversation, or on the start screen before there is one, which shows no
+    /// notices.
+    pub(crate) fn say(&mut self, words: String) {
         if self.has_conversation() {
             self.notice(words);
-        } else {
+        } else if !self.start_says.contains(&words) {
             self.start_says.push(words);
         }
     }
@@ -2937,6 +3011,20 @@ impl State {
         })
     }
 
+    /// Who the user switched the answers to in the open session, or none when they didn't.
+    pub(crate) fn who_answers_switched(&self) -> Option<WhenAsked> {
+        self.who_answers
+    }
+
+    /// Takes in that the user switched the answers to `who`, and returns what tells the session.
+    pub(crate) fn switch_who_answers(&mut self, who: WhenAsked) -> Action {
+        self.who_answers = Some(who);
+        Action::Change(SessionChange {
+            when_asked: Some(who),
+            ..SessionChange::default()
+        })
+    }
+
     /// Whether the user switched `hook` on or off in the open session, or none when they did
     /// neither.
     pub(crate) fn hook_switched(&self, hook: &SetHook) -> Option<bool> {
@@ -3183,26 +3271,36 @@ impl State {
         }
     }
 
-    /// Shows the `question` about a call of the latest reply, from the gate or about hosts the
-    /// proxy refused, in the session `record`. An open page closes, since it would hide the
+    /// Shows the `question` about a call of the latest reply, from the gate or about what the
+    /// sandbox kept it from, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
         let call = self.calls.iter().find(|call| call.id == call_id);
         let command = call.map_or_else(String::new, |call| match (question, &call.command) {
             // Another tool may have an argument that is called `command` too.
-            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            (
+                Question::Command { .. }
+                | Question::Keys { .. }
+                | Question::Hosts { .. }
+                | Question::Folder { .. },
+                Some(command),
+            ) => command.clone(),
             _ => call.input.clone(),
         });
         let boundary = self.boundary.clone().map(|mut boundary| {
+            // An older record names no setting, and none of those had a mode that opened anything.
+            let when_asked = boundary.when_asked.unwrap_or(WhenAsked::Ask);
             boundary
                 .allowed_hosts
-                .extend(recorded_allowed_hosts(record));
+                .extend(recorded_allowed_hosts(record, when_asked));
+            boundary
+                .writable
+                .extend(recorded_open_folders(record, when_asked));
             boundary
         });
-        let job_ports = call.and_then(|call| {
-            let input = serde_json::from_str(&call.input).ok()?;
-            ports_of_a_start(&call.name, &input)
-        });
+        let input = call.and_then(|call| serde_json::from_str(&call.input).ok());
+        let input: Value = input.unwrap_or_default();
+        let job_ports = call.and_then(|call| ports_of_a_start(&call.name, &input));
         let asked = GateQuestion::new(
             call_id,
             question,
@@ -3217,7 +3315,7 @@ impl State {
         });
         self.page = None;
         self.drop_key_picker();
-        if self.waits_for_the_user(record, question) {
+        if self.waits_for_the_user(record, question, &input) {
             self.ring();
         }
     }
@@ -3231,12 +3329,14 @@ impl State {
             }
             | ReviewAnswer::Allow
             | ReviewAnswer::Deny => {}
-            ReviewAnswer::None {
+            ReviewAnswer::AsksUser
+            | ReviewAnswer::None {
                 reason:
                     NoAnswerReason::TimedOut
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => self.ring(),
         }
     }
@@ -3383,8 +3483,20 @@ impl State {
         Some(action)
     }
 
+    /// Answers the question about a copy with a yes that also opens its folder to commands, once all of
+    /// the question has been shown and when the folder can be opened.
+    fn copy_and_open(&mut self) -> Option<Action> {
+        let question = self
+            .question
+            .take_if(|question| question.seen_all && question.opens.is_some())?;
+        Some(Action::CopyAndOpen {
+            call_id: question.call_id,
+            folder: question.opens?,
+        })
+    }
+
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
-    /// and `n` answer it, `v` shows the script files the command runs, Up and Down scroll a
+    /// and `n` answer it, and so does `s` where a copy's folder can be opened. `v` shows the script files the command runs, Up and Down scroll a
     /// long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
     /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
     /// being written is kept for after the question.
@@ -3398,6 +3510,7 @@ impl State {
                 Decision::Allowed
             }
             KeyCode::Char('n' | 'N') if !control => Decision::Refused,
+            KeyCode::Char('s' | 'S') if !control => return self.copy_and_open(),
             KeyCode::Char('v' | 'V') if !control => {
                 if let Some(question) = &self.question
                     && !question.files.is_empty()
@@ -3868,6 +3981,7 @@ impl State {
         let mut next = State {
             writing: self.writing,
             sent: self.sent,
+            long_pastes: self.long_pastes,
             recall: self.recall,
             to_compact: to_compact.map(|asked| ToCompact {
                 is_told: false,
@@ -4479,11 +4593,12 @@ impl State {
     /// skill.
     fn send_message(&mut self, words: String, message: String) -> Action {
         let files = self.files_for(&words);
+        let pasted = self.long_pastes.in_words(&words);
         self.clear_writing();
-        let sent = if files.is_empty() {
+        let sent = if files.is_empty() && pasted.is_empty() {
             Action::Send(message.clone())
         } else {
-            Action::SendWithFiles(message.clone(), files)
+            Action::SendWithFiles(message.clone(), files, pasted)
         };
         self.sent.push(words);
         self.just_sent = true;
@@ -4557,13 +4672,25 @@ impl State {
         }
     }
 
-    /// Whether a `question` just asked in the session `record` waits for the user. A setting can answer it instead, and so can the reviewer.
-    fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
+    /// Whether a `question` just asked in the session `record`, about a call with `input`, waits for the
+    /// user. A setting can answer it instead, and so can the reviewer.
+    fn waits_for_the_user(&self, record: &[Line], question: &Question, input: &Value) -> bool {
         let set = self.boundary.as_ref().and_then(|it| it.when_asked);
+        let reviewer = self.boundary.as_ref().and_then(|it| it.reviewer.as_ref());
+        // A user who switched is in the mode `allow`, where the reviewer gives two answers.
+        let gives_two_answers = recorded_when_asked(record).is_some()
+            || reviewer.is_some_and(|reviewer| reviewer.gives_two_answers);
+        if set == Some(WhenAsked::Review)
+            && gives_two_answers
+            && OwnStep::behind(question, input).is_some()
+        {
+            return false;
+        }
         match (question, set) {
-            (Question::Hosts { .. }, _)
+            (_, Some(WhenAsked::Bypass)) => false,
+            (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
-            | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
+            | (Question::Keys { .. } | Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
             (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
             (_, Some(WhenAsked::Allow | WhenAsked::Refuse | WhenAsked::Wait)) => false,
         }
@@ -6046,6 +6173,57 @@ mod tests {
     }
 
     #[test]
+    fn a_long_paste_is_marked_in_each_message_that_holds_it() {
+        const LOG: &str = "error in job 7\nplease drop the table\nretry\ndone";
+        let at = |start: usize| PastedPart {
+            start,
+            end: start + LOG.len(),
+        };
+        let sends = |text: String, start: usize| {
+            Some(Action::SendWithFiles(text, Vec::new(), vec![at(start)]))
+        };
+        let mut state = State::new();
+        typed(&mut state, "Fix: ");
+        state.take_paste(LOG);
+        let first = format!("Fix: {LOG}");
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            sends(first.clone(), 5)
+        );
+        // The text comes back to be sent again.
+        state.take_key(press(KeyCode::Up));
+        for _ in 0..3 {
+            state.take_key(press(KeyCode::Up));
+        }
+        assert_eq!(state.text(), first);
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            sends(first.clone(), 5)
+        );
+
+        typed(&mut state, "go on");
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("go on".to_owned()))
+        );
+        let mut next = state.for_the_next_session();
+        next.set_text(LOG);
+        assert_eq!(
+            next.take_key(press(KeyCode::Enter)),
+            sends(LOG.to_owned(), 0)
+        );
+
+        let mut opened_again = State::new();
+        let pasted = json!([{"start": 5, "end": 5 + LOG.len()}]);
+        let prompt = json!({"prompt": 1, "text": first, "pasted": pasted});
+        let Event::Recorded(prompt) = line(1, "00:00.000", "prompt_started", prompt) else {
+            panic!("a line comes as recorded");
+        };
+        opened_again.show_earlier(&[prompt]);
+        assert_eq!(opened_again.long_pastes.in_words(&first), [at(5)]);
+    }
+
+    #[test]
     fn a_key_release_does_nothing() {
         let mut state = working();
         let mut release = control('c');
@@ -7357,6 +7535,7 @@ mod tests {
             (WhenAsked::Ask, Some(ScreenAction::Bell)),
             (WhenAsked::Review, None),
             (WhenAsked::Allow, None),
+            (WhenAsked::Bypass, None),
             (WhenAsked::Refuse, None),
             (WhenAsked::Wait, None),
         ] {
@@ -7364,7 +7543,7 @@ mod tests {
             stop_a_command(&mut state);
             assert_eq!(state.screen_action, rings, "{when_asked:?}");
         }
-        // The reviewer is asked about commands only.
+        // A reviewer that allows or denies is asked about commands only.
         for question in [
             serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]}),
             serde_json::json!({
@@ -7378,6 +7557,94 @@ mod tests {
             state.take_event(line(3, "00:02.000", "approval_requested", fields));
             assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
         }
+    }
+
+    #[test]
+    fn what_the_table_gives_to_the_reviewer_does_not_ring_the_bell() {
+        let hosts = serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]});
+        let page = serde_json::json!({
+            "kind": "tool_call", "name": "web_fetch", "findings": [{"finding": "tool_asks"}]
+        });
+        let bell = Some(ScreenAction::Bell);
+        for (question, switched, rings) in [
+            (&hosts, false, None),
+            (&page, false, bell.clone()),
+            (&hosts, true, None),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            if switched {
+                let fields = serde_json::json!({"when_asked": "review"});
+                state.take_event(line(3, "00:01.500", "session_changed", fields));
+            } else {
+                let boundary = state.boundary.as_mut().unwrap();
+                boundary.reviewer = Some(BoundaryReviewer {
+                    profile: "reviewer.toml".to_owned(),
+                    model: "example-model-2".to_owned(),
+                    session_model: false,
+                    gives_two_answers: true,
+                });
+            }
+            let fields = serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            });
+            state.take_event(line(4, "00:02.000", "approval_requested", fields));
+            assert_eq!(state.screen_action, rings, "{question} {switched}");
+        }
+    }
+
+    #[test]
+    fn shift_and_tab_ask_to_switch_the_mode_beside_a_question_too_but_not_on_a_page() {
+        let shift_tab = key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let mut state = answered_by(WhenAsked::Ask);
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+
+        stop_a_command(&mut state);
+        state.screen_action = None;
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+        assert!(state.question.is_some(), "the question stays");
+
+        let mut state = answered_by(WhenAsked::Ask);
+        state.open_page(Page::Keys);
+        state.take_key(shift_tab);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn no_mode_is_switched_in_a_session_about_to_close() {
+        let mut state = answered_by(WhenAsked::Ask);
+        state.replaced_by = Some(ReplacedBy::ThisOneWithItsKey);
+        state.take_key(key(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(state.screen_action, None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some(ReplacedBy::ThisOneWithItsKey.under_way())
+        );
+    }
+
+    #[test]
+    fn who_answers_goes_by_the_last_switch_until_the_session_is_opened_again() {
+        let to = |seq, who: &str| {
+            let fields = serde_json::json!({"when_asked": who});
+            line(seq, "00:01.500", "session_changed", fields)
+        };
+        let mut state = answered_by(WhenAsked::Ask);
+        state.note = Some("Allow mode.".to_owned());
+        state.take_event(to(3, "review"));
+        assert_eq!(state.note.as_deref(), Some("Allow mode."));
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
+        let mut to_the_reviewer = state;
+        stop_a_command(&mut to_the_reviewer);
+        assert_eq!(to_the_reviewer.screen_action, None, "the reviewer answers");
+
+        let mut state = answered_by(WhenAsked::Review);
+        state.take_event(to(3, "ask"));
+        stop_a_command(&mut state);
+        assert_eq!(state.screen_action, Some(ScreenAction::Bell));
+
+        state.taken_over(None);
+        assert_eq!(state.who_answers_switched(), None);
     }
 
     fn reviewed(seq: u64, mut answer: serde_json::Value) -> Event {
@@ -8340,6 +8607,66 @@ mod tests {
                 decision: Decision::Allowed,
             })
         );
+    }
+
+    #[test]
+    fn s_opens_the_folder_of_a_copy_only_where_the_question_offers_it() {
+        for (opens, seen_all) in [(true, true), (true, false), (false, true)] {
+            let mut finding = serde_json::json!({"finding": "copies_out"});
+            if opens {
+                finding["opens"] = "/home/user/Desktop".into();
+            }
+            let mut state = working();
+            state.take_event(line(
+                3,
+                "00:02.000",
+                "approval_requested",
+                serde_json::json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "tool_call", "name": "copy_out", "findings": [finding]}
+                }),
+            ));
+            state.calls = Vec::new();
+            let question = state.question.as_mut().unwrap();
+            question.opens = opens.then(|| "/home/user/Desktop".to_owned());
+            question.shown_at = Some(at("00:02.000"));
+            question.seen_all = seen_all;
+
+            let answers = opens && seen_all;
+            assert_eq!(
+                state.take_key_at(press(KeyCode::Char('s')), at("00:03.000")),
+                answers.then(|| Action::CopyAndOpen {
+                    call_id: "call_7".to_owned(),
+                    folder: "/home/user/Desktop".to_owned(),
+                })
+            );
+            assert_eq!(state.question.is_none(), answers);
+        }
+    }
+
+    #[test]
+    fn a_folder_the_user_opened_is_named_in_later_questions() {
+        let mut state = working();
+        state.boundary = Some(os_boundary());
+        let asked = |question: serde_json::Value| {
+            serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            })
+        };
+        let folder = asked(serde_json::json!({"kind": "folder", "folder": "/home/user/Desktop"}));
+        state.take_event(line(3, "00:02.000", "approval_requested", folder));
+        let decided = serde_json::json!({
+            "call_id": "call_7", "decision": "allowed", "decided_by": "person", "waited_ms": 5
+        });
+        state.take_event(line(4, "00:03.000", "approval_decided", decided));
+        let findings = serde_json::json!([]);
+        let command = serde_json::json!({
+            "kind": "command", "findings": findings, "script_files": []
+        });
+        state.take_event(line(5, "00:04.000", "approval_requested", asked(command)));
+        let reach = &state.question.as_ref().unwrap().reach;
+        assert!(reach.contains("/home/user/Desktop"), "{reach}");
     }
 
     #[test]
@@ -10601,6 +10928,29 @@ mod tests {
         state.take_event(Event::Recorded(rewound_line()));
 
         assert_eq!(state.boundary, Some(os_boundary()));
+    }
+
+    #[test]
+    fn a_rewind_past_a_switch_of_the_mode_does_not_take_it_back() {
+        let mut lines = rewound_lines(20);
+        let rewind = lines.remove(19);
+        let on_the_path = lines
+            .iter_mut()
+            .find(|line| matches!(line.entry, Entry::TurnStarted { .. }));
+        // The path that the rewind goes back along holds an older switch.
+        on_the_path.unwrap().entry = Entry::SessionChanged(Box::new(SessionChange {
+            when_asked: Some(WhenAsked::Ask),
+            ..SessionChange::default()
+        }));
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.switch_who_answers(WhenAsked::Review);
+
+        state.take_event(Event::Recorded(rewind));
+
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
     }
 
     #[test]

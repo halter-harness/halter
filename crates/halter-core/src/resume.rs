@@ -38,11 +38,12 @@ use crate::reviewer::Reviewer;
 use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
+use crate::session::key_question::grants_of;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
-    added_tools_in, boundary_with_sandbox, checks_finish, end_after, hidden_keys, hooks_in,
-    os_sandbox, recorded_allowed_hosts, review_setup, session_and_client, session_gate, spawn,
-    spawn_open, workspace_folder,
+    added_tools_in, answering_reviewer, boundary_with_sandbox, checks_finish, end_after,
+    hidden_keys, hooks_in, os_sandbox, recorded_allowed_hosts, review_setup, session_and_client,
+    session_gate, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -257,7 +258,8 @@ where
 ///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
 ///   leaves it cut off.
 /// - A question about a command or a tool call that was open when the session stopped is
-///   answered, under `ask`, with a `Decide` sent any time after the prompt is carried on. The
+///   answered by the setting as it is when the prompt is carried on, after what the person
+///   switched before that. Under `ask` they answer it with a `Decide` sent any time after. The
 ///   setup's `decision` is not used, since the person is there to give one. One that only a
 ///   certain person can answer, about the web search or an address, is refused when the setup's
 ///   `person` is not certain. A question about hosts is closed without an answer along with its
@@ -284,15 +286,14 @@ where
 {
     let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
         if let Some(step) = &mut step {
-            // An editor that may say yes by itself gets no question it could not have been asked.
-            let when_asked = if needs_a_person(step) && !setup.person.is_certain() {
-                WhenAsked::Refuse
-            } else {
-                setup.when_asked
-            };
-            // Under `ask` the question stays open, and the person answers it in the open session.
-            if when_asked != WhenAsked::Ask {
-                answer_open_question(step, None, when_asked)?;
+            if needs_a_person(step)
+                && !setup.person.is_certain()
+                && setup.when_asked != WhenAsked::Bypass
+            {
+                // An editor that may say yes by itself gets no question it could not have been asked.
+                answer_open_question(step, None, WhenAsked::Refuse)?;
+            } else if setup.when_asked == WhenAsked::Wait {
+                answer_open_question(step, None, WhenAsked::Wait)?;
             }
         }
         let in_doubt = step.as_ref().and_then(call_in_doubt);
@@ -458,7 +459,7 @@ fn take_over<C: Clock, M, T>(
             setup.when_asked,
             setting,
             &setup.policy,
-            setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts),
+            sandbox.as_ref().map(SessionSandbox::public_hosts),
             reviewer,
         )?;
         Ok((planned, in_doubt, workspace, setting, sandbox, review))
@@ -484,6 +485,7 @@ fn take_over<C: Clock, M, T>(
     let gate = session_gate(
         (setting, setup.when_asked),
         &setup.policy,
+        &workspace,
         std::mem::take(&mut setup.gate_environment),
         sandbox.as_ref(),
     );
@@ -504,7 +506,7 @@ fn take_over<C: Clock, M, T>(
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
-    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines));
+    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines, setup.when_asked));
     let parts = Parts {
         started,
         checkpoints,
@@ -577,11 +579,11 @@ fn needs_a_person(step: &Step) -> bool {
     })
 }
 
-/// Answers the question the record waits on with `given`, or else with the `refuse` or
-/// `allow` setting. Under `review` the question stays open for the reviewer. Fails with
+/// Answers the question the record waits on with `given`, or else with the `refuse`, `allow` or
+/// `bypass` setting. Under `review` the question stays open for the reviewer. Fails with
 /// `WaitingForDecision` when a question is open and nothing answers it, and with
 /// `DecisionDoesNotFit` when `given` names another call or no question is open.
-fn answer_open_question(
+pub(crate) fn answer_open_question(
     step: &mut Step,
     given: Option<ResumeDecision>,
     when_asked: WhenAsked,
@@ -597,10 +599,11 @@ fn answer_open_question(
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 ..
             } => Some((
                 call.id.clone(),
-                (findings.clone(), script_files.clone()),
+                (findings.clone(), script_files.clone(), *about_keys),
                 *asked_at,
                 asked,
             )),
@@ -617,10 +620,11 @@ fn answer_open_question(
                 given.call_id
             ),
         }),
-        (Some((call_id, (findings, script_files), asked_at, asked)), None) => {
+        (Some((call_id, (findings, script_files, about_keys), asked_at, asked)), None) => {
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+                WhenAsked::Bypass => (Decision::Allowed, DecidedBy::BypassSetting),
                 // The call is put to the reviewer when it runs, unless it already answered.
                 WhenAsked::Review => return Ok(()),
                 WhenAsked::Ask | WhenAsked::Wait => {
@@ -634,6 +638,7 @@ fn answer_open_question(
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided,
             };
             Ok(())
@@ -646,11 +651,12 @@ fn answer_open_question(
                 ),
             })
         }
-        (Some((_, (findings, script_files), asked_at, asked)), Some(given)) => {
+        (Some((_, (findings, script_files, about_keys), asked_at, asked)), Some(given)) => {
             *asked = Asked::AnsweredOnResume {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided: (given.decision, DecidedBy::ResumeFlag),
             };
             Ok(())
@@ -681,7 +687,7 @@ fn changed_boundary<C, M>(
     );
     // The search runs when a session starts, so a resume keeps what it found.
     now.credential_files.clone_from(&first.credential_files);
-    now.reviewer = review.map(|review| review.reviewer.described(&manifest.profile.model.id));
+    now.reviewer = answering_reviewer(setup.when_asked, review, &manifest.profile);
     (now != *first).then(|| Box::new(now))
 }
 
@@ -734,8 +740,8 @@ pub(crate) struct InDoubt {
     pub(crate) before_sha256: Option<String>,
     /// The file's hash after the edit, from the intent line. None for a shell command.
     pub(crate) after_sha256: Option<String>,
-    /// When the question about the hosts it reached was asked, if that question is still open.
-    pub(crate) hosts_asked_at: Option<Timestamp>,
+    /// When the question about the hosts or a folder it wanted was asked, if that question is still open.
+    pub(crate) asked_after_at: Option<Timestamp>,
     /// When its intent line was written.
     pub(crate) started: Timestamp,
     /// The snapshot taken just before it, if one was.
@@ -1035,7 +1041,7 @@ fn pair_calls(
     let mut in_doubt = None;
     let mut not_started = Vec::new();
     for call in reply_calls {
-        let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+        let asked = take_questions_before(&mut rest, &call.id).map_err(&does_not_fit)?;
         match rest.next().map(|line| (&line.entry, line.ts)) {
             None => not_started.push(StartingCall { call, asked }),
             Some((Entry::ToolCallFinished { call_id, .. }, _)) if *call_id == call.id => {}
@@ -1050,9 +1056,8 @@ fn pair_calls(
                 },
                 started,
             )) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
-                // A question about the hosts the command reached changes nothing about whether
-                // the command ran.
-                let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+                let asked_after =
+                    take_questions_after(&mut rest, &call.id).map_err(&does_not_fit)?;
                 match rest.next().map(|line| &line.entry) {
                     Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
                     None => {
@@ -1060,7 +1065,7 @@ fn pair_calls(
                             call,
                             before_sha256: before_sha256.clone(),
                             after_sha256: after_sha256.clone(),
-                            hosts_asked_at: match hosts {
+                            asked_after_at: match asked_after {
                                 Asked::Open { asked_at, .. } => Some(asked_at),
                                 Asked::Nothing
                                 | Asked::Allowed(_)
@@ -1092,14 +1097,47 @@ fn pair_calls(
     })
 }
 
-/// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
-/// answer and the decision, each at most once and in that order.
-fn take_approval<'a>(
+/// Takes the lines of every question that was asked after the command of `call_id` ran, about the hosts
+/// and the folders it wanted, and returns the last one. They change nothing about whether it ran.
+fn take_questions_after<'a>(
     rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
     call_id: &str,
 ) -> Result<Asked, &'static str> {
+    let mut last = Asked::Nothing;
+    loop {
+        match take_approval(rest, call_id)? {
+            (Asked::Nothing, _) => return Ok(last),
+            (asked, _) => last = asked,
+        }
+    }
+}
+
+/// Takes the lines of the questions that were asked before the call of `call_id` started, and returns
+/// the last one. A yes to its credentials says nothing about the command, so after one it counts as not
+/// asked about.
+fn take_questions_before<'a>(
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
+    call_id: &str,
+) -> Result<Asked, &'static str> {
+    let mut last = Asked::Nothing;
+    loop {
+        match take_approval(rest, call_id)? {
+            (Asked::Nothing, _) => return Ok(last),
+            (Asked::Allowed(_), true) => last = Asked::Nothing,
+            (asked, _) => last = asked,
+        }
+    }
+}
+
+/// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
+/// answer and the decision, each at most once and in that order. Returns too whether the question is
+/// about the call's credentials.
+fn take_approval<'a>(
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
+    call_id: &str,
+) -> Result<(Asked, bool), &'static str> {
     let ours = |id: &String| id == call_id;
-    let (findings, script_files, asked_at) = match rest.peek() {
+    let (findings, script_files, about_keys, asked_at) = match rest.peek() {
         Some(Line {
             entry: Entry::ApprovalRequested {
                 call_id, question, ..
@@ -1113,12 +1151,14 @@ fn take_approval<'a>(
                     script_files,
                     ..
                 } => (findings.clone(), script_files.clone()),
+                Question::Keys { names } => (grants_of(names), Vec::new()),
                 Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
-                Question::Hosts { .. } => (Vec::new(), Vec::new()),
+                Question::Hosts { .. } | Question::Folder { .. } => (Vec::new(), Vec::new()),
             };
-            (findings, script_files, *ts)
+            let about_keys = matches!(question, Question::Keys { .. });
+            (findings, script_files, about_keys, *ts)
         }
-        _ => return Ok(Asked::Nothing),
+        _ => return Ok((Asked::Nothing, false)),
     };
     rest.next();
     let reviewed = if let Some(Entry::ApprovalReviewed {
@@ -1132,6 +1172,12 @@ fn take_approval<'a>(
     };
     if reviewed.is_some() {
         rest.next();
+    }
+    // A resume can look at a call anew and ask about it once more. Only the last question counts.
+    if let Some(Entry::ApprovalRequested { call_id, .. }) = rest.peek().map(|line| &line.entry)
+        && ours(call_id)
+    {
+        return take_approval(rest, call_id);
     }
     let asked = match rest.peek().map(|line| &line.entry) {
         Some(Entry::ApprovalDecided {
@@ -1150,17 +1196,19 @@ fn take_approval<'a>(
             },
         },
         None => {
-            return Ok(Asked::Open {
+            let open = Asked::Open {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 reviewed,
-            });
+            };
+            return Ok((open, about_keys));
         }
         Some(_) => return Err("a question is followed by a line that does not answer it"),
     };
     rest.next();
-    Ok(asked)
+    Ok((asked, about_keys))
 }
 
 /// Where an interrupted edit got to.
@@ -1221,6 +1269,22 @@ fn real_target(given: &Path) -> Option<PathBuf> {
     Some(folder.join(given.file_name()?))
 }
 
+/// Whether `decision`, given as a stopped session goes on, allows the call to the tool `asked`
+/// that its record `lines` wait on. The session needs the tool then, even when nobody can be asked any more.
+pub fn allows_an_open_call(asked: &str, lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
+    decision.is_some_and(|given| {
+        given.decision == Decision::Allowed
+            && lines.iter().any(|line| match &line.entry {
+                Entry::ApprovalRequested {
+                    call_id,
+                    question: Question::ToolCall { name, .. },
+                    ..
+                } => name == asked && *call_id == given.call_id,
+                _ => false,
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -1255,6 +1319,7 @@ mod tests {
             prompt: number,
             text: "make the made-up test pass".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 
@@ -1324,6 +1389,7 @@ mod tests {
             workspace_before: None,
             server: None,
             cannot_write_workspace: false,
+            settled_by: None,
         }
     }
 
@@ -1897,6 +1963,7 @@ mod tests {
             prompt: 1,
             text: "also check leap years".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 
@@ -2292,6 +2359,121 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_a_credential_leaves_the_command_to_the_question_after_it() {
+        let whole = boundary_record_through(12);
+        let about_the_command = whole[12].entry.clone();
+        let about_the_key = |decision| {
+            let mut record = whole.clone();
+            let Entry::ApprovalRequested {
+                call_id, question, ..
+            } = &mut record[12].entry
+            else {
+                panic!("line 12 asks about call_3");
+            };
+            *question = Question::Keys {
+                names: vec!["EX_KEY".to_owned()],
+            };
+            let decided = Entry::ApprovalDecided {
+                call_id: call_id.clone(),
+                decision,
+                decided_by: DecidedBy::Person,
+                waited_ms: 0,
+                editor: None,
+            };
+            add(&mut record, decided);
+            record
+        };
+        let mut record = about_the_key(Decision::Allowed);
+        assert_eq!(asked_after(&record), Asked::Nothing);
+        add(&mut record, about_the_command);
+        assert_eq!(
+            asked_after(&record),
+            Asked::Open {
+                findings: call_3_findings(),
+                script_files: call_3_script_files(),
+                asked_at: whole[12].ts,
+                about_keys: false,
+                reviewed: None,
+            }
+        );
+        let findings = vec![Finding::Grant {
+            name: "EX_KEY".to_owned(),
+        }];
+        assert_eq!(
+            asked_after(&about_the_key(Decision::Refused)),
+            Asked::Refused {
+                findings: findings.clone(),
+                decided_by: DecidedBy::Person,
+            }
+        );
+        let mut open = about_the_key(Decision::Allowed);
+        open.pop();
+        assert_eq!(
+            asked_after(&open),
+            Asked::Open {
+                findings,
+                script_files: Vec::new(),
+                asked_at: whole[12].ts,
+                about_keys: true,
+                reviewed: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_yes_to_a_credential_answers_no_question_about_the_command_that_was_open_before_it() {
+        let mut record = boundary_record_through(12);
+        let about_the_command = record[12].entry.clone();
+        let mut about_the_key = about_the_command.clone();
+        let Entry::ApprovalRequested {
+            call_id, question, ..
+        } = &mut about_the_key
+        else {
+            panic!("line 12 asks about call_3");
+        };
+        *question = Question::Keys {
+            names: vec!["EX_KEY".to_owned()],
+        };
+        let yes = Entry::ApprovalDecided {
+            call_id: call_id.clone(),
+            decision: Decision::Allowed,
+            decided_by: DecidedBy::Person,
+            waited_ms: 0,
+            editor: None,
+        };
+        add(&mut record, about_the_key);
+        add(&mut record, yes.clone());
+        assert_eq!(asked_after(&record), Asked::Nothing);
+        add(&mut record, about_the_command);
+        assert!(matches!(
+            asked_after(&record),
+            Asked::Open {
+                about_keys: false,
+                ..
+            }
+        ));
+        add(&mut record, yes);
+        assert_eq!(
+            asked_after(&record),
+            Asked::Allowed(Shown {
+                findings: call_3_findings(),
+                script_files: call_3_script_files(),
+            })
+        );
+    }
+
+    /// Adds `entry` to `record`, at the time of its last line.
+    fn add(record: &mut Vec<Line>, entry: Entry) {
+        let last = record.last().unwrap().clone();
+        record.push(Line {
+            seq: last.seq + 1,
+            parent: Some(last.seq),
+            ts: last.ts,
+            entry,
+        });
+    }
+
+    #[test]
     fn a_question_with_no_decision_is_left_open_with_its_findings() {
         // Asked, and asked then reviewed, each with nothing after it.
         for last_seq in [12, 13] {
@@ -2302,10 +2484,32 @@ mod tests {
                     findings: call_3_findings(),
                     script_files: call_3_script_files(),
                     asked_at: record[12].ts,
+                    about_keys: false,
                     reviewed: (last_seq == 13).then_some(crate::approval::ReviewAnswer::Deny),
                 },
                 "after line {last_seq}"
             );
+        }
+    }
+
+    #[test]
+    fn of_two_questions_about_a_call_the_last_one_counts() {
+        // The first one asked, and asked and reviewed.
+        for last_seq in [12, 13] {
+            let entries = |last_seq| {
+                let record = boundary_record_through(last_seq);
+                record.into_iter().map(|line| line.entry)
+            };
+            let again: Vec<Entry> = entries(last_seq).chain(entries(12).skip(12)).collect();
+            let answered: Vec<Entry> = entries(last_seq).chain(entries(14).skip(12)).collect();
+            let asked = asked_after(&lines(again));
+            assert!(
+                matches!(&asked, Asked::Open { reviewed: None, findings, .. }
+                    if *findings == call_3_findings()),
+                "{asked:?}"
+            );
+            let refused = asked_after(&lines(answered));
+            assert!(matches!(refused, Asked::Refused { .. }), "{refused:?}");
         }
     }
 
@@ -2347,6 +2551,7 @@ mod tests {
                 findings: call_3_findings(),
                 script_files: call_3_script_files(),
                 asked_at: boundary_record_through(12)[12].ts,
+                about_keys: false,
                 decided: (Decision::Refused, DecidedBy::ResumeFlag),
             }
         );
@@ -2395,6 +2600,7 @@ mod tests {
                     findings: call_3_findings(),
                     script_files: call_3_script_files(),
                     asked_at: record[12].ts,
+                    about_keys: false,
                     decided,
                 }
             );
@@ -2449,6 +2655,35 @@ mod tests {
             matches!(&step, Step::CloseCalls { in_doubt: None, not_started, .. } if not_started.is_empty()),
             "{step:?}"
         );
+    }
+
+    #[test]
+    fn a_tool_is_needed_for_a_yes_to_the_open_call_to_it_alone() {
+        let asks_about = |call_id: &str, name: &str| Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: "0".repeat(64),
+            question: Question::ToolCall {
+                name: name.to_owned(),
+                server: None,
+                findings: vec![Finding::ToolAsks],
+            },
+        };
+        let record = lines(vec![
+            asks_about("call_1", "copy"),
+            asks_about("call_2", "push"),
+        ]);
+        let allows = |asked: &str, call_id: &str, decision: Decision| {
+            let given = ResumeDecision {
+                call_id: call_id.to_owned(),
+                decision,
+            };
+            allows_an_open_call(asked, &record, Some(&given))
+        };
+        assert!(allows("push", "call_2", Decision::Allowed));
+        assert!(!allows("push", "call_2", Decision::Refused));
+        assert!(!allows("push", "call_1", Decision::Allowed));
+        assert!(!allows("copy", "call_2", Decision::Allowed));
+        assert!(!allows_an_open_call("push", &record, None));
     }
 
     #[test]

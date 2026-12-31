@@ -102,6 +102,7 @@ mod tests {
             workspace_before: None,
             server: None,
             cannot_write_workspace: true,
+            settled_by: None,
         }
     }
 
@@ -194,11 +195,13 @@ mod tests {
                 prompt: 1,
                 text: text.clone(),
                 attached: attached.clone(),
+                pasted: Vec::new(),
             };
             let later = Entry::UserMessage {
                 prompt: 1,
                 text,
                 attached,
+                pasted: Vec::new(),
             };
             for message in [first, later] {
                 assert_eq!(!found(ToolWord::Free, vec![message]).is_empty(), asks);

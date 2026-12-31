@@ -1,15 +1,20 @@
 //! Parses a shell command and finds every program it starts: in pipes and lists, subshells,
 //! substitutions, loop and condition bodies, behind wrappers, and in scripts written for a shell.
 
+use std::collections::BTreeSet;
+
 use brush_parser::ast::{
     Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
-    ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline, Program,
-    SimpleCommand,
+    CompoundListItem, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect,
+    Pipeline, Program, SeparatorOperator, SimpleCommand,
 };
 use brush_parser::{Parser, ParserOptions, Token};
 
 use crate::approval::UnreadableReason;
-use crate::shell_invocation::{CallInput, ShellScript, shell_script};
+use crate::git_settings::{
+    StartedByGit, is_read_by_git, started_by_arguments, started_by_variables,
+};
+use crate::shell_invocation::{CallInput, ShellScript, is_a_shell, shell_script};
 use crate::shell_word::{read_expanding_text, read_word};
 use crate::wrapper_command::{Runs, Word, look_through, program_name};
 
@@ -39,6 +44,9 @@ pub(crate) struct Call {
     pub(crate) assignments: Vec<(String, Word)>,
     /// Where its standard input comes from.
     pub(crate) input: CallInput,
+    /// The shells within the command's own that it runs in, outermost first, each by a number of its own.
+    /// A `cd` in one of them moves no call outside it.
+    pub(crate) shells: Vec<usize>,
 }
 
 /// Everything the walk found in a command.
@@ -46,8 +54,14 @@ pub(crate) struct Call {
 pub(crate) struct Walk {
     /// The programs it starts, in the order they appear.
     pub(crate) calls: Vec<Call>,
-    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`.
+    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`, or for all that a
+    /// shell or a function of its own runs, as in `PGHOST=db bash -c psql`.
     pub(crate) set_variables: Vec<(String, Word)>,
+    /// The functions it writes.
+    functions: Vec<String>,
+    /// The shells that the walk is in now, and how many it has been in.
+    shells: Vec<usize>,
+    shells_seen: usize,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
 }
@@ -71,6 +85,7 @@ pub(crate) fn walk_command(command: &str) -> Walk {
             .spawn_scoped(scope, || {
                 let mut walk = Walk::default();
                 walk.walk_text(command, 0);
+                walk.walk_what_git_starts();
                 walk
             });
         match walker {
@@ -85,6 +100,60 @@ impl Walk {
         if !self.unreadable.contains(&reason) {
             self.unreadable.push(reason);
         }
+    }
+
+    /// Walks the programs that settings and variables have Git start. It comes last, since a
+    /// function's git also gets a variable that is set after the function was written. Each text is
+    /// walked once, so a variable that starts another git with the same variable comes to an end.
+    fn walk_what_git_starts(&mut self) {
+        let for_git = |variables: &[(String, Word)]| -> Vec<(String, Word)> {
+            let mut kept = variables.to_vec();
+            kept.retain(|(name, _)| is_read_by_git(name));
+            kept
+        };
+        let mut walked = BTreeSet::new();
+        let mut shared = Vec::new();
+        let mut read_shared = None;
+        let mut at = 0;
+        while let Some(call) = self.calls.get(at) {
+            at += 1;
+            let Some((Some(program), arguments)) = call.words.split_first() else {
+                continue;
+            };
+            if program_name(program) != "git" {
+                continue;
+            }
+            let mut started = started_by_arguments(arguments);
+            // The text of a setting can set more variables.
+            let own = for_git(&call.assignments);
+            if read_shared != Some(self.set_variables.len()) {
+                read_shared = Some(self.set_variables.len());
+                shared = for_git(&self.set_variables);
+                started.extend(started_by_variables(&shared));
+            }
+            if !own.is_empty() {
+                started.extend(started_by_variables(&[shared.as_slice(), &own].concat()));
+            }
+            for started in started {
+                match started {
+                    StartedByGit::Hidden => self.mark(UnreadableReason::RunsBuiltText),
+                    StartedByGit::Text(text) => {
+                        if !walked.contains(&text) {
+                            self.in_own_shell(|walk| walk.walk_text(&text, 1));
+                            walked.insert(text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Walks what runs in a shell of its own.
+    fn in_own_shell(&mut self, walk: impl FnOnce(&mut Walk)) {
+        self.shells_seen += 1;
+        self.shells.push(self.shells_seen);
+        walk(self);
+        self.shells.pop();
     }
 
     fn walk_text(&mut self, text: &str, level: usize) {
@@ -102,9 +171,15 @@ impl Walk {
     }
 
     fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
-        for item in &list.0 {
-            for (_, pipeline) in &item.0 {
-                self.walk_pipeline(pipeline, input, level);
+        for CompoundListItem(and_or, separator) in &list.0 {
+            let walk = |walk: &mut Walk| {
+                for (_, pipeline) in and_or {
+                    walk.walk_pipeline(pipeline, input, level);
+                }
+            };
+            match separator {
+                SeparatorOperator::Async => self.in_own_shell(walk),
+                SeparatorOperator::Sequence => walk(self),
             }
         }
     }
@@ -112,7 +187,11 @@ impl Walk {
     fn walk_pipeline(&mut self, pipeline: &Pipeline, input: &CallInput, level: usize) {
         for (index, command) in pipeline.seq.iter().enumerate() {
             let input = if index == 0 { input } else { &CallInput::Pipe };
-            self.walk_part(command, input, level);
+            if pipeline.seq.len() == 1 {
+                self.walk_part(command, input, level);
+            } else {
+                self.in_own_shell(|walk| walk.walk_part(command, input, level));
+            }
         }
     }
 
@@ -131,6 +210,7 @@ impl Walk {
                 for redirect in function.body.1.iter().flat_map(|list| &list.0) {
                     self.walk_redirect(redirect, &mut input, level);
                 }
+                self.functions.push(function.fname.value.clone());
                 self.walk_compound(&function.body.0, &input, level);
             }
         }
@@ -151,7 +231,9 @@ impl Walk {
                 self.walk_list(&clause.body.list, input, level);
             }
             CompoundCommand::BraceGroup(group) => self.walk_list(&group.list, input, level),
-            CompoundCommand::Subshell(subshell) => self.walk_list(&subshell.list, input, level),
+            CompoundCommand::Subshell(subshell) => {
+                self.in_own_shell(|walk| walk.walk_list(&subshell.list, input, level));
+            }
             CompoundCommand::ForClause(clause) => {
                 for value in clause.values.iter().flatten() {
                     self.read(&value.value, level);
@@ -184,7 +266,7 @@ impl Walk {
                 self.walk_list(&clause.1.list, input, level);
             }
             CompoundCommand::Coprocess(coprocess) => {
-                self.walk_part(&coprocess.body, input, level);
+                self.in_own_shell(|walk| walk.walk_part(&coprocess.body, input, level));
             }
             CompoundCommand::ExtendedTest(test) => self.walk_test(&test.expr, level),
         }
@@ -285,11 +367,20 @@ impl Walk {
                 self.walk_text(&written.join(" "), level + 1);
             }
         }
+        if program.is_some_and(|name| {
+            is_a_shell(name)
+                || matches!(name, "eval" | "source" | ".")
+                || self.functions.iter().any(|function| function == name)
+        }) {
+            self.set_variables.extend(assignments.iter().cloned());
+        }
         if program == Some("trap") {
             self.walk_trap(&words, level);
         }
         match shell_script(&words, &input) {
-            Some(ShellScript::Written(script)) => self.walk_text(&script, level + 1),
+            Some(ShellScript::Written(script)) => {
+                self.in_own_shell(|walk| walk.walk_text(&script, level + 1));
+            }
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
             Some(ShellScript::None) | None => {}
         }
@@ -299,6 +390,7 @@ impl Walk {
             wildcard_starts,
             assignments,
             input,
+            shells: self.shells.clone(),
         });
     }
 
@@ -328,7 +420,9 @@ impl Walk {
                 self.walk_redirect(redirect, input, level);
             }
             CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                self.walk_list(&subshell.list, &CallInput::Inherited, level);
+                self.in_own_shell(|walk| {
+                    walk.walk_list(&subshell.list, &CallInput::Inherited, level);
+                });
             }
             CommandPrefixOrSuffixItem::Word(word)
             | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
@@ -351,7 +445,9 @@ impl Walk {
                         self.read(&word.value, level);
                     }
                     IoFileRedirectTarget::ProcessSubstitution(_, subshell) => {
-                        self.walk_list(&subshell.list, &CallInput::Inherited, level);
+                        self.in_own_shell(|walk| {
+                            walk.walk_list(&subshell.list, &CallInput::Inherited, level);
+                        });
                     }
                     IoFileRedirectTarget::Fd(_) => {}
                 }
@@ -403,7 +499,7 @@ impl Walk {
             return None;
         };
         for command in &word.commands {
-            self.walk_text(command, level + 1);
+            self.in_own_shell(|walk| walk.walk_text(command, level + 1));
         }
         word.text
     }
@@ -414,7 +510,7 @@ impl Walk {
             return None;
         };
         for command in &text.commands {
-            self.walk_text(command, level + 1);
+            self.in_own_shell(|walk| walk.walk_text(command, level + 1));
         }
         text.text
     }

@@ -1283,8 +1283,10 @@ dependencies = [
 name = "halter-harness"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "clap",
  "crossterm",
+ "futures-util",
  "halter-acp",
  "halter-core",
  "halter-mcp",

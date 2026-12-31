@@ -5,18 +5,20 @@ use std::path::Path;
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::person_at::PersonAt;
-use halter_core::policy::Policy;
+use halter_core::policy::{OnlyLocal, Policy, ReviewSettings};
 use halter_core::profile::Profile;
-use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::reviewer::{Fallback, ReviewForm, Reviewer};
 use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::exit::Outcome;
 use crate::model_catalog::{ProviderList, Wanted};
 use crate::only_local::check_is_local;
 use crate::policy_profiles::policy_profiles;
-use crate::run::profile;
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::price_list;
+use crate::run::{profile, utc_day};
+use crate::when_asked_choice::{NobodyThere, WhenAskedChoice, WhoAnswers};
 
 /// Said when the reviewer is the session's own model.
 pub(crate) const SAME_MODEL_WARNING: &str = "the reviewer is the model the session \
@@ -28,13 +30,28 @@ the script files a questioned command runs, up to 64 KiB, at its own provider; s
 false under [review] in the policy file stops that";
 
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
-/// says `review,refuse` or an editor runs the session, else the person, at the terminal or later.
-pub(crate) fn fallback(flag: Option<WhenAskedChoice>, person: &PersonAt) -> Fallback {
+/// says `review,refuse` or `--nobody-there refuse`, or an editor runs the session, else the person, at the terminal or later.
+pub(crate) fn fallback(flag: Option<WhoAnswers>, person: &PersonAt) -> Fallback {
     match (flag, person) {
-        (Some(WhenAskedChoice::ReviewRefuse), _)
+        (
+            Some(
+                WhoAnswers::WhenAsked(WhenAskedChoice::ReviewRefuse)
+                | WhoAnswers::Mode(_, NobodyThere::Refuse),
+            ),
+            _,
+        )
         | (_, PersonAt::Editor(_) | PersonAt::PerhapsEditor(_)) => Fallback::Refuse,
         (_, PersonAt::Terminal) => Fallback::Person,
         (_, PersonAt::Nowhere) => Fallback::Wait,
+    }
+}
+
+/// What the reviewer is asked: two questions that Halter's table rules on in the mode `allow`, and to
+/// allow or deny where the older setting named it.
+pub(crate) fn review_form(flag: Option<WhoAnswers>) -> ReviewForm {
+    match flag {
+        Some(WhoAnswers::Mode(..)) => ReviewForm::TwoAnswers,
+        Some(WhoAnswers::WhenAsked(_)) | None => ReviewForm::AllowOrDeny,
     }
 }
 
@@ -52,7 +69,11 @@ pub(crate) fn reviewer(
 ) -> Result<Option<Reviewer<Adapter>>, Outcome> {
     match when_asked {
         WhenAsked::Review => {}
-        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return Ok(None),
+        WhenAsked::Ask
+        | WhenAsked::Wait
+        | WhenAsked::Refuse
+        | WhenAsked::Allow
+        | WhenAsked::Bypass => return Ok(None),
     }
     let Some(review) = &policy.review else {
         return Err(Outcome::CannotRun(
@@ -61,17 +82,76 @@ pub(crate) fn reviewer(
                 .to_owned(),
         ));
     };
+    named_reviewer(
+        review,
+        policy.only_local,
+        fallback,
+        today,
+        session,
+        list_for,
+    )
+    .map(Some)
+}
+
+/// The reviewer whose profile `review` names, set up as [`reviewer`] sets one up.
+fn named_reviewer(
+    review: &ReviewSettings,
+    only_local: OnlyLocal,
+    fallback: Fallback,
+    today: &str,
+    session: &ForSession<'_>,
+    list_for: impl FnOnce(&'static str) -> ProviderList,
+) -> Result<Reviewer<Adapter>, Outcome> {
     let (profile, _) = read_profile(&review.profile, today, list_for)?;
-    check_is_local(policy.only_local, &profile.model).map_err(of_the_reviewer)?;
+    check_is_local(only_local, &profile.model).map_err(of_the_reviewer)?;
     let model = Adapter::new(&profile.model, session)
         .map_err(|error| Outcome::CannotRun(format!("the reviewer: {error}")))?;
-    Ok(Some(Reviewer {
+    Ok(Reviewer {
         model,
         profile_path: review.profile.display().to_string(),
         profile,
         fallback,
         send_files: review.send_files,
-    }))
+        form: ReviewForm::AllowOrDeny,
+    })
+}
+
+/// `reviewer`, or in its place the one that `person` can switch their session to while it runs, or why
+/// there is none, as the end of a sentence. The session runs on `model`.
+pub(crate) fn or_one_to_switch_to(
+    reviewer: Option<Reviewer<Adapter>>,
+    policy: &Policy,
+    model: &Adapter,
+    session: &ForSession<'_>,
+    person: &PersonAt,
+    now: Timestamp,
+) -> Result<Reviewer<Adapter>, String> {
+    if let Some(reviewer) = reviewer {
+        return Ok(reviewer);
+    }
+    if *person != PersonAt::Terminal {
+        return Err("only a person at the terminal switches the mode".to_owned());
+    }
+    let Some(review) = &policy.review else {
+        return Err("your policy file names no reviewer model under [review]".to_owned());
+    };
+    let why_not = |outcome: Outcome| {
+        let (_, why) = outcome.status_and_last_line();
+        why.trim_end_matches('.').to_owned()
+    };
+    let list_for = |provider| price_list::newest_in_home(provider, now);
+    let only_local = policy.only_local;
+    let mut reviewer = named_reviewer(
+        review,
+        only_local,
+        Fallback::Person,
+        &utc_day(now),
+        session,
+        list_for,
+    )
+    .map_err(why_not)?;
+    model.share_with_this(&mut reviewer).map_err(why_not)?;
+    Ok(reviewer)
 }
 
 /// Reads the reviewer's profile as a session's profile is read, with each failure saying it
@@ -138,10 +218,11 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use std::path::PathBuf;
 
-    use halter_core::policy::{AdvisorSettings, ReviewSettings};
+    use halter_core::policy::AdvisorSettings;
 
     use super::*;
     use crate::model_catalog;
+    use crate::when_asked_choice::Mode;
 
     /// A reviewer profile in a fresh file named after `name`, with no key variable, since a
     /// test must not depend on the machine's environment.
@@ -222,15 +303,55 @@ mod tests {
     }
 
     #[test]
+    fn a_person_at_the_terminal_gets_a_reviewer_to_switch_to_or_the_reason_for_none() {
+        let path = profile_file("to-switch-to", "example-reviewer-1");
+        let named = policy_naming(Some(path.clone()));
+        let session = || ForSession {
+            id: "made-up-session",
+            setting: SandboxSetting::Os,
+            stored: None,
+        };
+        let settings = crate::model_choices::new_profile().model;
+        let model = Adapter::Missing(crate::held_prompts::HeldPrompts::DoesNotRun {
+            model: settings.id,
+            why: "it has no key".to_owned(),
+        });
+        let now: Timestamp = "2026-12-17T09:00:00Z".parse().unwrap();
+        let ready = |policy: &Policy, person: &PersonAt| {
+            or_one_to_switch_to(None, policy, &model, &session(), person, now)
+        };
+        let at_the_terminal = ready(&named, &PersonAt::Terminal);
+        let elsewhere = ready(&named, &PersonAt::Nowhere);
+        std::fs::remove_file(&path).unwrap();
+        let gone = ready(&named, &PersonAt::Terminal);
+        let unnamed = ready(&policy_naming(None), &PersonAt::Terminal);
+
+        let reviewer = at_the_terminal.unwrap();
+        assert_eq!(reviewer.profile.model.id, "example-reviewer-1");
+        assert_eq!(reviewer.fallback, Fallback::Person);
+        assert!(elsewhere.is_err(), "nobody can switch there");
+        let why = gone.unwrap_err();
+        assert!(why.starts_with("the reviewer: cannot read"), "{why}");
+        let why = unnamed.unwrap_err();
+        assert!(why.contains("[review]"), "{why}");
+    }
+
+    #[test]
     fn the_flag_review_refuse_refuses_what_the_reviewer_does_not_answer() {
         for person in [PersonAt::Terminal, PersonAt::Nowhere] {
             assert_eq!(
-                fallback(Some(WhenAskedChoice::ReviewRefuse), &person),
+                fallback(
+                    Some(WhoAnswers::WhenAsked(WhenAskedChoice::ReviewRefuse)),
+                    &person
+                ),
                 Fallback::Refuse
             );
         }
         assert_eq!(
-            fallback(Some(WhenAskedChoice::Review), &PersonAt::Terminal),
+            fallback(
+                Some(WhoAnswers::WhenAsked(WhenAskedChoice::Review)),
+                &PersonAt::Terminal
+            ),
             Fallback::Person
         );
         assert_eq!(fallback(None, &PersonAt::Nowhere), Fallback::Wait);
@@ -261,6 +382,15 @@ mod tests {
             reviewer_warnings::<Adapter>(None, "example-model-1"),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn the_table_rules_only_in_the_mode_allow() {
+        let mode = WhoAnswers::Mode(Mode::Allow, NobodyThere::Wait);
+        let old = WhoAnswers::WhenAsked(WhenAskedChoice::Review);
+        assert_eq!(review_form(Some(mode)), ReviewForm::TwoAnswers);
+        assert_eq!(review_form(Some(old)), ReviewForm::AllowOrDeny);
+        assert_eq!(review_form(None), ReviewForm::AllowOrDeny);
     }
 
     #[test]

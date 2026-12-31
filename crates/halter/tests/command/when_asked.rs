@@ -1,4 +1,4 @@
-//! The `--when-asked` flag: who answers when the gate stops a command, as line 0 records it and
+//! The flags `--mode`, `--nobody-there` and `--when-asked`: who answers when the gate stops a command, as line 0 records it and
 //! as a headless run answers.
 
 use std::fs;
@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
+use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
 
 const TASK: &str = "Tear the test stack down.";
 
@@ -46,6 +47,88 @@ fn a_run_with_the_refuse_setting_refuses_a_listed_command_and_goes_on() {
     assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Refuse));
     assert_eq!(deciders(&scratch), [DecidedBy::RefuseSetting]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+/// What a run that sends a listed command says before it starts, and how each question of it was
+/// answered.
+fn run_with(flags: &[&str]) -> (String, Vec<DecidedBy>, Option<WhenAsked>) {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "terraform destroy"})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let run = output(scratch.run(TASK, flags));
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    (said, deciders(&scratch), when_asked_in_line_0(&scratch))
+}
+
+#[test]
+fn the_new_names_and_the_old_flag_give_the_same_answers() {
+    for (old, new) in [
+        ("wait", ["--mode", "ask", "--nobody-there", "wait"]),
+        ("refuse", ["--mode", "ask", "--nobody-there", "refuse"]),
+    ] {
+        let (said_by_old, answers, setting) = run_with(&["--when-asked", old]);
+        let (said_by_new, new_answers, new_setting) = run_with(&new);
+        assert_eq!((answers, setting), (new_answers, new_setting));
+        let name = new.join(" ");
+        assert!(
+            said_by_old.contains(&format!("Its new name is {name}")),
+            "{said_by_old}"
+        );
+        assert!(!said_by_new.contains("new name"), "{said_by_new}");
+    }
+}
+
+#[test]
+fn the_mode_allow_without_a_reviewer_says_so_and_keeps_the_question() {
+    let (said, answers, setting) = run_with(&["--mode", "allow"]);
+    assert!(
+        said.contains("--mode allow has no reviewer to ask"),
+        "{said}"
+    );
+    assert_eq!((answers, setting), (Vec::new(), Some(WhenAsked::Wait)));
+}
+
+#[test]
+fn bypass_asks_nothing_says_so_and_has_no_question_to_refuse() {
+    let (said, answers, setting) = run_with(&["--mode", "bypass"]);
+    assert!(
+        said.contains("--mode bypass: Halter asks nothing"),
+        "{said}"
+    );
+    assert_eq!(answers, [DecidedBy::BypassSetting]);
+    assert_eq!(setting, Some(WhenAsked::Bypass));
+
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let run = output(scratch.run(TASK, &["--mode", "bypass", "--nobody-there", "refuse"]));
+    assert_ne!(run.status.code(), Some(0));
+    let said = last_error_line(&run);
+    assert!(said.contains("has no question to refuse"), "{said}");
+}
+
+#[test]
+fn a_policy_file_can_not_turn_bypass_on() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "when_asked = \"bypass\"\n").unwrap();
+    let run = output(scratch.run(TASK, &[]));
+    assert_ne!(run.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("only the command line may set it"), "{said}");
+}
+
+#[test]
+fn flags_that_contradict_each_other_or_mean_nothing_alone_are_refused() {
+    for flags in [
+        &["--mode", "ask", "--when-asked", "ask"][..],
+        &["--nobody-there", "refuse"],
+    ] {
+        let scratch = Scratch::new("http://127.0.0.1:9");
+        let run = output(scratch.run(TASK, flags));
+        assert_eq!(run.status.code(), Some(2), "{run:?}");
+    }
 }
 
 #[test]
@@ -237,4 +320,70 @@ fn a_run_set_to_review_asks_the_reviewer_the_policy_names_and_warns_of_the_same_
     assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Review));
     assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+/// Names the session's own model as the reviewer in the policy file.
+fn name_a_reviewer(scratch: &Scratch) {
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let reviewer = scratch.path().join("profile.toml");
+    let text = format!("[review]\nprofile = \"{}\"\n", reviewer.display());
+    fs::write(&policy, text).unwrap();
+}
+
+const SHIFT_TAB: &str = "\u{1b}[Z";
+
+#[test]
+fn shift_and_tab_let_the_reviewer_answer_and_the_record_notes_each_switch() {
+    let destroy = |call: &str| tool_call(call, "shell", &json!({"command": "terraform destroy"}));
+    let server = ModelServer::start(vec![
+        destroy("call_1"),
+        text("does: can't be undone\nasked: no"),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    name_a_reviewer(&scratch);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Allow mode. The reviewer model answers");
+    halter
+        .written
+        .wait_for_a_row("the reviewer is the model the session runs on");
+    halter.press(&format!("{TASK}\r"));
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Ask mode. You answer every question.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Ask));
+    assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
+    let switches = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => change.when_asked,
+            _ => None,
+        });
+    let switches: Vec<WhenAsked> = switches.collect();
+    assert_eq!(switches, [WhenAsked::Review, WhenAsked::Ask]);
+}
+
+#[test]
+fn shift_and_tab_without_a_reviewer_say_how_to_name_one() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press(SHIFT_TAB);
+    halter
+        .written
+        .wait_for_a_row("Allow mode can't start: your policy file names");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

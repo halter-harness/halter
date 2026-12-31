@@ -571,6 +571,7 @@ mod tests {
             output_file: None,
             network: None,
             git: GitFindings::default(),
+            closed_outside: Vec::new(),
         };
         assert!(ran_to_its_end(run(Ending::Exited(1))).is_ok());
         for ending in [

@@ -34,12 +34,13 @@ use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credenti
 
 use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
+use crate::resume::who_answers;
+use crate::reviewer_choice::{hidden_keys, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::AskingAboutSearch;
-use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{about_who_answers, warn_of_unasked};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -69,16 +70,10 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let session = ForSession::of(&session_id, sandbox);
     let model = Adapter::new(&profile.model, &session).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
-    let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
-    warn_of_allow(when_asked, sandbox);
-    let mut reviewer = reviewer(
-        when_asked,
-        &policy,
-        fallback(args.when_asked, &PersonAt::Nowhere),
-        &utc_day(now),
-        &session,
-        |provider| price_list::newest_in_home(provider, now),
-    )?;
+    let (flag, nobody) = (args.who_answers.given(), PersonAt::Nowhere);
+    let (when_asked, mut reviewer) = who_answers(flag, &policy, &session, &nobody, now)?;
+    warn_of_unasked(when_asked, sandbox);
+    warn_before_the_start(about_who_answers(flag, &policy, &nobody).as_slice());
     model.share_with(&mut reviewer)?;
     warn_about_reviewer(reviewer.as_ref(), &profile.model.id);
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
@@ -100,8 +95,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &policy,
         &places,
         os_sandbox.as_ref(),
-        AskingAboutSearch::NotPossible,
-        &PersonAt::Nowhere,
+        AskingAboutSearch::in_a_session(&nobody, when_asked, None),
+        (&nobody, when_asked),
+        &hidden_env,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);

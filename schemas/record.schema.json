@@ -51,6 +51,13 @@
             "$ref": "#/$defs/MessageFile"
           }
         },
+        "pasted": {
+          "description": "The long pastes in the text, in their order. A reviewer is not shown them, and takes none of\ntheir words for the user's own.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastedPart"
+          }
+        },
         "prompt": {
           "description": "The prompt's number in the session, counted from 1.",
           "type": "integer",
@@ -81,6 +88,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MessageFile"
+          }
+        },
+        "pasted": {
+          "description": "The long pastes in the text, as in `prompt_started`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastedPart"
           }
         },
         "prompt": {
@@ -375,6 +389,10 @@
           ],
           "format": "double"
         },
+        "judgement": {
+          "description": "The two answers that the ruling comes from, in the mode `allow`. None for a reviewer that\nitself allows or denies, and when it gave no answer.",
+          "$ref": "#/$defs/Judgement"
+        },
         "model": {
           "description": "The model the profile names.",
           "type": "string"
@@ -426,6 +444,19 @@
             "answer": {
               "type": "string",
               "const": "deny"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "description": "The user has to say, by the table that rules on the reviewer's two answers.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "asks_user"
             }
           },
           "required": [
@@ -535,6 +566,10 @@
         "server": {
           "description": "The MCP server the call goes to, or none for one of Halter's own tools.",
           "$ref": "#/$defs/CalledServer"
+        },
+        "settled_by": {
+          "description": "Which of Halter's checks settled that a command may start, or none when the call runs no\ncommand. A command that was refused has no such line. The line of a hook or of an\nanswer says what refused it, or else its result does.",
+          "$ref": "#/$defs/SettledBy"
         },
         "type": {
           "type": "string",
@@ -2023,6 +2058,26 @@
     "ts"
   ],
   "$defs": {
+    "AskedFor": {
+      "description": "How far the user's own words ask for a call.",
+      "oneOf": [
+        {
+          "description": "They ask for this action on this target.",
+          "type": "string",
+          "const": "this"
+        },
+        {
+          "description": "They ask for something that it may serve.",
+          "type": "string",
+          "const": "in_general"
+        },
+        {
+          "description": "They don't ask for it.",
+          "type": "string",
+          "const": "not_at_all"
+        }
+      ]
+    },
     "Block": {
       "description": "One piece of a model's reply.",
       "oneOf": [
@@ -2212,6 +2267,10 @@
       "description": "The reviewer a session was set up with.",
       "type": "object",
       "properties": {
+        "gives_two_answers": {
+          "description": "Whether it gives two answers that Halter's table rules on, and is asked about folders, hosts,\ncopies, pushes and installs too.",
+          "type": "boolean"
+        },
         "model": {
           "description": "The model the profile names.",
           "type": "string"
@@ -2882,6 +2941,11 @@
           "const": "allow_setting"
         },
         {
+          "description": "The mode bypass, in which nobody is asked.",
+          "type": "string",
+          "const": "bypass_setting"
+        },
+        {
           "description": "A flag given to `halter resume`.",
           "type": "string",
           "const": "resume_flag"
@@ -3067,6 +3131,44 @@
         "passed",
         "held_back",
         "granted"
+      ]
+    },
+    "Erased": {
+      "description": "The commits that a forced push takes off a branch.",
+      "type": "object",
+      "properties": {
+        "commits": {
+          "description": "How many there are, or 0 when GitHub could not say since the branches share no commit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "others": {
+          "description": "Those who wrote them, beside the user.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "titles": {
+          "description": "The first lines of some of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "without_author": {
+          "description": "How many of them GitHub gave no author for.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "commits",
+        "titles",
+        "others",
+        "without_author"
       ]
     },
     "Extensions": {
@@ -3462,6 +3564,71 @@
           ]
         },
         {
+          "description": "The call would copy a file out of the project.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "copies_out"
+            },
+            "opens": {
+              "description": "The folder that the user could open to commands instead, or none when it is never opened.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
+          "description": "The call would push a branch to GitHub.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "pushes"
+            }
+          },
+          "$ref": "#/$defs/PushFacts",
+          "required": [
+            "finding"
+          ]
+        },
+        {
+          "description": "The call would install a program on the user's machine with Homebrew.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "installs"
+            },
+            "plan": {
+              "description": "What it would bring, in Homebrew's words, one row each.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "finding",
+            "plan"
+          ]
+        },
+        {
+          "description": "The call would run a command outside the sandbox.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "runs_outside"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {
@@ -3735,6 +3902,42 @@
         }
       ]
     },
+    "Judgement": {
+      "description": "The two answers about one call, after Halter's checks.",
+      "type": "object",
+      "properties": {
+        "asked": {
+          "description": "How far the user asked for it. `this` only when each quote is in the user's words.",
+          "$ref": "#/$defs/AskedFor"
+        },
+        "does": {
+          "description": "What it does: the more serious of what the reviewer said and what Halter's code found.",
+          "$ref": "#/$defs/WhatItDoes"
+        }
+      },
+      "required": [
+        "does",
+        "asked"
+      ]
+    },
+    "KeyPlace": {
+      "description": "A place where something looks like a password or a key.",
+      "type": "object",
+      "properties": {
+        "place": {
+          "description": "The file, or the commit whose message it is.",
+          "type": "string"
+        },
+        "what": {
+          "description": "What it looks like, such as `a GitHub token`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "place",
+        "what"
+      ]
+    },
     "LargestPart": {
       "description": "The part of a request that takes the most room in it.",
       "type": "object",
@@ -3916,6 +4119,35 @@
       ],
       "required": [
         "path"
+      ]
+    },
+    "LeftOut": {
+      "description": "How many places were found beside those that a list names.",
+      "type": "object",
+      "properties": {
+        "ci_files": {
+          "description": "Of the files that a CI server goes by.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "may_hold_keys": {
+          "description": "Of the places where something looks like a password or a key.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "not_searched": {
+          "description": "Of the files that are too large to search.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ci_files",
+        "may_hold_keys",
+        "not_searched"
       ]
     },
     "Limits": {
@@ -4561,6 +4793,11 @@
           "const": "quote_not_found"
         },
         {
+          "description": "The reply allowed something that can't be undone with words of the user that already backed\nanother one. A record holds it from a session whose reviewer itself allowed or denied in the\nmode `allow`. Where the table rules, such words ask for the action in general.",
+          "type": "string",
+          "const": "quote_used_before"
+        },
+        {
           "description": "The review was dropped before it ended: the prompt was stopped, or the person answered\nfirst.",
           "type": "string",
           "const": "dropped"
@@ -4873,6 +5110,28 @@
         "server",
         "allowed_when_asked",
         "outcome"
+      ]
+    },
+    "PastedPart": {
+      "description": "Where a long paste stands in the text of a message.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "The byte of the text after its last.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "start": {
+          "description": "The byte of the text that it starts at.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ]
     },
     "PeakHours": {
@@ -5212,6 +5471,98 @@
         "message"
       ]
     },
+    "PushFacts": {
+      "description": "What Halter found out about a push before anything is sent.",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "The branch, which has the same name in the project and on GitHub.",
+          "type": "string"
+        },
+        "ci_files": {
+          "description": "The files that a CI server goes by and that the push changes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commit": {
+          "description": "The commit that the branch would be at.",
+          "type": "string"
+        },
+        "commits": {
+          "description": "How many commits GitHub does not have yet.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "erases": {
+          "description": "What a forced push takes off the branch, or none when it only adds to it.",
+          "$ref": "#/$defs/Erased"
+        },
+        "is_main_branch": {
+          "description": "Whether it is the project's main branch.",
+          "type": "boolean"
+        },
+        "is_new_branch": {
+          "description": "Whether GitHub has no such branch yet.",
+          "type": "boolean"
+        },
+        "is_other_repository": {
+          "description": "Whether it goes to another repository than the project's `origin`.",
+          "type": "boolean"
+        },
+        "left_out": {
+          "description": "How many places the lists above leave out.",
+          "$ref": "#/$defs/LeftOut"
+        },
+        "lfs_pointers": {
+          "description": "How many files are kept by Git LFS, which the push does not send.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "may_hold_keys": {
+          "description": "Where something looks like a password or a key.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyPlace"
+          }
+        },
+        "not_searched": {
+          "description": "The files that are too large to search for keys.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repository": {
+          "description": "The repository on GitHub, such as `acme/shop`.",
+          "type": "string"
+        },
+        "titles": {
+          "description": "The first lines of the newest of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "repository",
+        "branch",
+        "commit",
+        "commits",
+        "titles",
+        "is_new_branch",
+        "is_main_branch",
+        "ci_files",
+        "may_hold_keys",
+        "not_searched",
+        "lfs_pointers",
+        "left_out"
+      ]
+    },
     "Question": {
       "description": "What a session asks about.",
       "oneOf": [
@@ -5262,6 +5613,27 @@
           ]
         },
         {
+          "description": "Whether commands of this session may be given these credentials, before the first command that\nneeds them. What the command does with them is a question of its own.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "keys"
+            },
+            "names": {
+              "description": "The credentials' variable names, each once. Never their values.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "names"
+          ]
+        },
+        {
           "description": "Whether to allow, for the rest of the session, hosts the proxy refused while the call\nran. Asked after the command ended and before its result is written.",
           "type": "object",
           "properties": {
@@ -5280,6 +5652,24 @@
           "required": [
             "kind",
             "hosts"
+          ]
+        },
+        {
+          "description": "Whether to let commands write in a folder outside the project for the rest of the session,\nsince one named a file there that it could not write. Asked after the command ended and before\nits result is written.",
+          "type": "object",
+          "properties": {
+            "folder": {
+              "description": "The folder's path, which goes through no link.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "folder"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
           ]
         },
         {
@@ -5730,7 +6120,7 @@
       ]
     },
     "SessionChange": {
-      "description": "What the user changed in an open session. Each part holds until a later change gives it again,\nwhatever a rewind takes back.",
+      "description": "What the user changed in an open session. Each part but the opened folder holds until a later\nchange gives it again, whatever a rewind takes back.",
       "type": "object",
       "properties": {
         "check": {
@@ -5754,6 +6144,10 @@
         "more_tools": {
           "description": "The tools that the model is offered from here on beside those it had, which stay for the\nrest of the session.",
           "$ref": "#/$defs/MoreTools"
+        },
+        "opened_folder": {
+          "description": "The folder outside the project that the user opened to commands while they were asked about a\ncopy into it. It counts like a yes to a question about the folder, so a rewind takes it back.",
+          "type": "string"
         },
         "profile": {
           "description": "The profile the session goes by from its next request on, or none when it stays the same.\nLine 0 keeps the one the session began with.",
@@ -5786,6 +6180,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/ToolWord"
           }
+        },
+        "when_asked": {
+          "description": "Who answers a call that needs a decision from here on, or none when it stays the same. The\nperson switched it at the terminal, so they answer what a reviewer model doesn't. It holds\nin this process: a resume goes by its flags and the policy file again.",
+          "$ref": "#/$defs/WhenAsked"
         }
       }
     },
@@ -5821,6 +6219,26 @@
         "tools",
         "command",
         "pin_sha256"
+      ]
+    },
+    "SettledBy": {
+      "description": "Which check settled that a command may start. They come in this order, and the first that\nsettles it is the last one made.",
+      "oneOf": [
+        {
+          "description": "Nothing in the command needs a decision, so it runs in what the session's sandbox setting\nallows.",
+          "type": "string",
+          "const": "nothing_to_decide"
+        },
+        {
+          "description": "It needs only what the user's policy settled before the session: the credentials it asks for\nare marked `free`.",
+          "type": "string",
+          "const": "earlier_answer"
+        },
+        {
+          "description": "It was asked about. The line with the decision says who answered.",
+          "type": "string",
+          "const": "question"
+        }
       ]
     },
     "ShortenedDigest": {
@@ -6162,8 +6580,38 @@
         "output_tokens"
       ]
     },
+    "WhatItDoes": {
+      "description": "What a call does, from the least serious to the most.\n\nThe table is stricter with each one, except that opening a place nobody asked for goes to the\nuser and a change nobody asked for is refused.",
+      "oneOf": [
+        {
+          "description": "It only reads.",
+          "type": "string",
+          "const": "only_reads"
+        },
+        {
+          "description": "It opens a folder or a host, or runs one known tool outside the sandbox.",
+          "type": "string",
+          "const": "opens_a_place"
+        },
+        {
+          "description": "It changes something that can be put back.",
+          "type": "string",
+          "const": "can_be_put_back"
+        },
+        {
+          "description": "It does something that nothing brings back, sending a private file out included.",
+          "type": "string",
+          "const": "cannot_be_undone"
+        },
+        {
+          "description": "Nobody can say from what is shown.",
+          "type": "string",
+          "const": "not_clear"
+        }
+      ]
+    },
     "WhenAsked": {
-      "description": "Who answers when a call needs a decision before it runs. Fixed while a process holds the\nsession; a resume may set another, and its `session_resumed` line records the change.",
+      "description": "Who answers when a call needs a decision before it runs. The person can switch it at the\nterminal, which a `session_changed` line records. A resume may set another, and its\n`session_resumed` line records that.",
       "oneOf": [
         {
           "description": "The person at the terminal answers.",
@@ -6189,6 +6637,11 @@
           "description": "The call runs with no question.",
           "type": "string",
           "const": "allow"
+        },
+        {
+          "description": "Every call runs with no question, and what the sandbox kept closed opens when a command\nneeds it. Only the command line can set it, for one start of Halter.",
+          "type": "string",
+          "const": "bypass"
         }
       ]
     }

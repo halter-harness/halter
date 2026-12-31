@@ -7,7 +7,9 @@ use crate::approval::{Finding, UnreadableReason};
 use crate::command_walk::{Call, walk_command};
 use crate::database_wipe::CallText;
 use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list, verb_rules_out};
+use crate::granted_words::{as_written, keeps_its_variables, with_granted_words};
 use crate::policy::{PolicyRule, SourcedRule};
+use crate::rule_match::matches_rule;
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
 
@@ -32,9 +34,15 @@ pub enum Verdict {
     },
 }
 
-/// The variables whose values `read_command` asks its `environment` for: the ones that point a
-/// database client at a server.
-pub const ENVIRONMENT_READ: &[&str] = crate::database_wipe::SERVER_VARIABLES;
+/// The variables whose values the gate asks for: the ones that point a database client at a server,
+/// which `read_command` asks its `environment` for, and the one that names the user's home folder.
+pub fn variables_read() -> impl Iterator<Item = &'static str> {
+    let servers = crate::database_wipe::SERVER_VARIABLES.iter().copied();
+    servers.chain([HOME_VARIABLE])
+}
+
+/// The variable that names the user's home folder.
+pub(crate) const HOME_VARIABLE: &str = "HOME";
 
 /// The programs a command starts, as the gate reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +61,37 @@ pub fn read_programs(command: &str) -> ProgramReading {
     ProgramReading {
         programs: walk.calls.into_iter().map(|call| call.words).collect(),
         unreadable: walk.unreadable,
+    }
+}
+
+/// Reads a command as [`read_command`] does, when it was given the credentials named in `granted`.
+/// Their variables count as known words where nothing in the command can have changed them.
+pub(crate) fn read_command_with(
+    command: &str,
+    granted: &[String],
+    rules: &[SourcedRule],
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Verdict {
+    let Some(known) = with_granted_words(command, granted) else {
+        return read_command(command, rules, environment);
+    };
+    if !keeps_its_variables(&walk_command(&known)) {
+        return read_command(command, rules, environment);
+    }
+    match read_command(&known, rules, environment) {
+        Verdict::Findings { findings } => Verdict::Findings {
+            findings: findings
+                .into_iter()
+                .map(|finding| match finding {
+                    Finding::Listed { effect, words } => Finding::Listed {
+                        effect,
+                        words: as_written(&words, granted),
+                    },
+                    other => other,
+                })
+                .collect(),
+        },
+        other => other,
     }
 }
 
@@ -178,15 +217,23 @@ struct MatchedRule {
     from: String,
 }
 
-/// The first rule of the kind whose words the call starts with, as written or behind any of
-/// its wrappers. The program is compared by its name, so `/usr/bin/npm publish` matches
-/// `["npm", "publish"]`.
+/// The first rule of the kind that names the call, as written or behind any of its wrappers.
 fn matching_rule(call: &Call, rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
-    let mut stages = call.wrapped.iter().chain([&call.words]);
-    stages.find_map(|words| rule_for(words, rules, kind))
+    let stages: Vec<&Vec<Word>> = call.wrapped.iter().chain([&call.words]).collect();
+    stages.iter().enumerate().find_map(|(at, words)| {
+        let started = stages.get(at + 1).filter(|next| words.ends_with(next));
+        rule_for(words, started.map_or(0, |next| next.len()), rules, kind)
+    })
 }
 
-fn rule_for(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
+/// The first rule of the kind that names the call of `words`, the last `handed_on` of which are
+/// another command's.
+fn rule_for(
+    words: &[Word],
+    handed_on: usize,
+    rules: &[SourcedRule],
+    kind: Rule,
+) -> Option<MatchedRule> {
     rules.iter().find_map(|sourced| {
         let rule_words = match (&sourced.rule, kind) {
             (PolicyRule::Ask(words), Rule::Ask) | (PolicyRule::Refuse(words), Rule::Refuse) => {
@@ -200,30 +247,11 @@ fn rule_for(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<Matched
                 _,
             ) => return None,
         };
-        starts_with(words, rule_words).then(|| MatchedRule {
+        matches_rule(words, handed_on, rule_words).then(|| MatchedRule {
             words: rule_words.clone(),
             from: sourced.from.display().to_string(),
         })
     })
-}
-
-fn starts_with(words: &[Word], rule: &[String]) -> bool {
-    if rule.is_empty() || words.len() < rule.len() {
-        return false;
-    }
-    rule.iter()
-        .zip(words)
-        .enumerate()
-        .all(|(index, (expected, word))| {
-            word.as_deref().is_some_and(|word| {
-                let word = if index == 0 && !expected.contains('/') {
-                    program_name(word)
-                } else {
-                    word
-                };
-                word == expected
-            })
-        })
 }
 
 /// The programs the list names, and the first word of each ask and refuse rule.

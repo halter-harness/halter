@@ -97,6 +97,7 @@ fn prompt(number: u32, text: &str) -> Entry {
         prompt: number,
         text: text.to_owned(),
         attached: Vec::new(),
+        pasted: Vec::new(),
     }
 }
 
@@ -479,6 +480,7 @@ fn message(text: &str) -> Entry {
         prompt: 1,
         text: text.to_owned(),
         attached: Vec::new(),
+        pasted: Vec::new(),
     }
 }
 
@@ -492,6 +494,7 @@ fn started(call_id: &str) -> Entry {
         workspace_before: None,
         server: None,
         cannot_write_workspace: false,
+        settled_by: None,
     }
 }
 

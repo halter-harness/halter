@@ -11,6 +11,7 @@ use nix::unistd::{AccessFlags, access};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::ScriptFile;
+use crate::sandbox::stand_in::is_empty_stand_in_folder;
 use crate::sha256::sha256_hex_read;
 use crate::unchanged_file::read_unchanged;
 
@@ -76,8 +77,9 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 ///
 /// A file beside a script counts when it is a regular file, a folder or a named pipe, not itself a
 /// link, that a command could have written. A folder changes when an entry is made in it, so a
-/// package planted beside a script shows as its folder. A folder that can't be listed lists
-/// nothing, since what it holds is shown, not checked.
+/// package planted beside a script shows as its folder. An empty `.git` or `.halter` of the workspace
+/// is the sandbox's own and doesn't count. A folder that can't be listed lists nothing, since what it
+/// holds is shown, not checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
     let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
@@ -102,6 +104,7 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let mut changed_beside: Vec<String> = folders
         .iter()
         .flat_map(|folder| changed_in(folder, request.changed_since, writable.as_deref()))
+        .filter(|(path, _)| !is_empty_stand_in_folder(&workspace, path))
         .filter_map(|(path, is_folder)| {
             let shown = shown_path(&workspace, &path)?;
             Some(if is_folder {

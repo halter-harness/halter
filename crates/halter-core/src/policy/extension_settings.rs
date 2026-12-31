@@ -14,11 +14,14 @@ use serde_json::json;
 use url::{Host, Url};
 
 use crate::advisor::ASK_ADVISOR;
+use crate::brew::BREW_INSTALL;
+use crate::copy_out::COPY_OUT;
 use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, SearchService};
 use crate::policy::project_extensions::ProjectExtensions;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
+use crate::push::push_tool::PUSH;
 use crate::tool_word::ToolWord;
 
 /// The only MCP endpoint that receives a managed GitHub access token.
@@ -43,13 +46,16 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 8] = [
+const OWN_TOOLS: [&str; 11] = [
     "shell",
     "edit",
     "view",
     "web_search",
     "web_fetch",
     "propose_note",
+    COPY_OUT,
+    PUSH,
+    BREW_INSTALL,
     EXPLORE,
     ASK_ADVISOR,
 ];

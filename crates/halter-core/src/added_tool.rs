@@ -7,10 +7,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::brew::PlanInstall;
 use crate::event::CalledServer;
 use crate::helper::Helper;
 use crate::inspector::ToInspect;
 use crate::network_use::NetworkUse;
+use crate::push::push_tool::Pusher;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
 use crate::viewed::Viewed;
@@ -78,6 +80,17 @@ pub struct AddedTool {
     pub runner: ToolRunner,
 }
 
+impl AddedTool {
+    /// The name that a hook of the user's names for the calls to it. A hook that guards commands has to
+    /// see each one, wherever it runs.
+    pub(crate) fn name_for_hooks(&self) -> &str {
+        match self.own {
+            Some(OwnTool::RunOutside) => "shell",
+            _ => &self.spec.name,
+        }
+    }
+}
+
 /// What carries out the calls to a tool beyond the shell and the edit tool.
 #[derive(Debug, Clone)]
 pub enum ToolRunner {
@@ -88,6 +101,10 @@ pub enum ToolRunner {
     /// The session itself, which checks a fault that the inspector of this work reports against its
     /// own record.
     Report(Arc<ToInspect>),
+    /// The session itself, which looks at what a push would do and has the server take it.
+    Push(Arc<Pusher>),
+    /// Code that also says what a call would install, before the user is asked.
+    Install(Arc<dyn PlanInstall>),
 }
 
 impl ToolRunner {
@@ -96,7 +113,10 @@ impl ToolRunner {
     pub(crate) async fn rest(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.rest().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+            ToolRunner::Helper(_)
+            | ToolRunner::Report(_)
+            | ToolRunner::Push(_)
+            | ToolRunner::Install(_) => {}
         }
     }
 
@@ -105,7 +125,10 @@ impl ToolRunner {
     pub(crate) async fn end(&self) {
         match self {
             ToolRunner::Tool(tool) => tool.end().await,
-            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+            ToolRunner::Helper(_)
+            | ToolRunner::Report(_)
+            | ToolRunner::Push(_)
+            | ToolRunner::Install(_) => {}
         }
     }
 }
@@ -117,6 +140,14 @@ pub enum OwnTool {
     Web(WebTool),
     /// The one with which the model proposes a note about the project.
     ProposeNote,
+    /// The one that copies a file out of the project.
+    CopyOut,
+    /// The one that pushes a branch to GitHub.
+    Push,
+    /// The one that installs a program with Homebrew.
+    BrewInstall,
+    /// The one that runs a command again outside the sandbox.
+    RunOutside,
     /// The one that shows the model a picture or a PDF.
     View,
     /// One that asks a helper.
@@ -203,6 +234,13 @@ pub enum CallEnding {
         text: String,
         /// Whether the tool said it failed.
         is_error: bool,
+    },
+    /// A command ran to its end.
+    CommandEnded {
+        /// What the model reads: how it ended and what it printed.
+        text: String,
+        /// Its exit code. Any other than 0 means that it failed.
+        exit_code: i32,
     },
     /// A file was opened. The session saves what was made of it and tells the model of it.
     Viewed(Box<Viewed>),

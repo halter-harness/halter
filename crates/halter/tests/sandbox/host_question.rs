@@ -24,7 +24,7 @@ use halter_core::profile::Profile;
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
-use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::reviewer::{Fallback, ReviewForm, Reviewer};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind_plan::Include;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
@@ -91,6 +91,20 @@ impl Scratch {
 
     /// The session's sandbox, which `program` makes.
     pub(crate) fn sandbox_of(&self, program: SandboxProgram, policy: &Policy) -> SessionSandbox {
+        self.sandbox_by(program, policy, WorkspaceAccess::Writable)
+    }
+
+    /// The session's sandbox without a policy, whose commands have `access` to the workspace.
+    pub(crate) fn sandbox_with(&self, access: WorkspaceAccess) -> SessionSandbox {
+        self.sandbox_by(program(), &Policy::default(), access)
+    }
+
+    fn sandbox_by(
+        &self,
+        program: SandboxProgram,
+        policy: &Policy,
+        access: WorkspaceAccess,
+    ) -> SessionSandbox {
         let halter_home = self.0.join("halter");
         let temp = halter_home.join("temp").join(SESSION);
         let cache = halter_home.join("cache/work");
@@ -108,15 +122,8 @@ impl Scratch {
             profile: halter_home.join("profile.toml"),
             halter_home,
         };
-        SessionSandbox::new(
-            program,
-            &paths,
-            policy,
-            &[],
-            std::env::vars_os(),
-            WorkspaceAccess::Writable,
-        )
-        .expect("the sandbox sets up")
+        SessionSandbox::new(program, &paths, policy, &[], std::env::vars_os(), access)
+            .expect("the sandbox sets up")
     }
 
     pub(crate) fn setup(&self, policy: Policy) -> SessionSetup<ManualClock> {
@@ -321,25 +328,18 @@ fn decisions(lines: &[Line]) -> Vec<(Decision, DecidedBy)> {
 }
 
 /// Runs a session at the terminal whose `calls` ask for `localhost:port` one after the other,
-/// answers each question about them with `answer`, and closes the session. An allowed host is
-/// asked about once, and a refused one again for every call.
+/// answers the one question about it with `answer`, and closes the session.
 async fn fetch_answering(scratch: &Scratch, port: u16, calls: &[&str], answer: Decision) {
     let fetches = calls.iter().map(|id| fetch(id, port));
     let model = ScriptedModel::new(fetches.chain([done()]).collect());
     let mut session =
         open(scratch.setup(Policy::default()), model, None).expect("the session opens");
     send(&session, Command::Message("fetch the page".to_owned())).await;
-    let asked_about = match answer {
-        Decision::Allowed => &calls[..1],
-        Decision::Refused => calls,
-    };
-    for &call in asked_about {
-        let (call_id, hosts) = next_host_question(&mut session.events).await;
-        assert_eq!(call_id, call);
-        assert_eq!(hosts, [format!("localhost:{port}")]);
-        let decision = answer;
-        send(&session, Command::Decide { call_id, decision }).await;
-    }
+    let (call_id, hosts) = next_host_question(&mut session.events).await;
+    assert_eq!(call_id, calls[0]);
+    assert_eq!(hosts, [format!("localhost:{port}")]);
+    let decision = answer;
+    send(&session, Command::Decide { call_id, decision }).await;
     assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
     send(&session, Command::Close).await;
     session.finish().await.expect("the session ends cleanly");
@@ -357,7 +357,7 @@ async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_comma
         let results = results(&lines);
         assert!(
             results[0].0.ends_with(&format!(
-                "The user then allowed localhost:{port} for the rest of this session, so a \
+                "Halter then opened localhost:{port} for the rest of this session, so a \
                  command can reach them now."
             )),
             "{}",
@@ -406,7 +406,8 @@ async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_com
         let model = ScriptedModel::new(script.collect());
         let mut session = open(setup, model, None).expect("the session opens");
 
-        for asked in [true, false, true] {
+        // The no to the first question still counts once the host is off the list again.
+        for asked in [true, false, false] {
             send(&session, Command::Message("fetch the page".to_owned())).await;
             if asked {
                 let (call_id, _) = next_host_question(&mut session.events).await;
@@ -592,7 +593,7 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
         );
         // The answer still counts for the question the first line came after.
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             [format!("localhost:{port}")]
         );
     })
@@ -600,24 +601,25 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
 }
 
 #[tokio::test]
-async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
+async fn a_host_the_person_refused_is_not_asked_about_again() {
     while_it_goes_on(async {
         let scratch = Scratch::new();
 
         fetch_answering(&scratch, port(), &["call_1", "call_2"], Decision::Refused).await;
 
         let lines = scratch.lines();
-        for (output, refused) in results(&lines) {
-            assert!(!output.contains("The user then allowed"), "{output}");
-            assert_eq!(refused, Some(HostRefusal::NotAllowed));
+        let results = results(&lines);
+        for (output, refused) in &results {
+            assert!(!output.contains("Halter then opened"), "{output}");
+            assert!(!output.contains("nothing the user wrote"), "{output}");
+            assert_eq!(*refused, Some(HostRefusal::NotAllowed));
         }
+        let says_why = |(output, _): &(String, _)| output.contains("The user already said no to");
         assert_eq!(
-            decisions(&lines),
-            [
-                (Decision::Refused, DecidedBy::Person),
-                (Decision::Refused, DecidedBy::Person)
-            ]
+            results.iter().map(says_why).collect::<Vec<_>>(),
+            [false, true]
         );
+        assert_eq!(decisions(&lines), [(Decision::Refused, DecidedBy::Person)]);
     })
     .await;
 }
@@ -645,16 +647,18 @@ async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_go
     .await;
 }
 
-/// Runs a session at the terminal in which `when_asked` answers, with a reviewer whose unanswered
+/// Runs a session of `person` in which `when_asked` answers, with a reviewer whose unanswered
 /// questions go to `fallback`, and whose one call asks for a new host. Refuses the host when asked,
 /// and returns every decision once the prompt has completed.
 async fn decisions_about_a_new_host(
+    person: PersonAt,
     when_asked: WhenAsked,
     fallback: Option<Fallback>,
 ) -> Vec<(Decision, DecidedBy)> {
     let scratch = Scratch::new();
     let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
     let mut setup = scratch.setup(Policy::default());
+    setup.person = person;
     setup.when_asked = when_asked;
     let reviewer = fallback.map(|fallback| Reviewer {
         fallback,
@@ -687,11 +691,12 @@ async fn decisions_about_a_new_host(
 #[tokio::test]
 async fn a_terminal_session_set_to_refuse_goes_on_without_asking_about_a_new_host() {
     while_it_goes_on(async {
-        let refuse = decisions_about_a_new_host(WhenAsked::Refuse, None).await;
+        let refuse = decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Refuse, None).await;
         assert_eq!(refuse, []);
 
         let refuse = Some(Fallback::Refuse);
-        let review_then_refuse = decisions_about_a_new_host(WhenAsked::Review, refuse).await;
+        let review_then_refuse =
+            decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Review, refuse).await;
         assert_eq!(review_then_refuse, []);
     })
     .await;
@@ -701,12 +706,60 @@ async fn a_terminal_session_set_to_refuse_goes_on_without_asking_about_a_new_hos
 async fn a_terminal_session_that_allows_or_reviews_commands_still_asks_about_a_new_host() {
     while_it_goes_on(async {
         let by_the_person = [(Decision::Refused, DecidedBy::Person)];
-        let allow = decisions_about_a_new_host(WhenAsked::Allow, None).await;
+        let allow = decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Allow, None).await;
         assert_eq!(allow, by_the_person);
 
         let person = Some(Fallback::Person);
-        let review = decisions_about_a_new_host(WhenAsked::Review, person).await;
+        let review =
+            decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Review, person).await;
         assert_eq!(review, by_the_person);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_editor_is_asked_about_a_new_host_only_while_the_questions_are_the_persons() {
+    while_it_goes_on(async {
+        let editor = || PersonAt::Editor("example-editor".to_owned());
+        let ask = decisions_about_a_new_host(editor(), WhenAsked::Ask, None).await;
+        assert_eq!(ask, [(Decision::Refused, DecidedBy::Editor)]);
+
+        let allow = decisions_about_a_new_host(editor(), WhenAsked::Allow, None).await;
+        assert_eq!(allow, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bypass_opens_a_host_and_a_resume_in_another_mode_has_it_closed_again() {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let model = ScriptedModel::new(vec![fetch("call_1", port), fetch("call_2", port), done()]);
+        let mut setup = scratch.setup(Policy::default());
+        setup.when_asked = WhenAsked::Bypass;
+        setup.person = PersonAt::Nowhere;
+        let mut session = open(setup, model, None).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let lines = scratch.lines();
+        let refusals = results(&lines).into_iter().map(|(_, why)| why);
+        // The second got past the allowed hosts. What stopped it is that nothing public is there.
+        assert_eq!(
+            refusals.collect::<Vec<_>>(),
+            [
+                Some(HostRefusal::NotAllowed),
+                Some(HostRefusal::PrivateAddress)
+            ]
+        );
+        let by_bypass = [(Decision::Allowed, DecidedBy::BypassSetting)];
+        assert_eq!(decisions(&lines), by_bypass);
+
+        let refused = resume_fetching(&scratch, port, Policy::default()).await;
+        assert_eq!(refused, Some(HostRefusal::NotAllowed));
     })
     .await;
 }
@@ -987,6 +1040,7 @@ pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, 
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         fallback: Fallback::Person,
         send_files: true,
+        form: ReviewForm::AllowOrDeny,
     };
     (reviewer, reviewer_model)
 }
@@ -1017,6 +1071,43 @@ fn reviewed(
 pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
     let (call_id, _) = next_host_question(&mut session.events).await;
     send(session, Command::Decide { call_id, decision }).await;
+}
+
+#[tokio::test]
+async fn a_reviewer_is_told_the_public_hosts_in_a_session_that_opens_again() {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let policy = Policy {
+            rules: vec![SourcedRule {
+                rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+                from: scratch.0.join("halter/policy.toml"),
+            }],
+            public_hosts: vec!["uploads.example".to_owned()],
+            ..Policy::default()
+        };
+        let first = open(
+            scratch.setup(policy.clone()),
+            ScriptedModel::new(vec![]),
+            None,
+        );
+        let first = first.expect("the session opens");
+        send(&first, Command::Close).await;
+        first.finish().await.expect("the session ends cleanly");
+
+        let (reviewer, reviewer_model) = allowing_reviewer(&scratch);
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+        let setup = resume_setup(&scratch, policy, WhenAsked::Review);
+        let model = ScriptedModel::new(vec![gated("call_1"), done()]);
+        let mut session = reopen(stopped, setup, model, Some(reviewer)).expect("it opens again");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(asked.contains("uploads.example"), "{asked}");
+    })
+    .await;
 }
 
 #[tokio::test]

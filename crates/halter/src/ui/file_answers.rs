@@ -235,9 +235,11 @@ impl MessageFiles {
             Some(Action::OpenPicture(picture)) => {
                 self.answers.open_picture(picture, &mut self.looking);
             }
-            Some(Action::SendWithFiles(text, picked)) => {
+            Some(Action::SendWithFiles(text, picked, pasted)) => {
                 let keeper = keeper.clone();
-                self.keeping = Some(Box::pin(async move { keeper.keep(text, picked).await }));
+                self.keeping = Some(Box::pin(async move {
+                    keeper.keep(text, picked).await.with_pasted(pasted)
+                }));
             }
             other => {
                 *action = other;

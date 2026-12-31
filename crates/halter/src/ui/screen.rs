@@ -43,6 +43,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, PictureHint, Spacing, View};
 use crate::ui::listed_helpers::role_name;
+use crate::ui::mode_switch::who_answers_now;
 use crate::ui::model_facts::{ModelFacts, price_of_a_cache_miss};
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
@@ -61,6 +62,7 @@ use crate::ui::state::{
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
+use halter_core::when_asked::WhenAsked;
 
 /// The smallest window the screen can be used in. A smaller one shows only a request for a
 /// bigger window.
@@ -1250,6 +1252,7 @@ fn question_lines(
         after.extend(wrap(text, width));
     }
     let mut keys = vec![question.allow_key()];
+    keys.extend(question.open_key());
     keys.extend(question.other_keys());
     let heading = wrap(&question.first_line, width);
     // An empty row goes before the command, before why it was stopped and before the keys.
@@ -1340,14 +1343,15 @@ fn tight_question_lines(
     room: usize,
     theme: &Theme,
 ) -> QuestionView {
-    let with_the_others = |first: KeyHint| {
+    let with_the_others = |first: KeyHint, second: Option<KeyHint>| {
         let mut keys = vec![first];
+        keys.extend(second);
         keys.extend(question.other_keys());
         side_by_side(&keys, width, theme)
     };
-    let answer_keys = with_the_others(question.allow_key());
-    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"));
-    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"));
+    let answer_keys = with_the_others(question.allow_key(), question.open_key());
+    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"), None);
+    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"), None);
     // The rows the keys take are set aside first, whichever keys end up shown, so keys in two
     // rows never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
@@ -1435,8 +1439,13 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall | Asking::Address => theme.red,
-        Asking::Hosts | Asking::Search => theme.green,
+        Asking::Command
+        | Asking::ToolCall
+        | Asking::Address
+        | Asking::Copy
+        | Asking::Push
+        | Asking::Install => theme.red,
+        Asking::Keys | Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
 
@@ -1700,16 +1709,9 @@ fn status_words(
         return StatusWords::Said(plain(note));
     }
     StatusWords::Keys(if let Some(question) = &state.question {
-        let more = match question.asking {
-            Asking::Command => "show more of the command",
-            Asking::ToolCall => "show more of the arguments",
-            Asking::Hosts => "show more of the hosts",
-            Asking::Search => "show more of the search",
-            Asking::Address => "show more of the address",
-        };
         let mut keys = vec![stop()];
         if question.scrolls {
-            keys.insert(0, KeyHint::new("↑ ↓", more));
+            keys.insert(0, KeyHint::new("↑ ↓", question.more()));
         }
         keys
     } else if let Some(page) = &state.page {
@@ -1790,6 +1792,10 @@ fn status_line(
     if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
+    if let Some(mode) = mode_part(who_answers_now(state, &facts.in_force), theme) {
+        let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
+        parts.insert(before_the_cost, mode);
+    }
     if let Some(verdict) = state.check_verdict {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
         parts.insert(before_the_cost, check_part(verdict, theme));
@@ -1860,7 +1866,10 @@ enum Shows {
     Jobs,
     Helpers,
     Check,
+    AllowMode,
     Cost,
+    /// It must not be forgotten that nobody is asked, so this goes last.
+    BypassMode,
 }
 
 /// One part of the meter.
@@ -1909,6 +1918,18 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
     };
     let spans = vec![Span::styled(words, Style::new().fg(theme.teal))];
     Some(MeterPart::new(Shows::Helpers, spans))
+}
+
+/// The mode, where the reviewer model answers for the user or nobody is asked. Without this part they
+/// answer themselves, unless an older flag said otherwise as the session began.
+fn mode_part(when_asked: WhenAsked, theme: &Theme) -> Option<MeterPart> {
+    let (shows, words, colour) = match when_asked {
+        WhenAsked::Review => (Shows::AllowMode, "allow mode", theme.amber),
+        WhenAsked::Bypass => (Shows::BypassMode, "bypass mode", theme.red),
+        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return None,
+    };
+    let spans = vec![Span::styled(words, Style::new().fg(colour))];
+    Some(MeterPart::new(shows, spans))
 }
 
 /// What the last run of the user's check said of the work.
@@ -2074,6 +2095,7 @@ pub(crate) mod tests {
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
     use crate::ui::model_wait::ModelWait;
+    use crate::ui::push_question::tests::{plain_push, risky_push};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -2181,10 +2203,15 @@ pub(crate) mod tests {
     }
 
     fn drawn(state: &mut State, width: u16, height: u16, now: &str) -> Buffer {
+        drawn_by(state, &facts(), width, height, now)
+    }
+
+    /// `state` drawn in a session that goes by `facts`.
+    fn drawn_by(state: &mut State, facts: &Facts, width: u16, height: u16, now: &str) -> Buffer {
         let mut terminal =
             Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
         terminal
-            .draw(|frame| draw(frame, state, &facts(), &LOOK.keys, at(now)))
+            .draw(|frame| draw(frame, state, facts, &LOOK.keys, at(now)))
             .expect("a test backend never fails");
         terminal.backend().buffer().clone()
     }
@@ -5831,6 +5858,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_status_line_says_while_the_reviewer_answers_and_keeps_that_longer_than_the_context() {
+        let last = |state: &mut State, width: u16| -> String {
+            let shown = text(&drawn(state, width, 24, "43:10.000"));
+            shown.lines().last().unwrap_or_default().to_owned()
+        };
+        let mut state = with_jobs();
+        assert!(!last(&mut state, 100).contains("mode"));
+        state.switch_who_answers(WhenAsked::Review);
+        assert!(last(&mut state, 100).contains("   allow mode   cost "));
+        for width in SMALLEST.0..100 {
+            let line = last(&mut state, width);
+            assert!(
+                line.contains("allow mode") || !line.contains("context "),
+                "{line}"
+            );
+        }
+        state.switch_who_answers(WhenAsked::Ask);
+        assert!(!last(&mut state, 100).contains("mode"));
+    }
+
+    #[test]
+    fn the_status_line_says_bypass_mode_at_every_width() {
+        let mut state = with_jobs();
+        let mut facts = facts();
+        facts.in_force.when_asked = WhenAsked::Bypass;
+        for width in SMALLEST.0..120 {
+            let shown = text(&drawn_by(&mut state, &facts, width, 24, "43:10.000"));
+            let last = shown.lines().last().unwrap_or_default();
+            assert!(last.contains("bypass mode"), "{last}");
+        }
+    }
+
+    #[test]
     fn the_status_line_counts_the_jobs_and_drops_them_before_the_cost() {
         let last = |state: &mut State, width: u16| -> String {
             let shown = text(&drawn(state, width, 24, "43:10.000"));
@@ -6179,6 +6239,7 @@ pub(crate) mod tests {
                 "It runs project code that Halter can't show.".to_owned(),
             ],
             files: vec![file],
+            opens: None,
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -6316,15 +6377,19 @@ pub(crate) mod tests {
         assert!(state.question.unwrap().seen_all);
     }
 
-    /// A session that waits on the question about a call to the web tool `name` with `input`, asked
-    /// for `finding`.
-    fn asked_about_the_web(name: &str, input: serde_json::Value, finding: &str) -> State {
+    /// A session that waits on the question about a call to Halter's own tool `name` with `input`,
+    /// asked for `finding`.
+    fn asked_about_halters_tool(
+        name: &str,
+        input: &serde_json::Value,
+        finding: &serde_json::Value,
+    ) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
             "00:01.000",
             "",
-            &[("call_7", name, input)],
+            &[("call_7", name, input.clone())],
         ));
         state.take_event(line(
             4,
@@ -6334,7 +6399,7 @@ pub(crate) mod tests {
                 "call_id": "call_7",
                 "input_sha256": "a".repeat(64),
                 "question": {
-                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
+                    "kind": "tool_call", "name": name, "findings": [finding]
                 }
             }),
         ));
@@ -6364,7 +6429,8 @@ pub(crate) mod tests {
             ),
         ] {
             for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state = asked_about_the_web(name, input.clone(), finding);
+                let mut state =
+                    asked_about_halters_tool(name, &input, &json!({"finding": finding}));
                 let buffer = drawn(&mut state, width, height, "00:03.000");
                 assert_fixture(&format!("{fixture}{size}"), &buffer);
                 let first = writing_rows(&buffer)[0];
@@ -6373,6 +6439,131 @@ pub(crate) mod tests {
                 let fits = width > 40;
                 assert_eq!(state.question.unwrap().seen_all, fits, "{fixture}{size}");
             }
+        }
+    }
+
+    // The question says something else on a Mac, where no wall is around the install.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_about_an_install_shows_everything_it_brings() {
+        let plan = [
+            "Would install 1 formula:",
+            "ripgrep 15.1.0",
+            "Would install 1 dependency for ripgrep:",
+            "pcre2 10.47",
+        ];
+        let finding = json!({"finding": "installs", "plan": plan});
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let input = json!({"formula": "ripgrep"});
+            let mut state = asked_about_halters_tool("brew_install", &input, &finding);
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("install-question{size}"), &buffer);
+            let first = writing_rows(&buffer)[0];
+            assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_push_shows_what_is_sent_and_what_to_look_at() {
+        for (fixture, facts, branch) in [
+            ("push-question", plain_push(), "fix-dates"),
+            ("push-question-risky", risky_push(), "main"),
+        ] {
+            let mut finding = serde_json::to_value(facts).unwrap();
+            finding["finding"] = json!("pushes");
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let input = json!({"branch": branch});
+                let mut state = asked_about_halters_tool("push", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let first = writing_rows(&buffer)[0];
+                assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_copy_shows_both_paths_whole_and_offers_the_folder_where_it_can() {
+        let input = json!({"from": "out/report.pdf", "to": "~/Desktop/quarterly report.pdf"});
+        let alone = json!({"finding": "copies_out"});
+        let opens = json!({"finding": "copies_out", "opens": "/home/user/Desktop"});
+        for (fixture, finding, offers) in [
+            ("copy-question", alone, false),
+            ("copy-question-with-folder", opens, true),
+        ] {
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let mut state = asked_about_halters_tool("copy_out", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let screen = text(&buffer);
+                assert!(screen.contains("don't copy it"), "{screen}");
+                // The smallest window has no room for both paths, so it takes no yes.
+                let fits = width > 40;
+                let shows_the_key = screen.contains("let commands write");
+                assert_eq!(shows_the_key, offers && fits, "{screen}");
+                assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
+                assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_key_names_it_above_the_command_that_needs_it() {
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let mut state = waiting();
+            let command = "npm publish --access public";
+            let input = json!({ "command": command, "grants": ["NPM_TOKEN"] });
+            state.take_event(reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[("call_7", "shell", input)],
+            ));
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "approval_requested",
+                json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "keys", "names": ["NPM_TOKEN"]}
+                }),
+            ));
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("key-question{size}"), &buffer);
+            for part in ["NPM_TOKEN", "npm publish", "keep it from them"] {
+                assert!(text(&buffer).contains(part), "{part}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_question_names_the_folder_and_what_commands_could_do_there() {
+        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let mut state = waiting();
+            let command = "cp -r out /home/user/Desktop/report";
+            state.take_event(reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[("call_7", "shell", json!({ "command": command }))],
+            ));
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "approval_requested",
+                json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "folder", "folder": "/home/user/Desktop"}
+                }),
+            ));
+            let buffer = drawn(&mut state, width, height, "00:03.000");
+            assert_fixture(&format!("folder-question{size}"), &buffer);
+            assert!(text(&buffer).contains("keep it closed"));
+            let first = writing_rows(&buffer)[0];
+            let bar = (DARK.green, DARK.writing_fill);
+            assert_eq!(colour_at(&buffer, 3, first), bar);
         }
     }
 
@@ -7093,6 +7284,7 @@ pub(crate) mod tests {
                 prompt: number,
                 text: format!("prompt number {number}"),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             };
             let mut ended = one[8].clone();
             ended.seq = started.seq + 1;

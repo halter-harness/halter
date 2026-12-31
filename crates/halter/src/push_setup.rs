@@ -1,0 +1,139 @@
+//! Which sessions get the tool that pushes to GitHub.
+
+use std::sync::Arc;
+
+use halter_core::added_tool::{AddedTool, ToolRunner};
+use halter_core::checkpoint_store::git_program::find_git;
+use halter_core::clock::SystemClock;
+use halter_core::policy::{Policy, ServerPlace};
+use halter_core::push::push_tool::{PUSH, Pusher, push_tool};
+use halter_core::resume::{ResumeDecision, StoppedSession, allows_an_open_call};
+use halter_core::sandbox::session_sandbox::SessionSandbox;
+
+use crate::credentials::Credentials;
+use crate::github_app::GitHubApp;
+use crate::github_grant::SignIn;
+use crate::github_push::GitHubPushes;
+use crate::hosted_servers::refused_hosts;
+use crate::mcp_servers::is_switched_off;
+use crate::yes_to_own_step::YesToOwnStep;
+
+/// The tool for a new session under `policy`, or none when Halter adds no sandbox, no yes to a push
+/// can come, or the user has not connected GitHub for the project.
+pub(crate) fn push_for_a_new_session(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
+    yes: YesToOwnStep,
+) -> Option<AddedTool> {
+    sandbox.filter(|_| yes.can_come())?;
+    to_github(policy, credentials)
+}
+
+/// Whether `tool` pushes with the sign-in of the MCP server `name`.
+pub(crate) fn pushes_by(tool: &AddedTool, name: &str) -> bool {
+    matches!(&tool.runner, ToolRunner::Push(pusher) if pusher.signed_in_by == name)
+}
+
+/// The tool that the session `stopped` can still use when it goes on with `decision`. One that began
+/// without it gets none, since its model was never told of it.
+pub(crate) fn push_for_a_resume(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
+    stopped: &StoppedSession,
+    yes: YesToOwnStep,
+    decision: Option<&ResumeDecision>,
+) -> Option<AddedTool> {
+    let had_it = stopped
+        .manifest()
+        .tools
+        .iter()
+        .any(|spec| spec.name == PUSH);
+    let is_used = yes.can_come() || allows_an_open_call(PUSH, stopped.lines(), decision);
+    sandbox.filter(|_| had_it && is_used)?;
+    to_github(policy, credentials)
+}
+
+/// The tool that pushes as the user who connected GitHub for the project, if one did.
+fn to_github(policy: &Policy, credentials: &Credentials) -> Option<AddedTool> {
+    let (server, connection) = github_of(policy)?;
+    let app = GitHubApp::of_this_build()?;
+    let store = credentials.store()?;
+    let sign_in = SignIn::of_this_user(connection, policy, store, SystemClock);
+    Some(push_tool(Pusher {
+        git: find_git().ok()?,
+        signed_in_by: server.to_owned(),
+        server: Arc::new(GitHubPushes::new(app, sign_in, refused_hosts(policy))),
+    }))
+}
+
+/// The name of the project's GitHub server and the sign-in that it uses, if it has that server on.
+fn github_of(policy: &Policy) -> Option<(&str, &str)> {
+    let extensions = &policy.extensions;
+    let servers = extensions.project_servers.iter();
+    servers
+        .filter_map(|name| extensions.servers.get_key_value(name))
+        .filter(|(_, settings)| !is_switched_off(settings))
+        .find_map(|(name, settings)| match &settings.place {
+            ServerPlace::GitHub { connection } => Some((name.as_str(), connection.as_str())),
+            ServerPlace::Local(_) | ServerPlace::Hosted { .. } => None,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
+
+    use halter_core::policy::{ExtensionSettings, ServerSettings};
+    use halter_core::tool_word::ToolWord;
+
+    use super::*;
+    use crate::github_grant::tests::Home;
+
+    /// A policy with GitHub, whose tool the user gave `word`, that is on in the projects `on`.
+    fn with_github(word: ToolWord, on: &[&str]) -> Policy {
+        let github = ServerSettings {
+            place: ServerPlace::GitHub {
+                connection: "made-up".to_owned(),
+            },
+            tools: BTreeMap::from([("list_issues".to_owned(), word)]),
+            time_limit: Duration::from_secs(60),
+        };
+        Policy {
+            extensions: ExtensionSettings {
+                servers: BTreeMap::from([("github".to_owned(), github)]),
+                project_servers: on
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<BTreeSet<_>>(),
+                ..ExtensionSettings::default()
+            },
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn a_project_pushes_only_with_github_on_in_it() {
+        let on = with_github(ToolWord::Free, &["github"]);
+        assert_eq!(github_of(&on), Some(("github", "made-up")));
+        for off in [
+            with_github(ToolWord::Free, &[]),
+            with_github(ToolWord::Off, &["github"]),
+            Policy::default(),
+        ] {
+            assert_eq!(github_of(&off), None);
+        }
+    }
+
+    #[test]
+    fn a_session_that_is_given_github_pushes_with_that_server_alone() {
+        let home = Home::new();
+        let credentials = Credentials::with_store(Some(home.store()));
+        let policy = with_github(ToolWord::Free, &["github"]);
+        let push = to_github(&policy, &credentials).unwrap();
+        assert!(pushes_by(&push, "github"));
+        assert!(!pushes_by(&push, "docs"));
+    }
+}

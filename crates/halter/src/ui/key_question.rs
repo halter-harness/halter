@@ -1,0 +1,66 @@
+//! The question about the first use of a credential in a session.
+
+use halter_core::unseen_characters::with_unseen_written_out;
+
+use crate::ui::gate_question::{Asking, GateQuestion};
+
+/// How far a yes goes, and what comes after it.
+const WHAT_A_YES_DOES: &str = "A yes holds for this session. What each command does with it is still \
+    checked, this one too.";
+
+/// The answer that gives commands the credential.
+pub(crate) const LET_COMMANDS_HAVE_IT: &str = "let commands use it for this session";
+
+/// The answer that does not.
+pub(crate) const KEEP_IT_FROM_THEM: &str = "keep it from them";
+
+/// The question about the credentials `names`, which `command` of `call_id` is the first to need.
+pub(crate) fn key_question(call_id: &str, names: &[String], command: &str) -> GateQuestion {
+    let command = with_unseen_written_out(command);
+    GateQuestion {
+        call_id: call_id.to_owned(),
+        asking: Asking::Keys,
+        first_line: "This command is the first to need one of your keys:".to_owned(),
+        short: names.join(", "),
+        command,
+        hanging: 0,
+        finding: format!("May commands use {}?", names.join(" and ")),
+        reach: WHAT_A_YES_DOES.to_owned(),
+        script_files: Vec::new(),
+        files: Vec::new(),
+        opens: None,
+        command_top: 0,
+        shown_at: None,
+        seen_all: false,
+        scrolls: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use halter_core::approval::Question;
+
+    use super::*;
+
+    #[test]
+    fn it_names_the_keys_and_the_command_and_says_how_far_a_yes_goes() {
+        let asked = Question::Keys {
+            names: vec!["SHOP_TOKEN".to_owned(), "CI_TOKEN".to_owned()],
+        };
+        let question = GateQuestion::new("call_1", &asked, "curl \u{202e}x", None, None);
+        assert_eq!(question.command, "curl \\u{202e}x");
+        assert_eq!(
+            question.finding,
+            "May commands use SHOP_TOKEN and CI_TOKEN?"
+        );
+        assert_eq!(
+            question.answers(),
+            (LET_COMMANDS_HAVE_IT, KEEP_IT_FROM_THEM)
+        );
+        assert!(
+            question.reach.contains("still checked"),
+            "{}",
+            question.reach
+        );
+    }
+}

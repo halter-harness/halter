@@ -43,6 +43,7 @@ impl Record {
             prompt: 1,
             text: "made-up task".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         });
         record
     }
@@ -180,6 +181,7 @@ fn a_new_picture_counts_and_a_cleared_one_no_longer_does() {
                     picture: Some(picture()),
                 },
             }],
+            pasted: Vec::new(),
         });
         record.push(Entry::PicturesCleared {
             through_seq: if cleared == 0 { 0 } else { shown },

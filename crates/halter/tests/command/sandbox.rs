@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
+use halter_core::approval::SettledBy;
 use halter_core::boundary::Boundary;
 use halter_core::changed_profile::ChangedProfile;
 use halter_core::event::Entry;
@@ -522,6 +523,49 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it() {
         panic!("line 0 is not the manifest");
     };
     assert!(manifest.prompt.text.contains("this session: CI_TOKEN."));
+}
+
+#[test]
+fn the_record_says_which_check_let_each_command_start() {
+    let grants = json!({"command": "true", "grants": ["CI_TOKEN"]});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        tool_call("call_2", "shell", &grants),
+        tool_call(
+            "call_3",
+            "shell",
+            &json!({"command": "kubectl delete pod web"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let halter_home = scratch.path().join("home/.halter");
+    fs::create_dir_all(&halter_home).unwrap();
+    let policy = format!(
+        "[[project]]\npath = \"{}\"\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
+        scratch.workspace().display()
+    );
+    fs::write(halter_home.join("policy.toml"), policy).unwrap();
+
+    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let settled: Vec<Option<SettledBy>> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallStarted { settled_by, .. } => Some(settled_by),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            Some(SettledBy::NothingToDecide),
+            Some(SettledBy::EarlierAnswer),
+            Some(SettledBy::Question),
+        ]
+    );
 }
 
 #[test]

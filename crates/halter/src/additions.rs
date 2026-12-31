@@ -27,13 +27,15 @@ use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::remove_session_temp;
 use crate::price_list;
+use crate::push_setup::{push_for_a_new_session, pushes_by};
 use crate::resume::{prepare, who_answers};
 use crate::run::utc_day;
 use crate::sandbox_choice::setting_of;
 use crate::session_hooks::hooks_for_a_session;
 use crate::ui::settings_page::InForce;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session};
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::when_asked_choice::WhoAnswers;
+use crate::yes_to_own_step::YesToOwnStep;
 use halter_core::tool_findings::has_outside_text;
 
 /// Something that the user turned on in the policy file while the open session went without it.
@@ -82,7 +84,7 @@ pub(crate) fn check(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
 ) -> Result<(), Outcome> {
     let lines = read_lines(sessions_dir, session_id).map_err(SessionError::from)?;
     let Some(manifest) = manifest_now(&lines) else {
@@ -130,7 +132,7 @@ pub(crate) fn on_trial(
     sessions_dir: &Path,
     granted: &[String],
     credentials: &Credentials,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     check: impl FnOnce(
         &Policy,
         Option<&SessionSandbox>,
@@ -285,6 +287,12 @@ fn added(
                 let servers = servers.map_err(Outcome::CannotRun)?;
                 added.more.servers.extend(servers.offered);
                 added.tools.extend(servers.tools);
+                // The user's GitHub sign-in also pushes.
+                // Only at the terminal is something added to a session, so a person is there.
+                let yes = YesToOwnStep::CanCome;
+                let push = push_for_a_new_session(policy, sandbox, credentials, yes);
+                let push = push.filter(|push| pushes_by(push, name) && !is_told_of(push));
+                added.tools.extend(push);
                 added.notices.extend(servers.notices);
             }
         }

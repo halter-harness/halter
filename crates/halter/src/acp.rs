@@ -35,7 +35,7 @@ use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
 use crate::sandbox_choice::SandboxChoice;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
-use crate::when_asked_choice::allow_warning;
+use crate::when_asked_choice::unasked_warning;
 
 /// Serves the editor on standard input and output until it closes them or a signal comes. By
 /// then every prompt has been cancelled and every session closed.
@@ -163,7 +163,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
         .map_err(|error| format!("a bug in Halter: {error}"))?
         .map_err(|outcome| outcome.status_and_last_line().1)?;
     let mut notices = ready.notices;
-    notices.extend(allow_warning(ready.when_asked, ready.sandbox).map(str::to_owned));
+    notices.extend(unasked_warning(ready.when_asked, ready.sandbox).map(str::to_owned));
     let question_warning = question_warning(&ready.person, ready.when_asked, ready.sandbox);
     notices.extend(question_warning.map(str::to_owned));
     let copy = ready.sessions_dir.join(&ready.id).join(SKILLS_FOLDER);
@@ -210,7 +210,7 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         notices,
         profile_file: _,
         credentials: _,
-    } = ready_to_start(&args.session, workspace, args.when_asked, person)?;
+    } = ready_to_start(&args.session, workspace, args.who_answers.given(), person)?;
     let folder = setup.sessions_dir.join(&setup.session_id);
     Ok(Ready {
         picker: file_picker(setup.os_sandbox.as_ref(), &setup.workspace, &folder)?,
@@ -224,7 +224,7 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         offered: offered_skills(setup.extensions.as_ref()),
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
-        start: Box::new(move || open(setup, model, reviewer)),
+        start: Box::new(move || open(setup, model, reviewer.ok())),
     })
 }
 
@@ -262,7 +262,7 @@ fn ready_again(
             session_id: &id,
             granted: &granted,
             additions: &BTreeSet::new(),
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             person,
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
@@ -281,6 +281,7 @@ fn ready_again(
         model,
         reviewer,
         no_checkpoints: _,
+        flag: _,
         extension_notices: _,
         credentials: _,
     } = ready;
@@ -297,7 +298,7 @@ fn ready_again(
         offered,
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
-        start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+        start: Box::new(move || reopen(stopped, setup, model, reviewer.ok())),
     })
 }
 

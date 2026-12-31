@@ -91,7 +91,7 @@ pub fn quoted_reply(text: &str) -> QuotedReply {
 }
 
 /// The text after `quote:` at the start of `line`, in any case.
-fn quote_line(line: &str) -> Option<&str> {
+pub(crate) fn quote_line(line: &str) -> Option<&str> {
     let head = line.get(..6)?;
     head.eq_ignore_ascii_case("quote:")
         .then(|| line[6..].trim())
@@ -104,20 +104,23 @@ pub fn check_quotes(reply: &QuotedReply, messages: &[&str], findings: &[Finding]
         QuotedReply::Deny => QuoteChecked::Deny,
         QuotedReply::NotAnAnswer => QuoteChecked::NotAnAnswer,
         QuotedReply::Allow { quotes } => {
-            let folded_messages: Vec<String> = messages.iter().map(|text| fold(text)).collect();
-            let checked: Vec<CheckedQuote> = quotes
-                .iter()
-                .map(|quote| CheckedQuote {
-                    text: quote.clone(),
-                    found: quote_found(quote, &folded_messages),
-                })
-                .collect();
+            let checked = checked_quotes(quotes, messages);
             QuoteChecked::Allow {
                 rule_words: rule_words_quoted(findings, &checked),
                 quotes: checked,
             }
         }
     }
+}
+
+/// Each of `quotes` in order, with whether it is in `messages`, the user's own words.
+pub(crate) fn checked_quotes(quotes: &[String], messages: &[&str]) -> Vec<CheckedQuote> {
+    let folded_messages: Vec<String> = messages.iter().map(|text| fold(text)).collect();
+    let checked = quotes.iter().map(|quote| CheckedQuote {
+        text: quote.clone(),
+        found: quote_found(quote, &folded_messages),
+    });
+    checked.collect()
 }
 
 /// Whether `quote`, folded and with quotation marks and backticks stripped at either end, has
@@ -199,6 +202,10 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         | Finding::GrantAfterOutsideText { .. }
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
+        | Finding::CopiesOut { .. }
+        | Finding::Pushes(_)
+        | Finding::Installs { .. }
+        | Finding::RunsOutside
         | Finding::RepeatsUnanswered { .. } => None,
     });
     let first = rules.next()?;
@@ -212,15 +219,28 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
 /// Whether `part` appears in `text` without cutting a word of `text`: where `part` starts or
 /// ends with a letter, digit or underscore, the character of `text` beside it is none of those.
 fn holds_whole(text: &str, part: &str) -> bool {
+    first_whole(text, part).is_some()
+}
+
+/// The parts of `folded` before and after the first place where it holds `quote`, or none when it
+/// doesn't.
+pub(crate) fn around_quote(folded: &str, quote: &str) -> Option<(String, String)> {
+    let quote = folded_quote(quote);
+    let start = first_whole(folded, &quote)?;
+    let after = &folded[start + quote.len()..];
+    Some((folded[..start].to_owned(), after.to_owned()))
+}
+
+/// Where `part` first appears in `text` without cutting a word of it, as [`holds_whole`] says.
+fn first_whole(text: &str, part: &str) -> Option<usize> {
     let in_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let Some(first) = part.chars().next() else {
-        return false;
-    };
+    let first = part.chars().next()?;
     let open_start = !in_word(Some(first));
     let open_end = !in_word(part.chars().next_back());
     // Every start is tried, overlapping ones too, since an earlier match that cuts a word does
     // not rule out a later one that doesn't.
-    text.char_indices().any(|(start, _)| {
+    let mut starts = text.char_indices().map(|(start, _)| start);
+    starts.find(|&start| {
         text[start..].starts_with(part)
             && (open_start || !in_word(text[..start].chars().next_back()))
             && (open_end || !in_word(text[start + part.len()..].chars().next()))

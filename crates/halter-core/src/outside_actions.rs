@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde_json::Value;
+
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
 use crate::event::{CalledServer, Entry, Line, SessionChange, ToolStatus};
@@ -11,6 +13,7 @@ use crate::job_ending::JobEnding;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
+use crate::run_outside::{OutsideInput, RUN_OUTSIDE};
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool_call::{Checked, check};
 use crate::tool_findings::never_sent;
@@ -90,10 +93,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     continue;
                 }
                 reach.calls += 1;
-                if let Checked::Shell {
-                    command, grants, ..
-                } = check(name, input)
-                {
+                if let Some((command, grants, boundary)) = command_of(name, input, boundary) {
                     add_command(&mut reach, boundary, workspace, session);
                     let action = started(line.seq, command, grants, allowed_when_asked);
                     begin(&mut reach, &mut running, RunBy::Call(call_id), action);
@@ -144,6 +144,25 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     reach
 }
 
+/// The command that a call to the tool `name` with `input` runs, its credentials and the boundary that
+/// holds it, or none when it runs none. The `boundary` holds the commands of the shell.
+fn command_of<'a>(
+    name: &str,
+    input: &Value,
+    boundary: Option<&'a Boundary>,
+) -> Option<(String, Vec<String>, Option<&'a Boundary>)> {
+    if name == RUN_OUTSIDE {
+        let asked = OutsideInput::read(input).ok()?;
+        return Some((asked.command, Vec::new(), None));
+    }
+    match check(name, input) {
+        Checked::Shell {
+            command, grants, ..
+        } => Some((command, grants, boundary)),
+        _ => None,
+    }
+}
+
 /// A background job that has started, with nothing known yet of how it ended.
 struct RunningJob<'a> {
     action: OutsideAction,
@@ -168,7 +187,9 @@ impl<'a> Questions<'a> {
             } => {
                 self.asked = match question {
                     Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
-                    Question::Hosts { .. } => None,
+                    Question::Keys { .. } | Question::Hosts { .. } | Question::Folder { .. } => {
+                        None
+                    }
                 };
             }
             Entry::ApprovalDecided {
@@ -500,7 +521,7 @@ fn worth_naming(action: OutsideAction) -> Option<OutsideAction> {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
     use crate::event::CalledServer;
@@ -633,6 +654,26 @@ mod tests {
         ];
         assert_eq!(reach.own_folders, own);
         assert_eq!(reach.folders, [own[1], own[0], "/var/cache"]);
+    }
+
+    #[test]
+    fn a_command_outside_the_sandbox_is_named_and_leaves_its_hosts_unknown() {
+        let question = json!({"kind": "tool_call", "name": "run_outside",
+            "findings": [{"finding": "runs_outside"}]});
+        let mut outside = ran("c2", "./deploy.sh", &[]);
+        outside[0]["name"] = json!("run_outside");
+        let reach = reach(vec![
+            ran("c1", "./deploy.sh", &[]),
+            decided("c2", &question, "allowed"),
+            outside,
+        ]);
+        let expected = OutsideAction {
+            allowed_when_asked: true,
+            ..action(5, "./deploy.sh")
+        };
+        assert_eq!(reach.actions, [expected]);
+        assert_eq!((reach.calls, reach.commands), (2, 2));
+        assert!(!reach.network_known);
     }
 
     /// A line 0 or a resume's servers: GitHub's tools with the user's word on each.

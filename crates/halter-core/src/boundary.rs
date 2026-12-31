@@ -83,6 +83,11 @@ pub struct BoundaryReviewer {
     pub model: String,
     /// Whether it is the session's own model, which reviews its own commands less well.
     pub session_model: bool,
+    /// Whether it gives two answers that Halter's table rules on, and is asked about folders, hosts,
+    /// copies, pushes and installs too.
+    // Left out of the line when false, as it is for a reviewer that allows or denies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_two_answers: bool,
 }
 
 /// The program that builds the sandbox.

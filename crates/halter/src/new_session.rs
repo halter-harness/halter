@@ -13,11 +13,14 @@ use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionSetup;
+use halter_core::when_asked::WhenAsked;
 use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::advisor_setup::advisor;
+use crate::brew_setup::brew_for_a_new_session;
 use crate::checkpoint_setup::checkpoint_setup;
+use crate::copy_setup::copy_for_a_new_session;
 use crate::credential_warning::credential_warning;
 use crate::credentials::Credentials;
 use crate::environment_names::environment_names;
@@ -34,9 +37,12 @@ use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
+use crate::outside_setup::{COMMANDS_CAN_RUN_OUTSIDE, outside_commands};
 use crate::policy_file::check_policy;
 use crate::price_list;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
+use crate::push_setup::push_for_a_new_session;
+use crate::resume::who_answers;
+use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
@@ -44,14 +50,17 @@ use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
+use crate::when_asked_choice::{WhoAnswers, about_who_answers};
+use crate::yes_to_own_step::YesToOwnStep;
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
 pub(crate) struct ReadyToStart {
     pub(crate) setup: SessionSetup<SystemClock>,
     pub(crate) model: Adapter,
-    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The reviewer, which answers under the setting `review` or once the user switches to it, or
+    /// why there is none, as the end of a sentence.
+    pub(crate) reviewer: Result<Reviewer<Adapter>, String>,
     /// What the user should know before the first prompt, a sentence or two each.
     pub(crate) notices: Vec<String>,
     /// The file the profile came from.
@@ -69,7 +78,7 @@ pub(crate) struct ReadyToStart {
 pub(crate) fn ready_to_start(
     args: &NewSessionArgs,
     workspace: &Path,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     // A version 7 id starts with the time, so session folders list in the order they began.
@@ -95,7 +104,7 @@ fn ready_as(
     sessions_dir: PathBuf,
     args: &NewSessionArgs,
     workspace: &Path,
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     let profile_file = profile_path(args.profile.clone()).map_err(Outcome::CannotRun)?;
@@ -116,15 +125,7 @@ fn ready_as(
     let session = ForSession::of(session_id, sandbox);
     let model =
         Adapter::for_a_person(&profile.model, &session, &person).map_err(Outcome::CannotRun)?;
-    let who_answers = when_asked_setting(when_asked, &policy, &person)?;
-    let mut reviewer = reviewer(
-        who_answers,
-        &policy,
-        fallback(when_asked, &person),
-        &utc_day(now),
-        &session,
-        |provider| price_list::newest_in_home(provider, now),
-    )?;
+    let (who_answers, mut reviewer) = who_answers(when_asked, &policy, &session, &person, now)?;
     model.share_with(&mut reviewer)?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let credentials = Credentials::of_this_user();
@@ -146,17 +147,21 @@ fn ready_as(
         &places,
         in_sandbox,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
-        &person,
+        (&person, who_answers),
+        &hidden_env,
     )?;
     let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
     added.tools.extend(tools);
     let list_for = |provider| price_list::newest_in_home(provider, now);
     added.take(advisor(&policy, &person, &utc_day(now), &session, list_for));
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    let about_the_answers = about_who_answers(when_asked, &policy, &person);
     let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
+    notices.extend(about_the_answers);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
+    let reviewer = or_one_to_switch_to(reviewer, &policy, &model, &session, &person, now);
     let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
     notices.extend(granted.unwrap_or_default());
     let (checkpoints, no_checkpoints) =
@@ -230,14 +235,16 @@ impl Added {
     }
 }
 
-/// The hooks and the tools for showing files, of the MCP servers, of the web search and for
-/// proposing notes that the session in these `places` gets, or why it can't start.
+/// The hooks and the tools for showing and copying files, of the MCP servers, of the web search and for
+/// proposing notes that the session in these `places` gets, or why it can't start. A command outside the
+/// sandbox never gets the variables named in `hidden_env`.
 pub(crate) fn added_tools(
     policy: &Policy,
     places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
     asking: AskingAboutSearch,
-    person: &PersonAt,
+    (person, when_asked): (&PersonAt, WhenAsked),
+    hidden_env: &[String],
 ) -> Result<Added, Outcome> {
     let SandboxPlaces {
         workspace,
@@ -251,14 +258,29 @@ pub(crate) fn added_tools(
     let servers = servers_for_a_new_session(policy, sandbox, credentials)?;
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
+    let yes = YesToOwnStep::in_a_session(person, when_asked);
+    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, yes);
+    let brew = brew_for_a_new_session(sandbox, sessions_dir, yes);
+    let push = push_for_a_new_session(policy, sandbox, credentials, yes);
+    let outside = outside_commands(sandbox, when_asked, workspace, sessions_dir, hidden_env);
+    let about_outside = outside
+        .as_ref()
+        .map(|_| COMMANDS_CAN_RUN_OUTSIDE.to_owned());
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
-    let tools = view.chain(servers.tools).chain(web.tools).chain(proposals);
+    let tools = view
+        .chain(copy)
+        .chain(brew)
+        .chain(push)
+        .chain(outside)
+        .chain(servers.tools)
+        .chain(web.tools)
+        .chain(proposals);
     Ok(Added {
         servers: servers.offered,
         search: web.service,
         tools: tools.collect(),
         hooks,
-        notices: [servers.notices, web.notices].concat(),
+        notices: [servers.notices, web.notices, Vec::from_iter(about_outside)].concat(),
     })
 }
 

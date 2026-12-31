@@ -799,6 +799,7 @@ mod tests {
             prompt: 1,
             text: "made-up".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         };
 
         let first = record.append(Timestamp::UNIX_EPOCH, entry()).unwrap_err();

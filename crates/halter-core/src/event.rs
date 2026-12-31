@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
+use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer, SettledBy};
 use crate::boundary::Boundary;
 use crate::changed_profile::ChangedProfile;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
@@ -18,6 +18,7 @@ use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHo
 use crate::helper_run::{HelperOutcome, HelperRole};
 use crate::inspection::{DroppedFault, Fault, TaskPoint};
 use crate::job_ending::JobEnding;
+use crate::judgement::Judgement;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::message_file::MessageFile;
@@ -25,9 +26,11 @@ use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
 use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
+use crate::pasted_text::PastedPart;
 use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
 use crate::tool_word::ToolWord;
+use crate::when_asked::WhenAsked;
 
 /// The version of the record format this build writes.
 ///
@@ -91,8 +94,8 @@ pub struct Line {
     pub entry: Entry,
 }
 
-/// What the user changed in an open session. Each part holds until a later change gives it again,
-/// whatever a rewind takes back.
+/// What the user changed in an open session. Each part but the opened folder holds until a later
+/// change gives it again, whatever a rewind takes back.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionChange {
     /// The policy's `public_hosts` as the session goes by them now, or none when they are as
@@ -105,6 +108,12 @@ pub struct SessionChange {
     /// it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts_taken_back: Vec<String>,
+    /// The folder outside the project that the user opened to commands while they were asked about a
+    /// copy into it. It counts like a yes to a question about the folder, so a rewind takes it back.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub opened_folder: Option<String>,
     /// The MCP servers that the user switched on (`true`) or off (`false`), by name. The model
     /// keeps the tools of one that is off, and each call to them is refused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -138,6 +147,13 @@ pub struct SessionChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CheckSetting")]
     pub check: Option<CheckSetting>,
+    /// Who answers a call that needs a decision from here on, or none when it stays the same. The
+    /// person switched it at the terminal, so they answer what a reviewer model doesn't. It holds
+    /// in this process: a resume goes by its flags and the policy file again.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "WhenAsked")]
+    pub when_asked: Option<WhenAsked>,
 }
 
 /// The command that tells whether the work is done, as the user set it.
@@ -186,6 +202,10 @@ pub enum Entry {
         // same bytes as before the field existed.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
+        /// The long pastes in the text, in their order. A reviewer is not shown them, and takes none of
+        /// their words for the user's own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pasted: Vec<PastedPart>,
     },
     /// The user added a message while a prompt ran. It is written when it arrives, and the
     /// model sees it at the prompt's next model call, after the results of the calls running
@@ -199,6 +219,9 @@ pub enum Entry {
         // Left out of the line when there are none, as in `prompt_started`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
+        /// The long pastes in the text, as in `prompt_started`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pasted: Vec<PastedPart>,
     },
     /// One of Halter's guards added a message for the model. It is written before the model
     /// call that will see it, and the model sees it as a user message. It is not the user's
@@ -299,6 +322,11 @@ pub enum Entry {
         /// What the reviewer said.
         #[serde(flatten)]
         answer: ReviewAnswer,
+        /// The two answers that the ruling comes from, in the mode `allow`. None for a reviewer that
+        /// itself allows or denies, and when it gave no answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Judgement")]
+        judgement: Option<Judgement>,
         /// The user's words an allow quoted, as the reviewer gave them. Empty for any other
         /// answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -359,6 +387,13 @@ pub enum Entry {
         // Left out of the line when false, so a command or an edit writes the line as before.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cannot_write_workspace: bool,
+        /// Which of Halter's checks settled that a command may start, or none when the call runs no
+        /// command. A command that was refused has no such line. The line of a hook or of an
+        /// answer says what refused it, or else its result does.
+        // Left out of the line when absent, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "SettledBy")]
+        settled_by: Option<SettledBy>,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {

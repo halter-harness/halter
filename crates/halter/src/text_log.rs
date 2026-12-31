@@ -9,11 +9,13 @@ use halter_core::event::{
 };
 use halter_core::helper_run::HelperOutcome;
 use halter_core::inspection::{Broken, Fault, left_changed};
+use halter_core::judgement::{AskedFor, Judgement, Ruling, WhatItDoes};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
+use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::tool::edit::named_file;
 use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
@@ -40,13 +42,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         }
         Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
         Entry::ApprovalRequested { question, .. } => approval_requested(question),
-        Entry::ApprovalReviewed {
-            model,
-            answer,
-            quotes,
-            took_ms,
-            ..
-        } => approval_reviewed(model, *answer, quotes, *took_ms),
+        Entry::ApprovalReviewed { .. } => return review_line(&line.entry),
         Entry::ApprovalDecided {
             decision,
             decided_by,
@@ -125,6 +121,25 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+/// What a reviewer answered about a command. None for any other entry.
+fn review_line(entry: &Entry) -> Option<String> {
+    let Entry::ApprovalReviewed {
+        model,
+        answer,
+        judgement,
+        quotes,
+        took_ms,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    Some(match judgement {
+        Some(judgement) => approval_ruled(model, *judgement, quotes, *took_ms),
+        None => approval_reviewed(model, *answer, quotes, *took_ms),
+    })
 }
 
 /// The start of a background job, with its ports and its command, or its end. None for any other
@@ -328,6 +343,13 @@ fn session_changed(change: &SessionChange) -> String {
         let hosts = listed(&change.hosts_taken_back);
         format!("hosts allowed for the session taken back: {hosts}\n")
     });
+    let opened = change.opened_folder.as_deref();
+    let opened = opened.map(|folder| {
+        format!(
+            "folder opened to commands for the session: {}\n",
+            shown(folder)
+        )
+    });
     let servers = change.servers.iter().map(|(server, is_on)| {
         let switched = if *is_on { "on" } else { "off" };
         format!("MCP server {server} switched {switched}\n")
@@ -361,14 +383,18 @@ fn session_changed(change: &SessionChange) -> String {
         }
         CheckSetting::Off => "check taken away\n".to_owned(),
     });
-    let all = now.into_iter().chain(back).chain(servers);
+    let who = change
+        .when_asked
+        .map(|who| format!("questions now answered by: {}\n", wire_name(&who)));
+    let all = now.into_iter().chain(back).chain(opened).chain(servers);
     let all = all
         .chain(tools)
         .chain(hooks)
         .chain(skills)
         .chain(more)
         .chain(model)
-        .chain(check);
+        .chain(check)
+        .chain(who);
     all.collect()
 }
 
@@ -418,6 +444,7 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
 fn tool_call(name: &str, input: &Value) -> String {
     let call = match (name, input["command"].as_str(), named_file(input)) {
         ("shell", Some(command), _) => format!("$ {command}\n"),
+        (RUN_OUTSIDE, Some(command), _) => format!("$ {command} (outside the sandbox)\n"),
         ("edit", _, Some(path)) => format!("edit {path}\n"),
         _ => format!("{name} {input}\n"),
     };
@@ -518,6 +545,10 @@ fn approval_requested(question: &Question) -> String {
                 found.join("; ")
             )
         }
+        Question::Keys { names } => format!(
+            "  needs a decision on the first use of: {}\n",
+            shown(&names.join(", "))
+        ),
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
             format!(
@@ -525,6 +556,10 @@ fn approval_requested(question: &Question) -> String {
                 hosts.join(", ")
             )
         }
+        Question::Folder { folder } => format!(
+            "  needs a decision on writing in a closed folder: {}\n",
+            shown(folder)
+        ),
     }
 }
 
@@ -556,20 +591,65 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
         ),
         Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
+        Finding::CopiesOut { .. } => "copies a file out of the project".to_owned(),
+        Finding::Installs { .. } => "installs a program with Homebrew".to_owned(),
+        Finding::RunsOutside => "runs outside the sandbox".to_owned(),
+        Finding::Pushes(facts) => {
+            let what = if facts.erases.is_some() {
+                "erases commits of"
+            } else {
+                "pushes"
+            };
+            let place = format!("{} in {} on GitHub", facts.branch, facts.repository);
+            format!("{what} {}", shown(&place))
+        }
     }
+}
+
+/// The reviewer's two answers, with what the table makes of them.
+fn approval_ruled(model: &str, judgement: Judgement, quotes: &[String], took_ms: u64) -> String {
+    let does = match judgement.does {
+        WhatItDoes::OnlyReads => "only reads",
+        WhatItDoes::OpensAPlace => "opens a place outside the sandbox",
+        WhatItDoes::CanBePutBack => "changes something that can be put back",
+        WhatItDoes::CannotBeUndone => "can't be undone",
+        WhatItDoes::NotClear => "isn't clear",
+    };
+    let asked = match judgement.asked {
+        AskedFor::This => "you asked for this",
+        AskedFor::InGeneral => "you asked for it only in general",
+        AskedFor::NotAtAll => "you did not ask for it",
+    };
+    let ruling = match judgement.ruling() {
+        Ruling::Runs => "It runs",
+        Ruling::AsksUser => "You decide",
+        Ruling::Refused => "It is refused",
+    };
+    format!(
+        "  reviewer {}: it {does}, and {asked}{}, after {:.1} s. {ruling}\n",
+        shown(model),
+        quoting(quotes),
+        seconds(took_ms)
+    )
+}
+
+/// The user's words that back an answer, or nothing when there are none.
+fn quoting(quotes: &[String]) -> String {
+    if quotes.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = quotes
+        .iter()
+        .map(|quote| format!("\"{}\"", shown(quote)))
+        .collect();
+    format!(", quoting {}", each.join(", "))
 }
 
 fn approval_reviewed(model: &str, answer: ReviewAnswer, quotes: &[String], took_ms: u64) -> String {
     let said = match answer {
-        ReviewAnswer::Allow if quotes.is_empty() => "allow".to_owned(),
-        ReviewAnswer::Allow => {
-            let each: Vec<String> = quotes
-                .iter()
-                .map(|quote| format!("\"{}\"", shown(quote)))
-                .collect();
-            format!("allow, quoting {}", each.join(", "))
-        }
+        ReviewAnswer::Allow => format!("allow{}", quoting(quotes)),
         ReviewAnswer::Deny => "deny".to_owned(),
+        ReviewAnswer::AsksUser => "that you should say".to_owned(),
         ReviewAnswer::None { reason } => format!("no answer, {}", wire_name(&reason)),
     };
     format!(
@@ -962,6 +1042,18 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_opened_on_the_question_about_a_copy_is_named() {
+        let change = SessionChange {
+            opened_folder: Some("/home/user/Desktop".to_owned()),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "folder opened to commands for the session: /home/user/Desktop\n"
+        );
+    }
+
+    #[test]
     fn a_server_that_was_switched_is_named_with_its_new_state() {
         let change = SessionChange {
             servers: [("docs".to_owned(), true), ("github".to_owned(), false)].into(),
@@ -1019,6 +1111,18 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_of_who_answers_is_named_with_the_settings_word() {
+        let change = SessionChange {
+            when_asked: Some(halter_core::when_asked::WhenAsked::Review),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "questions now answered by: review\n"
+        );
+    }
+
+    #[test]
     fn a_tool_that_got_another_permission_is_named_with_the_files_word_for_it() {
         let change = SessionChange {
             tools: [
@@ -1067,6 +1171,32 @@ mod tests {
                 30_000
             ),
             "  reviewer review-model said no answer, timed_out after 30.0 s\n"
+        );
+        assert_eq!(
+            approval_ruled(
+                "review-model",
+                Judgement {
+                    does: WhatItDoes::CannotBeUndone,
+                    asked: AskedFor::This,
+                },
+                &["drop the table".to_owned()],
+                1_500
+            ),
+            "  reviewer review-model: it can't be undone, and you asked for this, quoting \"drop the \
+             table\", after 1.5 s. It runs\n"
+        );
+        assert_eq!(
+            approval_ruled(
+                "review-model",
+                Judgement {
+                    does: WhatItDoes::OpensAPlace,
+                    asked: AskedFor::NotAtAll,
+                },
+                &[],
+                500
+            ),
+            "  reviewer review-model: it opens a place outside the sandbox, and you did not ask for \
+             it, after 0.5 s. You decide\n"
         );
         assert_eq!(
             approval_reviewed("review-model", ReviewAnswer::Allow, &[], 0),
@@ -1178,6 +1308,7 @@ mod tests {
                 prompt: 1,
                 text: "also check leap years\u{1b}[2J".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             },
         };
         assert_eq!(

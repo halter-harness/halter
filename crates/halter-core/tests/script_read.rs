@@ -239,6 +239,31 @@ fn files_and_folders_beside_a_script_that_changed_since_the_start_are_listed() {
 }
 
 #[test]
+fn an_empty_folder_the_sandbox_put_beside_a_script_is_not_listed() {
+    let workspace = folder();
+    fs::write(workspace.join("run.py"), "import util\n").unwrap();
+    for name in [".git", ".halter", "empty", "sub/.halter"] {
+        fs::create_dir_all(workspace.join(name)).unwrap();
+    }
+    fs::write(workspace.join("sub/run.py"), "import util\n").unwrap();
+    let asked = request(
+        &workspace,
+        &["run.py", "sub/run.py"],
+        Some(vec![workspace.clone()]),
+    );
+
+    let read = read_scripts(&asked).expect("the files are read");
+    assert_eq!(read.changed_beside, ["empty/", "sub/", "sub/.halter/"]);
+
+    fs::write(workspace.join(".halter/policy.toml"), "").unwrap();
+    let read = read_scripts(&asked).expect("the files are read");
+    assert_eq!(
+        read.changed_beside,
+        [".halter/", "empty/", "sub/", "sub/.halter/"]
+    );
+}
+
+#[test]
 fn at_most_five_files_beside_are_listed_in_order_and_none_outside_the_writable_folders() {
     let workspace = folder();
     for name in ["f.sh", "e.sh", "d.sh", "c.sh", "b.sh", "a.sh", "run.sh"] {

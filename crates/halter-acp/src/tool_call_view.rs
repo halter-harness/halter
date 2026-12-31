@@ -8,6 +8,7 @@ use agent_client_protocol::v1::schema::{
 };
 use halter_core::event::ToolStatus;
 use halter_core::job_input::{self, JOB};
+use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::tool::edit::EditInput;
 use halter_core::view_tool::{self, VIEW};
 use halter_core::web_tools::WebTool;
@@ -29,6 +30,12 @@ pub(crate) fn asked(id: &str, name: &str, input: &Value, workspace: &Path) -> To
         && let Some(command) = input["command"].as_str()
     {
         return call(command.to_owned(), ToolKind::Execute);
+    }
+    if name == RUN_OUTSIDE
+        && let Some(command) = input["command"].as_str()
+    {
+        let title = format!("{command} (outside the sandbox)");
+        return call(title, ToolKind::Execute);
     }
     if name == "edit"
         && let Ok(edit) = serde_json::from_value::<EditInput>(input.clone())
@@ -153,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn a_web_call_is_titled_with_what_it_looks_for() {
+    fn a_call_to_the_web_or_outside_the_sandbox_is_titled_with_what_it_asks_for() {
         for (name, input, title, kind) in [
             (
                 "web_search",
@@ -166,6 +173,12 @@ mod tests {
                 json!({"address": "https://docs.example/"}),
                 "Read https://docs.example/",
                 "fetch",
+            ),
+            (
+                "run_outside",
+                json!({"command": "./deploy.sh"}),
+                "./deploy.sh (outside the sandbox)",
+                "execute",
             ),
         ] {
             let call = json_of!(asked("call_1", name, &input, Path::new("/work")));

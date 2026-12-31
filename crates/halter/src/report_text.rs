@@ -233,7 +233,9 @@ fn waiting(question: Option<&OpenQuestion>) -> Vec<ReportRow> {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
             format!("May it run? It {}.", found.join("; "))
         }
+        Question::Keys { names } => format!("May commands have {}?", names.join(", ")),
         Question::Hosts { hosts } => format!("May it reach {}?", hosts.join(", ")),
+        Question::Folder { folder } => format!("May commands write in {folder}?"),
     };
     vec![ReportRow::at(*seq, words).quoting(call.clone().unwrap_or_default())]
 }
@@ -592,6 +594,7 @@ fn refuser(by: Option<RefusedBy>) -> &'static str {
             DecidedBy::RefuseSetting => "the refuse setting",
             // An allow never refuses, but the record can say so.
             DecidedBy::AllowSetting => "the allow setting",
+            DecidedBy::BypassSetting => "bypass mode",
             DecidedBy::Cancel => "a cancel",
         },
     }

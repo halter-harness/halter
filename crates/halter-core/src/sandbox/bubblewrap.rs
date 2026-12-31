@@ -17,8 +17,8 @@ use crate::sandbox::file_rules::{
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
 use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, make_stand_in,
-    open_parent_to_owner, remove_stand_in,
+    HeldStandIns, STAND_IN_FOLDERS, StandInLock, is_left_stand_in, make_stand_in,
+    make_stand_in_folder, open_parent_to_owner, remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -280,9 +280,16 @@ impl Bubblewrap {
     /// out through the proxy's socket at `socket`.
     #[must_use]
     pub(crate) fn for_helper(&self, rules: FileRules, socket: PathBuf) -> Bubblewrap {
+        let mut bubblewrap = self.keeping(rules);
+        bubblewrap.proxy_socket = Some(socket);
+        bubblewrap
+    }
+
+    /// The same sandbox for commands that keep `rules` from now on.
+    #[must_use]
+    pub(crate) fn keeping(&self, rules: FileRules) -> Bubblewrap {
         let mut bubblewrap = self.clone();
         bubblewrap.rules = Box::new(rules);
-        bubblewrap.proxy_socket = Some(socket);
         bubblewrap
     }
 
@@ -518,21 +525,24 @@ impl Bubblewrap {
             .and_then(|home| without_hidden(home, &self.rules))
             .unwrap_or_default();
         let git = self.rules.workspace.join(".git");
-        let closes_git = self.rules.protected.contains(&git);
-        let made_git = (closes_git && !git.exists()).then(|| git.clone());
+        let made_folders: Vec<PathBuf> = STAND_IN_FOLDERS
+            .iter()
+            .map(|name| self.rules.workspace.join(name))
+            .filter(|folder| self.rules.protected.contains(folder) && !folder.exists())
+            .collect();
         let settings = self.rules.workspace.join(GIT_WORKTREE_SETTINGS);
         let closes_settings = self.rules.protected.contains(&settings);
         let is_missing = fs::symlink_metadata(&settings).is_err();
         let made_settings = (closes_settings && is_missing && git.is_dir()).then_some(settings);
-        let made: Vec<PathBuf> = made_git.iter().chain(&made_settings).cloned().collect();
+        let made: Vec<PathBuf> = made_folders.iter().chain(&made_settings).cloned().collect();
         let held = match held {
             Some(held) => Some(held.list(&made).map_err(cannot_lock)?),
             None => None,
         };
         let cannot_make =
             |path: &Path, error: io::Error| format!("{} cannot be made: {error}", path.display());
-        if let Some(git) = &made_git {
-            make_git_folder(git).map_err(|error| cannot_make(git, error))?;
+        for folder in &made_folders {
+            make_stand_in_folder(folder).map_err(|error| cannot_make(folder, error))?;
         }
         if let Some(settings) = &made_settings {
             make_stand_in(settings).map_err(|error| cannot_make(settings, error))?;
