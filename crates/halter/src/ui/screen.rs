@@ -8,6 +8,7 @@ use std::sync::Arc;
 use halter_core::helper_run::HelperRole;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::user_check::{Verdict, check_now};
 use halter_core::web_tools::WebTool;
@@ -23,6 +24,7 @@ use ratatui_textarea::WrapMode;
 use crate::meter_line::grouped;
 use crate::page_lines::size_words;
 use crate::text_log::shown;
+use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
@@ -41,7 +43,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, PictureHint, Spacing, View};
 use crate::ui::listed_helpers::role_name;
-use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_facts::{ModelFacts, price_of_a_cache_miss};
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::named_rows::{Reader, named_rows};
@@ -456,6 +458,26 @@ fn page_text_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(TEXT_START + MARGIN)
 }
 
+/// What the status page says of the time the cache lasts, or none while Halter works and before
+/// there is a cache.
+fn cache_time_on_the_page(state: &State, facts: &Facts, now: Timestamp) -> Option<String> {
+    let used = state.cache_use?;
+    let model = state.model(&facts.model);
+    if model.cache_life.is_none() {
+        return Some(
+            "Halter doesn't know how long an unused cache is kept here, so it shows no countdown."
+                .to_owned(),
+        );
+    }
+    let time = state.cache_time(&facts.model, now)?;
+    // The next request carries the last reply too, so it can have the prices of a long prompt where
+    // the last one had not.
+    let next = conversation_tokens(state.lines());
+    let prices = model.prices.as_ref().zip(next);
+    let price_of_a_miss = prices.map(|(prices, tokens)| price_of_a_cache_miss(prices, tokens, now));
+    Some(time.sentences(used.request_tokens, price_of_a_miss))
+}
+
 /// The rows of the status page, and those a click copies the meter's command from.
 fn status_rows(
     state: &State,
@@ -475,6 +497,7 @@ fn status_rows(
         pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
         helpers: &state.helpers_that_ended(),
+        cache_time: cache_time_on_the_page(state, facts, now),
     };
     let rows = state.meter_rows();
     status_page_lines(&session, &rows, width, &look.theme)
@@ -1600,6 +1623,21 @@ enum StatusWords {
     Keys(Vec<KeyHint>),
 }
 
+impl StatusWords {
+    /// The columns to keep for these beside the meter where it can be shorter: all of a sentence,
+    /// and of the keys the first two, which are the way on or out and the way to the rest.
+    fn least_width(&self, theme: &Theme) -> usize {
+        match self {
+            StatusWords::Said(said) => display_width(said),
+            StatusWords::Keys(keys) => {
+                let first_two = &keys[..keys.len().min(2)];
+                let spans = first_that_fit(first_two, usize::MAX, theme);
+                spans.iter().map(Span::width).sum()
+            }
+        }
+    }
+}
+
 /// The keys that leave a page or move in it. The menu moves its choice and scrolls by itself.
 fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
@@ -1743,7 +1781,9 @@ fn status_line(
 ) -> Line<'static> {
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
-    let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
+    let model = state.model(&facts.model);
+    let cache_time = state.cache_time(&facts.model, now);
+    let mut parts = meter_parts(state.meter.as_ref(), model, cache_time, theme);
     if let Some(jobs) = jobs_part(state.jobs_running, theme) {
         parts.insert(0, jobs);
     }
@@ -1763,7 +1803,17 @@ fn status_line(
     };
     let mut spans = vec![margin()];
     let room = width.saturating_sub(2 * MARGIN);
-    match status_words(state, facts, now, room, &look.keys) {
+    let words = status_words(state, facts, now, room, &look.keys);
+    // One part at a time, since a shorter one may already be enough.
+    for index in 0..parts.len() {
+        if words.least_width(theme) <= beside(&parts) {
+            break;
+        }
+        if let Some(shorter) = parts[index].shorter.take() {
+            parts[index].spans = shorter;
+        }
+    }
+    match words {
         StatusWords::Said(said) => {
             // The one sentence that asks for a decision stands out, as the writing area's bar
             // does.
@@ -1817,6 +1867,19 @@ enum Shows {
 struct MeterPart {
     shows: Shows,
     spans: Vec<Span<'static>>,
+    /// What stands in its place where the words on the left need the room.
+    shorter: Option<Vec<Span<'static>>>,
+}
+
+impl MeterPart {
+    /// A part that has no shorter form.
+    fn new(shows: Shows, spans: Vec<Span<'static>>) -> MeterPart {
+        MeterPart {
+            shows,
+            spans,
+            shorter: None,
+        }
+    }
 }
 
 /// The parts of the meter in a row, each with a gap before the next.
@@ -1832,10 +1895,8 @@ fn jobs_part(running: usize, theme: &Theme) -> Option<MeterPart> {
         1 => "1 job".to_owned(),
         several => format!("{several} jobs"),
     };
-    Some(MeterPart {
-        shows: Shows::Jobs,
-        spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
-    })
+    let spans = vec![Span::styled(words, Style::new().fg(theme.teal))];
+    Some(MeterPart::new(Shows::Jobs, spans))
 }
 
 /// How many helpers run and of which role, as a part of the status line, or none when none does.
@@ -1846,10 +1907,8 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
         1 => format!("1 {first}"),
         several => format!("{several} {first}s"),
     };
-    Some(MeterPart {
-        shows: Shows::Helpers,
-        spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
-    })
+    let spans = vec![Span::styled(words, Style::new().fg(theme.teal))];
+    Some(MeterPart::new(Shows::Helpers, spans))
 }
 
 /// What the last run of the user's check said of the work.
@@ -1859,23 +1918,25 @@ fn check_part(verdict: Verdict, theme: &Theme) -> MeterPart {
         Verdict::Failed => ("failed", theme.red),
         Verdict::NotRun => ("not run", theme.red),
     };
-    MeterPart {
-        shows: Shows::Check,
-        spans: vec![
-            Span::styled("check ", Style::new().fg(theme.faint)),
-            Span::styled(said, Style::new().fg(colour)),
-        ],
-    }
+    let spans = vec![
+        Span::styled("check ", Style::new().fg(theme.faint)),
+        Span::styled(said, Style::new().fg(colour)),
+    ];
+    MeterPart::new(Shows::Check, spans)
 }
 
 /// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
 /// call, the share and the cost show as nothing used yet.
-fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec<MeterPart> {
+fn meter_parts(
+    row: Option<&MeterRow>,
+    model: &ModelFacts,
+    cache_time: Option<CacheTime>,
+    theme: &Theme,
+) -> Vec<MeterPart> {
     let faint = Style::new().fg(theme.faint);
     let quiet = Style::new().fg(theme.quiet);
     let mut parts = Vec::new();
-    let mut add = |shows, spans| parts.push(MeterPart { shows, spans });
     let window_share = match row {
         Some(row) => row.window_share,
         None if model.window_known => Some(0.0),
@@ -1896,12 +1957,19 @@ fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec
             ),
             Span::styled(format!(" {}", window_percent(share)), quiet),
         ];
-        add(Shows::Context, spans);
+        // The time the cache lasts takes room that a narrow window has no more of, and the number
+        // says what the bar does.
+        let without_the_bar = vec![
+            Span::styled("context ", faint),
+            Span::styled(window_percent(share), quiet),
+        ];
+        parts.push(MeterPart {
+            shows: Shows::Context,
+            spans,
+            shorter: cache_time.map(|_| without_the_bar),
+        });
     }
-    if let Some(share) = row.and_then(|row| row.cache_read_share) {
-        let cold = row.and_then(|row| row.cold);
-        add(Shows::Cache, cache_spans(share, cold, theme));
-    }
+    parts.extend(cache_part(row, cache_time, theme));
     let cost = match row {
         Some(row) => row.session_cost_usd,
         None if model.prices.is_some() => Some(0.0),
@@ -1912,9 +1980,38 @@ fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec
             Span::styled("cost ", faint),
             Span::styled(dollars(cost), quiet),
         ];
-        add(Shows::Cost, spans);
+        parts.push(MeterPart::new(Shows::Cost, spans));
     }
     parts
+}
+
+/// The cache share of the latest call and how long the cache still lasts, or none when neither is
+/// known.
+///
+/// The time stands alone where there is little room and after a call that brought no share. So does
+/// the word that the cache has expired, since the share says nothing of the next call then.
+fn cache_part(row: Option<&MeterRow>, time: Option<CacheTime>, theme: &Theme) -> Option<MeterPart> {
+    let share = row.and_then(|row| Some(cache_spans(row.cache_read_share?, row.cold, theme)));
+    let Some(time) = time else {
+        return share.map(|share| MeterPart::new(Shows::Cache, share));
+    };
+    let faint = Style::new().fg(theme.faint);
+    let colour = if time.is_running_out() {
+        theme.amber
+    } else {
+        theme.quiet
+    };
+    let words = Span::styled(time.words(), Style::new().fg(colour));
+    let alone = vec![Span::styled("cache ", faint), words.clone()];
+    let (CacheTime::Left { .. }, Some(mut spans)) = (time, share) else {
+        return Some(MeterPart::new(Shows::Cache, alone));
+    };
+    spans.extend([Span::styled(", ", faint), words]);
+    Some(MeterPart {
+        shows: Shows::Cache,
+        spans,
+        shorter: Some(alone),
+    })
 }
 
 /// The cache share of the latest call: green when it held, red with the reason when it went
@@ -2028,9 +2125,10 @@ pub(crate) mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
+    use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
-    use halter_core::profile::Prices;
+    use halter_core::profile::{LongPromptPrices, Prices};
     use halter_core::receipt::{
         LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
     };
@@ -2038,7 +2136,7 @@ pub(crate) mod tests {
     use halter_core::sha256::sha256_hex;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
-    use halter_models::{KNOWN_PROVIDERS, ModelFileError};
+    use halter_models::{CacheLife, KNOWN_PROVIDERS, ModelFileError};
     use serde_json::json;
 
     pub(crate) fn facts() -> Facts {
@@ -2056,6 +2154,7 @@ pub(crate) mod tests {
                     peak_hours: Vec::new(),
                 }),
                 reads_pictures: Some(true),
+                cache_life: None,
             },
             model_from: "Set in ~/.halter/profile.toml.".to_owned(),
             folder: "~/code/dates".to_owned(),
@@ -2611,6 +2710,181 @@ pub(crate) mod tests {
         assert_eq!(style(|state| state.note = Some("Copied.".into())), quiet);
     }
 
+    /// What the screen is told of a session whose provider keeps an unused cache so long.
+    fn facts_with(life: CacheLife) -> Facts {
+        let mut facts = facts();
+        facts.model.cache_life = Some(life);
+        facts
+    }
+
+    const FIVE_MINUTES: CacheLife = CacheLife::Exactly(Duration::from_mins(5));
+
+    #[test]
+    fn the_status_line_counts_down_to_when_the_cache_expires() {
+        let state = finished();
+        let line = |life, now: &str| status_line(&state, &facts_with(life), at(now), 100, &LOOK);
+        let colour = |line: &Line, words: &str| {
+            let span = line.spans.iter().find(|span| span.content == words);
+            span.expect("the words have a span of their own").style.fg
+        };
+
+        let counting = line(FIVE_MINUTES, "00:42.000");
+        assert!(
+            counting
+                .to_string()
+                .ends_with("context ━━━━━━━━ 2%   cache 96%, 4m left   cost $0.0041"),
+            "{counting}"
+        );
+        assert_eq!(colour(&counting, "96%"), Some(DARK.green));
+        assert_eq!(colour(&counting, "4m left"), Some(DARK.quiet));
+
+        let last_minute = line(FIVE_MINUTES, "04:22.010");
+        assert_eq!(colour(&last_minute, "38s left"), Some(DARK.amber));
+
+        let expired = line(FIVE_MINUTES, "07:00.000");
+        assert!(
+            expired
+                .to_string()
+                .ends_with("2%   cache expired   cost $0.0041"),
+            "{expired}"
+        );
+        assert_eq!(colour(&expired, "expired"), Some(DARK.quiet));
+
+        let promised = line(CacheLife::AtLeast(Duration::from_mins(5)), "07:00.000");
+        assert!(
+            promised
+                .to_string()
+                .ends_with("2%   cache may be gone   cost $0.0041"),
+            "{promised}"
+        );
+    }
+
+    #[test]
+    fn the_countdown_stays_after_a_call_that_brought_no_tokens() {
+        let mut state = finished();
+        let failed = serde_json::json!({
+            "turn": 1, "attempt": 1, "failure": {"kind": "overloaded"}, "retry_in_ms": null,
+            "usage": null, "cost_usd": null
+        });
+        state.take_event(prompt_started(5, "01:00.000", "and the leap years?"));
+        state.take_event(turn_started(6, "01:00.010"));
+        state.take_event(line(7, "01:03.000", "model_call_failed", failed));
+        state.take_event(prompt_ended(8, "01:04.000"));
+
+        let status = status_line(
+            &state,
+            &facts_with(FIVE_MINUTES),
+            at("01:10.000"),
+            100,
+            &LOOK,
+        );
+
+        let status = status.to_string();
+        assert!(status.contains("   cache 3m left"), "{status}");
+    }
+
+    #[test]
+    fn a_narrow_window_has_room_for_the_time_the_cache_lasts_and_the_first_two_keys() {
+        let mut state = finished();
+        let facts = facts_with(FIVE_MINUTES);
+        let line = |state: &State, width| {
+            status_line(state, &facts, at("00:42.000"), width, &LOOK).to_string()
+        };
+        let keys = "   return send   ? all keys";
+        let forms = [
+            "context ━━━━━━━━ 2%   cache 96%, 4m left   cost $0.0041",
+            "context 2%   cache 96%, 4m left   cost $0.0041",
+            "context 2%   cache 4m left   cost $0.0041",
+        ];
+        for (index, meter) in forms.iter().enumerate() {
+            let width = display_width(keys) + 2 + display_width(meter) + MARGIN;
+            assert_eq!(line(&state, width), format!("{keys}  {meter}"));
+            if let Some(shorter) = forms.get(index + 1) {
+                let narrower = line(&state, width - 1);
+                assert!(narrower.starts_with(keys), "{narrower}");
+                assert!(narrower.ends_with(&format!("  {shorter}")), "{narrower}");
+            }
+        }
+
+        // A sentence takes the room it needs in the same way.
+        state.note = Some("x".repeat(40));
+        let width = MARGIN + 40 + 2 + display_width(forms[0]) + MARGIN;
+        assert!(line(&state, width).ends_with(forms[0]));
+        assert!(line(&state, width - 1).ends_with(&format!("  {}", forms[1])));
+    }
+
+    #[test]
+    fn slash_status_says_what_a_call_costs_once_the_cache_has_expired() {
+        let mut state = finished();
+        state.take_event(store_known());
+        typed(&mut state, "/status");
+        press(&mut state, &[ENTER]);
+        let facts = facts_with(FIVE_MINUTES);
+        for (name, width, height, now) in [
+            ("status-cache-time", 100, 30, "00:42.000"),
+            ("status-cache-time-80", 80, 24, "00:42.000"),
+            ("status-cache-time-40", 40, 40, "00:42.000"),
+            ("status-cache-expired", 100, 30, "07:00.000"),
+        ] {
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("the test screen opens");
+            terminal
+                .draw(|frame| draw(frame, &mut state, &facts, &MAC, at(now)))
+                .expect("the test screen draws");
+            assert_fixture(name, terminal.backend().buffer());
+        }
+    }
+
+    #[test]
+    fn a_long_conversation_out_of_the_cache_is_read_again_at_the_long_prompts_price() {
+        let state = finished();
+        let used = state.cache_use.expect("the call used the cache");
+        let said = |over_tokens| {
+            let mut facts = facts_with(FIVE_MINUTES);
+            let prices = facts.model.prices.as_mut().expect("the model has prices");
+            // At a million dollars per million tokens, the cost is the count.
+            prices.long_prompts.push(LongPromptPrices {
+                over_tokens,
+                input: 1_000_000.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            });
+            cache_time_on_the_page(&state, &facts, at("07:00.000")).expect("the cache has a time")
+        };
+        let long = format!("about ${}.0000 more", used.request_tokens);
+        // The next request is longer than the last by the reply, which had 60 tokens.
+        let next = used.request_tokens + 60;
+        assert!(said(next - 1).contains(&long), "{long}");
+        assert!(!said(next).contains(&long), "{long}");
+    }
+
+    #[test]
+    fn a_conversation_out_of_the_cache_is_read_again_at_the_price_of_a_peak_hour() {
+        let state = finished();
+        let used = state.cache_use.expect("the call used the cache");
+        let mut facts = facts_with(FIVE_MINUTES);
+        let day = at("07:00.000").to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let prices = facts.model.prices.as_mut().expect("the model has prices");
+        // At a million dollars per million tokens, the cost is the count.
+        (prices.input, prices.cache_read, prices.cache_write) = (1_000_000.0, 0.0, 0.0);
+        let more_at = |facts: &Facts| {
+            cache_time_on_the_page(&state, facts, at("07:00.000")).expect("the cache has a time")
+        };
+        let usual = format!("about ${}.0000 more", used.request_tokens);
+        assert!(more_at(&facts).contains(&usual), "{usual}");
+
+        let prices = facts.model.prices.as_mut().expect("the model has prices");
+        prices.peak_hours.push(PeakHours {
+            days: vec![day.date().weekday().into()],
+            from: TimeOfDay::START,
+            to: TimeOfDay::END,
+            factor: 2.0,
+        });
+        let twice = format!("about ${}.0000 more", used.request_tokens * 2);
+        assert!(more_at(&facts).contains(&twice), "{twice}");
+    }
+
     #[test]
     fn the_status_line_keeps_the_meter_and_as_many_keys_as_fit_beside_it() {
         let state = finished();
@@ -2702,7 +2976,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_meter_starts_with_its_first_part() {
-        let spans = joined(&meter_parts(None, &facts().model, &DARK));
+        let spans = joined(&meter_parts(None, &facts().model, None, &DARK));
         assert_eq!(spans[0].content, "context ");
     }
 
@@ -2722,7 +2996,7 @@ pub(crate) mod tests {
                 window_share: Some(share),
                 cold: None,
             };
-            let spans = joined(&meter_parts(Some(&row), &facts().model, &DARK));
+            let spans = joined(&meter_parts(Some(&row), &facts().model, None, &DARK));
             let lit: String = spans[1..3]
                 .iter()
                 .map(|span| span.content.as_ref())
@@ -4141,6 +4415,12 @@ pub(crate) mod tests {
         };
         assert_eq!(said(sentence.len()), sentence);
         assert_eq!(said(sentence.len() - 1), "1 model call. esc twice: stop");
+        // The line keeps a margin on both sides of them.
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:44.000"), width, &LOOK).to_string();
+        let fits = sentence.len() + 2 * MARGIN;
+        assert!(line(fits).contains(sentence), "{}", line(fits));
+        assert!(!line(fits - 1).contains(sentence), "{}", line(fits - 1));
     }
 
     #[test]

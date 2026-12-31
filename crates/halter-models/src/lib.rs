@@ -4,6 +4,7 @@
 
 mod anthropic;
 mod api_key;
+mod cache_life;
 mod client;
 mod download;
 mod error_response;
@@ -35,6 +36,7 @@ mod tool_call_ids;
 mod turn_requests;
 
 pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
+pub use cache_life::{CacheLife, cache_life};
 pub use download::{DownloadError, download_text};
 pub use files_on_disk::{
     FileProblem, ModelOnDisk, folders_of_models, header_of, model_at, models_on_disk,

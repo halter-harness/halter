@@ -1201,7 +1201,15 @@ mod tests {
                 1.0,
                 vec![],
             ),
-            // Hours that can't be read may be any.
+        ] {
+            assert_eq!(peaks_of(multipliers), (usual, peaks), "{multipliers}");
+        }
+    }
+
+    #[test]
+    fn a_rise_in_hours_or_on_days_that_cannot_be_read_counts_at_any_time() {
+        let all = format!("{:?}", Day::ALL);
+        for (multipliers, usual, peaks) in [
             (
                 r#"{"when": {"utc_hours": {"around": "02:00"}}, "factor": 2}"#,
                 1.0,
