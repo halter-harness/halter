@@ -55,6 +55,7 @@ pub(crate) fn begin(record: &mut Record, second: i64, before: &str) {
         workspace_before: Some(before.to_owned()),
         server: None,
         cannot_write_workspace: false,
+        settled_by: None,
     };
     let written = record.append(at(second), started);
     written.expect("the scratch folder is writable");
