@@ -481,6 +481,19 @@ fn a_failure_repeats_only_the_start_of_a_long_text() {
         assert!(message.len() < 300, "{}", message.len());
         assert!(message.contains(&format!("{}…", "x".repeat(60))));
     }
+    let start = format!(
+        "the table in line 1: the file {}… is missing",
+        "x".repeat(300)
+    );
+    assert_eq!(
+        problem(&format!("```table\ndata: {long}\n```\n"), ""),
+        start
+    );
+    let files = BTreeMap::from([(long.clone(), b"a\n\xff".to_vec())]);
+    let failed = document(&format!("```table\ndata: {long}\n```\n"), &files);
+    let message = failed.unwrap_err().to_string();
+    assert!(message.contains("x… is not UTF-8"), "{}", message.len());
+    assert!(message.len() < 400, "{}", message.len());
     let message = problem(&format!("```chart\ntype: {long}\n\na\n1\n```\n"), "");
     assert!(message.len() < 300, "{}", message.len());
 }

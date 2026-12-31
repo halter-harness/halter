@@ -12,6 +12,10 @@ const MOST_NAMES: usize = 30;
 /// The most letters of a cell, a name or a setting that a failure repeats.
 const MOST_LETTERS: usize = 60;
 
+/// How many letters of a path a message repeats. Real ones are shorter, and a whole one can be
+/// opened.
+const MOST_OF_A_PATH: usize = 300;
+
 /// A code block of a document that shows data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataBlock {
@@ -76,7 +80,7 @@ pub enum BlockProblem {
     #[error("it needs either data, with the path of a CSV, or the CSV itself after an empty line")]
     NotOneSource,
     /// The file it names was not given.
-    #[error("the file {0} is missing")]
+    #[error("the file {} is missing", start_of(.0, MOST_OF_A_PATH))]
     NoFile(String),
     /// The file it names is too large.
     #[error("{0} has more than 10 MB")]
@@ -158,7 +162,12 @@ fn some_of(names: &[String]) -> String {
 
 /// The start of `text`, which can be as long as a whole file.
 fn short(text: &str) -> String {
-    let mut shown: String = text.chars().take(MOST_LETTERS).collect();
+    start_of(text, MOST_LETTERS)
+}
+
+/// The first `letters` of `text`, with a mark when there are more.
+fn start_of(text: &str, letters: usize) -> String {
+    let mut shown: String = text.chars().take(letters).collect();
     if shown.len() < text.len() {
         shown.push('…');
     }
@@ -259,7 +268,7 @@ impl<'a> BlockSettings<'a> {
     /// What a failure calls its data.
     pub(crate) fn source_name(&self) -> String {
         match self.source {
-            DataSource::File(path) => path.to_owned(),
+            DataSource::File(path) => start_of(path, MOST_OF_A_PATH),
             DataSource::Inline(_) => "the CSV".to_owned(),
         }
     }
