@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+jiff.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
 syntect.workspace = true
