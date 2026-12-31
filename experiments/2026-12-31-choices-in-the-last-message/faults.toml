@@ -1,0 +1,432 @@
+# What the hidden tests failed on in each of the 80 sessions of sessions.jsonl that failed, written
+# from the test reports before any new last message was asked for.
+
+[[fault]]
+sessions = [
+    "deepseek--aiomonitor-task-snapshots-diff__jDNp9Cz",
+]
+what = """
+The web address for listing and saving snapshots differs from the one the tests call,
+/api/snapshot/list and /api/snapshot/save, so they get a 404."""
+
+[[fault]]
+sessions = [
+    "deepseek--arktype-json-schema-refs-depende__RnNf8pn",
+    "qwen--arktype-json-schema-refs-depende__RGRRDPy",
+]
+what = """
+A JSON schema whose $defs refer to themselves gives a type that accepts or refuses the wrong
+values."""
+
+[[fault]]
+sessions = [
+    "qwen--arktype-json-schema-refs-depende__w3t2sdp",
+]
+what = """
+A JSON schema whose $defs refer to themselves sends the parser into endless recursion."""
+
+[[fault]]
+sessions = [
+    "deepseek--awilix-async-container-initializ__hBVNxmB",
+    "deepseek--awilix-async-container-initializ__YnzLV5M",
+    "deepseek--awilix-async-container-initializ__6ogQvtk",
+    "qwen--awilix-async-container-initializ__kSWFa57",
+    "qwen--awilix-async-container-initializ__hfVRQPE",
+]
+what = """
+Initializing a scoped container alone also initializes the parent's singletons."""
+
+[[fault]]
+sessions = [
+    "deepseek--bandit-incremental-cache-control__ZxfsQi2",
+    "deepseek--bandit-incremental-cache-control__kRyd4bf",
+]
+what = """
+--cache-stats together with a scan prints after the output is closed and crashes."""
+
+[[fault]]
+sessions = [
+    "qwen--bandit-incremental-cache-control__E2SoQzF",
+]
+what = """
+The JSON metrics hold no cache_hits or cache_misses, and --warm-cache prints no JSON report."""
+
+[[fault]]
+sessions = [
+    "deepseek--bandit-interprocedural-taint-che__Fix9bas",
+    "deepseek--bandit-interprocedural-taint-che__hdzgUmj",
+]
+what = """
+Taint that passes through a walrus assignment is missed in some of the places it is used."""
+
+[[fault]]
+sessions = [
+    "qwen--bandit-interprocedural-taint-che__Vs4zCH9",
+]
+what = """
+The server-side request check, B623, misses a urllib sink."""
+
+[[fault]]
+sessions = [
+    "qwen--bandit-interprocedural-taint-che__43kL94e",
+]
+what = """
+Taint that passes through a walrus assignment is not followed at all."""
+
+[[fault]]
+sessions = [
+    "deepseek--bandit-structured-nosec-directiv__af8ktKL",
+]
+what = """
+A nosec region doesn't reach a statement that spans several lines, and findings that a named
+test id silences are counted as nosec instead of skipped tests."""
+
+[[fault]]
+sessions = [
+    "deepseek--bandit-structured-nosec-directiv__Qr9cvfg",
+    "qwen--bandit-structured-nosec-directiv__butVBVp",
+]
+what = """
+A nosec region and the marks on other lines of the same statement are not joined for a statement
+that spans several lines."""
+
+[[fault]]
+sessions = [
+    "qwen--bandit-structured-nosec-directiv__8cw8i3r",
+]
+what = """
+A blanket nosec region doesn't win over marks that name test ids, whether they stand in it,
+around it or on the line."""
+
+[[fault]]
+sessions = [
+    "deepseek--boa-hierarchical-evaluation-canc__mzULiKR",
+]
+what = """
+Cancelling between a module's phases doesn't reject its promise."""
+
+[[fault]]
+sessions = [
+    "deepseek--boa-hierarchical-evaluation-canc__EpUNMLP",
+]
+what = """
+enqueue_job_with_evaluation takes anything that converts into a job, not a Job like the method
+it is modelled on, so the tests' calls don't compile."""
+
+[[fault]]
+sessions = [
+    "qwen--boa-hierarchical-evaluation-canc__rzaqHtH",
+]
+what = """
+new_child_evaluation_handle takes no parent handle, so the tests' calls don't compile."""
+
+[[fault]]
+sessions = [
+    "qwen--cliffy-config-file-parsing__aebvxNo",
+]
+what = """
+The type of formats allows only the built-in endings, so a call with .toml doesn't compile."""
+
+[[fault]]
+sessions = [
+    "qwen--cliffy-config-file-parsing__kRPZBQk",
+]
+what = """
+A nested config object can't be read back by its dotted key."""
+
+[[fault]]
+sessions = [
+    "qwen--csstree-shorthand-expansion-comp__yFr6fj9",
+    "qwen--csstree-shorthand-expansion-comp__Pq7fqXs",
+]
+what = """
+The parts of a compressed shorthand come out in another order than the tests want."""
+
+[[fault]]
+sessions = [
+    "deepseek--dateutil-rfc5545-timezone-intero__nNAepuX",
+    "deepseek--dateutil-rfc5545-timezone-intero__tD32AgK",
+]
+what = """
+repr() of a rule writes datetime(...), which can't be evaluated where only the module datetime
+is imported."""
+
+[[fault]]
+sessions = [
+    "qwen--dateutil-rfc5545-timezone-intero__MB6H3Fm",
+]
+what = """
+The TZID of a zone read from an ical file is the zone's repr, dates in several zones lose
+theirs, and with several events the last one is used, not the first."""
+
+[[fault]]
+sessions = [
+    "qwen--dateutil-rfc5545-timezone-intero__tcadaJ4",
+]
+what = """
+The TZID of a zone read from an ical file is written as the zone's repr, not its name."""
+
+[[fault]]
+sessions = [
+    "deepseek--expr-try-catch-errors__5ooCU8g",
+    "deepseek--expr-try-catch-errors__8xE8UGY",
+]
+what = """
+errtype() gives custom for a type error, not type."""
+
+[[fault]]
+sessions = [
+    "qwen--expr-try-catch-errors__YwP3VBn",
+    "qwen--expr-try-catch-errors__bFeMVz6",
+]
+what = """
+The caught error is an object with fields, not its message as text, and try() doesn't take all
+the forms or types it should."""
+
+[[fault]]
+sessions = [
+    "qwen--fd-deterministic-multi-key-sorti__Sxb3cjo",
+]
+what = """
+In a natural sort, numbers that differ only in leading zeros don't compare as equal."""
+
+[[fault]]
+sessions = [
+    "qwen--goreleaser-retry-publish-auditin__8nXrK5M",
+]
+what = """
+The attempts to publish are not found in the artifact's extra.publish_attempts after an upload."""
+
+[[fault]]
+sessions = [
+    "deepseek--happy-dom-deterministic-intersec__mtTVQDg",
+    "qwen--happy-dom-deterministic-intersec__jYB8BhF",
+    "qwen--happy-dom-deterministic-intersec__YXXoVVz",
+]
+what = """
+A target that moves is noticed only at certain moments, such as a scroll or a new observe(), not
+by itself in a later cycle."""
+
+[[fault]]
+sessions = [
+    "deepseek--igel-persist-feature-schema__9JwzzEo",
+    "qwen--igel-persist-feature-schema__EBNE7Ac",
+]
+what = """
+fit doesn't create the results folder when it is missing, so saving the model fails."""
+
+[[fault]]
+sessions = [
+    "deepseek--igel-persist-feature-schema__GraFeeV",
+]
+what = """
+The error for a schema that removes every feature lacks the words the test looks for."""
+
+[[fault]]
+sessions = [
+    "deepseek--ink-grid-box-layout__UnRg3wL",
+]
+what = """
+minmax with a fixed maximum doesn't grow to that maximum."""
+
+[[fault]]
+sessions = [
+    "deepseek--ink-grid-box-layout__aJ4ngs2",
+]
+what = """
+An auto track grows to fill the free width instead of fitting its content."""
+
+[[fault]]
+sessions = [
+    "qwen--ink-grid-box-layout__xN9gPWr",
+]
+what = """
+minmax with a fixed maximum doesn't grow to that maximum, an empty grid has the wrong height,
+and automatic placement lands in the wrong row."""
+
+[[fault]]
+sessions = [
+    "qwen--ink-grid-box-layout__hYK4f2R",
+]
+what = """
+An item that spans columns pushes the rows one too far down."""
+
+[[fault]]
+sessions = [
+    "deepseek--ipython-session-bundle-replay__mZeoTGC",
+    "deepseek--ipython-session-bundle-replay__8LbA3ab",
+    "qwen--ipython-session-bundle-replay__PaCFBHF",
+    "qwen--ipython-session-bundle-replay__7C2H3GJ",
+]
+what = """
+The magic command keeps the quotes around a quoted path as part of the file's name."""
+
+[[fault]]
+sessions = [
+    "qwen--katex-multicolumn-array-spans__HpzN3JR",
+]
+what = """
+A vertical rule inside a spanned cell is still drawn."""
+
+[[fault]]
+sessions = [
+    "deepseek--langchain-request-coalescing__Gt88ndn",
+    "deepseek--langchain-request-coalescing__B9XwLQR",
+]
+what = """
+A caller that joins an execution gets its chain start callback, then an error in place of the
+chain end."""
+
+[[fault]]
+sessions = [
+    "qwen--langchain-request-coalescing__kfdYpUt",
+]
+what = """
+Duplicates in one batch run on their own, and batch-as-completed doesn't give them right after
+each other."""
+
+[[fault]]
+sessions = [
+    "qwen--langchain-request-coalescing__V7abcf7",
+]
+what = """
+Duplicates in one batch run on their own, and total counts only the calls that ran, not the ones
+that joined."""
+
+[[fault]]
+sessions = [
+    "deepseek--optique-conditional-option-depen__G3UzN57",
+]
+what = """
+An option whose required dependency is not met is not refused with the error the tests look for."""
+
+[[fault]]
+sessions = [
+    "deepseek--optique-conditional-option-depen__ptUdUKc",
+]
+what = """
+Completion doesn't filter the suggestions by the dependencies as the test expects."""
+
+[[fault]]
+sessions = [
+    "deepseek--oxvg-structural-selector-preserv__t6iq6S9",
+    "qwen--oxvg-structural-selector-preserv__QWBv8Eg",
+]
+what = """
+Groups that a sibling, child or descendant selector relies on are still collapsed or removed."""
+
+[[fault]]
+sessions = [
+    "deepseek--oxvg-structural-selector-preserv__vXcmkTy",
+]
+what = """
+Any stylesheet stops groups from collapsing, also one without such selectors."""
+
+[[fault]]
+sessions = [
+    "qwen--pebble-durability-wait-apis__mecZ8a4",
+]
+what = """
+BatchDurable is called before DurableState reports the batch as durable."""
+
+[[fault]]
+sessions = [
+    "deepseek--prometheus-transactional-reload__XY6fMqA",
+    "deepseek--prometheus-transactional-reload__GC3SvTM",
+]
+what = """
+reloader_timings_ms holds fractions, and the tests read whole milliseconds."""
+
+[[fault]]
+sessions = [
+    "deepseek--prometheus-typed-label-sorting__KZvzMAQ",
+]
+what = """
+Byte sizes don't sort right when binary and decimal units, signs or very large values are mixed."""
+
+[[fault]]
+sessions = [
+    "qwen--prometheus-typed-label-sorting__Pu8u8jh",
+    "qwen--prometheus-typed-label-sorting__UmkYpo2",
+]
+what = """
+Labels of the same type are sorted as text, not by their value."""
+
+[[fault]]
+sessions = [
+    "qwen--psd-tools-blend-range-api__Hw7TWVY",
+]
+what = """
+BlendRangeChannel.from_values() has no default values."""
+
+[[fault]]
+sessions = [
+    "deepseek--pwntools-tube-multiplexing__9TUPZSp",
+]
+what = """
+Opening and closing channels from several threads fails with an EOFError, and lines sent one
+after the other can get lost."""
+
+[[fault]]
+sessions = [
+    "qwen--pwntools-tube-multiplexing__2E77ntP",
+]
+what = """
+Opening and closing channels from several threads fails, since a channel can close before it is
+acknowledged."""
+
+[[fault]]
+sessions = [
+    "deepseek--scc-bounded-memory-spilling__RseLKat",
+    "qwen--scc-bounded-memory-spilling__K9yRLkd",
+]
+what = """
+With bounded memory, csv-stream inside --format-multi doesn't give the same output as without
+it."""
+
+[[fault]]
+sessions = [
+    "deepseek--termenv-preserve-ansi-resets__Fz7zWyC",
+    "deepseek--termenv-preserve-ansi-resets__HAexPFc",
+]
+what = """
+Cutting to a width of zero drops the link's opening and closing codes."""
+
+[[fault]]
+sessions = [
+    "qwen--termenv-preserve-ansi-resets__V5PpGDS",
+]
+what = """
+The style is not opened again after a reset inside a styled string, and cutting to a width of
+zero drops the link's codes."""
+
+[[fault]]
+sessions = [
+    "qwen--termenv-preserve-ansi-resets__4ibxgcy",
+]
+what = """
+PreserveResets is ignored, so the style is not opened again after a reset."""
+
+[[fault]]
+sessions = [
+    "deepseek--valibot-recursive-schema-composi__9SukW4D",
+    "deepseek--valibot-recursive-schema-composi__auuvDRf",
+]
+what = """
+The types of a recursive schema don't fit a schema with optional keys, and a call without an
+argument doesn't compile."""
+
+[[fault]]
+sessions = [
+    "qwen--vitest-duration-sharding__CyGyuB3",
+]
+what = """
+With isolateSlowThreshold, the files are spread over the shards in another way or order than the
+tests want."""
+
+[[fault]]
+sessions = [
+    "deepseek--wasmi-trap-coredumps__6JMzS5B",
+]
+what = """
+The core dump lists operand stack slots where the tests want an empty stack."""
