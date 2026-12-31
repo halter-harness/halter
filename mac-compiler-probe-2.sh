@@ -74,7 +74,7 @@ int main(void) { char p[1024]; snprintf(p, sizeof p, "%s/a-XXXXXX", getenv("TMPD
 S
 xcrun clang "$WORK/plain.c" -o "$WORK/plain"
 
-BASE=$(cat <<'RULES'
+IFS= read -r -d '' BASE <<'RULES'
 (version 1)
 (deny default)
 (allow process-fork)
@@ -112,7 +112,6 @@ BASE=$(cat <<'RULES'
   (global-name "com.apple.bsd.dirhelper"))
 (allow ipc-posix-sem)
 RULES
-)
 PLAIN=/usr/bin:/bin:/usr/sbin:/sbin
 try() { # name, more rules, command, variables
   local name=$1 more=$2 command=$3; shift 3
