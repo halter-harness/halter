@@ -10,7 +10,7 @@ from made_up_experiment import REPO, record_lines, write_record
 
 from halter_harness.job_folder import Tokens, Trial
 from halter_harness.session_record import SessionRecord, read_record
-from halter_harness.try_rows import TraceCommands, trace_commands, try_row
+from halter_harness.try_rows import TraceCommands, price_table, trace_commands, try_row
 
 PRICES = {"input": 0.5, "output": 2.0, "cache_read": 0.05, "cache_write": 1.0}
 MARKS = ("harborframework.com", "example/bench-a")
@@ -45,6 +45,14 @@ def record(
     read = read_record(write_record(tmp_path, record_lines("2" * 40, end, command)))
     assert isinstance(read, SessionRecord)
     return read
+
+
+def test_a_profile_with_other_prices_for_long_prompts_has_no_one_table() -> None:
+    profile = {"price_usd_per_million_tokens": dict(PRICES)}
+    assert price_table(profile) == PRICES
+    long = {**PRICES, "over_tokens": 1000}
+    profile["price_usd_per_million_tokens"]["long_prompts"] = [long]
+    assert price_table(profile) is None
 
 
 def test_a_halter_try_takes_tokens_from_its_record_and_prices_cache_writes(

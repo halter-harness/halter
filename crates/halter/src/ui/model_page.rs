@@ -1039,8 +1039,24 @@ impl ModelPage {
         }
     }
 
-    fn highlighted_key(&self) -> Option<String> {
-        let choice = self.on().filter(|it| it.cannot().is_none())?;
+    /// What the table has no room for, under the row of the highlighted model.
+    fn draw_details(&self, page: &mut Drawn<'_>) {
+        let Some(choice) = self.on().filter(|it| it.cannot().is_none()) else {
+            return;
+        };
+        page.detail_for_choice(&self.key_of(choice));
+        let prices = choice.prices.iter();
+        for long in prices.flat_map(|prices| &prices.long_prompts) {
+            page.detail_for_choice(&format!(
+                "Prompts over {} tokens: {} input, {} output",
+                token_count(long.over_tokens),
+                price_words(long.input),
+                price_words(long.output)
+            ));
+        }
+    }
+
+    fn key_of(&self, choice: &ModelChoice) -> String {
         let can_choose = self.can_choose_account();
         let key = self.key_words(self.selector_for(choice), choice.inherits_key, can_choose);
         let action = if can_choose && self.search.as_ref().is_some_and(|search| !search.in_list) {
@@ -1048,7 +1064,7 @@ impl ModelPage {
         } else {
             ""
         };
-        Some(format!("API key: {key}{action}"))
+        format!("API key: {key}{action}")
     }
 
     /// That only local models are allowed, and which file says so.
@@ -1154,9 +1170,7 @@ impl ModelPage {
         if !rows.is_empty() {
             page.gap(1);
             page.table(&columns, &rows, Some(self.chosen));
-            if let Some(key) = self.highlighted_key() {
-                page.detail_for_choice(&key);
-            }
+            self.draw_details(page);
         }
         if !self.choices.providers.is_empty() {
             page.gap(if rows.is_empty() { 1 } else { 2 });
@@ -1284,9 +1298,7 @@ impl Search {
         }
         if !rows.is_empty() {
             page.table(&columns, &rows, Some(self.chosen));
-            if let Some(key) = models.highlighted_key() {
-                page.detail_for_choice(&key);
-            }
+            models.draw_details(page);
             page.gap(1);
         }
         let count = match rows.len() {
@@ -1650,6 +1662,7 @@ mod tests {
     use halter_core::model::Effort;
     use halter_core::model_list::{ModelSpeed, ModelTest};
     use halter_core::policy::OnlyLocal;
+    use halter_core::profile::LongPromptPrices;
     use halter_models::KNOWN_PROVIDERS;
 
     use super::*;
@@ -1708,6 +1721,24 @@ mod tests {
     }
 
     use KeyCode::{Backspace, Char, Down, Enter, Esc, Left, Right, Up};
+
+    #[test]
+    fn the_highlighted_model_says_what_a_long_prompt_costs() {
+        let mut page = page();
+        let words = "Prompts over 272K tokens: $4.00 input, $15.00 output";
+        assert!(!shown(&page).contains("Prompts over"));
+        let prices = page.choices.used[0].prices.as_mut().unwrap();
+        prices.long_prompts.push(LongPromptPrices {
+            over_tokens: 272_000,
+            input: 4.0,
+            output: 15.0,
+            cache_read: 0.2,
+            cache_write: 5.0,
+        });
+        assert!(shown(&page).contains(words), "{}", shown(&page));
+        press(&mut page, &[Down]);
+        assert!(!shown(&page).contains("Prompts over"));
+    }
 
     #[test]
     fn a_page_made_anew_has_the_user_on_the_row_they_were_on() {

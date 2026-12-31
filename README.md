@@ -95,7 +95,7 @@ view for the whole conversation, and `?` lists the keys.
 
 ## Changing the model
 
-In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has. When a session opens and its model's key is gone, `/model` opens first, and nothing is sent until you add a key or pick another model.
+In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Some models cost more when a prompt is long, such as over 272K tokens: the page says so under the model, and Halter counts the higher price only for the calls that pay it. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has. When a session opens and its model's key is gone, `/model` opens first, and nothing is sent until you add a key or pick another model.
 
 New sessions start with the model in `~/.halter/profile.toml`, which `e` opens. Return changes only the model, its prices and the context limits there, and keeps your comments. A session started with `--profile`, `--model` or `--base-url` saves nothing.
 

@@ -470,7 +470,7 @@ fn status_rows(
         meter_command: &facts.meter_command,
         copy_key: look.keys.copy,
         clicks: state.clicks,
-        prices_known: state.model(&facts.model).prices_known,
+        prices_known: state.model(&facts.model).prices.is_some(),
         searches: state.web_calls(WebTool::Search),
         pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
@@ -1904,7 +1904,7 @@ fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec
     }
     let cost = match row {
         Some(row) => row.session_cost_usd,
-        None if model.prices_known => Some(0.0),
+        None if model.prices.is_some() => Some(0.0),
         None => None,
     };
     if let Some(cost) = cost {
@@ -2030,6 +2030,7 @@ pub(crate) mod tests {
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
+    use halter_core::profile::Prices;
     use halter_core::receipt::{
         LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
     };
@@ -2046,9 +2047,14 @@ pub(crate) mod tests {
             model: ModelFacts {
                 id: "deepseek-flash".to_owned(),
                 window_known: true,
-                prices_known: true,
+                prices: Some(Prices {
+                    input: 0.14,
+                    output: 0.28,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                    long_prompts: Vec::new(),
+                }),
                 reads_pictures: Some(true),
-                price_of_a_cache_miss: Some(0.14),
             },
             model_from: "Set in ~/.halter/profile.toml.".to_owned(),
             folder: "~/code/dates".to_owned(),
@@ -2369,7 +2375,7 @@ pub(crate) mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 38)).expect("never fails");
         let mut unknown = facts();
         unknown.model.window_known = false;
-        unknown.model.prices_known = false;
+        unknown.model.prices = None;
         terminal
             .draw(|frame| draw(frame, &mut state, &unknown, &LOOK.keys, at("00:00.000")))
             .expect("never fails");

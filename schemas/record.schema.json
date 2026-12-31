@@ -3914,6 +3914,45 @@
         "max_seconds"
       ]
     },
+    "LongPromptPrices": {
+      "description": "The prices of a call whose prompt is longer than a number of tokens. They count for every token\nof the call, not only for those past that number.",
+      "type": "object",
+      "properties": {
+        "cache_read": {
+          "description": "Input read from the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "cache_write": {
+          "description": "Input written to the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "input": {
+          "description": "Input not read from the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "output": {
+          "description": "Output, thinking included.",
+          "type": "number",
+          "format": "double"
+        },
+        "over_tokens": {
+          "description": "The longest prompt, in tokens, that these prices don't count for yet. A prompt's length is\nall of its input, read from the cache or not.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "over_tokens",
+        "input",
+        "output",
+        "cache_read",
+        "cache_write"
+      ]
+    },
     "Manifest": {
       "description": "Line 0 of every session record.\n\nIt stores the profile, the system prompt and the tool specs in full, and every request in the\nsession is built from this copy, after a resume too. A newer build with a reworded prompt or\ntool would otherwise change a history that some providers check.",
       "type": "object",
@@ -4879,6 +4918,13 @@
           "description": "Input not read from the cache.",
           "type": "number",
           "format": "double"
+        },
+        "long_prompts": {
+          "description": "The prices that take the place of these for a call with a long prompt, or empty when the\nlength makes no difference.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LongPromptPrices"
+          }
         },
         "output": {
           "description": "Output, thinking included.",

@@ -262,7 +262,7 @@ impl ModelChoice {
             profile: self.profile.clone(),
             agreed: None,
             counts,
-            prices: self.prices,
+            prices: self.prices.clone(),
             window_tokens: self.window_tokens,
             speed: self.test.and_then(|test| test.speed),
         }
@@ -549,7 +549,7 @@ fn of_a_profile(
     listed: Option<ListedModel>,
     here: Option<&ModelChoice>,
 ) -> ModelChoice {
-    let prices = profile.price_usd_per_million_tokens;
+    let prices = profile.price_usd_per_million_tokens.clone();
     let mut written = as_written(profile, filled);
     // The server may give the model another window than it had when the profile was made.
     let window_here = here.and_then(|here| here.window_tokens);
@@ -559,8 +559,8 @@ fn of_a_profile(
         profile: written,
         runs_on: here.map_or_else(|| server_name(&profile.model), |here| here.runs_on.clone()),
         prices: prices
-            .or(listed.as_ref().and_then(|it| it.prices))
-            .or(here.and_then(|here| here.prices)),
+            .or_else(|| listed.as_ref()?.prices.clone())
+            .or_else(|| here?.prices.clone()),
         window_tokens: window_here
             .or(profile.model.window_tokens)
             .or(listed.as_ref().and_then(|it| it.window_tokens)),
@@ -995,7 +995,7 @@ pub(crate) mod tests {
             assert_eq!(choice.profile.model.window_tokens, Some(65_536));
             assert_eq!(choice.profile.model.max_turns, Some(9));
             assert_eq!(choice.runs_on, "this Mac");
-            assert_eq!(choice.prices.unwrap().output, 0.0);
+            assert_eq!(choice.prices.as_ref().unwrap().output, 0.0);
             let checked = choice.profile.check().map_err(|why| why.to_string());
             assert_eq!(checked, Ok(()));
         }
@@ -1050,7 +1050,7 @@ pub(crate) mod tests {
         assert_eq!(choices.used[0].runs_on, "DeepSeek");
         assert_eq!(choices.used[1].runs_on, "localhost:8080");
         // What the profile leaves out comes from the list.
-        assert_eq!(choices.used[0].prices.unwrap().input, 0.25);
+        assert_eq!(choices.used[0].prices.as_ref().unwrap().input, 0.25);
         assert_eq!(choices.used[0].window_tokens, Some(1_000_000));
         assert_eq!(choices.used[1].prices, None);
     }
@@ -1134,6 +1134,7 @@ pub(crate) mod tests {
             output: 9.0,
             cache_read: 9.0,
             cache_write: 9.0,
+            long_prompts: Vec::new(),
         });
         let filled = |names: &[&str]| ProfileDefaults {
             catalog: "made up".to_owned(),
@@ -1301,8 +1302,8 @@ pub(crate) mod tests {
     fn a_model_on_this_machine_is_free_only_when_it_surely_runs_here() {
         let choices = made_up_choices_with_servers();
         let free = |at: usize, index: usize| {
-            let prices = choices.providers[at].models[index].prices;
-            prices.map(|prices| prices.input)
+            let prices = &choices.providers[at].models[index].prices;
+            prices.as_ref().map(|prices| prices.input)
         };
         assert_eq!(free(2, 0), Some(0.0));
         assert_eq!(free(2, 1), None);

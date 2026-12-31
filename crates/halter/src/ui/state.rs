@@ -4849,6 +4849,7 @@ mod tests {
     use halter_core::file_reader::request::FileKind;
     use halter_core::meter::CallOutcome;
     use halter_core::picked_file::NotPicked;
+    use halter_core::profile::Prices;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
@@ -8435,9 +8436,14 @@ mod tests {
         let opened_with = ModelFacts {
             id: "example-model-1".to_owned(),
             window_known: false,
-            prices_known: true,
+            prices: Some(Prices {
+                input: 1.0,
+                output: 1.0,
+                cache_read: 1.0,
+                cache_write: 1.0,
+                long_prompts: Vec::new(),
+            }),
             reads_pictures: None,
-            price_of_a_cache_miss: None,
         };
         let mut state = State::new();
         for event in a_prompt_with_a_command() {
@@ -8457,7 +8463,7 @@ mod tests {
         );
         let now = state.model(&opened_with);
         assert_eq!(now.id, "example-model-2");
-        assert!(now.window_known && !now.prices_known);
+        assert!(now.window_known && now.prices.is_none());
         let meter = state.meter.clone().unwrap();
         assert_eq!(meter.cache_read_share, None);
         // The window went from 200,000 tokens to 20,000.
