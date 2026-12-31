@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::approval::Finding;
 use crate::model::{Block, ModelReply};
+use crate::pasted_text::is_for_a_paste;
 
 /// The fewest words a quote may have, so a quote such as `the` can't back an allow.
 pub const QUOTE_WORDS: usize = 3;
@@ -130,7 +131,7 @@ fn quote_found(quote: &str, folded_messages: &[String]) -> bool {
     let quote = folded_quote(quote);
     quote
         .split(' ')
-        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .filter(|word| word.chars().any(char::is_alphanumeric) && !is_for_a_paste(word))
         .count()
         >= QUOTE_WORDS
         && folded_messages

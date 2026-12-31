@@ -166,6 +166,7 @@ mod tests {
             prompt: 1,
             text: "again".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         };
         lines.push(Line {
             seq: 2,
@@ -189,6 +190,7 @@ mod tests {
             prompt: 1,
             text: "use it".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         };
         let asked = answered(about_the_key(), Decision::Refused, DecidedBy::Person);
         let then_wrote = recorded(asked.into_iter().chain([written]));
