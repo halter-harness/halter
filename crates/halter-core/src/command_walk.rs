@@ -49,6 +49,9 @@ pub(crate) struct Call {
     pub(crate) assignments: Vec<(String, Word)>,
     /// Where its standard input comes from.
     pub(crate) input: CallInput,
+    /// The shells within the command's own that it runs in, outermost first, each by a number of its own.
+    /// A `cd` in one of them moves no call outside it.
+    pub(crate) shells: Vec<usize>,
     /// Whether a pipe drops its exit code, as it does before its last part without `pipefail`.
     pub(crate) exit_code_is_dropped: bool,
     /// Whether the lines in which it tells of a failure can be missing from the output: a program
@@ -81,6 +84,9 @@ pub(crate) struct Walk {
     pub(crate) set_variables: Vec<(String, Word)>,
     /// The functions it writes.
     functions: Vec<String>,
+    /// The shells that the walk is in now, and how many it has been in.
+    shells: Vec<usize>,
+    shells_seen: usize,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
     /// Whether `pipefail` is set where the walk is.
@@ -160,13 +166,21 @@ impl Walk {
                     StartedByGit::Hidden => self.mark(UnreadableReason::RunsBuiltText),
                     StartedByGit::Text(text) => {
                         if !walked.contains(&text) {
-                            self.walk_text_apart(&text, 1);
+                            self.in_own_shell(|walk| walk.walk_text_apart(&text, 1));
                             walked.insert(text);
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Walks what runs in a shell of its own.
+    fn in_own_shell(&mut self, walk: impl FnOnce(&mut Walk)) {
+        self.shells_seen += 1;
+        self.shells.push(self.shells_seen);
+        walk(self);
+        self.shells.pop();
     }
 
     fn walk_text(&mut self, text: &str, level: usize) {
@@ -238,9 +252,12 @@ impl Walk {
         for CompoundListItem(and_or, separator) in &list.0 {
             self.can_go_unseen(newest);
             newest = self.calls.len();
-            self.walk_and_or(and_or, input, level);
-            if matches!(separator, SeparatorOperator::Async) {
-                self.can_go_unseen(newest);
+            match separator {
+                SeparatorOperator::Async => {
+                    self.in_own_shell(|walk| walk.walk_and_or(and_or, input, level));
+                    self.can_go_unseen(newest);
+                }
+                SeparatorOperator::Sequence => self.walk_and_or(and_or, input, level),
             }
         }
     }
@@ -272,7 +289,11 @@ impl Walk {
         for (index, command) in pipeline.seq.iter().enumerate() {
             let input = if index == 0 { input } else { &CallInput::Pipe };
             parts.push(self.calls.len());
-            self.walk_part(command, input, level);
+            if pipeline.seq.len() == 1 {
+                self.walk_part(command, input, level);
+            } else {
+                self.in_own_shell(|walk| walk.walk_part(command, input, level));
+            }
         }
         self.note_the_pipe(&parts, pipefail);
         if parts.len() > 1 {
@@ -354,7 +375,9 @@ impl Walk {
                 self.walk_repeated(&clause.body.list, input, level);
             }
             CompoundCommand::BraceGroup(group) => self.walk_list(&group.list, input, level),
-            CompoundCommand::Subshell(subshell) => self.walk_list(&subshell.list, input, level),
+            CompoundCommand::Subshell(subshell) => {
+                self.in_own_shell(|walk| walk.walk_list(&subshell.list, input, level));
+            }
             CompoundCommand::ForClause(clause) => {
                 for value in clause.values.iter().flatten() {
                     self.read(&value.value, level);
@@ -388,7 +411,7 @@ impl Walk {
             }
             CompoundCommand::Coprocess(coprocess) => {
                 let first = self.calls.len();
-                self.walk_part(&coprocess.body, input, level);
+                self.in_own_shell(|walk| walk.walk_part(&coprocess.body, input, level));
                 self.can_go_unseen(first);
             }
             CompoundCommand::ExtendedTest(test) => self.walk_test(&test.expr, level),
@@ -521,7 +544,7 @@ impl Walk {
             Some(ShellScript::Written(script)) => {
                 let outside = self.pipefail;
                 self.pipefail = sets_pipefail(&words) == Some(true);
-                self.walk_text(&script, level + 1);
+                self.in_own_shell(|walk| walk.walk_text(&script, level + 1));
                 self.pipefail = outside;
             }
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
@@ -533,6 +556,7 @@ impl Walk {
             wildcard_starts,
             assignments,
             input,
+            shells: self.shells.clone(),
             exit_code_is_dropped: false,
             may_hide_its_failure: false,
             is_repeated: false,
@@ -566,7 +590,9 @@ impl Walk {
                 self.walk_redirect(redirect, input, level);
             }
             CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                self.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                self.in_own_shell(|walk| {
+                    walk.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                });
             }
             CommandPrefixOrSuffixItem::Word(word)
             | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
@@ -589,7 +615,9 @@ impl Walk {
                         self.read(&word.value, level);
                     }
                     IoFileRedirectTarget::ProcessSubstitution(_, subshell) => {
-                        self.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                        self.in_own_shell(|walk| {
+                            walk.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                        });
                     }
                     IoFileRedirectTarget::Fd(_) => {}
                 }
@@ -641,7 +669,7 @@ impl Walk {
             return None;
         };
         for command in &word.commands {
-            self.walk_text_apart(command, level + 1);
+            self.in_own_shell(|walk| walk.walk_text_apart(command, level + 1));
         }
         word.text
     }
@@ -652,7 +680,7 @@ impl Walk {
             return None;
         };
         for command in &text.commands {
-            self.walk_text_apart(command, level + 1);
+            self.in_own_shell(|walk| walk.walk_text_apart(command, level + 1));
         }
         text.text
     }

@@ -5,39 +5,34 @@ use std::path::{Path, PathBuf};
 use halter_core::added_tool::AddedTool;
 use halter_core::brew::{BREW_INSTALL, Brew, Homebrew, USUAL_PLACE};
 use halter_core::clock::SystemClock;
-use halter_core::person_at::PersonAt;
 use halter_core::policy::USER_POLICY_FILE;
-use halter_core::resume::{ResumeDecision, StoppedSession, allows_an_open_call};
+use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 use crate::halter_home::{halter_home, home_folder};
+use crate::yes_to_own_step::YesToOwnStep;
 
 /// The tool for a new session whose commands run in `sandbox`, or none when Halter adds no
-/// sandbox, nobody is there who can be asked about an install, or the machine has no Homebrew that
+/// sandbox, no yes to an install can come, or the machine has no Homebrew that
 /// commands can't change.
 pub(crate) fn brew_for_a_new_session(
     sandbox: Option<&SessionSandbox>,
     sessions_dir: &Path,
-    person: &PersonAt,
+    yes: YesToOwnStep,
 ) -> Option<AddedTool> {
-    let sandbox = sandbox.filter(|_| can_be_asked(person))?;
+    let sandbox = sandbox.filter(|_| yes.can_come())?;
     on_this_machine(sandbox, sessions_dir)
 }
 
-/// The tool that the session `stopped` can still use when it goes on with `decision`. One that began
-/// without it gets none, since its model was never told of it.
+/// The tool that the session `stopped` can still use when it goes on with `decision`.
 pub(crate) fn brew_for_a_resume(
     sandbox: Option<&SessionSandbox>,
     stopped: &StoppedSession,
     sessions_dir: &Path,
-    person: &PersonAt,
+    yes: YesToOwnStep,
     decision: Option<&ResumeDecision>,
 ) -> Option<AddedTool> {
-    let manifest = stopped.manifest();
-    let had_it = manifest.tools.iter().any(|spec| spec.name == BREW_INSTALL);
-    let is_used =
-        can_be_asked(person) || allows_an_open_call(BREW_INSTALL, stopped.lines(), decision);
-    let sandbox = sandbox.filter(|_| had_it && is_used)?;
+    let sandbox = sandbox.filter(|_| yes.keeps_the_tool(BREW_INSTALL, stopped, decision))?;
     on_this_machine(sandbox, sessions_dir)
 }
 
@@ -97,12 +92,4 @@ fn kept_from(
     }
     let variables: Vec<_> = std::env::vars_os().collect();
     Some(Brew::new(homebrew, None, &variables, SystemClock))
-}
-
-/// Whether `person` can be shown a question about an install.
-fn can_be_asked(person: &PersonAt) -> bool {
-    match person {
-        PersonAt::Terminal | PersonAt::Editor(_) => true,
-        PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
-    }
 }

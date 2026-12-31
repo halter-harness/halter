@@ -13,6 +13,7 @@ use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionSetup;
+use halter_core::when_asked::WhenAsked;
 use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
@@ -49,6 +50,7 @@ use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhoAnswers, about_who_answers};
+use crate::yes_to_own_step::YesToOwnStep;
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
@@ -144,7 +146,7 @@ fn ready_as(
         &places,
         in_sandbox,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
-        &person,
+        (&person, who_answers),
     )?;
     let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
     added.tools.extend(tools);
@@ -238,7 +240,7 @@ pub(crate) fn added_tools(
     places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
     asking: AskingAboutSearch,
-    person: &PersonAt,
+    (person, when_asked): (&PersonAt, WhenAsked),
 ) -> Result<Added, Outcome> {
     let SandboxPlaces {
         workspace,
@@ -252,9 +254,10 @@ pub(crate) fn added_tools(
     let servers = servers_for_a_new_session(policy, sandbox, credentials)?;
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
-    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
-    let brew = brew_for_a_new_session(sandbox, sessions_dir, person);
-    let push = push_for_a_new_session(policy, sandbox, credentials, person);
+    let yes = YesToOwnStep::in_a_session(person, when_asked);
+    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, yes);
+    let brew = brew_for_a_new_session(sandbox, sessions_dir, yes);
+    let push = push_for_a_new_session(policy, sandbox, credentials, yes);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let tools = view
         .chain(copy)

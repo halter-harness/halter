@@ -5,10 +5,9 @@ use std::sync::Arc;
 use halter_core::added_tool::{AddedTool, ToolRunner};
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::clock::SystemClock;
-use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, ServerPlace};
 use halter_core::push::push_tool::{PUSH, Pusher, push_tool};
-use halter_core::resume::{ResumeDecision, StoppedSession, allows_an_open_call};
+use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 use crate::credentials::Credentials;
@@ -17,41 +16,45 @@ use crate::github_grant::SignIn;
 use crate::github_push::GitHubPushes;
 use crate::hosted_servers::refused_hosts;
 use crate::mcp_servers::is_switched_off;
+use crate::yes_to_own_step::YesToOwnStep;
 
-/// The tool for a new session under `policy`, or none when Halter adds no sandbox, nobody is there who
-/// can be asked about a push, or the user has not connected GitHub for the project.
+/// The tool for a new session under `policy`, or none when Halter adds no sandbox, no yes to a push
+/// can come, or the user has not connected GitHub for the project.
 pub(crate) fn push_for_a_new_session(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     credentials: &Credentials,
-    person: &PersonAt,
+    yes: YesToOwnStep,
 ) -> Option<AddedTool> {
-    sandbox.filter(|_| can_be_asked(person))?;
+    sandbox.filter(|_| yes.can_come())?;
     to_github(policy, credentials)
 }
 
-/// Whether `tool` pushes with the sign-in of the MCP server `name`.
-pub(crate) fn pushes_by(tool: &AddedTool, name: &str) -> bool {
-    matches!(&tool.runner, ToolRunner::Push(pusher) if pusher.signed_in_by == name)
+/// The tool for a session that is given the MCP server `name` while it goes on, or none when that one is
+/// not the user's GitHub sign-in, which also pushes. Only at the terminal is something added to a
+/// session, so a person is there.
+pub(crate) fn push_by_an_added_server(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
+    name: &str,
+) -> Option<AddedTool> {
+    let push = push_for_a_new_session(policy, sandbox, credentials, YesToOwnStep::CanCome);
+    push.filter(
+        |push| matches!(&push.runner, ToolRunner::Push(pusher) if pusher.signed_in_by == name),
+    )
 }
 
-/// The tool that the session `stopped` can still use when it goes on with `decision`. One that began
-/// without it gets none, since its model was never told of it.
+/// The tool that the session `stopped` can still use when it goes on with `decision`.
 pub(crate) fn push_for_a_resume(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     credentials: &Credentials,
     stopped: &StoppedSession,
-    person: &PersonAt,
+    yes: YesToOwnStep,
     decision: Option<&ResumeDecision>,
 ) -> Option<AddedTool> {
-    let had_it = stopped
-        .manifest()
-        .tools
-        .iter()
-        .any(|spec| spec.name == PUSH);
-    let is_used = can_be_asked(person) || allows_an_open_call(PUSH, stopped.lines(), decision);
-    sandbox.filter(|_| had_it && is_used)?;
+    sandbox.filter(|_| yes.keeps_the_tool(PUSH, stopped, decision))?;
     to_github(policy, credentials)
 }
 
@@ -79,14 +82,6 @@ fn github_of(policy: &Policy) -> Option<(&str, &str)> {
             ServerPlace::GitHub { connection } => Some((name.as_str(), connection.as_str())),
             ServerPlace::Local(_) | ServerPlace::Hosted { .. } => None,
         })
-}
-
-/// Whether `person` can be shown a question about a push.
-fn can_be_asked(person: &PersonAt) -> bool {
-    match person {
-        PersonAt::Terminal | PersonAt::Editor(_) => true,
-        PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
-    }
 }
 
 #[cfg(test)]
@@ -140,14 +135,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_session_that_is_given_github_pushes_with_that_server_alone() {
+    #[tokio::test]
+    async fn a_session_that_is_given_github_pushes_with_that_server_alone() {
         let home = Home::new();
         let credentials = Credentials::with_store(Some(home.store()));
         let policy = with_github(ToolWord::Free, &["github"]);
-        let push = to_github(&policy, &credentials).unwrap();
-        assert!(pushes_by(&push, "github"));
-        assert!(!pushes_by(&push, "docs"));
+        let sandbox = sandbox(&home);
+        let push = |name| push_by_an_added_server(&policy, Some(&sandbox), &credentials, name);
+        assert!(push("github").is_some());
+        assert!(push("docs").is_none());
     }
 
     /// A sandbox for a project in `home`.
@@ -202,17 +198,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_session_pushes_only_from_a_sandbox_and_with_somebody_to_ask() {
+    async fn a_new_session_pushes_only_from_a_sandbox_and_when_a_yes_can_come() {
         let home = Home::new();
         let credentials = Credentials::with_store(Some(home.store()));
         let policy = with_github(ToolWord::Free, &["github"]);
         let sandbox = sandbox(&home);
-        let has_it = |sandbox, person| {
-            push_for_a_new_session(&policy, sandbox, &credentials, person).is_some()
-        };
-        assert!(has_it(Some(&sandbox), &PersonAt::Terminal));
-        assert!(!has_it(Some(&sandbox), &PersonAt::Nowhere));
-        assert!(!has_it(None, &PersonAt::Terminal));
+        let has_it =
+            |sandbox, yes| push_for_a_new_session(&policy, sandbox, &credentials, yes).is_some();
+        assert!(has_it(Some(&sandbox), YesToOwnStep::CanCome));
+        assert!(!has_it(Some(&sandbox), YesToOwnStep::CannotCome));
+        assert!(!has_it(None, YesToOwnStep::CanCome));
     }
 
     #[tokio::test]
@@ -225,27 +220,18 @@ mod tests {
             call_id: "call_1".to_owned(),
             decision,
         };
-        let (yes, no) = (decided(Decision::Allowed), decided(Decision::Refused));
-        let has_it = |stopped: &StoppedSession, person, decision| {
+        let (allowed, refused) = (decided(Decision::Allowed), decided(Decision::Refused));
+        let has_it = |stopped: &StoppedSession, yes, decision| {
             let sandbox = Some(&sandbox);
-            push_for_a_resume(&policy, sandbox, &credentials, stopped, person, decision).is_some()
+            push_for_a_resume(&policy, sandbox, &credentials, stopped, yes, decision).is_some()
         };
         let stopped = stopped_at_a_push(&home, &["shell", PUSH]);
-        assert!(has_it(&stopped, &PersonAt::Terminal, None));
-        assert!(has_it(&stopped, &PersonAt::Nowhere, Some(&yes)));
-        assert!(!has_it(&stopped, &PersonAt::Nowhere, Some(&no)));
-        assert!(!has_it(&stopped, &PersonAt::Nowhere, None));
+        assert!(has_it(&stopped, YesToOwnStep::CanCome, None));
+        assert!(has_it(&stopped, YesToOwnStep::CannotCome, Some(&allowed)));
+        assert!(!has_it(&stopped, YesToOwnStep::CannotCome, Some(&refused)));
+        assert!(!has_it(&stopped, YesToOwnStep::CannotCome, None));
         drop(stopped);
         let never_told = stopped_at_a_push(&home, &["shell"]);
-        assert!(!has_it(&never_told, &PersonAt::Terminal, Some(&yes)));
-    }
-
-    #[test]
-    fn an_editor_that_may_answer_by_itself_is_nobody_to_ask() {
-        assert!(can_be_asked(&PersonAt::Terminal));
-        assert!(!can_be_asked(&PersonAt::Nowhere));
-        assert!(!can_be_asked(&PersonAt::PerhapsEditor(
-            "an editor".to_owned()
-        )));
+        assert!(!has_it(&never_told, YesToOwnStep::CanCome, Some(&allowed)));
     }
 }

@@ -408,7 +408,7 @@ fn refused(call: &PastCall<'_>) -> &'static str {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => "refused by the user",
         DecidedBy::Reviewer => "refused by the reviewer model",
         DecidedBy::Cancel => "not run, since the user stopped the prompt",
-        DecidedBy::RefuseSetting | DecidedBy::AllowSetting => {
+        DecidedBy::RefuseSetting | DecidedBy::AllowSetting | DecidedBy::BypassSetting => {
             "refused, since nobody was there to ask"
         }
     }

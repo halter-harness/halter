@@ -390,7 +390,7 @@ async fn a_call_the_person_refuses_never_starts_and_the_prompt_goes_on() {
 }
 
 #[tokio::test]
-async fn the_refuse_and_allow_settings_answer_without_waiting() {
+async fn the_refuse_and_allow_settings_and_bypass_answer_without_waiting() {
     for (when_asked, decided, finished) in [
         (
             WhenAsked::Refuse,
@@ -400,6 +400,11 @@ async fn the_refuse_and_allow_settings_answer_without_waiting() {
         (
             WhenAsked::Allow,
             "Allowed by AllowSetting",
+            "finished Completed",
+        ),
+        (
+            WhenAsked::Bypass,
+            "Allowed by BypassSetting",
             "finished Completed",
         ),
     ] {
@@ -412,7 +417,7 @@ async fn the_refuse_and_allow_settings_answer_without_waiting() {
         let (end, entries) = running.end().await;
         assert_eq!(end, EndReason::Completed);
         let mut expected = vec!["asked", decided];
-        if when_asked == WhenAsked::Allow {
+        if when_asked != WhenAsked::Refuse {
             expected.push("started");
         }
         expected.push(finished);

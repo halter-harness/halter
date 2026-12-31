@@ -19,4 +19,7 @@ pub enum WhenAsked {
     Review,
     /// The call runs with no question.
     Allow,
+    /// Every call runs with no question, and what the sandbox kept closed opens when a command
+    /// needs it. Only the command line can set it, for one start of Halter.
+    Bypass,
 }

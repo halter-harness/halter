@@ -345,13 +345,15 @@ fn answer_settings_have_their_written_names() {
         (WhenAsked::Refuse, "refuse"),
         (WhenAsked::Review, "review"),
         (WhenAsked::Allow, "allow"),
+        (WhenAsked::Bypass, "bypass"),
     ] {
         match setting {
             WhenAsked::Ask
             | WhenAsked::Wait
             | WhenAsked::Refuse
             | WhenAsked::Review
-            | WhenAsked::Allow => {}
+            | WhenAsked::Allow
+            | WhenAsked::Bypass => {}
         }
         assert_eq!(written(&setting), json!(name));
     }
@@ -680,6 +682,7 @@ fn decisions_and_who_decided_have_their_written_names() {
         (DecidedBy::Reviewer, "reviewer"),
         (DecidedBy::RefuseSetting, "refuse_setting"),
         (DecidedBy::AllowSetting, "allow_setting"),
+        (DecidedBy::BypassSetting, "bypass_setting"),
         (DecidedBy::ResumeFlag, "resume_flag"),
         (DecidedBy::Cancel, "cancel"),
     ] {
@@ -689,6 +692,7 @@ fn decisions_and_who_decided_have_their_written_names() {
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
+            | DecidedBy::BypassSetting
             | DecidedBy::ResumeFlag
             | DecidedBy::Cancel => {}
         }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::CalledServer;
 use crate::push::push_facts::PushFacts;
+use crate::when_asked::WhenAsked;
 
 /// What a session asks about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -319,10 +320,19 @@ pub enum DecidedBy {
     RefuseSetting,
     /// The session's allow setting.
     AllowSetting,
+    /// The mode bypass, in which nobody is asked.
+    BypassSetting,
     /// A flag given to `halter resume`.
     ResumeFlag,
     /// A cancel while the question was open, or a resume that closed its call without an answer.
     Cancel,
+}
+
+/// Whether a yes from `decided_by` to open a host or a folder counts in a session that `when_asked`
+/// answers now. What the mode bypass opened nobody said yes to, so it is closed again when the
+/// session is resumed in another mode.
+pub(crate) fn still_opens(decided_by: DecidedBy, when_asked: WhenAsked) -> bool {
+    decided_by != DecidedBy::BypassSetting || when_asked == WhenAsked::Bypass
 }
 
 // serde's `skip_serializing_if` passes the field by reference.

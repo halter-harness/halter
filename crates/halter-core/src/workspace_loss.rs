@@ -349,7 +349,7 @@ fn may_reach(folders: &[Word], workspace: &Path) -> bool {
 
 /// Where the entry at an absolute path lies: with the links above it followed, but not the entry
 /// itself when it is one.
-fn own_place(path: &Path) -> PathBuf {
+pub(crate) fn own_place(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(folder), Some(name)) => links_followed(folder).join(name),
         _ => links_followed(path),

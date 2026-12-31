@@ -608,7 +608,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let ending = JobEnding::SessionClosed;
                 self.stop_all_jobs(ending, Some(last_snapshot())).await?;
             }
-            WhenAsked::Allow | WhenAsked::Refuse => {}
+            WhenAsked::Allow | WhenAsked::Bypass | WhenAsked::Refuse => {}
         }
         Ok(ControlFlow::Continue(()))
     }

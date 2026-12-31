@@ -8,8 +8,9 @@ use jiff::Timestamp;
 
 use crate::approval::{DecidedBy, Effect, Finding, ScriptFile, UnreadableReason};
 use crate::cut_off_commands::{CutOffCommand, cut_off_commands};
+use crate::disk_wipe::disk_wipe;
 use crate::event::Line;
-use crate::gate::{Verdict, read_command_with};
+use crate::gate::{HOME_VARIABLE, Verdict, read_command_with};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
 use crate::policy::SourcedRule;
@@ -111,6 +112,12 @@ do run. One that writes runs in a repository outside the project when its own wo
 absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` before it does not \
 count.";
 
+/// The result of a command that would delete the home folder or wipe a disk in the mode bypass, where
+/// nobody would be asked about it. `{words}` is filled in.
+pub(crate) const REFUSED_DISK_WIPE: &str = "Halter did not run this command: `{words}` would delete \
+the user's whole home folder or wipe a disk, and in bypass mode Halter never runs that. Do not try \
+another way to do the same thing; tell the user what you wanted to do.";
+
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
 pub(crate) const FINDING_PHRASES: [&str; 27] = [
     "uses the credential {name}",
@@ -170,6 +177,8 @@ pub(crate) struct CallGate {
     /// since the table rules on that.
     pub(crate) tells_unreadable: bool,
     pub(crate) rules: Vec<SourcedRule>,
+    /// The folder every command starts in.
+    pub(crate) workspace: PathBuf,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
     /// The credentials granted to the session, each with its use setting.
@@ -223,7 +232,8 @@ impl CallGate {
     /// session did `earlier`.
     ///
     /// A name the session was not granted refuses the call before anything else, and then a git
-    /// command that writes where the repository has to stay as it is. A granted
+    /// command that writes where the repository has to stay as it is, and in the mode bypass one that
+    /// deletes the home folder or wipes a disk. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
     /// once the session has read outside text. An unreadable command needs a decision
     /// only where [`CallGate::asks_about_unreadable`] says so. A
@@ -236,6 +246,14 @@ impl CallGate {
             && let Some(words) = repository_write(command, workspace)
         {
             return GateStep::Refuse(REFUSED_REPOSITORY_WRITE.replace("{words}", &words));
+        }
+        if self.when_asked == WhenAsked::Bypass {
+            let home = self.environment.get(HOME_VARIABLE).map(PathBuf::from);
+            if let Some(words) = disk_wipe(command, &self.workspace, home.as_deref()) {
+                return GateStep::Refuse(
+                    REFUSED_DISK_WIPE.replace("{words}", &quoted_line(&words)),
+                );
+            }
         }
         let mut asked: Vec<Finding> = Vec::new();
         for name in listed {
@@ -386,9 +404,11 @@ pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> St
         DecidedBy::Cancel => return REFUSED_BY_A_STOP.to_owned(),
         DecidedBy::RefuseSetting => REFUSED_WITH_NOBODY_TO_ASK,
         DecidedBy::Reviewer => REFUSED_BY_THE_REVIEWER,
-        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
-            REFUSED_BY_THE_USER
-        }
+        DecidedBy::Person
+        | DecidedBy::Editor
+        | DecidedBy::AllowSetting
+        | DecidedBy::BypassSetting
+        | DecidedBy::ResumeFlag => REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
 }
@@ -405,9 +425,11 @@ pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> 
         DecidedBy::RefuseSetting => CALL_REFUSED_WITH_NOBODY_TO_ASK,
         // Only the table lets a reviewer answer about one.
         DecidedBy::Reviewer => CALL_REFUSED_NOT_ASKED_FOR,
-        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
-            CALL_REFUSED_BY_THE_USER
-        }
+        DecidedBy::Person
+        | DecidedBy::Editor
+        | DecidedBy::AllowSetting
+        | DecidedBy::BypassSetting
+        | DecidedBy::ResumeFlag => CALL_REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
 }
@@ -551,6 +573,7 @@ mod tests {
             when_asked,
             refuses_unreadable: false,
             tells_unreadable: false,
+            workspace: PathBuf::from("/home/sam/shop"),
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),
@@ -952,6 +975,32 @@ mod tests {
             gate.check("psql -c 'DROP TABLE t'", &[], &Earlier::default()),
             GateStep::Ask(_)
         ));
+    }
+
+    #[test]
+    fn bypass_never_deletes_the_home_folder_and_a_refuse_rule_still_counts() {
+        let bypass = |command: &str| {
+            let mut gate = gate(SandboxSetting::Os, WhenAsked::Bypass);
+            gate.rules = vec![SourcedRule {
+                rule: PolicyRule::Refuse(vec!["npm".to_owned(), "publish".to_owned()]),
+                from: "policy.toml".into(),
+            }];
+            gate.environment =
+                GateEnvironment::new([("HOME".to_owned(), "/home/sam".to_owned())].into());
+            gate.check(command, &[], &Earlier::default())
+        };
+        let GateStep::Refuse(said) = bypass("cd .. && rm -rf ../sam") else {
+            panic!("it is refused");
+        };
+        assert!(said.contains("`rm -rf ../sam` would delete the user's whole home folder"));
+        assert!(matches!(bypass("npm publish"), GateStep::Refuse(_)));
+        assert!(matches!(bypass("terraform destroy"), GateStep::Ask(_)));
+        assert_eq!(bypass("rm -rf build"), GateStep::Run);
+        for when_asked in [WhenAsked::Ask, WhenAsked::Allow, WhenAsked::Review] {
+            let gate = gate(SandboxSetting::Os, when_asked);
+            let step = gate.check("rm -rf ~", &[], &Earlier::default());
+            assert_eq!(step, GateStep::Run, "the sandbox holds it: {when_asked:?}");
+        }
     }
 
     #[test]

@@ -35,7 +35,7 @@ use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
 use crate::sandbox_choice::SandboxChoice;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
-use crate::when_asked_choice::allow_warning;
+use crate::when_asked_choice::unasked_warning;
 
 /// Serves the editor on standard input and output until it closes them or a signal comes. By
 /// then every prompt has been cancelled and every session closed.
@@ -163,7 +163,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
         .map_err(|error| format!("a bug in Halter: {error}"))?
         .map_err(|outcome| outcome.status_and_last_line().1)?;
     let mut notices = ready.notices;
-    notices.extend(allow_warning(ready.when_asked, ready.sandbox).map(str::to_owned));
+    notices.extend(unasked_warning(ready.when_asked, ready.sandbox).map(str::to_owned));
     let question_warning = question_warning(&ready.person, ready.when_asked, ready.sandbox);
     notices.extend(question_warning.map(str::to_owned));
     let copy = ready.sessions_dir.join(&ready.id).join(SKILLS_FOLDER);

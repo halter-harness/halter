@@ -2397,6 +2397,7 @@ fn approvals_now(new: WhenAsked, here: WhenAsked) -> String {
         WhenAsked::Refuse => "Refuse the call",
         WhenAsked::Review => "Ask the reviewer model",
         WhenAsked::Allow => "Allow every call",
+        WhenAsked::Bypass => "Ask nothing (bypass mode)",
     };
     if new == here {
         return now.to_owned();
@@ -2406,6 +2407,7 @@ fn approvals_now(new: WhenAsked, here: WhenAsked) -> String {
         WhenAsked::Refuse => "refuse the call",
         WhenAsked::Review => "ask the reviewer model",
         WhenAsked::Allow => "allow every call",
+        WhenAsked::Bypass => "ask nothing",
     };
     format!("{now}. New sessions {later}.")
 }

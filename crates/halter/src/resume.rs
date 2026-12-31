@@ -61,7 +61,10 @@ use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
-use crate::when_asked_choice::{WhoAnswers, about_who_answers, warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{
+    WhoAnswers, about_who_answers, warn_of_unasked, when_asked_setting,
+};
+use crate::yes_to_own_step::YesToOwnStep;
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
@@ -99,7 +102,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     )?;
     setup.check = args.common.check;
     let sandbox = recorded_sandbox(stopped.manifest());
-    warn_of_allow(setup.when_asked, sandbox);
+    warn_of_unasked(setup.when_asked, sandbox);
     let about_the_answers = about_who_answers(flag, &setup.policy, &setup.person);
     warn_before_the_start(about_the_answers.as_slice());
     warn_of_unapplied_settings(sandbox, &setup.policy);
@@ -269,7 +272,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         &stopped,
         &model,
         sessions_dir,
-        &person,
+        (&person, when_asked),
         decision.as_ref(),
     )?;
     let added = given(
@@ -398,7 +401,7 @@ fn own_tools(
     stopped: &StoppedSession,
     model: &Adapter,
     sessions_dir: &Path,
-    person: &PersonAt,
+    (person, when_asked): (&PersonAt, WhenAsked),
     decision: Option<&ResumeDecision>,
 ) -> Result<OwnTools, Outcome> {
     let manifest = stopped.manifest();
@@ -414,9 +417,10 @@ fn own_tools(
         Ok(advisor) => (advisor, None),
         Err(why) => (None, Some(why)),
     };
-    let copy = copy_for_a_resume(sandbox, stopped, &folder, person, decision);
-    let brew = brew_for_a_resume(sandbox, stopped, sessions_dir, person, decision);
-    let push = push_for_a_resume(policy, sandbox, credentials, stopped, person, decision);
+    let yes = YesToOwnStep::in_a_session(person, when_asked);
+    let copy = copy_for_a_resume(sandbox, stopped, &folder, yes, decision);
+    let brew = brew_for_a_resume(sandbox, stopped, sessions_dir, yes, decision);
+    let push = push_for_a_resume(policy, sandbox, credentials, stopped, yes, decision);
     let tools = view
         .into_iter()
         .chain(copy)

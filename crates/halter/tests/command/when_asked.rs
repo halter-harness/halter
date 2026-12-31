@@ -91,6 +91,35 @@ fn the_mode_allow_without_a_reviewer_says_so_and_keeps_the_question() {
 }
 
 #[test]
+fn bypass_asks_nothing_says_so_and_has_no_question_to_refuse() {
+    let (said, answers, setting) = run_with(&["--mode", "bypass"]);
+    assert!(
+        said.contains("--mode bypass: Halter asks nothing"),
+        "{said}"
+    );
+    assert_eq!(answers, [DecidedBy::BypassSetting]);
+    assert_eq!(setting, Some(WhenAsked::Bypass));
+
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let run = output(scratch.run(TASK, &["--mode", "bypass", "--nobody-there", "refuse"]));
+    assert_ne!(run.status.code(), Some(0));
+    let said = last_error_line(&run);
+    assert!(said.contains("has no question to refuse"), "{said}");
+}
+
+#[test]
+fn a_policy_file_can_not_turn_bypass_on() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "when_asked = \"bypass\"\n").unwrap();
+    let run = output(scratch.run(TASK, &[]));
+    assert_ne!(run.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("only the command line may set it"), "{said}");
+}
+
+#[test]
 fn flags_that_contradict_each_other_or_mean_nothing_alone_are_refused() {
     for flags in [
         &["--mode", "ask", "--when-asked", "ask"][..],

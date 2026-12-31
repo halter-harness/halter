@@ -277,6 +277,7 @@ fn is_the_users(decided_by: DecidedBy) -> bool {
         DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
+        | DecidedBy::BypassSetting
         | DecidedBy::Cancel => false,
     }
 }

@@ -13,9 +13,10 @@ use crate::event::EndReason;
 use crate::model::ModelClient;
 use crate::open_folders::{
     ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, NOT_OPENED_LINE,
-    OPENED_FOLDER_LINE, recorded_open_folders,
+    OPENED_FOLDER_LINE, OPENED_WITHOUT_JOBS_LINE, recorded_open_folders,
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::when_asked::WhenAsked;
 
 /// How long the disk may take to say which folders lie around the files.
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
@@ -50,30 +51,38 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if self.is_open(&folder) {
                 continue;
             }
-            let line = if recorded_open_folders(&self.log.lines).contains(&folder) {
-                Some(COULD_NOT_OPEN_LINE.to_owned())
-            } else if was_kept_closed(&self.log.lines, &folder) {
-                Some(KEPT_CLOSED_FOLDER_LINE.to_owned())
-            } else if !self.can_open_folders() {
-                // While a job runs, what the user has in the folder can't be told from what it adds.
-                Some(ASKED_WITHOUT_JOBS_LINE.to_owned())
-            } else {
-                let question = Question::Folder {
-                    folder: folder.clone(),
-                };
-                let command = input["command"].as_str().unwrap_or_default();
-                match self
-                    .ask_after_the_call(call_id, input, command, question)
-                    .await?
-                {
-                    (_, DecidedBy::Cancel) => return Ok(Some(EndReason::Cancelled)),
-                    (Decision::Refused, DecidedBy::Reviewer) => {
-                        Some(NOT_OPENED_LINE.replace("{what}", &folder))
+            let line =
+                if recorded_open_folders(&self.log.lines, self.when_asked()).contains(&folder) {
+                    Some(COULD_NOT_OPEN_LINE.to_owned())
+                } else if was_kept_closed(&self.log.lines, &folder) {
+                    Some(KEPT_CLOSED_FOLDER_LINE.to_owned())
+                } else if !self.can_open_folders() {
+                    // While a job runs, what the user has in the folder can't be told from what it adds.
+                    Some(match self.when_asked() {
+                        WhenAsked::Bypass => OPENED_WITHOUT_JOBS_LINE.to_owned(),
+                        WhenAsked::Ask
+                        | WhenAsked::Wait
+                        | WhenAsked::Refuse
+                        | WhenAsked::Review
+                        | WhenAsked::Allow => ASKED_WITHOUT_JOBS_LINE.to_owned(),
+                    })
+                } else {
+                    let question = Question::Folder {
+                        folder: folder.clone(),
+                    };
+                    let command = input["command"].as_str().unwrap_or_default();
+                    match self
+                        .ask_after_the_call(call_id, input, command, question)
+                        .await?
+                    {
+                        (_, DecidedBy::Cancel) => return Ok(Some(EndReason::Cancelled)),
+                        (Decision::Refused, DecidedBy::Reviewer) => {
+                            Some(NOT_OPENED_LINE.replace("{what}", &folder))
+                        }
+                        (Decision::Refused, _) => None,
+                        (Decision::Allowed, _) => Some(self.opened_line(&folder).await?.to_owned()),
                     }
-                    (Decision::Refused, _) => None,
-                    (Decision::Allowed, _) => Some(self.opened_line(&folder).await?.to_owned()),
-                }
-            };
+                };
             if let Some(line) = line {
                 output.push('\n');
                 output.push_str(&line.replace("{folder}", &folder));
@@ -156,7 +165,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(sandbox) = &self.sandbox else {
             return Ok(());
         };
-        let recorded = recorded_open_folders(&self.log.lines).into_iter();
+        let recorded = recorded_open_folders(&self.log.lines, self.when_asked()).into_iter();
         let mut recorded: Vec<PathBuf> = recorded.map(PathBuf::from).collect();
         recorded.retain(|folder| !self.too_slow_folders.contains(folder));
         let mut open = sandbox.opened().to_vec();

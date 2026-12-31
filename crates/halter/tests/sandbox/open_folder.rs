@@ -16,6 +16,7 @@ use halter_core::extensions::HookTime;
 use halter_core::helper_run::HelperRole;
 use halter_core::job_ending::JobEnding;
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{
     CheckpointSettings, HookSettings, LocalServer, Policy, PolicyRule, ReviewSettings, ServerPlace,
     ServerSettings, ServerWorkspace, SourcedRule,
@@ -306,6 +307,44 @@ async fn nobody_is_asked_when_no_one_answers_or_when_all_is_read_only() {
 
             assert!(asked.is_empty(), "{read_only}: {asked:?}");
             assert!(!at_home(&scratch, "Desktop/first").exists(), "{read_only}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bypass_opens_a_folder_with_nobody_there_and_only_for_as_long_as_it_is_on() {
+    while_it_goes_on(async {
+        let scratch = scratch();
+        let mut setup = scratch.setup(Policy::default());
+        setup.when_asked = WhenAsked::Bypass;
+        setup.person = PersonAt::Nowhere;
+        let commands = [
+            write_to(&scratch, "Desktop/first"),
+            write_to(&scratch, "Desktop/second"),
+            write_to(&scratch, "Library/third"),
+        ];
+        let mut session = open_with(setup, running(1, &commands));
+        prompt(&scratch, &mut session, no).await;
+        close(session).await;
+        assert!(!at_home(&scratch, "Desktop/first").exists());
+        assert!(at_home(&scratch, "Desktop/second").exists());
+        assert!(!at_home(&scratch, "Library/third").exists());
+
+        for (n, when_asked, asked) in [
+            (4, WhenAsked::Bypass, &[][..]),
+            (5, WhenAsked::Ask, &["Desktop"]),
+        ] {
+            let path = format!("Desktop/{n}");
+            let model = ScriptedModel::new(running(n, &[write_to(&scratch, &path)]));
+            let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+            let setup: ResumeSetup<ManualClock> =
+                resume_setup(&scratch, Policy::default(), when_asked);
+            let mut session = reopen(stopped, setup, model, None).expect("the session opens");
+            assert_eq!(prompt(&scratch, &mut session, no).await, asked);
+            close(session).await;
+            let is_open = when_asked == WhenAsked::Bypass;
+            assert_eq!(at_home(&scratch, &path).exists(), is_open);
         }
     })
     .await;

@@ -185,7 +185,7 @@ use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, InspectorModel, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{WhoAnswers, allow_warning, warn_of_allow};
+use crate::when_asked_choice::{WhoAnswers, unasked_warning, warn_of_unasked};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -246,7 +246,7 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         },
     };
     let in_force = &opening.shown.facts.in_force;
-    warn_of_allow(in_force.when_asked, in_force.sandbox);
+    warn_of_unasked(in_force.when_asked, in_force.sandbox);
     show(opening, taken, args, runtime)
 }
 
@@ -1333,7 +1333,7 @@ fn freer_than(before: Limits, now: &Shown) -> impl Iterator<Item = &'static str>
     let in_force = &now.facts.in_force;
     before
         .lifted_in(now.limits())
-        .chain(allow_warning(in_force.when_asked, in_force.sandbox))
+        .chain(unasked_warning(in_force.when_asked, in_force.sandbox))
 }
 
 /// Starts the session and shows it, and then each new one the user asks for, until they leave.
@@ -2122,6 +2122,7 @@ async fn leave(
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
     {
+        // On the heap, so the future that holds it stays small.
         Box::pin(opening.give_up()).await;
     }
     printed

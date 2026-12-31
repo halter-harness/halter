@@ -46,6 +46,7 @@ use crate::added_tool::{
 };
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile, SettledBy,
+    still_opens,
 };
 use crate::boundary::{Boundary, BoundaryReviewer};
 use crate::call_gate::{
@@ -723,6 +724,7 @@ fn create<C: Clock, M>(
     let gate = session_gate(
         settings,
         &setup.policy,
+        &workspace,
         setup.gate_environment,
         sandbox.as_ref(),
     );
@@ -850,6 +852,7 @@ pub(crate) fn answering_reviewer<M>(
 pub(crate) fn session_gate(
     (setting, when_asked): (SandboxSetting, WhenAsked),
     policy: &Policy,
+    workspace: &Path,
     environment: GateEnvironment,
     sandbox: Option<&SessionSandbox>,
 ) -> CallGate {
@@ -859,6 +862,7 @@ pub(crate) fn session_gate(
         refuses_unreadable: false,
         tells_unreadable: false,
         rules: policy.rules.clone(),
+        workspace: workspace.to_owned(),
         environment: gate_environment(environment, sandbox),
         grants: granted_uses(sandbox),
         keeps_repository_of: None,
@@ -1280,8 +1284,9 @@ pub fn recorded_hook_switch(lines: &[Line], hook: &SetHook) -> Option<bool> {
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about, without the ones taken back since. A host allowed on a branch the user rewound
-/// away from is asked about again, and a rewind brings back none that was taken back.
-pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
+/// away from is asked about again, and a rewind brings back none that was taken back. One that the
+/// mode bypass opened counts only while the session, which `when_asked` answers now, is in it.
+pub fn recorded_allowed_hosts(lines: &[Line], when_asked: WhenAsked) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed: Vec<String> = Vec::new();
@@ -1307,15 +1312,20 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
             open = Some((call_id, hosts));
         }
         if let Entry::ApprovalDecided {
-            call_id, decision, ..
+            call_id,
+            decision,
+            decided_by,
+            ..
         } = &line.entry
             && let Some((asked_id, hosts)) = open.take()
             && asked_id == call_id
             && let Some(hosts) = hosts
         {
             match decision {
-                Decision::Allowed => allowed.extend(hosts.iter().cloned()),
-                Decision::Refused => {}
+                Decision::Allowed if still_opens(*decided_by, when_asked) => {
+                    allowed.extend(hosts.iter().cloned());
+                }
+                Decision::Allowed | Decision::Refused => {}
             }
         }
     }
@@ -2499,9 +2509,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let settled_by = settled_by(shown.as_ref(), grants);
         // Until the command has ended, no job may change a file that somebody looked at or that a
-        // command with a credential reads. Under `allow` nobody looked. A process that outlived its
+        // command with a credential reads. Under `allow` and in bypass nobody looked. A process that outlived its
         // sandbox on macOS is in no job, and nothing pauses it.
-        let was_judged = shown.is_some() && self.when_asked() != WhenAsked::Allow;
+        let was_judged =
+            shown.is_some() && !matches!(self.when_asked(), WhenAsked::Allow | WhenAsked::Bypass);
         if was_judged || !grants.is_empty() {
             let still = self.hold_jobs_for_a_start(call_id).await?;
             if let ControlFlow::Break(over) = still {
@@ -2678,6 +2689,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let spent = self.prompt_time();
         let decided = match self.when_asked() {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+            WhenAsked::Bypass => (Decision::Allowed, DecidedBy::BypassSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
             WhenAsked::Wait => {
                 return Err(SessionError::WaitingForDecision {
@@ -3058,7 +3070,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let input_sha256 = sha256_of_input(input);
         let asks_the_user = match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
-            WhenAsked::Refuse | WhenAsked::Allow => false,
+            WhenAsked::Refuse | WhenAsked::Allow | WhenAsked::Bypass => false,
         };
         if asks_the_user && was_just_refused(&self.log.lines, &input_sha256, &question) {
             self.refuse(call_id, REFUSED_BEFORE.to_owned()).await?;
@@ -3129,11 +3141,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Whether a person is asked about a host the proxy refused or a folder that is closed to
     /// commands. An editor is asked while questions are the person's to answer, and its reviewer where
     /// the table rules. The terminal is
-    /// asked unless the user chose to have what nobody answers refused, since they may have left it.
+    /// asked unless the user chose to have what nobody answers refused, since they may have left it. The
+    /// mode bypass opens it for whoever is there.
     fn asks_about_what_is_closed(&self) -> bool {
+        if self.when_asked() == WhenAsked::Bypass {
+            return true;
+        }
         match self.person {
             PersonAt::Terminal => match self.when_asked() {
-                WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Allow => true,
+                WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Allow | WhenAsked::Bypass => true,
                 WhenAsked::Refuse => false,
                 WhenAsked::Review => self.fallback() != Some(Fallback::Refuse),
             },
@@ -3346,6 +3362,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             None if step.is_some() && self.fallback() == Some(Fallback::Refuse) => {
                 (Decision::Refused, DecidedBy::RefuseSetting)
             }
+            None if self.when_asked() == WhenAsked::Bypass => {
+                (Decision::Allowed, DecidedBy::BypassSetting)
+            }
             None => self.wait_for_person(call_id).await?,
         };
         let waited = self.since(asked_at);
@@ -3375,7 +3394,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// that wants such a host asks again. A refuse rule of the policy read now still wins.
     fn allow_recorded_hosts(&self) {
         self.shell
-            .allow_only_hosts(&recorded_allowed_hosts(&self.log.lines));
+            .allow_only_hosts(&recorded_allowed_hosts(&self.log.lines, self.when_asked()));
     }
 
     /// The `limit` of a command, or the time the prompt has left when that is no longer. When both
@@ -5288,7 +5307,7 @@ mod tests {
             asked_hosts("z", &["open.example"]),
         ]);
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             ["allowed.example", "also.example:8443"]
         );
     }
@@ -5304,12 +5323,12 @@ mod tests {
             decided("y", Decision::Allowed),
         ]);
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             ["kept.example", "left.example", "after.example"]
         );
         lines[4].parent = Some(1);
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             ["kept.example", "after.example"]
         );
     }
@@ -5348,11 +5367,14 @@ mod tests {
             decided("x", Decision::Allowed),
         ]);
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             ["kept.example", "back.example"]
         );
         // A rewind to the first answer leaves the line that took the host back.
         lines[3].parent = Some(1);
-        assert_eq!(recorded_allowed_hosts(&lines[..4]), ["kept.example"]);
+        assert_eq!(
+            recorded_allowed_hosts(&lines[..4], WhenAsked::Ask),
+            ["kept.example"]
+        );
     }
 }

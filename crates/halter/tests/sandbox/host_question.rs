@@ -593,7 +593,7 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
         );
         // The answer still counts for the question the first line came after.
         assert_eq!(
-            recorded_allowed_hosts(&lines),
+            recorded_allowed_hosts(&lines, WhenAsked::Ask),
             [format!("localhost:{port}")]
         );
     })
@@ -726,6 +726,40 @@ async fn an_editor_is_asked_about_a_new_host_only_while_the_questions_are_the_pe
 
         let allow = decisions_about_a_new_host(editor(), WhenAsked::Allow, None).await;
         assert_eq!(allow, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bypass_opens_a_host_and_a_resume_in_another_mode_has_it_closed_again() {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let model = ScriptedModel::new(vec![fetch("call_1", port), fetch("call_2", port), done()]);
+        let mut setup = scratch.setup(Policy::default());
+        setup.when_asked = WhenAsked::Bypass;
+        setup.person = PersonAt::Nowhere;
+        let mut session = open(setup, model, None).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let lines = scratch.lines();
+        let refusals = results(&lines).into_iter().map(|(_, why)| why);
+        // The second got past the allowed hosts. What stopped it is that nothing public is there.
+        assert_eq!(
+            refusals.collect::<Vec<_>>(),
+            [
+                Some(HostRefusal::NotAllowed),
+                Some(HostRefusal::PrivateAddress)
+            ]
+        );
+        let by_bypass = [(Decision::Allowed, DecidedBy::BypassSetting)];
+        assert_eq!(decisions(&lines), by_bypass);
+
+        let refused = resume_fetching(&scratch, port, Policy::default()).await;
+        assert_eq!(refused, Some(HostRefusal::NotAllowed));
     })
     .await;
 }

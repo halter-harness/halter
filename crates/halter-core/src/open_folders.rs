@@ -2,8 +2,9 @@
 //! and the lines about them that a result gains.
 
 use crate::active_path::active_path;
-use crate::approval::{Decision, Question};
+use crate::approval::{Decision, Question, still_opens};
 use crate::event::{Entry, Line};
+use crate::when_asked::WhenAsked;
 
 /// The line added to a call's result when a folder was opened that its command could not write
 /// in. `{folder}` is filled in.
@@ -31,9 +32,15 @@ pub(crate) const NOT_OPENED_LINE: &str = "Halter kept {what} closed, since nothi
 pub(crate) const ASKED_WITHOUT_JOBS_LINE: &str = "Halter asks the user about writing in {folder} \
     only while no job runs.";
 
+/// The line added to a call's result when its command could not write in a folder that the mode bypass
+/// can't open yet. `{folder}` is filled in.
+pub(crate) const OPENED_WITHOUT_JOBS_LINE: &str = "Halter opens {folder} for commands to write in \
+    only while no job runs.";
+
 /// The folders that the user opened in the session of `lines`, in the order they did, each named
-/// once. One opened on a branch that they rewound away from is asked about again.
-pub fn recorded_open_folders(lines: &[Line]) -> Vec<String> {
+/// once. One opened on a branch that they rewound away from is asked about again. One that the mode
+/// bypass opened counts only while the session, which `when_asked` answers now, is in it.
+pub fn recorded_open_folders(lines: &[Line], when_asked: WhenAsked) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about a folder or not.
     let mut open: Option<(&str, Option<&String>)> = None;
     let mut opened: Vec<String> = Vec::new();
@@ -54,10 +61,12 @@ pub fn recorded_open_folders(lines: &[Line]) -> Vec<String> {
             Entry::ApprovalDecided {
                 call_id,
                 decision: Decision::Allowed,
+                decided_by,
                 ..
             } => {
                 if let Some((asked_id, Some(folder))) = open.take()
                     && asked_id == call_id
+                    && still_opens(*decided_by, when_asked)
                     && !opened.contains(folder)
                 {
                     opened.push(folder.clone());
