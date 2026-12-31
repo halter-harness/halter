@@ -7,7 +7,7 @@ use halter_core::profile::ModelSettings;
 
 use crate::providers::KnownProvider;
 
-const MINUTE: Duration = Duration::from_secs(60);
+const MINUTE: Duration = Duration::from_mins(1);
 
 /// How long a prompt cache lasts, counted from the start of the last request that used it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_stated_time_is_known_at_the_providers_own_address() {
-        let five = Duration::from_secs(300);
+        let five = Duration::from_mins(5);
         for (url, id, stated) in [
             (
                 "https://api.anthropic.com",
@@ -100,7 +100,7 @@ mod tests {
             (
                 "https://api.groq.com/openai/v1",
                 "openai/gpt-oss-120b",
-                CacheLife::Exactly(Duration::from_secs(7_200)),
+                CacheLife::Exactly(Duration::from_hours(2)),
             ),
             (
                 "https://api.cerebras.ai/v1",

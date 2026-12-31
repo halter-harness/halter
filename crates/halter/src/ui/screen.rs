@@ -2703,7 +2703,7 @@ pub(crate) mod tests {
         facts
     }
 
-    const FIVE_MINUTES: CacheLife = CacheLife::Exactly(Duration::from_secs(300));
+    const FIVE_MINUTES: CacheLife = CacheLife::Exactly(Duration::from_mins(5));
 
     #[test]
     fn the_status_line_counts_down_to_when_the_cache_expires() {
@@ -2736,7 +2736,7 @@ pub(crate) mod tests {
         );
         assert_eq!(colour(&expired, "expired"), Some(DARK.quiet));
 
-        let promised = line(CacheLife::AtLeast(Duration::from_secs(300)), "07:00.000");
+        let promised = line(CacheLife::AtLeast(Duration::from_mins(5)), "07:00.000");
         assert!(
             promised
                 .to_string()

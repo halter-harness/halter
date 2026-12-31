@@ -63,7 +63,7 @@ mod tests {
         profile.model.base_url = Some("https://api.anthropic.com".to_owned());
         assert_eq!(
             ModelFacts::of(&profile).cache_life,
-            Some(CacheLife::Exactly(Duration::from_secs(300)))
+            Some(CacheLife::Exactly(Duration::from_mins(5)))
         );
     }
 

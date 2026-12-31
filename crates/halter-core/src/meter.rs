@@ -96,15 +96,83 @@ pub struct CacheUse {
 struct CacheSoFar {
     /// None before the first call, and once the next request can't start with the last one.
     previous: Option<CacheUse>,
+    /// What came since that request.
+    since_previous: SincePrevious,
     /// Whether the model's provider has reported a cache read.
     read_seen: bool,
     /// Whether the last request's provider reported a cache write.
     written: bool,
-    /// Whether the conversation was shortened since the previous request.
-    cleared_since_previous: bool,
-    /// Whether something else since the previous request leaves open what the next one finds in the
-    /// cache, or for how long.
-    unsure_since_previous: bool,
+}
+
+/// What came since the previous request that matters to its cache. The later one here outweighs the
+/// one before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum SincePrevious {
+    #[default]
+    Nothing,
+    /// Something that leaves open what the next request finds in the cache, or for how long.
+    Unsure,
+    /// The conversation was shortened.
+    Shortened,
+}
+
+impl CacheSoFar {
+    /// Takes in what `entry` does to the cache, in a session that went by the profile `before`. The
+    /// end of a call is not among it.
+    fn take_in(&mut self, entry: &Entry, before: Option<&Profile>) {
+        if let Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
+        | Entry::PicturesMissing { .. }
+        | Entry::Compacted { .. } = entry
+        {
+            self.since_previous = SincePrevious::Shortened;
+        }
+        // The next request holds a shorter conversation than the last one, so the provider's
+        // cache can't serve what follows the rewind's target, and nothing is wrong with it.
+        if let Entry::Rewound {
+            kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
+            ..
+        } = entry
+        {
+            self.previous = None;
+        }
+        if let Some(changed) = changed_to(entry) {
+            // Another model has a cache of its own, which holds nothing of this session yet.
+            if !before.is_some_and(|before| is_same_model(before, changed)) {
+                self.previous = None;
+                self.read_seen = false;
+            }
+        }
+        if leaves_the_cache_unsure(entry, before) {
+            self.since_previous = self.since_previous.max(SincePrevious::Unsure);
+        }
+    }
+
+    /// Takes in a call that started at `started` and reported this `usage`.
+    fn take_in_call(&mut self, usage: &Usage, started: Timestamp) {
+        self.since_previous = SincePrevious::Nothing;
+        self.read_seen |= usage.cache_read_tokens > 0;
+        self.written = usage.cache_write_tokens > 0;
+        self.previous = Some(CacheUse {
+            request_tokens: tokens_in_request(usage),
+            started,
+        });
+    }
+}
+
+/// Whether nobody can tell after `entry` what the next request finds in the cache, or for how long,
+/// in a session that went by the profile `before`.
+fn leaves_the_cache_unsure(entry: &Entry, before: Option<&Profile>) -> bool {
+    // A call for notes used the cache, at a time that no line tells.
+    let used_it = matches!(entry, Entry::NotesWritten { usage: Some(_), .. });
+    // The tools come before the conversation in a request.
+    let has_new_tools =
+        matches!(entry, Entry::SessionChanged(change) if change.more_tools.is_some());
+    // Another effort empties the cache at some providers.
+    let has_another_effort = changed_to(entry)
+        .zip(before)
+        .is_some_and(|(changed, before)| changed.model.effort != before.model.effort);
+    used_it || has_new_tools || has_another_effort
 }
 
 /// Works out one row for each model call in `lines`, in record order.
@@ -132,8 +200,8 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
 pub fn cache_in_use(lines: &[Line]) -> Option<CacheUse> {
     let cache = rows_and_cache(lines).1;
     let is_cached = cache.read_seen || cache.written;
-    let is_kept = !cache.cleared_since_previous && !cache.unsure_since_previous;
-    cache.previous.filter(|_| is_cached && is_kept)
+    let is_as_it_was = cache.since_previous == SincePrevious::Nothing;
+    cache.previous.filter(|_| is_cached && is_as_it_was)
 }
 
 /// The meter's rows for `lines`, and what they leave the cache at.
@@ -156,37 +224,8 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
             latest_turn = *turn;
             call_started = line.ts;
         }
-        if let Entry::ContextCleared { .. }
-        | Entry::PicturesCleared { .. }
-        | Entry::PicturesMissing { .. }
-        | Entry::Compacted { .. } = &line.entry
-        {
-            cache.cleared_since_previous = true;
-        }
-        // The next request holds a shorter conversation than the last one, so the provider's
-        // cache can't serve what follows the rewind's target, and nothing is wrong with it.
-        if let Entry::Rewound {
-            kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
-            ..
-        } = &line.entry
-        {
-            cache.previous = None;
-        }
-        cache.unsure_since_previous |= match &line.entry {
-            Entry::NotesWritten { usage, .. } => usage.is_some(),
-            Entry::SessionChanged(change) => change.more_tools.is_some(),
-            _ => false,
-        };
-        if let Some(changed) = changed_to(&line.entry) {
-            // Another model has a cache of its own, which holds nothing of this session yet.
-            if !profile.is_some_and(|before| is_same_model(before, changed)) {
-                cache.previous = None;
-                cache.read_seen = false;
-            }
-            cache.unsure_since_previous |=
-                profile.is_some_and(|before| before.model.effort != changed.model.effort);
-            profile = Some(changed);
-        }
+        cache.take_in(&line.entry, profile);
+        profile = changed_to(&line.entry).or(profile);
         session_cost.take_in(&line.entry);
         let session_cost_usd = session_cost
             .usd(profile.is_some_and(|profile| profile.price_usd_per_million_tokens.is_some()));
@@ -206,7 +245,8 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
             .as_ref()
             .zip(cache.previous.filter(|_| cache.read_seen))
             .and_then(|(usage, previous)| {
-                cold_cache(usage, previous, call_started, cache.cleared_since_previous)
+                let after_clear = cache.since_previous == SincePrevious::Shortened;
+                cold_cache(usage, previous, call_started, after_clear)
             });
         rows.push(MeterRow {
             seq: line.seq,
@@ -222,14 +262,7 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
             cold,
         });
         if let Some(usage) = usage {
-            cache.cleared_since_previous = false;
-            cache.unsure_since_previous = false;
-            cache.read_seen |= usage.cache_read_tokens > 0;
-            cache.written = usage.cache_write_tokens > 0;
-            cache.previous = Some(CacheUse {
-                request_tokens: tokens_in_request(&usage),
-                started: call_started,
-            });
+            cache.take_in_call(&usage, call_started);
         }
         // The next attempt of a failed call starts once the wait the record names is over.
         if let Entry::ModelCallFailed {

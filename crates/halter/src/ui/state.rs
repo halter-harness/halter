@@ -8476,7 +8476,7 @@ mod tests {
             prices_known: true,
             reads_pictures: None,
             price_of_a_cache_miss: None,
-            cache_life: Some(CacheLife::Exactly(Duration::from_secs(300))),
+            cache_life: Some(CacheLife::Exactly(Duration::from_mins(5))),
         }
     }
 

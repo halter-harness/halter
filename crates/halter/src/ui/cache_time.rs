@@ -114,8 +114,8 @@ impl CacheTime {
 mod tests {
     use super::*;
 
-    const FIVE_MINUTES: CacheLife = CacheLife::Exactly(Duration::from_secs(300));
-    const AT_LEAST_HALF_AN_HOUR: CacheLife = CacheLife::AtLeast(Duration::from_secs(1_800));
+    const FIVE_MINUTES: CacheLife = CacheLife::Exactly(Duration::from_mins(5));
+    const AT_LEAST_HALF_AN_HOUR: CacheLife = CacheLife::AtLeast(Duration::from_mins(30));
 
     /// What is left `millis` after the request began.
     fn after(millis: i64, life: CacheLife) -> CacheTime {

@@ -102,18 +102,10 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    if let Some(text) = &session.cache_time {
-        lines.push(Line::default());
-        lines.extend(paragraph(text, words, faint));
-    }
-    if let Some(text) = missing_cost(session.prices_known, rows) {
-        lines.push(Line::default());
-        lines.extend(paragraph(text, words, faint));
-    }
-    if let Some(text) = web_calls(session) {
-        lines.push(Line::default());
-        lines.extend(paragraph(&text, words, faint));
-    }
+    lines.extend(own_paragraph(session.cache_time.as_deref(), words, faint));
+    let without_a_cost = missing_cost(session.prices_known, rows);
+    lines.extend(own_paragraph(without_a_cost, words, faint));
+    lines.extend(own_paragraph(web_calls(session).as_deref(), words, faint));
     if !session.helpers.is_empty() {
         let text = "A helper's row adds up all its model calls. /helpers has its model and what it \
                     was asked.";
@@ -173,6 +165,16 @@ pub(crate) fn status_page_lines(
 fn paragraph(text: &str, words: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
     let pieces = wrap(text, words).into_iter();
     pieces.map(move |piece| indented(vec![Span::styled(piece, style)]))
+}
+
+/// `text` in lines of at most `words` columns under an empty one, or no line without a text.
+fn own_paragraph(text: Option<&str>, words: usize, style: Style) -> Vec<Line<'static>> {
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    std::iter::once(Line::default())
+        .chain(paragraph(text, words, style))
+        .collect()
 }
 
 /// Why the calls in `rows` or their total show no cost, for a session whose model has a price when
