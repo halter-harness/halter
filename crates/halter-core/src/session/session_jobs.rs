@@ -125,6 +125,15 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.sandbox.is_some()
     }
 
+    /// Has the next jobs write in the folders that are open in `other`, the session's sandbox for its
+    /// helpers. Returns the one of the jobs, which the commands start in too, or none when the
+    /// session has no jobs.
+    pub(super) fn open_folders_of(&mut self, other: &SessionSandbox) -> Option<&SessionSandbox> {
+        let sandbox = self.sandbox.as_mut()?;
+        *sandbox = sandbox.opened_like(other);
+        Some(sandbox)
+    }
+
     /// Finds out whether a job that serves `ports` could have them now. Fails, in words for the model,
     /// when a job or another program has one.
     pub(super) fn check_ports(

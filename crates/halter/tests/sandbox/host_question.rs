@@ -92,6 +92,20 @@ impl Scratch {
 
     /// The session's sandbox, which `program` makes.
     pub(crate) fn sandbox_of(&self, program: SandboxProgram, policy: &Policy) -> SessionSandbox {
+        self.sandbox_by(program, policy, WorkspaceAccess::Writable)
+    }
+
+    /// The session's sandbox without a policy, whose commands have `access` to the workspace.
+    pub(crate) fn sandbox_with(&self, access: WorkspaceAccess) -> SessionSandbox {
+        self.sandbox_by(program(), &Policy::default(), access)
+    }
+
+    fn sandbox_by(
+        &self,
+        program: SandboxProgram,
+        policy: &Policy,
+        access: WorkspaceAccess,
+    ) -> SessionSandbox {
         let halter_home = self.0.join("halter");
         let temp = halter_home.join("temp").join(SESSION);
         let cache = halter_home.join("cache/work");
@@ -111,15 +125,8 @@ impl Scratch {
             profile: halter_home.join("profile.toml"),
             halter_home,
         };
-        SessionSandbox::new(
-            program,
-            &paths,
-            policy,
-            &[],
-            std::env::vars_os(),
-            WorkspaceAccess::Writable,
-        )
-        .expect("the sandbox sets up")
+        SessionSandbox::new(program, &paths, policy, &[], std::env::vars_os(), access)
+            .expect("the sandbox sets up")
     }
 
     pub(crate) fn setup(&self, policy: Policy) -> SessionSetup<ManualClock> {

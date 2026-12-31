@@ -36,6 +36,13 @@ pub enum Question {
         /// The refused hosts, each named once.
         hosts: Vec<String>,
     },
+    /// Whether to let commands write in a folder outside the project for the rest of the session,
+    /// since one named a file there that it could not write. Asked after the command ended and before
+    /// its result is written.
+    Folder {
+        /// The folder's path, which goes through no link.
+        folder: String,
+    },
     /// Whether to make a call to a tool beyond the shell and the edit tool. Asked before the
     /// call starts.
     ToolCall {
@@ -60,7 +67,7 @@ impl Question {
             Question::Command { findings, .. } | Question::ToolCall { findings, .. } => {
                 need_a_certain_person(findings)
             }
-            Question::Hosts { .. } => true,
+            Question::Hosts { .. } | Question::Folder { .. } => true,
         }
     }
 }
@@ -70,7 +77,7 @@ pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
     findings.iter().any(|finding| {
         matches!(
             finding,
-            Finding::SearchNotChosen | Finding::AddressNotGiven | Finding::CopiesOut
+            Finding::SearchNotChosen | Finding::AddressNotGiven | Finding::CopiesOut { .. }
         )
     })
 }
@@ -141,7 +148,13 @@ pub enum Finding {
     /// The call would open a web address that neither the user nor a search gave.
     AddressNotGiven,
     /// The call would copy a file out of the project.
-    CopiesOut,
+    CopiesOut {
+        /// The folder that the user could open to commands instead, or none when it is never opened.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        opens: Option<String>,
+    },
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {
@@ -299,4 +312,28 @@ pub enum DecidedBy {
 )]
 pub(crate) fn is_zero(count: &u64) -> bool {
     *count == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_could_send_text_anywhere_or_write_outside_needs_a_certain_person() {
+        let about = |finding| Question::ToolCall {
+            name: "made_up".to_owned(),
+            server: None,
+            findings: vec![Finding::ToolAsks, finding],
+        };
+        let copy = Finding::CopiesOut { opens: None };
+        for finding in [Finding::SearchNotChosen, Finding::AddressNotGiven, copy] {
+            assert!(
+                about(finding.clone()).needs_a_certain_person(),
+                "{finding:?}"
+            );
+        }
+        assert!(!about(Finding::ToolAsks).needs_a_certain_person());
+        let folder = "/home/sam/Desktop".to_owned();
+        assert!(Question::Folder { folder }.needs_a_certain_person());
+    }
 }
