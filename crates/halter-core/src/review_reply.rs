@@ -202,7 +202,7 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         | Finding::GrantAfterOutsideText { .. }
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
-        | Finding::CopiesOut
+        | Finding::CopiesOut { .. }
         | Finding::RepeatsUnanswered { .. } => None,
     });
     let first = rules.next()?;

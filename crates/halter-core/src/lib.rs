@@ -93,6 +93,7 @@ pub mod network_log;
 pub mod network_use;
 pub mod newest_job_output;
 pub mod notes;
+pub mod open_folders;
 mod outside_actions;
 pub mod own_step;
 mod past_calls;

@@ -42,6 +42,24 @@ pub struct ExtensionInstall {
     pub(crate) certificate_check: CertificateCheck,
 }
 
+/// The files and folders that the install of the program that `command` starts begins with: the
+/// program's own, the library of its Python, and each path in `read`. Nothing in them is read, and the
+/// compiled libraries of a Mac are not among them.
+pub(crate) fn named_files(
+    command: &[String],
+    read: &[PathBuf],
+    search_path: &OsStr,
+) -> Vec<PathBuf> {
+    let mut files = install_files(command, search_path);
+    files.extend_from_slice(read);
+    let programs = programs(command, search_path);
+    let pythons = programs
+        .iter()
+        .filter_map(|program| python_library(program));
+    files.extend(pythons.flat_map(|python| python.folders));
+    files
+}
+
 impl ExtensionInstall {
     /// Reads the install of the program that `command` starts, whose first word is an absolute
     /// path, and all that lies under each path in `read`. `search_path` is the `PATH` the
@@ -54,16 +72,11 @@ impl ExtensionInstall {
         read: &[PathBuf],
         search_path: &OsStr,
     ) -> Result<ExtensionInstall, PinError> {
-        let mut roots = install_files(command, search_path);
-        roots.extend_from_slice(read);
-        let mut left_out = Vec::new();
-        for python in programs(command, search_path)
+        let mut roots = named_files(command, read, search_path);
+        let mut left_out: Vec<PathBuf> = programs(command, search_path)
             .iter()
-            .filter_map(|program| python_library(program))
-        {
-            roots.extend(python.folders);
-            left_out.extend(python.unused);
-        }
+            .filter_map(|program| python_library(program)?.unused)
+            .collect();
         // The user can still ask for them.
         left_out.retain(|folder| !read.iter().any(|path| asks_for(path, folder)));
         let mut pinned = pin_install(&roots, &left_out)?;

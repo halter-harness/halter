@@ -203,6 +203,9 @@ mod tests {
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
+    use crate::open_folders::{
+        ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, OPENED_FOLDER_LINE,
+    };
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -364,6 +367,7 @@ mod tests {
                 HOSTS_REFUSED_BEFORE_LINE.as_bytes().to_vec(),
             ),
         ]);
+        texts.extend(folder_lines());
         texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
@@ -371,6 +375,28 @@ mod tests {
         texts.extend(job_texts());
         texts.extend(check_texts());
         texts
+    }
+
+    /// The lines about a folder outside the project that a command could not write in.
+    fn folder_lines() -> [(&'static str, Vec<u8>); 4] {
+        [
+            (
+                "Line naming a folder the user opened",
+                OPENED_FOLDER_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder the user opened that Halter can't open",
+                COULD_NOT_OPEN_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder the user kept closed before",
+                KEPT_CLOSED_FOLDER_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming a folder nobody is asked about while a job runs",
+                ASKED_WITHOUT_JOBS_LINE.as_bytes().to_vec(),
+            ),
+        ]
     }
 
     /// The lines about files that the sandbox closed to a command.

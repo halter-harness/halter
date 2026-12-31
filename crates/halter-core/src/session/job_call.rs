@@ -234,6 +234,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn repositories_to_close(
         &mut self,
     ) -> Result<Result<Vec<PathBuf>, String>, SessionError> {
+        self.open_recorded_folders().await?;
         let look = self.shell.look_before_a_job(&self.clock);
         let looked = unless_cancelled(
             look,
@@ -551,7 +552,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let mut text = refused_hosts_line(&refused);
         let hosts = hosts_to_ask_about(&refused);
-        if !goes_on || hosts.is_empty() || !self.asks_about_hosts() {
+        if !goes_on || hosts.is_empty() || !self.asks_about_what_is_closed() {
             return Ok((Some(text), false));
         }
         let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
@@ -583,7 +584,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
-                let Ok(seen) = self.script_files(gated.command).await else {
+                let Ok(seen) = self.script_files(gated.command).await? else {
                     return Ok(ControlFlow::Continue(()));
                 };
                 let input_sha256 = sha256_of_input(gated.input);

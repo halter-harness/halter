@@ -594,7 +594,7 @@ fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
         | Finding::GrantAfterOutsideText { .. }
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
-        | Finding::CopiesOut
+        | Finding::CopiesOut { .. }
         | Finding::RepeatsUnanswered { .. } => None,
     })?;
     let resumed = lines

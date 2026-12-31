@@ -125,10 +125,16 @@ pub(crate) struct CopyPlaces {
 }
 
 impl CopyPlaces {
-    /// As [`CopyPlaces::target`], away from the thread that the session runs on, since the disk may
-    /// be slow or gone.
-    pub(crate) async fn look(self, to: String) -> Result<PathBuf, String> {
-        tokio::task::spawn_blocking(move || self.target(&to))
+    /// Fails as [`CopyPlaces::target`] does when no copy can be made at `to`, and otherwise returns
+    /// its folder when the user could open that one to commands instead. It looks away from the
+    /// thread that the session runs on, since the disk may be slow or gone.
+    pub(crate) async fn look(self, to: String) -> Result<Option<String>, String> {
+        let look = move || {
+            let path = self.target(&to)?;
+            let folder = self.folders.to_open_for(&path, &self.rules);
+            Ok(folder.map(|folder| folder.to_string_lossy().into_owned()))
+        };
+        tokio::task::spawn_blocking(look)
             .await
             .unwrap_or_else(|error| Err(format!("Looking at the folder failed: {error}.")))
     }

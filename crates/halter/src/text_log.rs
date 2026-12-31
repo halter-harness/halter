@@ -365,6 +365,13 @@ fn session_changed(change: &SessionChange) -> String {
         let hosts = listed(&change.hosts_taken_back);
         format!("hosts allowed for the session taken back: {hosts}\n")
     });
+    let opened = change.opened_folder.as_deref();
+    let opened = opened.map(|folder| {
+        format!(
+            "folder opened to commands for the session: {}\n",
+            shown(folder)
+        )
+    });
     let servers = change.servers.iter().map(|(server, is_on)| {
         let switched = if *is_on { "on" } else { "off" };
         format!("MCP server {server} switched {switched}\n")
@@ -401,7 +408,7 @@ fn session_changed(change: &SessionChange) -> String {
     let who = change
         .when_asked
         .map(|who| format!("questions now answered by: {}\n", wire_name(&who)));
-    let all = now.into_iter().chain(back).chain(servers);
+    let all = now.into_iter().chain(back).chain(opened).chain(servers);
     let all = all
         .chain(tools)
         .chain(hooks)
@@ -566,6 +573,10 @@ fn approval_requested(question: &Question) -> String {
                 hosts.join(", ")
             )
         }
+        Question::Folder { folder } => format!(
+            "  needs a decision on writing in a closed folder: {}\n",
+            shown(folder)
+        ),
     }
 }
 
@@ -597,7 +608,7 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
         ),
         Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
-        Finding::CopiesOut => "copies a file out of the project".to_owned(),
+        Finding::CopiesOut { .. } => "copies a file out of the project".to_owned(),
     }
 }
 
@@ -1001,6 +1012,18 @@ mod tests {
             };
             assert_eq!(session_changed(&change), text);
         }
+    }
+
+    #[test]
+    fn a_folder_opened_on_the_question_about_a_copy_is_named() {
+        let change = SessionChange {
+            opened_folder: Some("/home/user/Desktop".to_owned()),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "folder opened to commands for the session: /home/user/Desktop\n"
+        );
     }
 
     #[test]

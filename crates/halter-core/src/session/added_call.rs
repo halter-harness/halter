@@ -118,20 +118,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await?;
             return Ok(None);
         }
-        if tool.own == Some(OwnTool::CopyOut)
-            && !allowed
-            && let ControlFlow::Break(ends) =
-                self.look_before_copying(&call_id, &input, can_ask).await?
-        {
-            return Ok(ends);
+        let mut opens = None;
+        if tool.own == Some(OwnTool::CopyOut) && !allowed {
+            match self.look_before_copying(&call_id, &input, can_ask).await? {
+                ControlFlow::Continue(folder) => opens = folder,
+                ControlFlow::Break(ends) => return Ok(ends),
+            }
         }
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
         }
         let can_write = self.can_write(&tool);
         let before = loop {
-            if let ControlFlow::Break(ends) =
-                self.ask_once(&call_id, &tool, &input, &mut allowed).await?
+            if let ControlFlow::Break(ends) = self
+                .ask_once(&call_id, (&tool, &input), opens.as_deref(), &mut allowed)
+                .await?
             {
                 return Ok(ends);
             }
@@ -210,16 +211,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
-    /// `allowed` says and keeps. A yes runs the user's hooks before the call again. Breaks with
+    /// `allowed` says and keeps. A question about a copy offers the folder that the user `opens`
+    /// instead. A yes runs the user's hooks before the call again. Breaks with
     /// how the prompt goes on when the call was refused.
     async fn ask_once(
         &mut self,
         call_id: &str,
-        tool: &AddedTool,
-        input: &serde_json::Value,
+        (tool, input): (&AddedTool, &serde_json::Value),
+        opens: Option<&str>,
         allowed: &mut bool,
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
-        let findings = self.findings_of(tool, input);
+        let mut findings = self.findings_of(tool, input);
+        if let [Finding::CopiesOut { opens: folder }] = &mut *findings {
+            *folder = opens.map(str::to_owned);
+        }
         if !*allowed && !findings.is_empty() {
             match self.ask_about(call_id, tool, input, findings).await? {
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
@@ -241,7 +246,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
-            Some(OwnTool::CopyOut) => vec![Finding::CopiesOut],
+            Some(OwnTool::CopyOut) => vec![Finding::CopiesOut { opens: None }],
             Some(
                 OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
             )
@@ -456,17 +461,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Gives a call to copy a file its result when nobody `can_ask` about it, its folder is never
     /// offered or its file can't be read, so that the user is never asked about a copy that can't be
-    /// made. Breaks then, with how the prompt goes on.
+    /// made. Breaks then, with how the prompt goes on. Otherwise returns the folder that the user could
+    /// open to commands instead.
     async fn look_before_copying(
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
         can_ask: bool,
-    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+    ) -> Result<ControlFlow<Option<EndReason>, Option<String>>, SessionError> {
+        self.open_recorded_folders().await?;
         let found = match (CopyInput::read(input), &self.sandbox) {
             (Ok(asked), Some(sandbox)) if can_ask => {
-                let places = sandbox.copy_places();
-                self.problem_of_a_copy(asked, places).await?
+                let (places, can_open) = (sandbox.copy_places(), sandbox.git_is_looked_after());
+                let found = self.problem_of_a_copy(asked, places).await?;
+                found.map(|found| found.map(|opens| opens.filter(|_| can_open)))
             }
             _ => {
                 let text = REFUSED_NOBODY_TO_ASK.to_owned();
@@ -474,7 +482,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let ends = match found {
-            Some(Ok(())) => return Ok(ControlFlow::Continue(())),
+            Some(Ok(opens)) => return Ok(ControlFlow::Continue(opens)),
             Some(Err((status, text))) => {
                 self.write(finished(call_id.to_owned(), status, text))
                     .await?;
@@ -488,13 +496,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(ControlFlow::Break(ends))
     }
 
-    /// Whether the copy `asked` for can be made, and otherwise the status and the text of its result.
-    /// None when the user cancelled first.
+    /// The folder that the user could open instead when the copy `asked` for can be made, and otherwise
+    /// the status and the text of its result. None when the user cancelled first.
     async fn problem_of_a_copy(
         &mut self,
         asked: CopyInput,
         places: CopyPlaces,
-    ) -> Result<Option<Result<(), (ToolStatus, String)>>, SessionError> {
+    ) -> Result<Option<Result<Option<String>, (ToolStatus, String)>>, SessionError> {
         let limit = CHECK_LIMIT.min(self.limits.time_left(self.prompt_time()));
         let Session {
             shell,
@@ -516,11 +524,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 folder = places.look(to) => folder,
                 () = clock.sleep(limit) => Err("Its folder did not answer in time.".to_owned()),
             };
-            if let Err(why) = folder {
-                return Err((ToolStatus::RefusedByBoundary, why));
-            }
+            let opens = match folder {
+                Ok(opens) => opens,
+                Err(why) => return Err((ToolStatus::RefusedByBoundary, why)),
+            };
             let problem = match shell.read_file(request, clock.sleep(limit), &*clock).await {
-                Ok(Ok(_)) => return Ok(()),
+                Ok(Ok(_)) => return Ok(opens),
                 Ok(Err(problem)) => problem,
                 Err(()) => "it could not be read in time".to_owned(),
             };
@@ -645,6 +654,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Looks at the Git repositories before a call to a server. Returns what is there, or how the
     /// call counts as ended, and whether it was asked to stop. It gives up with the prompt's time.
     async fn look_before_a_server(&mut self) -> Result<(Looked, bool), SessionError> {
+        self.open_recorded_folders().await?;
         let left = self.limits.time_left(self.prompt_time());
         let (stop, stopped) = oneshot::channel::<()>();
         let stop_for = async {

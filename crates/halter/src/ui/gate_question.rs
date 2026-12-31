@@ -16,6 +16,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::text_log::shown;
 use crate::ui::checkpoint_words::size;
 use crate::ui::copy_question::copy_question;
+use crate::ui::folder_question::{KEEP_IT_CLOSED, OPEN_IT, folder_question};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::tool_question::tool_question;
 use crate::ui::web_question::web_question;
@@ -65,6 +66,8 @@ pub(crate) enum Asking {
     Command,
     /// Whether the hosts the proxy refused may be reached for the rest of the session.
     Hosts,
+    /// Whether commands may write in a folder for the rest of the session.
+    Folder,
     /// Whether a call to an MCP server's tool may be made once.
     ToolCall,
     /// Whether the web search is on, in this session and later ones.
@@ -100,6 +103,8 @@ pub(crate) struct GateQuestion {
     /// then the files that changed beside them and any project code it runs that Halter can't
     /// show. For hosts, the policy line that allows them.
     pub(crate) script_files: Vec<String>,
+    /// The folder that `s` lets commands write in for the session, for a copy into it.
+    pub(crate) opens: Option<String>,
     /// The script files as the question showed them, whose bytes `v` shows.
     pub(crate) files: Vec<ScriptFile>,
     /// The first row of the command shown, for a command longer than its rows.
@@ -156,13 +161,14 @@ impl GateQuestion {
                     runs_unshown_code,
                 ),
                 Question::Hosts { hosts } => return hosts_question(call_id, hosts),
+                Question::Folder { folder } => return folder_question(call_id, folder),
                 Question::ToolCall {
                     name,
                     server,
                     findings,
                 } => {
                     return web_question(call_id, name, findings, command)
-                        .or_else(|| copy_question(call_id, name, command))
+                        .or_else(|| copy_question(call_id, name, findings, command))
                         .unwrap_or_else(|| {
                             tool_question(call_id, name, server.as_ref(), findings, command)
                         });
@@ -184,6 +190,7 @@ impl GateQuestion {
                 *runs_unshown_code,
             ),
             files: script_files.clone(),
+            opens: None,
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -196,6 +203,7 @@ impl GateQuestion {
         match self.asking {
             Asking::Command | Asking::ToolCall => (RUN_IT, DONT_RUN_IT),
             Asking::Hosts => (ALLOW_THEM, KEEP_REFUSING_THEM),
+            Asking::Folder => (OPEN_IT, KEEP_IT_CLOSED),
             Asking::Search => (
                 "turn on web search, here and in new sessions",
                 "keep it off",
@@ -205,10 +213,31 @@ impl GateQuestion {
         }
     }
 
+    /// What the arrows do when some of the question is out of sight.
+    pub(crate) fn more(&self) -> &'static str {
+        match self.asking {
+            Asking::Command => "show more of the command",
+            Asking::ToolCall => "show more of the arguments",
+            Asking::Hosts => "show more of the hosts",
+            Asking::Folder => "show more of the folder",
+            Asking::Search => "show more of the search",
+            Asking::Address => "show more of the address",
+            Asking::Copy => "show more of the paths",
+        }
+    }
+
     /// The key that allows what the question asks about, which answers once everything the
     /// question shows has been in sight.
     pub(crate) fn allow_key(&self) -> KeyHint {
         KeyHint::new("y", self.answers().0)
+    }
+
+    /// The key that opens a copy's folder to commands, where it can be opened. It answers when the one
+    /// that allows does.
+    pub(crate) fn open_key(&self) -> Option<KeyHint> {
+        let folder = with_unseen_written_out(self.opens.as_deref()?);
+        let does = format!("let commands write in {folder} for this session");
+        Some(KeyHint::new("s", does))
     }
 
     /// The keys that work whatever the question shows: the one that refuses, and the one that
@@ -257,6 +286,7 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         reach: HOSTS_IN_EVERY_SESSION.to_owned(),
         script_files: Vec::new(),
         files: Vec::new(),
+        opens: None,
         command_top: 0,
         shown_at: None,
         seen_all: false,

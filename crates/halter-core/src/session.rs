@@ -6,6 +6,7 @@ mod advice;
 mod checking;
 mod compacting;
 mod file_keeper;
+mod folder_question;
 mod helper_call;
 mod hook_run;
 mod hooks_after;
@@ -1117,6 +1118,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
+        too_slow_folders: BTreeSet::new(),
         previewed: None,
         log: Log {
             record: parts.record,
@@ -1286,7 +1288,9 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
         {
             let hosts = match question {
                 Question::Hosts { hosts } => Some(hosts.as_slice()),
-                Question::Command { .. } | Question::ToolCall { .. } => None,
+                Question::Command { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {
+                    None
+                }
             };
             open = Some((call_id, hosts));
         }
@@ -1332,6 +1336,8 @@ pub(crate) struct Session<C, M> {
     /// Saves the files that come with a message.
     files: FileKeeper,
     checkpoints: SessionCheckpoints,
+    /// The folders that the user opened and that did not answer or could not be looked after in time.
+    too_slow_folders: BTreeSet<PathBuf>,
     /// The rewind that was last previewed and what it does to the files, if it touches any.
     previewed: Option<(RewindTo, Box<PlannedFiles>)>,
     log: Log,
@@ -1875,7 +1881,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<Option<NotLanded>, SessionError> {
         let call_id = in_doubt.call.id;
         let name = in_doubt.call.name;
-        if let Some(asked_at) = in_doubt.hosts_asked_at {
+        if let Some(asked_at) = in_doubt.asked_after_at {
             self.write(closed_question(call_id.clone(), self.since(asked_at)))
                 .await?;
         }
@@ -2469,7 +2475,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let Some(shown) = shown
             && let Some(text) = self
                 .scripts_not_as_shown(command, &shown.script_files)
-                .await
+                .await?
         {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
@@ -2597,7 +2603,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             starts,
             ..
         } = gated;
-        let seen = match self.script_files(command).await {
+        let seen = match self.script_files(command).await? {
             Ok(seen) => seen,
             Err(problem) => {
                 let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
@@ -2642,14 +2648,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// what else the question shows about the code it runs. Fails with the reason when they
     /// could not be read, or when the path of one holds a credential: the question could not
     /// name the file.
-    async fn script_files(&self, command: &str) -> Result<ScriptsSeen, String> {
+    async fn script_files(
+        &mut self,
+        command: &str,
+    ) -> Result<Result<ScriptsSeen, String>, SessionError> {
         let named = named_script_files(command);
         if named.paths.is_empty() {
-            return Ok(ScriptsSeen {
+            return Ok(Ok(ScriptsSeen {
                 runs_unshown_code: named.runs_unshown_code,
                 ..ScriptsSeen::default()
-            });
+            }));
         }
+        self.open_recorded_folders().await?;
         let since = (
             self.started.as_second(),
             i64::from(self.started.subsec_nanosecond()),
@@ -2657,13 +2667,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let read = self
             .shell
             .read_scripts(&self.workspace, named.paths, since)
-            .await?;
+            .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(problem) => return Ok(Err(problem)),
+        };
         let holds_credential = |script: &&ReadScript| self.mask.text(&script.path) != script.path;
         if let Some(script) = read.files.iter().find(holds_credential) {
-            return Err(format!(
+            return Ok(Err(format!(
                 "{} has a credential's value in its path",
                 script.path
-            ));
+            )));
         }
         let files = read
             .files
@@ -2684,21 +2698,25 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 }
             })
             .collect();
-        Ok(ScriptsSeen {
+        Ok(Ok(ScriptsSeen {
             files,
             changed_beside: read.changed_beside,
             more_changed_beside: read.more_changed_beside,
             runs_unshown_code: named.runs_unshown_code,
-        })
+        }))
     }
 
     /// The result of a call whose script files are no longer as the question showed them,
     /// `shown`, or none when each is as it was.
-    async fn scripts_not_as_shown(&self, command: &str, shown: &[ScriptFile]) -> Option<String> {
-        match self.script_files(command).await {
+    async fn scripts_not_as_shown(
+        &mut self,
+        command: &str,
+        shown: &[ScriptFile],
+    ) -> Result<Option<String>, SessionError> {
+        Ok(match self.script_files(command).await? {
             Ok(now) => scripts_changed(shown, &now.files),
             Err(problem) => Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem)),
-        }
+        })
     }
 
     /// Puts the question about `call_id` to the reviewer and returns its allow or deny. An
@@ -3004,10 +3022,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
-    /// Whether a person is asked about a host the proxy refused. An editor is asked only while
-    /// questions are the person's to answer. The terminal is asked unless the user chose to have
-    /// what nobody answers refused, since they may have left it.
-    fn asks_about_hosts(&self) -> bool {
+    /// Whether a person is asked about a host the proxy refused or a folder that is closed to
+    /// commands. An editor is asked only while questions are the person's to answer. The terminal is
+    /// asked unless the user chose to have what nobody answers refused, since they may have left it.
+    fn asks_about_what_is_closed(&self) -> bool {
         match self.person {
             PersonAt::Terminal => match self.when_asked() {
                 WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Allow => true,
@@ -3106,7 +3124,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let refused = run.network.as_ref().map(|network| &network.refused);
         let hosts = hosts_to_ask_about(refused.map_or(&[], Vec::as_slice));
-        if self.asks_about_hosts() && ends.is_none() && !hosts.is_empty() {
+        if self.asks_about_what_is_closed() && ends.is_none() && !hosts.is_empty() {
             let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
             let (lines, cancelled) = self
                 .ask_about_hosts(&call_id, sha256_hex(&input), hosts)
@@ -3118,6 +3136,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if cancelled {
                 ends = Some(EndReason::Cancelled);
             }
+        }
+        if ends.is_none() {
+            ends = self
+                .ask_about_folders(&call_id, input, &run.closed_outside, &mut run.output)
+                .await?;
         }
         self.write(Entry::ToolCallFinished {
             call_id,
@@ -3157,12 +3180,35 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if hosts.is_empty() {
             return Ok((lines, false));
         }
+        let question = Question::Hosts {
+            hosts: hosts.clone(),
+        };
+        let (decision, cancelled) = self
+            .ask_after_the_call(call_id, input_sha256, question)
+            .await?;
+        let allowed = match decision {
+            Decision::Allowed => self.allow_hosts(hosts),
+            Decision::Refused => Vec::new(),
+        };
+        if !allowed.is_empty() {
+            lines.push(allowed_hosts_line(&allowed));
+        }
+        Ok((lines, cancelled))
+    }
+
+    /// Asks the person `question` about what the command of `call_id` came up against, and writes the
+    /// question and the answer. The prompt's time does not run while it is open. Returns the answer,
+    /// and whether the person stopped the prompt instead of giving one.
+    async fn ask_after_the_call(
+        &mut self,
+        call_id: &str,
+        input_sha256: String,
+        question: Question,
+    ) -> Result<(Decision, bool), SessionError> {
         self.write(Entry::ApprovalRequested {
             call_id: call_id.to_owned(),
             input_sha256,
-            question: Question::Hosts {
-                hosts: hosts.clone(),
-            },
+            question,
         })
         .await?;
         let asked_at = self.clock.now();
@@ -3170,10 +3216,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
         self.go_on_from_prompt_time(spent);
-        let allowed = match decision {
-            Decision::Allowed => self.allow_hosts(hosts),
-            Decision::Refused => Vec::new(),
-        };
         self.write(Entry::ApprovalDecided {
             call_id: call_id.to_owned(),
             decision,
@@ -3191,10 +3233,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | DecidedBy::AllowSetting
             | DecidedBy::ResumeFlag => false,
         };
-        if !allowed.is_empty() {
-            lines.push(allowed_hosts_line(&allowed));
-        }
-        Ok((lines, cancelled))
+        Ok((decision, cancelled))
     }
 
     /// Lets later commands reach each of `hosts` for the rest of the session. Returns the hosts
@@ -3251,6 +3290,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: TimeLimit,
         reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
+        self.open_recorded_folders().await?;
         self.shell.open_job_ports_next(reaches.answering);
         self.shell
             .show_for_room(most_conversation_tokens(&self.log.lines));
@@ -3315,6 +3355,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: serde_json::Value,
         edit: &EditInput,
     ) -> Result<Option<EndReason>, SessionError> {
+        // The edit runs in the same sandbox, which can't start once an open folder is gone.
+        self.open_recorded_folders().await?;
         let (before_sha256, after_sha256) = match self
             .shell
             .edit(&self.edit_request(edit, &call_id, EditStep::Plan))

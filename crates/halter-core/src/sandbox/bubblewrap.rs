@@ -280,9 +280,16 @@ impl Bubblewrap {
     /// out through the proxy's socket at `socket`.
     #[must_use]
     pub(crate) fn for_helper(&self, rules: FileRules, socket: PathBuf) -> Bubblewrap {
+        let mut bubblewrap = self.keeping(rules);
+        bubblewrap.proxy_socket = Some(socket);
+        bubblewrap
+    }
+
+    /// The same sandbox for commands that keep `rules` from now on.
+    #[must_use]
+    pub(crate) fn keeping(&self, rules: FileRules) -> Bubblewrap {
         let mut bubblewrap = self.clone();
         bubblewrap.rules = Box::new(rules);
-        bubblewrap.proxy_socket = Some(socket);
         bubblewrap
     }
 
