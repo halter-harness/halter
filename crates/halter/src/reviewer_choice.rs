@@ -8,6 +8,7 @@ use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 
 use crate::adapter::{Adapter, ForSession};
@@ -44,6 +45,15 @@ pub(crate) fn fallback(flag: Option<WhoAnswers>, person: &PersonAt) -> Fallback 
     }
 }
 
+/// How often the user's words back an allow of the reviewer: once for what can't be undone in the
+/// mode `allow`, and every time where the older setting named it.
+pub(crate) fn words_count(flag: Option<WhoAnswers>) -> WordsCount {
+    match flag {
+        Some(WhoAnswers::Mode(..)) => WordsCount::Once,
+        Some(WhoAnswers::WhenAsked(_)) | None => WordsCount::Always,
+    }
+}
+
 /// The reviewer for a session set to `when_asked`, or none for any setting but `review`. Reads
 /// the profile the policy's `[review]` table names, fills its prices from `list_for` as of
 /// `today`, and sets up its adapter for `session` with its own key. Fails when the policy names no
@@ -77,6 +87,7 @@ pub(crate) fn reviewer(
         profile,
         fallback,
         send_files: review.send_files,
+        words_count: WordsCount::Always,
     }))
 }
 
@@ -148,6 +159,7 @@ mod tests {
 
     use super::*;
     use crate::model_catalog;
+    use crate::when_asked_choice::Mode;
 
     /// A reviewer profile in a fresh file named after `name`, with no key variable, since a
     /// test must not depend on the machine's environment.
@@ -273,6 +285,15 @@ mod tests {
             reviewer_warnings::<Adapter>(None, "example-model-1"),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn words_count_once_only_in_the_mode_allow() {
+        let mode = WhoAnswers::Mode(Mode::Allow, NobodyThere::Wait);
+        let old = WhoAnswers::WhenAsked(WhenAskedChoice::Review);
+        assert_eq!(words_count(Some(mode)), WordsCount::Once);
+        assert_eq!(words_count(Some(old)), WordsCount::Always);
+        assert_eq!(words_count(None), WordsCount::Always);
     }
 
     #[test]

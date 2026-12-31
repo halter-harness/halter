@@ -37,6 +37,7 @@ use halter_core::session::{
 };
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
+use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::sync::mpsc::Receiver;
@@ -983,6 +984,7 @@ pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, 
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         fallback: Fallback::Person,
         send_files: true,
+        words_count: WordsCount::Always,
     };
     (reviewer, reviewer_model)
 }

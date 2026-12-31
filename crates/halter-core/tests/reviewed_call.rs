@@ -39,6 +39,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::session_checkpoints::CheckpointSetup;
+use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
@@ -197,6 +198,7 @@ fn reviewer(model: TestModel, fallback: Fallback) -> Reviewer<TestModel> {
         profile: Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid"),
         fallback,
         send_files: true,
+        words_count: WordsCount::Always,
     }
 }
 
@@ -1546,4 +1548,46 @@ async fn a_step_of_halters_own_is_told_in_words_and_judged_by_what_it_is() {
          yet.\"\n\nCommands you denied";
     assert!(text.contains(told), "{text}");
     assert!(!text.contains("The command, run in"), "{text}");
+}
+
+#[tokio::test]
+async fn one_request_never_backs_two_forced_pushes_where_words_count_once() {
+    // The folder is no repository, so neither push goes anywhere.
+    let pushes = ["git push --force a b", "git push --force a c"];
+    for (words_count, second) in [
+        (WordsCount::Always, ReviewAnswer::Allow),
+        (
+            WordsCount::Once,
+            ReviewAnswer::None {
+                reason: NoAnswerReason::QuoteUsedBefore,
+            },
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let model = TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)]));
+        let reviewer = Reviewer {
+            words_count,
+            ..reviewer(model, Fallback::Refuse)
+        };
+        let setup = setup(&scratch, &clock(), WhenAsked::Review);
+        let lines = Running::start(setup, script(&pushes), reviewer).end().await;
+
+        let answers: Vec<ReviewAnswer> = lines
+            .iter()
+            .filter_map(|line| match &line.entry {
+                Entry::ApprovalReviewed { answer, .. } => Some(*answer),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [ReviewAnswer::Allow, second]);
+        let started = lines
+            .iter()
+            .filter(|line| matches!(line.entry, Entry::ToolCallStarted { .. }));
+        let runs = if words_count == WordsCount::Once {
+            1
+        } else {
+            2
+        };
+        assert_eq!(started.count(), runs);
+    }
 }
