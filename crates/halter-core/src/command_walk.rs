@@ -117,10 +117,10 @@ impl Walk {
         }
         match parse(text) {
             Ok(program) => {
-                let mut last = self.calls.len();
+                let mut newest = self.calls.len();
                 for list in &program.complete_commands {
-                    self.can_go_unseen(last);
-                    last = self.calls.len();
+                    self.can_go_unseen(newest);
+                    newest = self.calls.len();
                     self.walk_list(list, &CallInput::Inherited, level);
                 }
             }
@@ -153,13 +153,13 @@ impl Walk {
     }
 
     fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
-        let mut last = self.calls.len();
+        let mut newest = self.calls.len();
         for CompoundListItem(and_or, separator) in &list.0 {
-            self.can_go_unseen(last);
-            last = self.calls.len();
+            self.can_go_unseen(newest);
+            newest = self.calls.len();
             self.walk_and_or(and_or, input, level);
             if matches!(separator, SeparatorOperator::Async) {
-                self.can_go_unseen(last);
+                self.can_go_unseen(newest);
             }
         }
     }
