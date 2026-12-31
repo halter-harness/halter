@@ -6,7 +6,7 @@ measured. The sizes of the fixed texts are in `CHANGELOG.md`.
 
 | Part | Limit | Measured |
 |---|---|---|
-| System prompt and tool specs | 6 KiB: 2 KiB for the prompt and 4 KiB for the specs, checked by a test | 1,677 bytes. A first request with a 124 character prompt and no `AGENTS.md` took 915 tokens on `claude-opus-5-5` and 695 on `deepseek-flash` (16 Dec 2026). In the `os` setting 2,192 bytes on macOS and 2,135 on Linux, not measured in tokens yet |
+| System prompt and tool specs | 6 KiB: 2 KiB for the prompt and 4 KiB for the specs, checked by a test. In the `os` setting the prompt has 2.5 KiB | 1,995 bytes, not measured in tokens yet. With version 1 of the prompt, at 1,677 bytes, a first request with a 124 character prompt and no `AGENTS.md` took 915 tokens on `claude-opus-5-5` and 695 on `deepseek-flash` (16 Dec 2026). In the `os` setting 2,741 bytes on macOS and 2,684 on Linux, before the lines that only some sessions get |
 | One tool result | 32 KiB when the session is compacted from 128,000 tokens or later, as with a window of 200,000, and 16 KiB otherwise or for a job, plus the line for what was left out | `deepseek-flash`, second smoke run: 23 of the run's results were cut at 16 KiB, all with their output file |
 | Results kept after a clear | `keep_results` in the profile's `[context]` table, 10 by default: at most 320 KiB, about 80,000 tokens, and half of that where one result is at most 16 KiB | not measured: no benchmark run has cleared yet |
 | Output of one reply | `max_output_tokens` in the profile, 64,000 tokens by default | `deepseek-flash`, second smoke run: largest reply 32,294 tokens |
