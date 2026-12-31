@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::approval::{
-    Decision, Effect, Finding, NoAnswerReason, ReviewAnswer, UnreadableReason,
+    DecidedBy, Decision, Effect, Finding, NoAnswerReason, ReviewAnswer, UnreadableReason,
 };
 use halter_core::attached_files::{Attached, with_attached};
 use halter_core::boundary::BoundaryReviewer;
@@ -32,14 +32,13 @@ use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
 use halter_core::review_reply::{CheckedQuote, QuoteChecked};
 use halter_core::reviewer::{
-    Fallback, MeasuredReview, REVIEW_TIME, REVIEWER_INSTRUCTIONS, RequestForm, ReviewQuestion,
-    Reviewer, TWO_ANSWERS_INSTRUCTIONS, measure_review,
+    Fallback, MeasuredReview, REVIEW_TIME, REVIEWER_INSTRUCTIONS, RequestForm, ReviewForm,
+    ReviewQuestion, Reviewer, TWO_ANSWERS_INSTRUCTIONS, measure_review,
 };
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
@@ -198,7 +197,7 @@ fn reviewer(model: TestModel, fallback: Fallback) -> Reviewer<TestModel> {
         profile: Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid"),
         fallback,
         send_files: true,
-        words_count: WordsCount::Always,
+        form: ReviewForm::AllowOrDeny,
     }
 }
 
@@ -1550,46 +1549,118 @@ async fn a_step_of_halters_own_is_told_in_words_and_judged_by_what_it_is() {
     assert!(!text.contains("The command, run in"), "{text}");
 }
 
+/// The answers of the reviewer, in order.
+fn answers(lines: &[Line]) -> Vec<ReviewAnswer> {
+    let answers = lines.iter().filter_map(|line| match &line.entry {
+        Entry::ApprovalReviewed { answer, .. } => Some(*answer),
+        _ => None,
+    });
+    answers.collect()
+}
+
+fn started(lines: &[Line]) -> usize {
+    let started = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::ToolCallStarted { .. }));
+    started.count()
+}
+
+/// A reviewer whose two answers the table rules on.
+fn ruled_reviewer(replies: &[&str], fallback: Fallback) -> Reviewer<TestModel> {
+    let replies = replies.iter().map(|words| says(words)).collect();
+    Reviewer {
+        form: ReviewForm::TwoAnswers,
+        ..reviewer(TestModel::Script(scripted_reviewer(replies)), fallback)
+    }
+}
+
+/// Two answers that let what the user asked for run.
+const ASKED_FOR: &str = "does: can't be undone\nasked: this\nquote: deploy the site";
+
+/// Two answers that refuse a change.
+const NOT_ASKED_FOR: &str = "does: can't be undone\nasked: no";
+
 #[tokio::test]
-async fn one_request_never_backs_two_forced_pushes_where_words_count_once() {
+async fn one_request_never_backs_two_forced_pushes_where_the_table_rules() {
     // The folder is no repository, so neither push goes anywhere.
     let pushes = ["git push --force a b", "git push --force a c"];
-    for (words_count, second) in [
-        (WordsCount::Always, ReviewAnswer::Allow),
-        (
-            WordsCount::Once,
-            ReviewAnswer::None {
-                reason: NoAnswerReason::QuoteUsedBefore,
-            },
-        ),
-    ] {
-        let scratch = Scratch::new();
-        let model = TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)]));
-        let reviewer = Reviewer {
-            words_count,
-            ..reviewer(model, Fallback::Refuse)
-        };
-        let setup = setup(&scratch, &clock(), WhenAsked::Review);
-        let lines = Running::start(setup, script(&pushes), reviewer).end().await;
+    let scratch = Scratch::new();
+    let setup = setup(&scratch, &clock(), WhenAsked::Review);
+    let reviewer = ruled_reviewer(&[ASKED_FOR, ASKED_FOR], Fallback::Refuse);
+    let lines = Running::start(setup, script(&pushes), reviewer).end().await;
+    assert_eq!(
+        answers(&lines),
+        [ReviewAnswer::Allow, ReviewAnswer::AsksUser]
+    );
+    assert_eq!(started(&lines), 1);
 
-        let answers: Vec<ReviewAnswer> = lines
-            .iter()
-            .filter_map(|line| match &line.entry {
-                Entry::ApprovalReviewed { answer, .. } => Some(*answer),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(answers, [ReviewAnswer::Allow, second]);
-        let started = lines
-            .iter()
-            .filter(|line| matches!(line.entry, Entry::ToolCallStarted { .. }));
-        let runs = if words_count == WordsCount::Once {
-            1
-        } else {
-            2
-        };
-        assert_eq!(started.count(), runs);
-    }
+    let scratch = Scratch::new();
+    let setup = self::setup(&scratch, &clock(), WhenAsked::Review);
+    let model = TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)]));
+    let old = self::reviewer(model, Fallback::Refuse);
+    let lines = Running::start(setup, script(&pushes), old).end().await;
+    assert_eq!(answers(&lines), [ReviewAnswer::Allow, ReviewAnswer::Allow]);
+}
+
+#[tokio::test]
+async fn what_the_user_did_not_ask_for_is_refused_with_the_reason_and_the_third_stops_the_model() {
+    let scratch = Scratch::new();
+    let calls = [
+        "echo deploy 1",
+        "echo deploy 2",
+        "echo deploy 3",
+        "echo a command with nothing to decide",
+    ];
+    let reviewer = ruled_reviewer(&[NOT_ASKED_FOR; 3], Fallback::Person);
+    let setup = setup(&scratch, &clock(), WhenAsked::Review);
+    let lines = Running::start(setup, script(&calls), reviewer).end().await;
+
+    assert_eq!(answers(&lines), [ReviewAnswer::Deny; 3]);
+    assert_eq!(started(&lines), 0);
+    let results: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallFinished { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results[0],
+        "Halter did not run this command. It matches the user's rule to ask first (`echo deploy`), \
+         and nothing the user wrote asks for it. Do not try another way to do the same thing. Go \
+         on without it, or tell the user what you need and why."
+    );
+    assert!(
+        results[3].contains("three steps in a row"),
+        "{}",
+        results[3]
+    );
+}
+
+#[tokio::test]
+async fn what_was_asked_for_in_general_waits_for_the_person() {
+    let scratch = Scratch::new();
+    let general = "does: can be put back\nasked: in general";
+    let reviewer = ruled_reviewer(&[general], Fallback::Person);
+    let setup = setup(&scratch, &clock(), WhenAsked::Review);
+    let mut running = Running::start(setup, script(&["echo deploy"]), reviewer);
+    running
+        .line_where(|entry| matches!(entry, Entry::ApprovalReviewed { .. }))
+        .await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let lines = running.end().await;
+    assert_eq!(answers(&lines), [ReviewAnswer::AsksUser]);
+    assert_eq!(started(&lines), 1);
+    let decided = lines.iter().find_map(|line| match &line.entry {
+        Entry::ApprovalDecided { decided_by, .. } => Some(*decided_by),
+        _ => None,
+    });
+    assert_eq!(decided, Some(DecidedBy::Person));
 }
 
 #[tokio::test]
@@ -1602,10 +1673,10 @@ async fn a_switch_to_the_reviewer_and_back_counts_from_the_next_question_on() {
         "git push --force a e",
     ];
     let scratch = Scratch::new();
-    // The switch is to the mode in which words count once and the person answers what is left,
+    // The switch is to the mode in which the table rules and the person answers what is left,
     // whatever the flags that the session began with said of its reviewer.
     let reviewer = reviewer(
-        TestModel::Script(scripted_reviewer(vec![says(ALLOWED), says(ALLOWED)])),
+        TestModel::Script(scripted_reviewer(vec![says(ASKED_FOR), says(ASKED_FOR)])),
         Fallback::Refuse,
     );
     let setup = setup(&scratch, &clock(), WhenAsked::Ask);
@@ -1654,11 +1725,7 @@ async fn a_switch_to_the_reviewer_and_back_counts_from_the_next_question_on() {
     );
     assert_eq!(
         decided("call_3")[..3],
-        [
-            "asked",
-            "reviewed None { reason: QuoteUsedBefore }",
-            "Refused by Person"
-        ]
+        ["asked", "reviewed AsksUser", "Refused by Person"]
     );
     assert_eq!(decided("call_4")[..2], ["asked", "Refused by Person"]);
 }

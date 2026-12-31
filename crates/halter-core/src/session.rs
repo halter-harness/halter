@@ -48,8 +48,9 @@ use crate::approval::{
 };
 use crate::boundary::{Boundary, BoundaryReviewer};
 use crate::call_gate::{
-    CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
-    refused_command, refused_tool_call, scripts_changed,
+    CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD,
+    STOPPED_AFTER_REFUSALS, findings_text, refused_command, refused_tool_call, refused_unasked,
+    scripts_changed,
 };
 use crate::changed_profile::{ChangedProfile, profile_now};
 use crate::checkpoint_store::difference::SnapshotPair;
@@ -97,8 +98,9 @@ use crate::reply_reminder::{Unusable, end_at_last_reply, had_its_reminders};
 use crate::resume::{InDoubt, Step, answer_open_question, last_prompt_number};
 use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
-    Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
-    reviewer_retired, scripts_for_review,
+    Fallback, REVIEW_TIME, ReviewFacts, ReviewForm, Reviewed, Reviewer, has_to_stop, no_answer,
+    quoted_answer, review_request, reviewer_retired, ruled_answer, scripts_for_review,
+    was_ruled_by_the_table,
 };
 use crate::rewind::differences::FileDifferences;
 use crate::rewind::session_changes::SessionChanges;
@@ -120,7 +122,6 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
 use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
-use crate::used_words::WordsCount;
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
@@ -852,6 +853,7 @@ pub(crate) fn session_gate(
         sandbox: setting,
         when_asked,
         refuses_unreadable: false,
+        tells_unreadable: false,
         rules: policy.rules.clone(),
         environment: gate_environment(environment, sandbox),
         grants: granted_uses(sandbox),
@@ -2231,6 +2233,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if ends.is_none() && self.limits.time_left(self.prompt_time()).is_zero() {
                 ends = Some(EndReason::TimeCap);
             }
+            if ends.is_none() && matches!(asked, Asked::Nothing) && has_to_stop(&self.log.lines) {
+                self.refuse(&call.id, STOPPED_AFTER_REFUSALS.to_owned())
+                    .await?;
+                continue;
+            }
             if ends.is_some() {
                 // A question left open for the reviewer is closed first, so the record never
                 // holds a question its call's result does not answer.
@@ -2745,15 +2752,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .review_once(call_id, input, starts, findings, script_files)
                 .await?
             {
-                Reviewed::Answer(answer) => answer,
-                Reviewed::ByPerson(decision) => return Ok((decision, self.answered_by())),
-                Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
+                Said::Answer(answer) => answer,
+                Said::ByPerson(decision) => return Ok((decision, self.answered_by())),
+                Said::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
             },
         };
         match answer {
             ReviewAnswer::Allow => Ok((Decision::Allowed, DecidedBy::Reviewer)),
             ReviewAnswer::Deny => Ok((Decision::Refused, DecidedBy::Reviewer)),
-            ReviewAnswer::None { .. } => self.fallback_answer(call_id, findings).await,
+            ReviewAnswer::AsksUser | ReviewAnswer::None { .. } => {
+                self.fallback_answer(call_id, findings).await
+            }
         }
     }
 
@@ -2765,10 +2774,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// The gate, with who answers now.
     fn gate_now(&self) -> CallGate {
+        let when_asked = self.when_asked();
+        let form = self.review.as_ref().map(|review| review.reviewer.form);
         CallGate {
-            when_asked: self.when_asked(),
+            when_asked,
+            tells_unreadable: when_asked == WhenAsked::Review
+                && form.map(|form| self.review_form(form)) == Some(ReviewForm::TwoAnswers),
             ..self.gate.clone()
         }
+    }
+
+    /// What the reviewer is asked now, when the session was opened to ask it for `form`. A person who
+    /// switched is in the mode `allow`.
+    fn review_form(&self, form: ReviewForm) -> ReviewForm {
+        recorded_when_asked(&self.log.lines).map_or(form, |_| ReviewForm::TwoAnswers)
     }
 
     /// Who answers what the reviewer doesn't, or none when the session has no reviewer. A person who
@@ -2810,12 +2829,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         starts: Starts<'_>,
         findings: &[Finding],
         script_files: &[ScriptFile],
-    ) -> Result<Reviewed, SessionError> {
+    ) -> Result<Said, SessionError> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
         };
-        let switched = recorded_when_asked(&self.log.lines);
-        let words_count = switched.map_or(review.reviewer.words_count, |_| WordsCount::Once);
+        let form = self.review_form(review.reviewer.form);
         let folder = self.workspace.display().to_string();
         let scripts = scripts_for_review(
             &self.workspace,
@@ -2836,19 +2854,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             },
             script_files: &scripts,
         };
-        let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);
+        let request = review_request(&review.reviewer.profile, form, &self.log.lines, &facts);
         let started = self.clock.now();
         // The reviewer's text is not shown as it arrives, so its receiver is dropped.
         let (sink, _deltas) = DeltaSink::channel();
         let call = review.reviewer.model.call(&request, &sink);
         let out_of_time = self.clock.sleep(REVIEW_TIME);
         tokio::pin!(call, out_of_time);
-        let dropped = || (no_answer(NoAnswerReason::Dropped), Vec::new());
-        let (reviewed, (answer, quotes), usage) = loop {
+        let dropped = || Reviewed::unanswered(NoAnswerReason::Dropped);
+        let (said, reviewed, usage) = loop {
             tokio::select! {
                 biased;
                 arrival = self.inbox.next() => match arrival {
-                    Arrival::Cancel => break (Reviewed::Cancelled, dropped(), sink.usage_seen()),
+                    Arrival::Cancel => break (Said::Cancelled, dropped(), sink.usage_seen()),
                     Arrival::Message(kept) => {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
@@ -2858,36 +2876,35 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         // The person wants to answer from now on, this question included.
                         if recorded_when_asked(&self.log.lines) == Some(WhenAsked::Ask) {
                             let answer = no_answer(NoAnswerReason::Dropped);
-                            break (Reviewed::Answer(answer), dropped(), sink.usage_seen());
+                            break (Said::Answer(answer), dropped(), sink.usage_seen());
                         }
                     }
                     Arrival::Decide { call_id: answered, decision } => {
                         if answered == call_id {
-                            break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
+                            break (Said::ByPerson(decision), dropped(), sink.usage_seen());
                         }
                     }
                 },
                 () = &mut out_of_time => {
-                    let answer = no_answer(NoAnswerReason::TimedOut);
-                    break (Reviewed::Answer(answer), (answer, Vec::new()), sink.usage_seen());
+                    let late = Reviewed::unanswered(NoAnswerReason::TimedOut);
+                    break (Said::Answer(late.answer), late, sink.usage_seen());
                 }
                 result = &mut call => {
                     let (answered, usage) = match result {
-                        Ok(reply) => (
-                            quoted_answer(
-                                &reply,
-                                &self.log.lines,
-                                findings,
-                                words_count,
-                            ),
-                            reply.usage.or_else(|| sink.usage_seen()),
-                        ),
+                        Ok(reply) => {
+                            let lines = &self.log.lines;
+                            let answered = match form {
+                                ReviewForm::AllowOrDeny => quoted_answer(&reply, lines, findings),
+                                ReviewForm::TwoAnswers => ruled_answer(&reply, lines, findings),
+                            };
+                            (answered, reply.usage.or_else(|| sink.usage_seen()))
+                        }
                         Err(_) => (
-                            (no_answer(NoAnswerReason::ModelFailed), Vec::new()),
+                            Reviewed::unanswered(NoAnswerReason::ModelFailed),
                             sink.usage_seen(),
                         ),
                     };
-                    break (Reviewed::Answer(answered.0), answered, usage);
+                    break (Said::Answer(answered.answer), answered, usage);
                 }
                 () = self.log.send_one() => {}
             }
@@ -2899,8 +2916,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             call_id: call_id.to_owned(),
             profile: review.reviewer.profile_path.clone(),
             model: profile.model.id.clone(),
-            answer,
-            quotes,
+            answer: reviewed.answer,
+            judgement: reviewed.judgement,
+            quotes: reviewed.quotes,
             usage,
             cost_usd: cost_usd(
                 &usage,
@@ -2910,7 +2928,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             took_ms: millis(self.since(started)),
         };
         self.log.write(&self.clock, entry).await?;
-        Ok(reviewed)
+        Ok(said)
     }
 
     /// Writes the decision a resume carries for `call_id`, and returns what the call was asked
@@ -3018,6 +3036,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         decided_by: DecidedBy,
     ) -> Result<Option<EndReason>, SessionError> {
         let text = match about {
+            AskedAbout::Command
+                if decided_by == DecidedBy::Reviewer && was_ruled_by_the_table(&self.log.lines) =>
+            {
+                refused_unasked(findings)
+            }
             AskedAbout::Command => refused_command(findings, decided_by),
             AskedAbout::ToolCall => refused_tool_call(findings, decided_by),
         };
@@ -4528,7 +4551,7 @@ enum Answer {
 }
 
 /// How a review ended.
-enum Reviewed {
+enum Said {
     /// The reviewer's answer, or its lack of one.
     Answer(ReviewAnswer),
     /// The person answered the question while the review ran.
@@ -4978,7 +5001,7 @@ mod tests {
             .expect("the profile is valid"),
             fallback: Fallback::Person,
             send_files: true,
-            words_count: WordsCount::Always,
+            form: ReviewForm::AllowOrDeny,
         }
     }
 

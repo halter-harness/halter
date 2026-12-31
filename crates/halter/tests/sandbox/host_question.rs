@@ -24,7 +24,7 @@ use halter_core::profile::Profile;
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
-use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::reviewer::{Fallback, ReviewForm, Reviewer};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind_plan::Include;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
@@ -37,7 +37,6 @@ use halter_core::session::{
 };
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
-use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::sync::mpsc::Receiver;
@@ -989,7 +988,7 @@ pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, 
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         fallback: Fallback::Person,
         send_files: true,
-        words_count: WordsCount::Always,
+        form: ReviewForm::AllowOrDeny,
     };
     (reviewer, reviewer_model)
 }

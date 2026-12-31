@@ -375,6 +375,10 @@
           ],
           "format": "double"
         },
+        "judgement": {
+          "description": "The two answers that the ruling comes from, in the mode `allow`. None for a reviewer that\nitself allows or denies, and when it gave no answer.",
+          "$ref": "#/$defs/Judgement"
+        },
         "model": {
           "description": "The model the profile names.",
           "type": "string"
@@ -426,6 +430,19 @@
             "answer": {
               "type": "string",
               "const": "deny"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "description": "The user has to say, by the table that rules on the reviewer's two answers.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "asks_user"
             }
           },
           "required": [
@@ -2027,6 +2044,26 @@
     "ts"
   ],
   "$defs": {
+    "AskedFor": {
+      "description": "How far the user's own words ask for a call.",
+      "oneOf": [
+        {
+          "description": "They ask for this action on this target.",
+          "type": "string",
+          "const": "this"
+        },
+        {
+          "description": "They ask for something that it may serve.",
+          "type": "string",
+          "const": "in_general"
+        },
+        {
+          "description": "They don't ask for it.",
+          "type": "string",
+          "const": "not_at_all"
+        }
+      ]
+    },
     "Block": {
       "description": "One piece of a model's reply.",
       "oneOf": [
@@ -3829,6 +3866,24 @@
         }
       ]
     },
+    "Judgement": {
+      "description": "The two answers about one call, after Halter's checks.",
+      "type": "object",
+      "properties": {
+        "asked": {
+          "description": "How far the user asked for it. `this` only when each quote is in the user's words.",
+          "$ref": "#/$defs/AskedFor"
+        },
+        "does": {
+          "description": "What it does: the more serious of what the reviewer said and what Halter's code found.",
+          "$ref": "#/$defs/WhatItDoes"
+        }
+      },
+      "required": [
+        "does",
+        "asked"
+      ]
+    },
     "KeyPlace": {
       "description": "A place where something looks like a password or a key.",
       "type": "object",
@@ -4702,7 +4757,7 @@
           "const": "quote_not_found"
         },
         {
-          "description": "The reply allowed something that can't be undone with words of the user that already backed\nanother one.",
+          "description": "The reply allowed something that can't be undone with words of the user that already backed\nanother one. A record holds it from a session whose reviewer itself allowed or denied in the\nmode `allow`. Where the table rules, such words ask for the action in general.",
           "type": "string",
           "const": "quote_used_before"
         },
@@ -6440,6 +6495,36 @@
         "cache_read_tokens",
         "cache_write_tokens",
         "output_tokens"
+      ]
+    },
+    "WhatItDoes": {
+      "description": "What a call does, from the least serious to the most.\n\nThe table is stricter with each one, except that opening a place nobody asked for goes to the\nuser and a change nobody asked for is refused.",
+      "oneOf": [
+        {
+          "description": "It only reads.",
+          "type": "string",
+          "const": "only_reads"
+        },
+        {
+          "description": "It opens a folder or a host, or runs one known tool outside the sandbox.",
+          "type": "string",
+          "const": "opens_a_place"
+        },
+        {
+          "description": "It changes something that can be put back.",
+          "type": "string",
+          "const": "can_be_put_back"
+        },
+        {
+          "description": "It does something that nothing brings back, sending a private file out included.",
+          "type": "string",
+          "const": "cannot_be_undone"
+        },
+        {
+          "description": "Nobody can say from what is shown.",
+          "type": "string",
+          "const": "not_clear"
+        }
       ]
     },
     "WhenAsked": {

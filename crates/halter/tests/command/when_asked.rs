@@ -346,12 +346,33 @@ fn name_a_reviewer(scratch: &Scratch) {
     fs::write(&policy, text).unwrap();
 }
 
+#[test]
+fn the_mode_allow_goes_by_the_reviewers_two_answers() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "terraform destroy"})),
+        text("does: can't be undone\nasked: no"),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    name_a_reviewer(&scratch);
+
+    let run = output(scratch.run(TASK, &["--mode", "allow"]));
+
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
 const SHIFT_TAB: &str = "\u{1b}[Z";
 
 #[test]
 fn shift_and_tab_let_the_reviewer_answer_and_the_record_notes_each_switch() {
     let destroy = |call: &str| tool_call(call, "shell", &json!({"command": "terraform destroy"}));
-    let server = ModelServer::start(vec![destroy("call_1"), text("deny"), text("Done.")]);
+    let server = ModelServer::start(vec![
+        destroy("call_1"),
+        text("does: can't be undone\nasked: no"),
+        text("Done."),
+    ]);
     let scratch = Scratch::new(&server.base_url);
     name_a_reviewer(&scratch);
     let mut halter = OnTerminal::start(&scratch);

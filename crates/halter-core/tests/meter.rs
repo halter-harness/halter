@@ -502,6 +502,7 @@ impl Record {
             profile: "/home/example/.halter/reviewer.toml".to_owned(),
             model: "example-reviewer-1".to_owned(),
             answer: halter_core::approval::ReviewAnswer::Allow,
+            judgement: None,
             quotes: vec!["rebuild the example cache".to_owned()],
             usage,
             cost_usd,

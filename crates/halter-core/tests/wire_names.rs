@@ -598,6 +598,7 @@ fn review_answers_are_written_under_answer() {
     for (answer, expected) in [
         (ReviewAnswer::Allow, json!({"answer": "allow"})),
         (ReviewAnswer::Deny, json!({"answer": "deny"})),
+        (ReviewAnswer::AsksUser, json!({"answer": "asks_user"})),
         (
             ReviewAnswer::None {
                 reason: NoAnswerReason::TimedOut,
@@ -638,6 +639,7 @@ fn review_answers_are_written_under_answer() {
         match answer {
             ReviewAnswer::Allow
             | ReviewAnswer::Deny
+            | ReviewAnswer::AsksUser
             | ReviewAnswer::None {
                 reason:
                     NoAnswerReason::TimedOut

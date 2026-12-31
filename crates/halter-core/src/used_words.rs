@@ -5,17 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::approval::{DecidedBy, Decision, Effect, Finding, Question, ReviewAnswer};
 use crate::event::{Entry, Line};
+use crate::judgement::WhatItDoes;
 use crate::review_reply::{around_quote, fold};
 use crate::reviewer::asking_words;
-
-/// How often the same words of the user may back a reviewer's allow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WordsCount {
-    /// Every time.
-    Always,
-    /// Once for an action that can't be undone, and every time for any other.
-    Once,
-}
 
 /// Whether a command stopped for `findings` does something that nothing brings back.
 fn cannot_be_undone(findings: &[Finding]) -> bool {
@@ -70,9 +62,13 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
             Entry::ApprovalRequested { .. } => question = &[],
             Entry::ApprovalReviewed {
                 answer: ReviewAnswer::Allow,
+                judgement,
                 quotes,
                 ..
-            } if cannot_be_undone(question) || may_do_the_same(question, findings) => {
+            } if cannot_be_undone(question)
+                || judgement.is_some_and(|judged| judged.does == WhatItDoes::CannotBeUndone)
+                || may_do_the_same(question, findings) =>
+            {
                 let asked = asked_in(&lines[..at], question);
                 let could_ask: BTreeSet<u64> = asked.keys().copied().collect();
                 for (seq, words) in asked {
@@ -178,6 +174,7 @@ mod tests {
                 profile: "/home/example/.halter/reviewer.toml".to_owned(),
                 model: "example-reviewer-1".to_owned(),
                 answer,
+                judgement: None,
                 quotes: vec![quote.to_owned()],
                 usage: Usage::default(),
                 cost_usd: None,

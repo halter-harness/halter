@@ -180,9 +180,9 @@ mod tests {
     use crate::call_gate::{
         CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_NOT_ASKED_FOR, REFUSED_SCRIPT_CHANGED,
         REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
-        REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        REFUSED_WITH_NOBODY_TO_ASK, STOPPED_AFTER_REFUSALS, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -827,6 +827,14 @@ mod tests {
             (
                 "Refusal by the reviewer",
                 REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of what the user did not ask for",
+                REFUSED_NOT_ASKED_FOR.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal after three refusals in a row",
+                STOPPED_AFTER_REFUSALS.as_bytes().to_vec(),
             ),
             (
                 "Refusal of a credential not granted",

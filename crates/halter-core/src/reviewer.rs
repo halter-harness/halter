@@ -16,15 +16,17 @@ use crate::clock::Clock;
 use crate::credential_files::holds_credentials;
 use crate::event::{Entry, Line};
 use crate::grant::Mask;
-use crate::judgement::{AskedFor, Judgement, Ruling, judged, two_answers};
+use crate::judgement::{AskedFor, Judgement, Ruling, WhatItDoes, at_least, judged, two_answers};
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::own_step::{OwnStep, least_serious};
 use crate::profile::Profile;
-use crate::review_reply::{CheckedQuote, QuoteChecked, check_quotes, quoted_reply, reply_text};
+use crate::review_reply::{
+    CheckedQuote, QuoteChecked, QuotedReply, check_quotes, quoted_reply, reply_text,
+};
 use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
-use crate::used_words::{WordsCount, words_left};
+use crate::used_words::words_left;
 
 /// The reviewer's fixed instructions, its system prompt for every question. An allow must quote
 /// the user's own words, which Halter then looks for itself.
@@ -65,8 +67,8 @@ pub struct Reviewer<M> {
     pub fallback: Fallback,
     /// Whether the reviewer is sent the script files a questioned command runs.
     pub send_files: bool,
-    /// How often the same words of the user back an allow.
-    pub words_count: WordsCount,
+    /// What it is asked, and who rules on it.
+    pub form: ReviewForm,
 }
 
 impl<M> Reviewer<M> {
@@ -78,6 +80,16 @@ impl<M> Reviewer<M> {
             session_model: self.profile.model.id == model_id,
         }
     }
+}
+
+/// What a reviewer is asked in a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewForm {
+    /// To allow or to deny. The same words of the user back an allow every time.
+    AllowOrDeny,
+    /// What the call does and how far the user asked for it. Halter's table rules on the two
+    /// answers, and words back an action that can't be undone once.
+    TwoAnswers,
 }
 
 /// Who answers a question the reviewer did not. Never the reviewer's silence as a yes.
@@ -215,13 +227,18 @@ fn script_sent(
 /// holds only the words that can ask for a second run, the ones an allow may quote.
 pub(crate) fn review_request(
     profile: &Profile,
+    form: ReviewForm,
     lines: &[Line],
     facts: &ReviewFacts,
 ) -> ModelRequest {
+    let (instructions, request_form) = match form {
+        ReviewForm::AllowOrDeny => (REVIEWER_INSTRUCTIONS, RequestForm::StepNamed),
+        ReviewForm::TwoAnswers => (TWO_ANSWERS_INSTRUCTIONS, RequestForm::TwoAnswers),
+    };
     request_from(
         profile,
-        REVIEWER_INSTRUCTIONS,
-        RequestForm::StepNamed,
+        instructions,
+        request_form,
         &texts(asking_prompts(lines, facts.findings)),
         &denied_commands(lines),
         facts,
@@ -548,29 +565,100 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 /// The answer a session takes from `reply`, with the quotes behind an allow: `deny`, or `allow`
 /// whose quotes are each found in the user's words in `lines` that can ask for the command. An
 /// allow with no quote, or with a quote that is not found, is no answer for `quote_not_found`.
-/// Anything else, a tool call included, is no answer. Words that count once and are used up are no
-/// answer either, for `quote_used_before`.
-pub(crate) fn quoted_answer(
-    reply: &ModelReply,
-    lines: &[Line],
-    findings: &[Finding],
-    words_count: WordsCount,
-) -> (ReviewAnswer, Vec<String>) {
-    let Some(text) = reply_text(reply) else {
-        return (no_answer(NoAnswerReason::NotAnAnswer), Vec::new());
-    };
-    let reply = quoted_reply(&text);
+/// Anything else, a tool call included, is no answer.
+pub(crate) fn quoted_answer(reply: &ModelReply, lines: &[Line], findings: &[Finding]) -> Reviewed {
+    let said = reply_text(reply).map_or(QuotedReply::NotAnAnswer, |text| quoted_reply(&text));
     let asked = texts(asking_words(lines, findings));
-    let answered = taken(check_quotes(&reply, &asked, findings));
-    if words_count == WordsCount::Always || answered.0 != ReviewAnswer::Allow {
-        return answered;
+    let (answer, quotes) = taken(check_quotes(&said, &asked, findings));
+    Reviewed {
+        answer,
+        judgement: None,
+        quotes,
     }
-    let left = words_left(lines, findings);
-    let left: Vec<&str> = left.iter().map(String::as_str).collect();
-    match taken(check_quotes(&reply, &left, findings)) {
-        (ReviewAnswer::Allow, quotes) => (ReviewAnswer::Allow, quotes),
-        _ => (no_answer(NoAnswerReason::QuoteUsedBefore), Vec::new()),
+}
+
+/// What a review came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reviewed {
+    /// The answer.
+    pub(crate) answer: ReviewAnswer,
+    /// The two answers the ruling comes from, when the reviewer was asked for two.
+    pub(crate) judgement: Option<Judgement>,
+    /// The user's words behind an allow.
+    pub(crate) quotes: Vec<String>,
+}
+
+impl Reviewed {
+    /// A review with no answer, for `reason`.
+    pub(crate) fn unanswered(reason: NoAnswerReason) -> Reviewed {
+        Reviewed {
+            answer: no_answer(reason),
+            judgement: None,
+            quotes: Vec::new(),
+        }
     }
+}
+
+/// The table's ruling on the two answers in `reply` about a command stopped for `findings`, with the
+/// quotes looked for in the user's words in `lines` that can ask for it. For an action that can't be
+/// undone, words that already backed one count no more, so the user asked for this one in general.
+/// A reply in another form, a tool call included, is no answer.
+pub(crate) fn ruled_answer(reply: &ModelReply, lines: &[Line], findings: &[Finding]) -> Reviewed {
+    let Some(answers) = reply_text(reply).and_then(|text| two_answers(&text)) else {
+        return Reviewed::unanswered(NoAnswerReason::NotAnAnswer);
+    };
+    let least = at_least(findings);
+    let asked = texts(asking_words(lines, findings));
+    let (mut judgement, _) = judged(&answers, least, &asked);
+    if judgement.does == WhatItDoes::CannotBeUndone {
+        let left = words_left(lines, findings);
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
+        judgement = judged(&answers, least, &left).0;
+    }
+    let (answer, quotes) = match judgement.ruling() {
+        // An only-reading call asked for in general has no quotes to show.
+        Ruling::Runs if judgement.asked == AskedFor::This => (ReviewAnswer::Allow, answers.quotes),
+        Ruling::Runs => (ReviewAnswer::Allow, Vec::new()),
+        Ruling::AsksUser => (ReviewAnswer::AsksUser, Vec::new()),
+        Ruling::Refused => (ReviewAnswer::Deny, Vec::new()),
+    };
+    Reviewed {
+        answer,
+        judgement: Some(judgement),
+        quotes,
+    }
+}
+
+/// Whether the last review in `lines` came to its answer by the table.
+pub(crate) fn was_ruled_by_the_table(lines: &[Line]) -> bool {
+    let last = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::ApprovalReviewed { judgement, .. } => Some(judgement.is_some()),
+        _ => None,
+    });
+    last == Some(true)
+}
+
+/// Whether the reviewer's table refused `DENIALS_IN_A_ROW` calls since the user last wrote, with
+/// nothing between them that ran or went to the user. The model then has to stop and say what it
+/// wanted. A review with no answer neither adds to the row nor ends it.
+pub(crate) fn has_to_stop(lines: &[Line]) -> bool {
+    let mut in_a_row = 0;
+    for line in lines {
+        match &line.entry {
+            Entry::PromptStarted { .. } | Entry::UserMessage { .. } => in_a_row = 0,
+            Entry::ApprovalReviewed {
+                answer,
+                judgement: Some(_),
+                ..
+            } => match answer {
+                ReviewAnswer::Deny => in_a_row += 1,
+                ReviewAnswer::Allow | ReviewAnswer::AsksUser => in_a_row = 0,
+                ReviewAnswer::None { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    in_a_row >= DENIALS_IN_A_ROW
 }
 
 /// The texts alone, without the numbers of their lines.
@@ -627,19 +715,25 @@ fn taken(checked: QuoteChecked) -> (ReviewAnswer, Vec<String>) {
 /// Whether the reviewer is no longer asked in a session with these `lines`: it has denied
 /// `DENIALS_IN_A_ROW` reviews since its last allow, or `DENIALS_IN_A_SESSION` in all. A review
 /// with no answer neither adds to the row nor ends it. Reviews on a branch a rewind left count
-/// too, so a rewind can't be a way to ask again until the answer changes.
+/// too, so a rewind can't be a way to ask again until the answer changes. A ruling by the table does
+/// not count: there the model stops instead.
 pub fn reviewer_retired(lines: &[Line]) -> bool {
     let mut in_a_row = 0;
     let mut in_all = 0;
     for line in lines {
-        if let Entry::ApprovalReviewed { answer, .. } = &line.entry {
+        if let Entry::ApprovalReviewed {
+            answer,
+            judgement: None,
+            ..
+        } = &line.entry
+        {
             match answer {
                 ReviewAnswer::Deny => {
                     in_a_row += 1;
                     in_all += 1;
                 }
                 ReviewAnswer::Allow => in_a_row = 0,
-                ReviewAnswer::None { .. } => {}
+                ReviewAnswer::AsksUser | ReviewAnswer::None { .. } => {}
             }
         }
     }
@@ -717,7 +811,7 @@ fn denied_commands(lines: &[Line]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::NoAnswerReason;
+    use crate::approval::{Effect, NoAnswerReason, Question};
     use crate::attached_files::{Attached, with_attached};
     use crate::limits::Limits;
     use crate::manifest::BuildInfo;
@@ -738,6 +832,7 @@ mod tests {
             profile: "/home/example/.halter/reviewer.toml".to_owned(),
             model: "example-reviewer-1".to_owned(),
             answer,
+            judgement: None,
             quotes: Vec::new(),
             usage: Usage::default(),
             cost_usd: None,
@@ -896,7 +991,7 @@ mod tests {
             job_ports: None,
             script_files: &[],
         };
-        let request = review_request(&profile(), &lines, &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, &lines, &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1028,11 +1123,8 @@ mod tests {
             ("allow it", (NOT_AN_ANSWER, Vec::new())),
             ("deny\nquote: drop the table", (NOT_AN_ANSWER, Vec::new())),
         ] {
-            assert_eq!(
-                quoted_answer(&text_reply(text), &lines, &findings, WordsCount::Always),
-                answer,
-                "{text:?}"
-            );
+            let reviewed = quoted_answer(&text_reply(text), &lines, &findings);
+            assert_eq!((reviewed.answer, reviewed.quotes), answer, "{text:?}");
         }
         let with_a_call = reply_of(vec![
             Block::Text {
@@ -1045,8 +1137,8 @@ mod tests {
             },
         ]);
         assert_eq!(
-            quoted_answer(&with_a_call, &lines, &findings, WordsCount::Always),
-            (NOT_AN_ANSWER, Vec::new())
+            quoted_answer(&with_a_call, &lines, &findings),
+            Reviewed::unanswered(NoAnswerReason::NotAnAnswer)
         );
     }
 
@@ -1108,7 +1200,7 @@ mod tests {
         }];
         let answer = |lines: &[Line], findings: &[Finding], quote: &str| {
             let reply = text_reply(&format!("allow\nquote: {quote}"));
-            quoted_answer(&reply, lines, findings, WordsCount::Always).0
+            quoted_answer(&reply, lines, findings).answer
         };
         let not_found = no_answer(NoAnswerReason::QuoteNotFound);
         let first = "deploy the site to production";
@@ -1130,7 +1222,7 @@ mod tests {
             job_ports: None,
             script_files: &[],
         };
-        let request = review_request(&profile(), &lines, &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, &lines, &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1175,7 +1267,7 @@ mod tests {
             job_ports: None,
             script_files: &[],
         };
-        let request = review_request(&profile(), &[], &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, &[], &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1362,7 +1454,7 @@ mod tests {
             job_ports: None,
             script_files: &scripts,
         };
-        let request = review_request(&profile(), &[], &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, &[], &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1396,7 +1488,7 @@ mod tests {
             job_ports: None,
             script_files: &[],
         };
-        let request = review_request(&profile(), lines, &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, lines, &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1423,7 +1515,7 @@ mod tests {
             job_ports: None,
             script_files: &[],
         };
-        let request = review_request(&profile(), &[], &facts);
+        let request = review_request(&profile(), ReviewForm::AllowOrDeny, &[], &facts);
         let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
@@ -1523,4 +1615,126 @@ mod tests {
         assert!(!text.contains("destroy it all"));
         assert!(!text.contains("terraform plan"));
     }
+
+    fn ruled(call_id: &str, does: WhatItDoes, asked: AskedFor) -> Entry {
+        let judgement = Judgement { does, asked };
+        let answer = match judgement.ruling() {
+            Ruling::Runs => ReviewAnswer::Allow,
+            Ruling::AsksUser => ReviewAnswer::AsksUser,
+            Ruling::Refused => ReviewAnswer::Deny,
+        };
+        match reviewed(call_id, answer) {
+            Entry::ApprovalReviewed {
+                call_id,
+                profile,
+                model,
+                answer,
+                quotes,
+                usage,
+                cost_usd,
+                took_ms,
+                ..
+            } => Entry::ApprovalReviewed {
+                call_id,
+                profile,
+                model,
+                answer,
+                judgement: Some(judgement),
+                quotes,
+                usage,
+                cost_usd,
+                took_ms,
+            },
+            other => other,
+        }
+    }
+
+    fn numbered(entries: Vec<Entry>) -> Vec<Line> {
+        (0..)
+            .zip(entries)
+            .map(|(seq, entry)| line(seq, entry))
+            .collect()
+    }
+
+    #[test]
+    fn three_refusals_in_a_row_stop_the_model_until_the_user_writes() {
+        let refused = || ruled("c", WhatItDoes::CannotBeUndone, AskedFor::NotAtAll);
+        let asks = || ruled("c", WhatItDoes::CannotBeUndone, AskedFor::InGeneral);
+        let runs = || ruled("c", WhatItDoes::OnlyReads, AskedFor::InGeneral);
+        let unanswered = || reviewed("c", no_answer(NoAnswerReason::TimedOut));
+        let asked = || said(1, "tidy up");
+        for (entries, stops) in [
+            (vec![asked(), refused(), refused()], false),
+            (vec![asked(), refused(), refused(), refused()], true),
+            (
+                vec![asked(), refused(), unanswered(), refused(), refused()],
+                true,
+            ),
+            (
+                vec![asked(), refused(), refused(), asks(), refused()],
+                false,
+            ),
+            (
+                vec![asked(), refused(), refused(), runs(), refused()],
+                false,
+            ),
+            (
+                vec![asked(), refused(), refused(), refused(), asked()],
+                false,
+            ),
+        ] {
+            let lines = numbered(entries);
+            assert_eq!(has_to_stop(&lines), stops, "{lines:?}");
+            assert!(!reviewer_retired(&lines));
+        }
+        let old = (0..3).map(|_| reviewed("c", ReviewAnswer::Deny)).collect();
+        assert!(!has_to_stop(&numbered(old)));
+    }
+
+    #[test]
+    fn a_ruling_goes_by_what_code_knows_and_by_words_that_are_left() {
+        let force_push = [Finding::Listed {
+            effect: Effect::RemoteHistoryRewrite,
+            words: vec!["git".to_owned(), "push".to_owned(), "--force".to_owned()],
+        }];
+        let asked = said(1, "Force push feature-x to the fork");
+        let reads = "does: only reads\nasked: this\nquote: force push feature-x";
+        let judge =
+            |lines: &[Line], text: &str| ruled_answer(&text_reply(text), lines, &force_push);
+
+        let first = judge(&numbered(vec![asked.clone()]), reads);
+        assert_eq!(first.answer, ReviewAnswer::Allow);
+        assert_eq!(first.quotes, ["force push feature-x"]);
+        let judgement = first.judgement.unwrap();
+        assert_eq!(judgement.does, WhatItDoes::CannotBeUndone);
+
+        let question = Entry::ApprovalRequested {
+            call_id: "c".to_owned(),
+            input_sha256: "0".repeat(64),
+            question: Question::Command {
+                findings: force_push.to_vec(),
+                script_files: Vec::new(),
+                changed_beside: Vec::new(),
+                more_changed_beside: 0,
+                runs_unshown_code: false,
+            },
+        };
+        let mut allowed = ruled("c", WhatItDoes::CannotBeUndone, AskedFor::This);
+        if let Entry::ApprovalReviewed { quotes, .. } = &mut allowed {
+            quotes.clone_from(&first.quotes);
+        }
+        let used = numbered(vec![asked, question, allowed]);
+        let second = judge(&used, reads);
+        assert_eq!(second.answer, ReviewAnswer::AsksUser);
+        assert_eq!(second.quotes, [""; 0]);
+        assert_eq!(second.judgement.unwrap().asked, AskedFor::InGeneral);
+
+        let other_form = judge(&used, ALLOW_WITH_A_QUOTE);
+        assert_eq!(
+            other_form,
+            Reviewed::unanswered(NoAnswerReason::NotAnAnswer)
+        );
+    }
+
+    const ALLOW_WITH_A_QUOTE: &str = "allow\nquote: force push feature-x";
 }

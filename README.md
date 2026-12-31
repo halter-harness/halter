@@ -447,7 +447,17 @@ For `--mode allow`, name the reviewer's profile in `$HALTER_HOME/policy.toml`, o
 profile = "~/.halter/reviewer.toml"
 ```
 
-The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. An allow has to quote your words. With `--mode allow` those words count once for a command on Halter's list of destructive ones: "force push feature-x" backs one forced push, and the next one comes to you. So does the second of two that one message asks for, and one after a forced push that you allowed yourself. A question it doesn't answer goes to you, or waits in a headless run; `--nobody-there refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model. It judges commands only: a question about a tool of an MCP server goes to you, waits or is refused in the same way.
+The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers two questions: what the command does, and whether you asked for it. It has to quote your words for the second. Halter's own table then decides:
+
+| What the command does | You asked for this | Only in general | You did not ask |
+|---|---|---|---|
+| Only reads | runs | runs | asks you |
+| Opens a folder or a host, or runs one known tool outside the sandbox | runs | asks you | asks you |
+| Changes something that can be put back | runs | asks you | refused |
+| Can't be undone | runs once | asks you | refused |
+| Isn't clear | asks you | asks you | refused |
+
+A reviewer can call a command more serious than Halter's own checks do, and never less. A quote that is not in your messages counts as asking only in general. "Runs once" means that "force push feature-x" backs one forced push, and the next one comes to you. So does the second of two that one message asks for, and one after a forced push that you allowed yourself. After a refusal the model is told why. After three in a row nothing more runs until you write again. When the reviewer gives no answer in time, the question goes to you. A question for you waits in a headless run; `--nobody-there refuse` refuses it instead. The older `--when-asked review` asks the reviewer only to allow or deny. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model. It judges commands only: a question about a tool of an MCP server goes to you, waits or is refused in the same way.
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. `n` keeps it refused for as long, and Halter doesn't ask about it again. With `--when-asked refuse` or `review,refuse` it doesn't ask: the host stays refused and the work goes on. To allow it in every session, add it under Allowed hosts in `/settings`, which writes it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 

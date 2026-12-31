@@ -38,6 +38,16 @@ pub(crate) const REFUSED_BY_THE_REVIEWER: &str = "Halter did not run this comman
 {finding}, and the reviewer the user chose refused it. Do not try another way to do the same \
 thing; tell the user what you wanted to do.";
 
+/// The result of a call that the reviewer's table refused. `{finding}` is filled in.
+pub(crate) const REFUSED_NOT_ASKED_FOR: &str = "Halter did not run this command. It {finding}, \
+and nothing the user wrote asks for it. Do not try another way to do the same thing. Go on \
+without it, or tell the user what you need and why.";
+
+/// The result of each call after the table refused several in a row, until the user writes again.
+pub(crate) const STOPPED_AFTER_REFUSALS: &str = "Halter did not run this call. It refused three \
+steps in a row that the user did not ask for, so nothing more runs until they write again. Stop \
+now, and tell the user what you wanted to do and why.";
+
 /// The result of a call that lists a credential the session was not granted. `{name}` is
 /// filled in.
 pub(crate) const REFUSED_UNKNOWN_GRANT: &str = "Halter did not run this command. Its call \
@@ -151,6 +161,9 @@ pub(crate) struct CallGate {
     /// Whether an unreadable command is refused under the refuse setting in `outside` too, as for a
     /// helper of a session that asks about it.
     pub(crate) refuses_unreadable: bool,
+    /// Whether a command that needs a decision for another reason also says that it can't be read,
+    /// since the table rules on that.
+    pub(crate) tells_unreadable: bool,
     pub(crate) rules: Vec<SourcedRule>,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
@@ -244,7 +257,12 @@ impl CallGate {
             }
             Verdict::Findings { findings } => findings,
         };
-        let unreadable_asks = self.asks_about_unreadable();
+        let needs_a_decision = !asked.is_empty()
+            || findings
+                .iter()
+                .any(|finding| !matches!(finding, Finding::Unreadable { .. }));
+        let unreadable_asks =
+            self.asks_about_unreadable() || (self.tells_unreadable && needs_a_decision);
         asked.extend(
             findings.into_iter().filter(|finding| {
                 unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
@@ -349,6 +367,11 @@ pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> St
         }
     };
     refusal(template, findings)
+}
+
+/// The result of a shell call that the table refused for `findings`, since nobody asked for it.
+pub(crate) fn refused_unasked(findings: &[Finding]) -> String {
+    refusal(REFUSED_NOT_ASKED_FOR, findings)
 }
 
 /// The result of a call to another tool that `decided_by` refused for `findings`.
@@ -502,6 +525,7 @@ mod tests {
             sandbox,
             when_asked,
             refuses_unreadable: false,
+            tells_unreadable: false,
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),
@@ -970,6 +994,29 @@ mod tests {
                 "{command} {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_command_with_a_credential_says_that_it_can_t_be_read_where_the_table_rules() {
+        let mut gate = granted(&[("EX_KEY", GrantUse::Ask)]);
+        gate.tells_unreadable = true;
+        let ask = |command: &str, names: &[&str]| {
+            gate.check(command, &listed(names), &Earlier::default())
+        };
+        let key = Finding::Grant {
+            name: "EX_KEY".to_owned(),
+        };
+        let unreadable = Finding::Unreadable {
+            reason: UnreadableReason::WordNotLiteral,
+        };
+        assert_eq!(
+            ask("terraform $verb", &["EX_KEY"]),
+            GateStep::Ask(vec![key.clone(), unreadable])
+        );
+        assert_eq!(ask("terraform $verb", &[]), GateStep::Run);
+        gate.tells_unreadable = false;
+        let asked = gate.check("terraform $verb", &listed(&["EX_KEY"]), &Earlier::default());
+        assert_eq!(asked, GateStep::Ask(vec![key]));
     }
 
     #[test]

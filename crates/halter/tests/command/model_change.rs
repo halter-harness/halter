@@ -198,7 +198,7 @@ fn allow_mode_goes_on_with_another_model_which_the_user_hears_is_the_reviewer_to
     let server = ModelServer::start(vec![
         text("The dates are fixed."),
         tool_call("c1", "shell", &destroy),
-        text("deny"),
+        text("does: can't be undone\nasked: no"),
         text("Done."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);

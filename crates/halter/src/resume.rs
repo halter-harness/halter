@@ -50,8 +50,8 @@ use crate::prompt_text::read_prompt;
 use crate::push_setup::push_for_a_resume;
 use crate::resumed_skills::{ResumedSkills, skills_for_a_resume};
 use crate::reviewer_choice::{
-    fallback, hidden_keys, or_one_to_switch_to, reviewer, reviewer_warnings, warn_about_reviewer,
-    words_count,
+    fallback, hidden_keys, or_one_to_switch_to, review_form, reviewer, reviewer_warnings,
+    warn_about_reviewer,
 };
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
@@ -448,11 +448,8 @@ pub(crate) fn who_answers(
         session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
-    let words_count = words_count(when_asked);
-    let reviewer = reviewer.map(|reviewer| Reviewer {
-        words_count,
-        ..reviewer
-    });
+    let form = review_form(when_asked);
+    let reviewer = reviewer.map(|reviewer| Reviewer { form, ..reviewer });
     Ok((setting, reviewer))
 }
 

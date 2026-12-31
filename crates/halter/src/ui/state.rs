@@ -3330,7 +3330,8 @@ impl State {
             }
             | ReviewAnswer::Allow
             | ReviewAnswer::Deny => {}
-            ReviewAnswer::None {
+            ReviewAnswer::AsksUser
+            | ReviewAnswer::None {
                 reason:
                     NoAnswerReason::TimedOut
                     | NoAnswerReason::ModelFailed

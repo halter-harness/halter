@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 use halter_core::approval::{Decision, Finding, Question};
 use halter_core::grant_use::GrantUse;
 use halter_core::resume::{ResumeDecision, reopen};
-use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::reviewer::{Fallback, ReviewForm, Reviewer};
 use halter_core::session::{OpenSessionHandle, SessionError};
-use halter_core::used_words::WordsCount;
 
 use super::*;
 
@@ -417,7 +416,7 @@ pub(super) fn reviewer(fallback: Fallback) -> Reviewer<ScriptedModel> {
         profile: Profile::from_toml(PROFILE).unwrap(),
         fallback,
         send_files: true,
-        words_count: WordsCount::Always,
+        form: ReviewForm::AllowOrDeny,
     }
 }
 

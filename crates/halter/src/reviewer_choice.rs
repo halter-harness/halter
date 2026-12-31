@@ -7,8 +7,7 @@ use halter_core::manifest::ProfileDefaults;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::{OnlyLocal, Policy, ReviewSettings};
 use halter_core::profile::Profile;
-use halter_core::reviewer::{Fallback, Reviewer};
-use halter_core::used_words::WordsCount;
+use halter_core::reviewer::{Fallback, ReviewForm, Reviewer};
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 
@@ -47,12 +46,12 @@ pub(crate) fn fallback(flag: Option<WhoAnswers>, person: &PersonAt) -> Fallback 
     }
 }
 
-/// How often the user's words back an allow of the reviewer: once for what can't be undone in the
-/// mode `allow`, and every time where the older setting named it.
-pub(crate) fn words_count(flag: Option<WhoAnswers>) -> WordsCount {
+/// What the reviewer is asked: two questions that Halter's table rules on in the mode `allow`, and to
+/// allow or deny where the older setting named it.
+pub(crate) fn review_form(flag: Option<WhoAnswers>) -> ReviewForm {
     match flag {
-        Some(WhoAnswers::Mode(..)) => WordsCount::Once,
-        Some(WhoAnswers::WhenAsked(_)) | None => WordsCount::Always,
+        Some(WhoAnswers::Mode(..)) => ReviewForm::TwoAnswers,
+        Some(WhoAnswers::WhenAsked(_)) | None => ReviewForm::AllowOrDeny,
     }
 }
 
@@ -109,7 +108,7 @@ fn named_reviewer(
         profile,
         fallback,
         send_files: review.send_files,
-        words_count: WordsCount::Always,
+        form: ReviewForm::AllowOrDeny,
     })
 }
 
@@ -382,12 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn words_count_once_only_in_the_mode_allow() {
+    fn the_table_rules_only_in_the_mode_allow() {
         let mode = WhoAnswers::Mode(Mode::Allow, NobodyThere::Wait);
         let old = WhoAnswers::WhenAsked(WhenAskedChoice::Review);
-        assert_eq!(words_count(Some(mode)), WordsCount::Once);
-        assert_eq!(words_count(Some(old)), WordsCount::Always);
-        assert_eq!(words_count(None), WordsCount::Always);
+        assert_eq!(review_form(Some(mode)), ReviewForm::TwoAnswers);
+        assert_eq!(review_form(Some(old)), ReviewForm::AllowOrDeny);
+        assert_eq!(review_form(None), ReviewForm::AllowOrDeny);
     }
 
     #[test]

@@ -243,6 +243,8 @@ pub enum ReviewAnswer {
     Allow,
     /// Don't run the command.
     Deny,
+    /// The user has to say, by the table that rules on the reviewer's two answers.
+    AsksUser,
     /// No answer, so the question goes to the session's fallback.
     None {
         /// Why there was no answer.
@@ -263,7 +265,8 @@ pub enum NoAnswerReason {
     /// The reply allowed with no quote, or with a quote that is not in the user's words.
     QuoteNotFound,
     /// The reply allowed something that can't be undone with words of the user that already backed
-    /// another one.
+    /// another one. A record holds it from a session whose reviewer itself allowed or denied in the
+    /// mode `allow`. Where the table rules, such words ask for the action in general.
     QuoteUsedBefore,
     /// The review was dropped before it ended: the prompt was stopped, or the person answered
     /// first.

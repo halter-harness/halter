@@ -10,6 +10,7 @@ use halter_core::event::{
 };
 use halter_core::helper_run::HelperOutcome;
 use halter_core::inspection::{Broken, Fault, left_changed};
+use halter_core::judgement::{AskedFor, Judgement, Ruling, WhatItDoes};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -43,13 +44,7 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         }
         Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
         Entry::ApprovalRequested { question, .. } => approval_requested(question),
-        Entry::ApprovalReviewed {
-            model,
-            answer,
-            quotes,
-            took_ms,
-            ..
-        } => approval_reviewed(model, *answer, quotes, *took_ms),
+        Entry::ApprovalReviewed { .. } => return review_line(&line.entry),
         Entry::ApprovalDecided {
             decision,
             decided_by,
@@ -128,6 +123,25 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+/// What a reviewer answered about a command. None for any other entry.
+fn review_line(entry: &Entry) -> Option<String> {
+    let Entry::ApprovalReviewed {
+        model,
+        answer,
+        judgement,
+        quotes,
+        took_ms,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    Some(match judgement {
+        Some(judgement) => approval_ruled(model, *judgement, quotes, *took_ms),
+        None => approval_reviewed(model, *answer, quotes, *took_ms),
+    })
 }
 
 /// The start of a background job, with its ports and its command, or its end. None for any other
@@ -622,17 +636,50 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
     }
 }
 
+/// The reviewer's two answers, with what the table makes of them.
+fn approval_ruled(model: &str, judgement: Judgement, quotes: &[String], took_ms: u64) -> String {
+    let does = match judgement.does {
+        WhatItDoes::OnlyReads => "only reads",
+        WhatItDoes::OpensAPlace => "opens a place outside the sandbox",
+        WhatItDoes::CanBePutBack => "changes something that can be put back",
+        WhatItDoes::CannotBeUndone => "can't be undone",
+        WhatItDoes::NotClear => "isn't clear",
+    };
+    let asked = match judgement.asked {
+        AskedFor::This => "you asked for this",
+        AskedFor::InGeneral => "you asked for it only in general",
+        AskedFor::NotAtAll => "you did not ask for it",
+    };
+    let ruling = match judgement.ruling() {
+        Ruling::Runs => "It runs",
+        Ruling::AsksUser => "You decide",
+        Ruling::Refused => "It is refused",
+    };
+    format!(
+        "  reviewer {}: it {does}, and {asked}{}, after {:.1} s. {ruling}\n",
+        shown(model),
+        quoting(quotes),
+        seconds(took_ms)
+    )
+}
+
+/// The user's words that back an answer, or nothing when there are none.
+fn quoting(quotes: &[String]) -> String {
+    if quotes.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = quotes
+        .iter()
+        .map(|quote| format!("\"{}\"", shown(quote)))
+        .collect();
+    format!(", quoting {}", each.join(", "))
+}
+
 fn approval_reviewed(model: &str, answer: ReviewAnswer, quotes: &[String], took_ms: u64) -> String {
     let said = match answer {
-        ReviewAnswer::Allow if quotes.is_empty() => "allow".to_owned(),
-        ReviewAnswer::Allow => {
-            let each: Vec<String> = quotes
-                .iter()
-                .map(|quote| format!("\"{}\"", shown(quote)))
-                .collect();
-            format!("allow, quoting {}", each.join(", "))
-        }
+        ReviewAnswer::Allow => format!("allow{}", quoting(quotes)),
         ReviewAnswer::Deny => "deny".to_owned(),
+        ReviewAnswer::AsksUser => "that you should say".to_owned(),
         ReviewAnswer::None { reason } => format!("no answer, {}", wire_name(&reason)),
     };
     format!(
@@ -1156,6 +1203,32 @@ mod tests {
             "  reviewer review-model said no answer, timed_out after 30.0 s\n"
         );
         assert_eq!(
+            approval_ruled(
+                "review-model",
+                Judgement {
+                    does: WhatItDoes::CannotBeUndone,
+                    asked: AskedFor::This,
+                },
+                &["drop the table".to_owned()],
+                1_500
+            ),
+            "  reviewer review-model: it can't be undone, and you asked for this, quoting \"drop the \
+             table\", after 1.5 s. It runs\n"
+        );
+        assert_eq!(
+            approval_ruled(
+                "review-model",
+                Judgement {
+                    does: WhatItDoes::OpensAPlace,
+                    asked: AskedFor::NotAtAll,
+                },
+                &[],
+                500
+            ),
+            "  reviewer review-model: it opens a place outside the sandbox, and you did not ask for \
+             it, after 0.5 s. You decide\n"
+        );
+        assert_eq!(
             approval_reviewed("review-model", ReviewAnswer::Allow, &[], 0),
             "  reviewer review-model said allow after 0.0 s\n"
         );
@@ -1167,6 +1240,29 @@ mod tests {
             approval_reviewed("review-model", ReviewAnswer::Allow, &quotes, 2_000),
             "  reviewer review-model said allow, quoting \"drop the cache table\", \
              \"then rebuild\\u{7} it\" after 2.0 s\n"
+        );
+    }
+
+    #[test]
+    fn a_review_is_told_by_its_ruling_when_it_has_one() {
+        let mut review = serde_json::json!({
+            "seq": 8, "parent": 7, "ts": "2027-01-10T09:00:00.000Z", "type": "approval_reviewed",
+            "call_id": "call_1", "profile": "reviewer.toml", "model": "review-model",
+            "answer": "allow", "took_ms": 1500, "cost_usd": null,
+            "usage": {
+                "input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 1,
+            },
+        });
+        let told =
+            |review: &Value| render(&[], &serde_json::from_value(review.clone()).unwrap()).unwrap();
+        assert_eq!(
+            told(&review),
+            "  reviewer review-model said allow after 1.5 s\n"
+        );
+        review["judgement"] = serde_json::json!({"does": "only_reads", "asked": "this"});
+        assert_eq!(
+            told(&review),
+            "  reviewer review-model: it only reads, and you asked for this, after 1.5 s. It runs\n"
         );
     }
 

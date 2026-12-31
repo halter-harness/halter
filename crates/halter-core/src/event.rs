@@ -18,6 +18,7 @@ use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHo
 use crate::helper_run::{HelperOutcome, HelperRole};
 use crate::inspection::{DroppedFault, Fault, TaskPoint};
 use crate::job_ending::JobEnding;
+use crate::judgement::Judgement;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::message_file::MessageFile;
@@ -313,6 +314,11 @@ pub enum Entry {
         /// What the reviewer said.
         #[serde(flatten)]
         answer: ReviewAnswer,
+        /// The two answers that the ruling comes from, in the mode `allow`. None for a reviewer that
+        /// itself allows or denies, and when it gave no answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Judgement")]
+        judgement: Option<Judgement>,
         /// The user's words an allow quoted, as the reviewer gave them. Empty for any other
         /// answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
