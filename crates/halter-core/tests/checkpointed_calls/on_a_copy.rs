@@ -21,8 +21,8 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
-    DONE, Running, Scratch, clock, close, edit, finished, model, no_checkpoint, open, reply, said,
-    say, send, shell, start, started, stopped, within_3_seconds,
+    DONE, Running, Scratch, clock, close, edit, finished, hold, model, no_checkpoint, open, reply,
+    said, say, send, shell, start, started, stopped, within_3_seconds,
 };
 
 /// What a copy says after its first group, when more are to come.
@@ -546,10 +546,18 @@ async fn a_rewind_does_not_wait_long_for_the_whole_copy() {
 #[tokio::test]
 async fn a_snapshot_does_not_wait_for_a_copy_that_was_not_whole_before() {
     let scratch = Scratch::watched();
-    // It says so again and again, since it goes on while the snapshot finds it gone.
-    scratch.copying(&BEGUN.replacen("echo", "exec yes", 1));
+    // Once the snapshot finds it gone, it says that it begins until the next snapshot goes on top.
+    // It can't know when Halter has heard of that, and saying it all along keeps a machine busy.
+    let (_, wait) = hold(&scratch);
+    scratch.copying(&format!(
+        "{BEGUN}\n{wait}\nuntil [ -e on_top ]; do {BEGUN}; done\nexec sleep 100"
+    ));
     let clock = clock();
-    let running = start_losing_track(&scratch, &clock).await;
+    scratch.fail(3, &CheckpointFailure::TimedOut);
+    scratch.answer(4, &format!("echo > hold\n{NO_COPY}"));
+    scratch.answer(5, r#"touch on_top; echo '{"answer":{"Ok":"snapshot 5"}}'"#);
+    let script = vec![vec![shell("call_1", "true"), shell("call_2", "true")]];
+    let running = scratch.start(&clock, script).await;
 
     let lines = end_while_copying(running, &clock).await;
 
