@@ -211,6 +211,9 @@ mod tests {
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
+    use crate::sandbox::blocked_files::{
+        BLOCKED_HIDDEN_LINE, BLOCKED_OUTSIDE_LINE, BLOCKED_READ_ONLY_LINE, MAYBE_BLOCKED_LINE,
+    };
     use crate::session_skills::{
         SKILLS_CHANGED_CLOSE, SKILLS_CHANGED_OPEN, SKILLS_NOW_OFF, SKILLS_NOW_ON,
     };
@@ -356,12 +359,31 @@ mod tests {
                 ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
             ),
         ]);
+        texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
         texts.extend(check_texts());
         texts
+    }
+
+    /// The lines about files that the sandbox closed to a command.
+    fn blocked_file_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            (
+                "Line naming a file outside the writable folders",
+                BLOCKED_OUTSIDE_LINE,
+            ),
+            ("Line naming a read-only file", BLOCKED_READ_ONLY_LINE),
+            ("Line naming a hidden file", BLOCKED_HIDDEN_LINE),
+            (
+                "Line for an error that may be the sandbox's",
+                MAYBE_BLOCKED_LINE,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
     }
 
     /// The texts of a session with a check of the user's.
