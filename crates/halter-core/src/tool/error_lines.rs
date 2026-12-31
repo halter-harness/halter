@@ -120,7 +120,7 @@ fn names_an_error(line: &str) -> bool {
 }
 
 /// `line` without the terminal codes that set a colour, whose letters would stick to its words.
-fn without_colours(line: &str) -> String {
+pub(crate) fn without_colours(line: &str) -> String {
     let mut pieces = line.split("\u{1b}[");
     let mut text = pieces.next().unwrap_or_default().to_owned();
     for piece in pieces {
