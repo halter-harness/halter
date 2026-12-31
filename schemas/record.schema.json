@@ -3073,6 +3073,44 @@
         "granted"
       ]
     },
+    "Erased": {
+      "description": "The commits that a forced push takes off a branch.",
+      "type": "object",
+      "properties": {
+        "commits": {
+          "description": "How many there are, or 0 when GitHub could not say since the branches share no commit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "others": {
+          "description": "Those who wrote them, beside the user.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "titles": {
+          "description": "The first lines of some of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "without_author": {
+          "description": "How many of them GitHub gave no author for.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "commits",
+        "titles",
+        "others",
+        "without_author"
+      ]
+    },
     "Extensions": {
       "description": "The extensions of one session. Each list is left out of the line when it is empty.",
       "type": "object",
@@ -3483,6 +3521,20 @@
           ]
         },
         {
+          "description": "The call would push a branch to GitHub.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "pushes"
+            }
+          },
+          "$ref": "#/$defs/PushFacts",
+          "required": [
+            "finding"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {
@@ -3756,6 +3808,24 @@
         }
       ]
     },
+    "KeyPlace": {
+      "description": "A place where something looks like a password or a key.",
+      "type": "object",
+      "properties": {
+        "place": {
+          "description": "The file, or the commit whose message it is.",
+          "type": "string"
+        },
+        "what": {
+          "description": "What it looks like, such as `a GitHub token`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "place",
+        "what"
+      ]
+    },
     "LargestPart": {
       "description": "The part of a request that takes the most room in it.",
       "type": "object",
@@ -3937,6 +4007,35 @@
       ],
       "required": [
         "path"
+      ]
+    },
+    "LeftOut": {
+      "description": "How many places were found beside those that a list names.",
+      "type": "object",
+      "properties": {
+        "ci_files": {
+          "description": "Of the files that a CI server goes by.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "may_hold_keys": {
+          "description": "Of the places where something looks like a password or a key.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "not_searched": {
+          "description": "Of the files that are too large to search.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ci_files",
+        "may_hold_keys",
+        "not_searched"
       ]
     },
     "Limits": {
@@ -5236,6 +5335,94 @@
       "required": [
         "provider",
         "message"
+      ]
+    },
+    "PushFacts": {
+      "description": "What Halter found out about a push before anything is sent.",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "The branch, which has the same name in the project and on GitHub.",
+          "type": "string"
+        },
+        "ci_files": {
+          "description": "The files that a CI server goes by and that the push changes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commit": {
+          "description": "The commit that the branch would be at.",
+          "type": "string"
+        },
+        "commits": {
+          "description": "How many commits GitHub does not have yet.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "erases": {
+          "description": "What a forced push takes off the branch, or none when it only adds to it.",
+          "$ref": "#/$defs/Erased"
+        },
+        "is_main_branch": {
+          "description": "Whether it is the project's main branch.",
+          "type": "boolean"
+        },
+        "is_new_branch": {
+          "description": "Whether GitHub has no such branch yet.",
+          "type": "boolean"
+        },
+        "left_out": {
+          "description": "How many places the lists above leave out.",
+          "$ref": "#/$defs/LeftOut"
+        },
+        "lfs_pointers": {
+          "description": "How many files are kept by Git LFS, which the push does not send.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "may_hold_keys": {
+          "description": "Where something looks like a password or a key.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyPlace"
+          }
+        },
+        "not_searched": {
+          "description": "The files that are too large to search for keys.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repository": {
+          "description": "The repository on GitHub, such as `acme/shop`.",
+          "type": "string"
+        },
+        "titles": {
+          "description": "The first lines of the newest of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "repository",
+        "branch",
+        "commit",
+        "commits",
+        "titles",
+        "is_new_branch",
+        "is_main_branch",
+        "ci_files",
+        "may_hold_keys",
+        "not_searched",
+        "lfs_pointers",
+        "left_out"
       ]
     },
     "Question": {

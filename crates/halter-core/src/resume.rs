@@ -1232,6 +1232,22 @@ fn real_target(given: &Path) -> Option<PathBuf> {
     Some(folder.join(given.file_name()?))
 }
 
+/// Whether `decision`, given as a stopped session goes on, allows the call to the tool `asked`
+/// that its record `lines` wait on. The session needs the tool then, even when nobody can be asked any more.
+pub fn allows_an_open_call(asked: &str, lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
+    decision.is_some_and(|given| {
+        given.decision == Decision::Allowed
+            && lines.iter().any(|line| match &line.entry {
+                Entry::ApprovalRequested {
+                    call_id,
+                    question: Question::ToolCall { name, .. },
+                    ..
+                } => name == asked && *call_id == given.call_id,
+                _ => false,
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -2461,6 +2477,35 @@ mod tests {
             matches!(&step, Step::CloseCalls { in_doubt: None, not_started, .. } if not_started.is_empty()),
             "{step:?}"
         );
+    }
+
+    #[test]
+    fn a_tool_is_needed_for_a_yes_to_the_open_call_to_it_alone() {
+        let asks_about = |call_id: &str, name: &str| Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: "0".repeat(64),
+            question: Question::ToolCall {
+                name: name.to_owned(),
+                server: None,
+                findings: vec![Finding::ToolAsks],
+            },
+        };
+        let record = lines(vec![
+            asks_about("call_1", "copy"),
+            asks_about("call_2", "push"),
+        ]);
+        let allows = |asked: &str, call_id: &str, decision: Decision| {
+            let given = ResumeDecision {
+                call_id: call_id.to_owned(),
+                decision,
+            };
+            allows_an_open_call(asked, &record, Some(&given))
+        };
+        assert!(allows("push", "call_2", Decision::Allowed));
+        assert!(!allows("push", "call_2", Decision::Refused));
+        assert!(!allows("push", "call_1", Decision::Allowed));
+        assert!(!allows("copy", "call_2", Decision::Allowed));
+        assert!(!allows_an_open_call("push", &record, None));
     }
 
     #[test]

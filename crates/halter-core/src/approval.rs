@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::event::CalledServer;
+use crate::push::push_facts::PushFacts;
 
 /// What a session asks about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -77,7 +78,10 @@ pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
     findings.iter().any(|finding| {
         matches!(
             finding,
-            Finding::SearchNotChosen | Finding::AddressNotGiven | Finding::CopiesOut { .. }
+            Finding::SearchNotChosen
+                | Finding::AddressNotGiven
+                | Finding::CopiesOut { .. }
+                | Finding::Pushes(_)
         )
     })
 }
@@ -155,6 +159,8 @@ pub enum Finding {
         #[schemars(with = "String")]
         opens: Option<String>,
     },
+    /// The call would push a branch to GitHub.
+    Pushes(Box<PushFacts>),
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {

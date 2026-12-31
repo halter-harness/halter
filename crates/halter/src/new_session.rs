@@ -37,6 +37,7 @@ use crate::os_sandbox::{
 };
 use crate::policy_file::check_policy;
 use crate::price_list;
+use crate::push_setup::push_for_a_new_session;
 use crate::resume::who_answers;
 use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings};
 use crate::run::{profile, utc_day};
@@ -251,9 +252,11 @@ pub(crate) fn added_tools(
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
+    let push = push_for_a_new_session(policy, sandbox, credentials, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let tools = view
         .chain(copy)
+        .chain(push)
         .chain(servers.tools)
         .chain(web.tools)
         .chain(proposals);

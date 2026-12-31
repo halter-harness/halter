@@ -17,6 +17,7 @@ crash-points = ["halter-core/crash-points"]
 [dependencies]
 clap.workspace = true
 crossterm.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
 halter-mcp = { path = "../halter-mcp" }
@@ -46,6 +47,7 @@ rustix.workspace = true
 proc_pidinfo = { workspace = true }
 
 [dev-dependencies]
+base64.workspace = true
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }
 tokio = { workspace = true, features = ["test-util"] }
 
