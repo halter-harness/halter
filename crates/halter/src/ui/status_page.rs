@@ -52,6 +52,8 @@ pub(crate) struct Session<'a> {
     pub(crate) checkpoints: &'a [String],
     /// Each helper that has ended, by the `seq` of its row.
     pub(crate) helpers: &'a BTreeMap<u64, HelperRole>,
+    /// What there is to say about how long the cache lasts.
+    pub(crate) cache_time: Option<String>,
 }
 
 /// The status page for a window `width` columns wide, and the lines a click copies the
@@ -100,14 +102,10 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    if let Some(text) = missing_cost(session.prices_known, rows) {
-        lines.push(Line::default());
-        lines.extend(paragraph(text, words, faint));
-    }
-    if let Some(text) = web_calls(session) {
-        lines.push(Line::default());
-        lines.extend(paragraph(&text, words, faint));
-    }
+    lines.extend(own_paragraph(session.cache_time.as_deref(), words, faint));
+    let without_a_cost = missing_cost(session.prices_known, rows);
+    lines.extend(own_paragraph(without_a_cost, words, faint));
+    lines.extend(own_paragraph(web_calls(session).as_deref(), words, faint));
     if !session.helpers.is_empty() {
         let text = "A helper's row adds up all its model calls. /helpers has its model and what it \
                     was asked.";
@@ -167,6 +165,16 @@ pub(crate) fn status_page_lines(
 fn paragraph(text: &str, words: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
     let pieces = wrap(text, words).into_iter();
     pieces.map(move |piece| indented(vec![Span::styled(piece, style)]))
+}
+
+/// `text` in lines of at most `words` columns under an empty one, or no line without a text.
+fn own_paragraph(text: Option<&str>, words: usize, style: Style) -> Vec<Line<'static>> {
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    std::iter::once(Line::default())
+        .chain(paragraph(text, words, style))
+        .collect()
 }
 
 /// Why the calls in `rows` or their total show no cost, for a session whose model has a price when
@@ -449,6 +457,7 @@ mod tests {
         pages_asked_for: 0,
         checkpoints: &[],
         helpers: &BTreeMap::new(),
+        cache_time: None,
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
