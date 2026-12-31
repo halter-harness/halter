@@ -1,6 +1,7 @@
 //! Inspections that a client asks an open session for, between its prompts.
 
 use std::path::Path;
+use std::pin::pin;
 
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
@@ -71,6 +72,34 @@ fn reports_a_fault() -> Result<ModelReply, ModelFailure> {
     )
 }
 
+/// Waits for `work`, and fails when neither it nor the session's programs get anywhere for 3 seconds.
+/// The session tells nothing while its store and its inspector work, and a busy machine starts their
+/// many programs slowly.
+async fn while_it_works<T>(scratch: &Scratch, work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    let mut bytes_before = bytes_of_work(scratch);
+    loop {
+        if let Ok(done) = tokio::time::timeout(PATIENCE, &mut work).await {
+            return done;
+        }
+        let bytes = bytes_of_work(scratch);
+        assert!(bytes > bytes_before, "nothing happened for 3 seconds");
+        bytes_before = bytes;
+    }
+}
+
+/// How much the store has been asked and the inspector has recorded so far. Both only grow.
+fn bytes_of_work(scratch: &Scratch) -> u64 {
+    let inspector = scratch
+        .sessions()
+        .join(SESSION)
+        .join("helpers/1/record.jsonl");
+    [scratch.0.join("store/jobs"), inspector]
+        .iter()
+        .map(|path| fs::metadata(path).map_or(0, |file| file.len()))
+        .sum()
+}
+
 /// What a client hears of an inspection.
 struct Heard {
     end: InspectionEnd,
@@ -79,10 +108,10 @@ struct Heard {
 }
 
 /// Reads what the session tells until its inspection is done.
-async fn until_inspected(session: &mut Opened) -> Heard {
+async fn until_inspected(session: &mut Opened, scratch: &Scratch) -> Heard {
     let mut calls = Vec::new();
     loop {
-        let event = within_patience(session.handle.events.recv()).await;
+        let event = while_it_works(scratch, session.handle.events.recv()).await;
         match event.expect("the session goes on") {
             Event::Recorded(line) => session.lines.push(line),
             Event::HelperProgress {
@@ -143,7 +172,7 @@ async fn an_inspection_between_prompts_is_recorded_and_the_model_never_hears_of_
     let inspector = that_runs(TRIES, vec![reports_a_fault(), done("That is all.")]);
 
     session.send(inspector_with(&inspector)).await;
-    let heard = until_inspected(&mut session).await;
+    let heard = until_inspected(&mut session, &scratch).await;
 
     assert_eq!(end_of(&heard), EndReason::Completed);
     assert_eq!(heard.calls, [(1, 1), (1, 2), (1, 3), (1, 4)]);
@@ -171,15 +200,17 @@ async fn a_message_that_comes_during_an_inspection_starts_the_next_prompt_after_
     )
     .await;
     let (ready, go) = (scratch.pipe("ready"), scratch.pipe("go"));
-    let is_ready = written(&ready);
+    let is_ready = writer_of(&ready);
     let inspector = that_runs(&held_command(&ready, &go), vec![done("All points hold.")]);
     session.send(inspector_with(&inspector)).await;
-    is_ready.await;
+    while_it_works(&scratch, is_ready)
+        .await
+        .expect("the command got as far as its pipe");
 
     session.send(Command::Message(MESSAGE.to_owned())).await;
     session.send(Command::Compact { keep: None }).await;
     release(&go);
-    let heard = until_inspected(&mut session).await;
+    let heard = until_inspected(&mut session, &scratch).await;
 
     assert_eq!(end_of(&heard), EndReason::Completed);
     assert_eq!(session.prompt_end().await, EndReason::Completed);
@@ -210,15 +241,17 @@ async fn a_cancel_stops_the_inspection_and_not_the_message_that_waits() {
     )
     .await;
     let ready = scratch.pipe("ready");
-    let is_ready = written(&ready);
+    let is_ready = writer_of(&ready);
     let inspector = that_runs(&sleeping_command(&ready), Vec::new());
     session.send(inspector_with(&inspector)).await;
-    is_ready.await;
+    while_it_works(&scratch, is_ready)
+        .await
+        .expect("the command got as far as its pipe");
 
     session.send(Command::Message(MESSAGE.to_owned())).await;
     session.send(Command::Cancel).await;
     session.send(Command::Cancel).await;
-    let heard = until_inspected(&mut session).await;
+    let heard = until_inspected(&mut session, &scratch).await;
 
     assert_eq!(end_of(&heard), EndReason::Cancelled);
     assert_eq!(faults(&session.lines), []);
@@ -244,7 +277,7 @@ async fn a_cancel_that_was_meant_for_the_last_prompt_stops_no_inspection() {
 
     let inspector = that_runs(TRIES, vec![done("All points hold.")]);
     session.send(inspector_with(&inspector)).await;
-    let heard = until_inspected(&mut session).await;
+    let heard = until_inspected(&mut session, &scratch).await;
     assert_eq!(end_of(&heard), EndReason::Completed);
     session.close().await;
 }
@@ -252,15 +285,24 @@ async fn a_cancel_that_was_meant_for_the_last_prompt_stops_no_inspection() {
 #[tokio::test]
 async fn a_message_that_waits_for_an_inspection_is_in_the_record_when_the_session_closes() {
     let scratch = Scratch::new();
-    let (session, _model) = worked(with_checkpoints(&scratch).await, Vec::new()).await;
+    let (mut session, _model) = worked(with_checkpoints(&scratch).await, Vec::new()).await;
     let ready = scratch.pipe("ready");
-    let is_ready = written(&ready);
+    let is_ready = writer_of(&ready);
     let inspector = that_runs(&sleeping_command(&ready), Vec::new());
     session.send(inspector_with(&inspector)).await;
-    is_ready.await;
+    while_it_works(&scratch, is_ready)
+        .await
+        .expect("the command got as far as its pipe");
 
     session.send(Command::Message(MESSAGE.to_owned())).await;
-    session.close().await;
+    session.send(Command::Close).await;
+    while while_it_works(&scratch, session.handle.events.recv())
+        .await
+        .is_some()
+    {}
+    within_patience(session.handle.finish())
+        .await
+        .expect("the session ends without an error");
 
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("it can be read");
     let model = ScriptedModel::new(vec![done("Leap years count.")]);
@@ -290,7 +332,7 @@ async fn nothing_is_inspected_before_the_first_prompt() {
         lines: Vec::new(),
     };
     session.send(inspector_with(&inspector)).await;
-    let heard = until_inspected(&mut session).await;
+    let heard = until_inspected(&mut session, &scratch).await;
     let InspectionEnd::NotStarted { why } = heard.end else {
         panic!("there is nothing to inspect");
     };
@@ -309,11 +351,12 @@ async fn nothing_is_inspected_when_no_checkpoint_could_put_the_work_back() {
         let answers = fails.0.join(format!("store/answers/{snapshot}"));
         fs::write(answers, format!("echo '{answer}'")).expect("it is writable");
     }
-    for setup in [setup(&off), failing] {
+    for (setup, scratch) in [(setup(&off), &off), (failing, &fails)] {
         let (mut session, _model) = worked(setup, Vec::new()).await;
         let inspector = ScriptedModel::new(Vec::new());
         session.send(inspector_with(&inspector)).await;
-        let InspectionEnd::NotStarted { why } = until_inspected(&mut session).await.end else {
+        let InspectionEnd::NotStarted { why } = until_inspected(&mut session, scratch).await.end
+        else {
             panic!("nothing could put the work back");
         };
         assert!(why.contains("Halter needs a checkpoint"), "{why}");
@@ -335,7 +378,7 @@ async fn nothing_is_inspected_when_only_the_checkpoint_right_before_it_fails() {
 
     let inspector = ScriptedModel::new(Vec::new());
     session.send(inspector_with(&inspector)).await;
-    let end = until_inspected(&mut session).await.end;
+    let end = until_inspected(&mut session, &scratch).await.end;
     assert!(matches!(end, InspectionEnd::NotStarted { .. }), "{end:?}");
     assert_eq!(inspector.requests(), []);
     session.close().await;
@@ -347,7 +390,7 @@ async fn a_session_that_was_inspected_can_be_opened_again() {
     let (mut session, _model) = worked(with_checkpoints(&scratch).await, Vec::new()).await;
     let inspector = that_runs(TRIES, vec![done("All points hold.")]);
     session.send(inspector_with(&inspector)).await;
-    until_inspected(&mut session).await;
+    until_inspected(&mut session, &scratch).await;
     session.close().await;
 
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("it can be read");
