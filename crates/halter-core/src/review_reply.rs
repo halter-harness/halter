@@ -204,6 +204,7 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         | Finding::AddressNotGiven
         | Finding::CopiesOut { .. }
         | Finding::Pushes(_)
+        | Finding::Installs { .. }
         | Finding::RepeatsUnanswered { .. } => None,
     });
     let first = rules.next()?;

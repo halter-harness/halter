@@ -82,7 +82,8 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         | Asking::ToolCall
         | Asking::Search
         | Asking::Address
-        | Asking::Push => question.reach,
+        | Asking::Push
+        | Asking::Install => question.reach,
     };
     let mut parts = vec![
         QuestionPart::Lines(question.command),

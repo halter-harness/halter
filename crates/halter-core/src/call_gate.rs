@@ -97,7 +97,7 @@ absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` be
 count.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 26] = [
+pub(crate) const FINDING_PHRASES: [&str; 27] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -131,6 +131,7 @@ pub(crate) const FINDING_PHRASES: [&str; 26] = [
     "would copy a file out of the project",
     "would push {branch} to {repository} on GitHub",
     "would erase commits of {branch} in {repository} on GitHub",
+    "would install a program on the user's machine",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -413,6 +414,7 @@ fn finding_phrase(finding: &Finding) -> String {
                 .replace("{branch}", &facts.branch)
                 .replace("{repository}", &facts.repository);
         }
+        Finding::Installs { .. } => return FINDING_PHRASES[26].to_owned(),
         Finding::RepeatsUnanswered { started_at } => {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
@@ -462,6 +464,7 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         | Finding::AddressNotGiven
         | Finding::CopiesOut { .. }
         | Finding::Pushes(_)
+        | Finding::Installs { .. }
         | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
@@ -1057,6 +1060,7 @@ mod tests {
             without_author: 0,
         });
         said.push(finding_phrase(&Finding::Pushes(Box::new(facts))));
+        said.push(finding_phrase(&Finding::Installs { plan: Vec::new() }));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {
