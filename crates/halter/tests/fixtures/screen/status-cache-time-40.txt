@@ -20,7 +20,7 @@
 
       The cache expires in 4m. A
       model call before then renews
-      it. One after that costs about
+      it. One after that costs up to
       $0.0004 more, because it reads
       3.1K input tokens without the
       cache.

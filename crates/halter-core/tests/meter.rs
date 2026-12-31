@@ -836,7 +836,8 @@ fn a_cache_counts_as_used_once_a_call_reported_a_read_or_a_write() {
 
 #[test]
 fn a_cache_that_the_next_request_cannot_read_is_not_in_use() {
-    let changes: [(&str, fn(&mut Record), bool); 5] = [
+    type Change = fn(&mut Record);
+    let changes: [(&str, Change, bool); 9] = [
         (
             "the conversation is rewound",
             |record| record.rewound(RewindKind::Conversation),
@@ -864,6 +865,31 @@ fn a_cache_that_the_next_request_cannot_read_is_not_in_use() {
                 record.change_model(|profile| "example-model-2".clone_into(&mut profile.model.id));
             },
             false,
+        ),
+        (
+            "new tools come",
+            |record| {
+                record.push(Entry::SessionChanged(Box::new(SessionChange {
+                    more_tools: Some(Box::default()),
+                    ..SessionChange::default()
+                })));
+            },
+            false,
+        ),
+        (
+            "the effort is changed",
+            |record| record.change_model(|profile| profile.model.effort = None),
+            false,
+        ),
+        (
+            "the model wrote notes",
+            |record| record.notes(Some(usage(200, 19_800, 0, 40)), None),
+            false,
+        ),
+        (
+            "no call for notes came through",
+            |record| record.notes(None, None),
+            true,
         ),
         (
             "a setting of the model is changed",

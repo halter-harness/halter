@@ -102,6 +102,9 @@ struct CacheSoFar {
     written: bool,
     /// Whether the conversation was shortened since the previous request.
     cleared_since_previous: bool,
+    /// Whether something else since the previous request leaves open what the next one finds in the
+    /// cache, or for how long.
+    unsure_since_previous: bool,
 }
 
 /// Works out one row for each model call in `lines`, in record order.
@@ -121,13 +124,16 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
 
 /// The last request of `lines`, the whole record, whose cache the next request can read.
 ///
-/// It is none when no call has reported a cache, and once a rewind, a shortened conversation or a
-/// change of model keeps the next request from starting with the last one. A call that reported no
-/// tokens is passed over, since it may never have reached the model.
+/// It is none when no call has reported a cache, and once a rewind, a shortened conversation, new
+/// tools or a change of model keeps the next request from starting with the last one. It is none too
+/// after a change of effort, which empties the cache at some providers, and after a call for notes,
+/// which used the cache at a time that no line tells. A call that reported no tokens is passed
+/// over, since it may never have reached the model.
 pub fn cache_in_use(lines: &[Line]) -> Option<CacheUse> {
     let cache = rows_and_cache(lines).1;
-    let is_cached = (cache.read_seen || cache.written) && !cache.cleared_since_previous;
-    cache.previous.filter(|_| is_cached)
+    let is_cached = cache.read_seen || cache.written;
+    let is_kept = !cache.cleared_since_previous && !cache.unsure_since_previous;
+    cache.previous.filter(|_| is_cached && is_kept)
 }
 
 /// The meter's rows for `lines`, and what they leave the cache at.
@@ -166,12 +172,19 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
         {
             cache.previous = None;
         }
+        cache.unsure_since_previous |= match &line.entry {
+            Entry::NotesWritten { usage, .. } => usage.is_some(),
+            Entry::SessionChanged(change) => change.more_tools.is_some(),
+            _ => false,
+        };
         if let Some(changed) = changed_to(&line.entry) {
             // Another model has a cache of its own, which holds nothing of this session yet.
             if !profile.is_some_and(|before| is_same_model(before, changed)) {
                 cache.previous = None;
                 cache.read_seen = false;
             }
+            cache.unsure_since_previous |=
+                profile.is_some_and(|before| before.model.effort != changed.model.effort);
             profile = Some(changed);
         }
         session_cost.take_in(&line.entry);
@@ -210,6 +223,7 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
         });
         if let Some(usage) = usage {
             cache.cleared_since_previous = false;
+            cache.unsure_since_previous = false;
             cache.read_seen |= usage.cache_read_tokens > 0;
             cache.written = usage.cache_write_tokens > 0;
             cache.previous = Some(CacheUse {

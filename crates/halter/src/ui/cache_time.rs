@@ -72,12 +72,14 @@ impl CacheTime {
 
     /// What the status page says of the cache's time, and of what a model call costs once the
     /// `tokens` of the last request are out of the cache. Each million of them costs
-    /// `price_of_a_miss` more then, when that is known.
+    /// `price_of_a_miss` more then, when that is known. It is told as a limit, because a profile holds
+    /// the highest price of a model whose prices depend on the size of the request.
     pub(crate) fn sentences(self, tokens: u64, price_of_a_miss: Option<f64>) -> String {
         let count = token_count(tokens);
-        let without_it = match price_of_a_miss {
+        // A list without a price for cache reads gives the input's, which is no saving to tell of.
+        let without_it = match price_of_a_miss.filter(|price| *price > 0.0) {
             Some(price) => format!(
-                "costs about {} more, because it reads {count} input tokens without the cache",
+                "costs up to {} more, because it reads {count} input tokens without the cache",
                 dollars(cost_of(tokens, price))
             ),
             None => format!("reads {count} input tokens without the cache"),
@@ -163,7 +165,7 @@ mod tests {
         assert_eq!(
             says(30_000, FIVE_MINUTES, Some(2.5)),
             "The cache expires in 4m. A model call before then renews it. One after that costs \
-             about $0.2105 more, because it reads 84.2K input tokens without the cache."
+             up to $0.2105 more, because it reads 84.2K input tokens without the cache."
         );
         assert_eq!(
             says(30_000, AT_LEAST_HALF_AN_HOUR, None),
@@ -171,7 +173,7 @@ mod tests {
              has expired reads 84.2K input tokens without the cache."
         );
         assert_eq!(
-            says(300_000, FIVE_MINUTES, None),
+            says(300_000, FIVE_MINUTES, Some(0.0)),
             "The cache has expired. The next model call reads 84.2K input tokens without the \
              cache."
         );

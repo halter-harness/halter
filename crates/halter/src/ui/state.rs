@@ -1424,6 +1424,7 @@ impl State {
             }
             _ => {}
         }
+        let changes_the_session = matches!(line.entry, Entry::SessionChanged(_));
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         let shortens_the_conversation = matches!(
@@ -1454,7 +1455,7 @@ impl State {
         if ends_a_call || changes_model {
             self.meter = meter_now(&self.lines);
         }
-        if ends_a_call || changes_model || shortens_the_conversation {
+        if ends_a_call || changes_the_session || shortens_the_conversation {
             self.cache_use = cache_in_use(&self.lines);
         }
     }
@@ -8526,6 +8527,20 @@ mod tests {
 
         let cleared = json!({"through_seq": 1, "results": 1, "bytes": 4_000});
         state.take_event(line(seq, "00:50.000", "context_cleared", cleared));
+
+        assert_eq!(state.cache_use, None);
+    }
+
+    #[test]
+    fn new_tools_end_the_countdown() {
+        let mut state = State::new();
+        for event in a_prompt_with_a_command() {
+            state.take_event(event);
+        }
+        let seq = state.lines.len() as u64;
+
+        let more = json!({"more_tools": {"specs": []}});
+        state.take_event(line(seq, "00:50.000", "session_changed", more));
 
         assert_eq!(state.cache_use, None);
     }
