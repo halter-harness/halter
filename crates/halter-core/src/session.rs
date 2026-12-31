@@ -1647,6 +1647,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             prompt: self.prompt,
             text: kept.text,
             attached: kept.attached,
+            pasted: kept.pasted,
         })
         .await
     }

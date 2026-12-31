@@ -347,6 +347,7 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 
@@ -407,6 +408,7 @@ mod tests {
                 prompt: 1,
                 text: "and later.example/notes".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             },
             found(
                 "https://found.example/a",

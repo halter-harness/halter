@@ -1314,6 +1314,7 @@ mod tests {
             prompt: number,
             text: "make the made-up test pass".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 
@@ -1957,6 +1958,7 @@ mod tests {
             prompt: 1,
             text: "also check leap years".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 

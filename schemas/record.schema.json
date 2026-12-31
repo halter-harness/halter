@@ -51,6 +51,13 @@
             "$ref": "#/$defs/MessageFile"
           }
         },
+        "pasted": {
+          "description": "The long pastes in the text, in their order. A reviewer is not shown them, and takes none of\ntheir words for the user's own.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastedPart"
+          }
+        },
         "prompt": {
           "description": "The prompt's number in the session, counted from 1.",
           "type": "integer",
@@ -81,6 +88,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/MessageFile"
+          }
+        },
+        "pasted": {
+          "description": "The long pastes in the text, as in `prompt_started`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastedPart"
           }
         },
         "prompt": {
@@ -5078,6 +5092,28 @@
         "server",
         "allowed_when_asked",
         "outcome"
+      ]
+    },
+    "PastedPart": {
+      "description": "Where a long paste stands in the text of a message.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "The byte of the text after its last.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "start": {
+          "description": "The byte of the text that it starts at.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ]
     },
     "PeakHours": {

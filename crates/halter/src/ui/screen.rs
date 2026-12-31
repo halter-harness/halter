@@ -7263,6 +7263,7 @@ pub(crate) mod tests {
                 prompt: number,
                 text: format!("prompt number {number}"),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             };
             let mut ended = one[8].clone();
             ended.seq = started.seq + 1;

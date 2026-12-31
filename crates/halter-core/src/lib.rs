@@ -99,6 +99,7 @@ pub mod open_folders;
 mod outside_actions;
 pub mod own_step;
 mod past_calls;
+pub mod pasted_text;
 pub mod peak_hours;
 pub mod person_at;
 pub mod picked_file;

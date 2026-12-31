@@ -222,6 +222,7 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 

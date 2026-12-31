@@ -121,7 +121,7 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
 fn asked_in(lines: &[Line], findings: &[Finding]) -> BTreeMap<u64, Vec<String>> {
     asking_words(lines, findings)
         .into_iter()
-        .map(|(seq, words)| (seq, vec![fold(words)]))
+        .map(|(seq, words)| (seq, vec![fold(&words)]))
         .collect()
 }
 
@@ -165,6 +165,7 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 

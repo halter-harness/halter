@@ -42,6 +42,7 @@ impl Record {
             prompt: 1,
             text: "made-up task".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         });
         record
     }
@@ -159,6 +160,7 @@ fn rows_match_a_table_worked_out_by_hand() {
         prompt: 2,
         text: "made-up follow-up".to_owned(),
         attached: Vec::new(),
+        pasted: Vec::new(),
     });
     record.turn(1);
     record.wait(2 * SECOND);

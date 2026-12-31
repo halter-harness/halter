@@ -26,6 +26,7 @@ use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
 use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
+use crate::pasted_text::PastedPart;
 use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
 use crate::tool_word::ToolWord;
@@ -201,6 +202,10 @@ pub enum Entry {
         // same bytes as before the field existed.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
+        /// The long pastes in the text, in their order. A reviewer is not shown them, and takes none of
+        /// their words for the user's own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pasted: Vec<PastedPart>,
     },
     /// The user added a message while a prompt ran. It is written when it arrives, and the
     /// model sees it at the prompt's next model call, after the results of the calls running
@@ -214,6 +219,9 @@ pub enum Entry {
         // Left out of the line when there are none, as in `prompt_started`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
+        /// The long pastes in the text, as in `prompt_started`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pasted: Vec<PastedPart>,
     },
     /// One of Halter's guards added a message for the model. It is written before the model
     /// call that will see it, and the model sees it as a user message. It is not the user's

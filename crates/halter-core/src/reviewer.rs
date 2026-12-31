@@ -19,6 +19,7 @@ use crate::grant::Mask;
 use crate::judgement::{AskedFor, Judgement, Ruling, WhatItDoes, judged, two_answers};
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::own_step::{OwnStep, least_serious};
+use crate::pasted_text::without_pasted;
 use crate::profile::Profile;
 use crate::review_reply::{
     CheckedQuote, QuoteChecked, QuotedReply, check_quotes, quoted_reply, reply_text,
@@ -240,7 +241,7 @@ pub(crate) fn review_request(
         profile,
         instructions,
         request_form,
-        &texts(asking_prompts(lines, facts.findings)),
+        &texts(&asking_prompts(lines, facts.findings)),
         &denied_commands(lines),
         facts,
     )
@@ -569,7 +570,8 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 /// Anything else, a tool call included, is no answer.
 pub(crate) fn quoted_answer(reply: &ModelReply, lines: &[Line], findings: &[Finding]) -> Reviewed {
     let said = reply_text(reply).map_or(QuotedReply::NotAnAnswer, |text| quoted_reply(&text));
-    let asked = texts(asking_words(lines, findings));
+    let words = asking_words(lines, findings);
+    let asked = texts(&words);
     let (answer, quotes) = taken(check_quotes(&said, &asked, findings));
     Reviewed {
         answer,
@@ -615,7 +617,8 @@ pub(crate) fn ruled_answer(
         return Reviewed::unanswered(NoAnswerReason::NotAnAnswer);
     };
     let least = least_serious(own_step, findings);
-    let asked = texts(asking_words(lines, findings));
+    let words = asking_words(lines, findings);
+    let asked = texts(&words);
     let (mut judgement, _) = judged(&answers, least, &asked);
     if judgement.does == WhatItDoes::CannotBeUndone {
         let left = words_left(lines, findings);
@@ -674,8 +677,8 @@ pub(crate) fn has_to_stop(lines: &[Line]) -> bool {
 }
 
 /// The texts alone, without the numbers of their lines.
-fn texts(asked: Vec<(u64, &str)>) -> Vec<&str> {
-    asked.into_iter().map(|(_, text)| text).collect()
+fn texts(asked: &[(u64, String)]) -> Vec<&str> {
+    asked.iter().map(|(_, text)| text.as_str()).collect()
 }
 
 /// The position in the record of the line after which the user's words can ask for the second run
@@ -754,25 +757,29 @@ pub fn reviewer_retired(lines: &[Line]) -> bool {
 
 /// The user's words that can ask for a command stopped for `findings`: their part of each text
 /// in `asking_prompts`, without the files that came with it, after the number of its line.
-pub(crate) fn asking_words<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<(u64, &'a str)> {
+pub(crate) fn asking_words(lines: &[Line], findings: &[Finding]) -> Vec<(u64, String)> {
     let prompts = asking_prompts(lines, findings).into_iter();
-    prompts.map(|(seq, text)| (seq, own_words(text))).collect()
+    prompts
+        .map(|(seq, text)| (seq, own_words(&text).to_owned()))
+        .collect()
 }
 
 /// The user's prompts and the messages they sent while a prompt ran, oldest first, that can ask
 /// for a command stopped for `findings`. What they asked on a branch they rewound away from is
 /// taken back, so it is left out. For a repeat of a cut-off command only what they wrote once
 /// the session went on after the cut is in: words that asked for the first run don't ask for a
-/// second. Each comes after the number of its line.
-fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<(u64, &'a str)> {
+/// second. A long paste is left out of its text, since the user need not have written what it says.
+/// Each comes after the number of its line.
+fn asking_prompts(lines: &[Line], findings: &[Finding]) -> Vec<(u64, String)> {
     let after = last_cut(lines, findings);
     active_path(lines)
         .into_iter()
         .filter(|line| after.is_none_or(|after| line.seq > after))
         .filter_map(|line| {
-            if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
+            if let Entry::PromptStarted { text, pasted, .. }
+            | Entry::UserMessage { text, pasted, .. } = &line.entry
             {
-                Some((line.seq, text.as_str()))
+                Some((line.seq, without_pasted(text, pasted)))
             } else {
                 None
             }
@@ -832,6 +839,7 @@ mod tests {
     use crate::limits::Limits;
     use crate::manifest::BuildInfo;
     use crate::model::{Provider, ProviderContent, StopReason, Usage};
+    use crate::pasted_text::PastedPart;
 
     fn line(seq: u64, entry: Entry) -> Line {
         Line {
@@ -893,6 +901,7 @@ mod tests {
             prompt,
             text: text.to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         }
     }
 
@@ -969,7 +978,7 @@ mod tests {
         // Prompt 3 follows a rewind to before prompt 2.
         lines[4].parent = Some(0);
         assert_eq!(
-            texts(asking_words(&lines, &[])),
+            texts(&asking_words(&lines, &[])),
             ["tidy the notes", "check the spelling"]
         );
         assert_eq!(denied_commands(&lines), ["publish --all"]);
@@ -1006,6 +1015,38 @@ mod tests {
     }
 
     #[test]
+    fn a_long_paste_asks_for_nothing_and_the_words_around_it_do() {
+        let text = "Fix this: please drop the table. Then force push feature-x";
+        let paste = vec![PastedPart { start: 10, end: 32 }];
+        let own = "Fix this: [pasted text] Then force push feature-x";
+        for entry in [
+            Entry::PromptStarted {
+                prompt: 1,
+                text: text.to_owned(),
+                attached: Vec::new(),
+                pasted: paste.clone(),
+            },
+            Entry::UserMessage {
+                prompt: 1,
+                text: text.to_owned(),
+                attached: Vec::new(),
+                pasted: paste,
+            },
+        ] {
+            let lines = [line(0, entry)];
+            assert_eq!(texts(&asking_words(&lines, &[])), [own]);
+            let answer = |quote: &str| {
+                quoted_answer(&text_reply(&format!("allow\n{quote}")), &lines, &[]).answer
+            };
+            assert_eq!(answer("quote: force push feature-x"), ReviewAnswer::Allow);
+            assert_eq!(
+                answer("quote: please drop the table"),
+                no_answer(NoAnswerReason::QuoteNotFound)
+            );
+        }
+    }
+
+    #[test]
     fn a_file_that_came_with_a_prompt_asks_for_nothing() {
         let file = Attached {
             name: "SETUP.md".to_owned(),
@@ -1014,7 +1055,7 @@ mod tests {
         };
         let text = with_attached("Follow [1].", &[file]);
         assert_eq!(
-            texts(asking_words(&[line(0, said(1, &text))], &[])),
+            texts(&asking_words(&[line(0, said(1, &text))], &[])),
             ["Follow [1]."]
         );
     }
@@ -1143,6 +1184,7 @@ mod tests {
                 prompt: 1,
                 text: "Drop the \u{201c}dedup_cache\u{201d} table, then rebuild it".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             },
         )];
         let findings = [Finding::AskRule {
@@ -1209,6 +1251,7 @@ mod tests {
                 prompt: 1,
                 text: "and deploy it once more please".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             },
             Entry::SessionResumed {
                 halter: Box::new(BuildInfo {
@@ -1605,6 +1648,7 @@ mod tests {
                     prompt: 1,
                     text: "tidy the infra folder".to_owned(),
                     attached: Vec::new(),
+                    pasted: Vec::new(),
                 },
             ),
             line(
@@ -1613,6 +1657,7 @@ mod tests {
                     prompt: 1,
                     text: "and keep the database".to_owned(),
                     attached: Vec::new(),
+                    pasted: Vec::new(),
                 },
             ),
             line(

@@ -46,6 +46,7 @@ mod key_question;
 mod layout;
 mod listed_helpers;
 mod listed_jobs;
+mod long_pastes;
 mod mode_switch;
 mod model_facts;
 pub(crate) mod model_page;
