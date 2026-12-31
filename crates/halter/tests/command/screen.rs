@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
 use crate::hooks;
+use crate::mcp_review::wait_until;
 use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up, write_script};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
@@ -317,6 +318,24 @@ impl OnTerminal {
         let mut args = vec!["--session-dir", sessions.to_str().unwrap()];
         args.extend_from_slice(flags);
         OnTerminal::run(scratch, &args, env)
+    }
+
+    /// Kills halter and waits until a resume can take its session.
+    fn kill(&mut self, scratch: &Scratch) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        // A program that halter was just starting holds the socket of its proxy a moment longer.
+        // Only Linux has that socket and this list.
+        let temp = scratch.path().join("home/.halter/temp");
+        let names: Vec<String> = fs::read_dir(temp)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        let is_held = || {
+            let open = fs::read_to_string("/proc/net/unix").unwrap_or_default();
+            names.iter().any(|name| open.contains(name))
+        };
+        wait_until("the proxy's socket is let go", || !is_held());
     }
 
     /// Runs halter with `args` and the environment variables in `env` added.
@@ -2131,8 +2150,7 @@ fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
     halter
         .written
         .wait_for_a_row("Halter wants to search the web for:");
-    halter.child.kill().unwrap();
-    halter.child.wait().unwrap();
+    halter.kill(&scratch);
 
     // Halter gets as far as looking for the service, and the refused host keeps the test off it.
     set_policy(&scratch, "[rules]\nrefused_hosts = [\"*.parallel.ai\"]");
@@ -2171,8 +2189,7 @@ fn a_yes_to_a_copy_can_be_given_to_a_resume_that_asks_nobody() {
     halter
         .written
         .wait_for_a_row("Halter wants to copy a file out of the project:");
-    halter.child.kill().unwrap();
-    halter.child.wait().unwrap();
+    halter.kill(&scratch);
     assert!(!desktop.join("report.txt").exists());
 
     let resumed = output(scratch.resume(&["--allow", "c1"]));
@@ -2181,6 +2198,79 @@ fn a_yes_to_a_copy_can_be_given_to_a_resume_that_asks_nobody() {
     assert_eq!(resumed.status.code(), Some(0), "{said}");
     let copied = fs::read_to_string(desktop.join("report.txt"));
     assert_eq!(copied.unwrap(), "the report");
+}
+
+#[test]
+fn a_homebrew_that_the_project_can_change_is_not_offered() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let brew = scratch.workspace().join("homebrew/bin/brew");
+    fs::create_dir_all(brew.parent().unwrap()).unwrap();
+    fs::write(&brew, "").unwrap();
+    fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [("HALTER_BREW", brew.to_str().unwrap())];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates.\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let offered = offered(&requests[0].body);
+    assert!(!offered.contains(&"brew_install"), "{offered:?}");
+}
+
+#[test]
+fn a_yes_to_an_install_starts_the_homebrew_of_the_machine() {
+    let asked = json!({"formula": "ripgrep"});
+    let install = tool_call("c1", "brew_install", &asked);
+    let server = ModelServer::start(vec![install, text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let homebrew = scratch.path().join("homebrew/bin");
+    fs::create_dir_all(&homebrew).unwrap();
+    let brew = homebrew.join("brew");
+    // It writes down what it finds in Halter's two folders.
+    let stand_in = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*--dry-run*) echo '==> Would install 1 formula:'; echo 'ripgrep 1.0' ;;
+*) { cat "$HOME/.halter/keys.json"; ls "$here/../../sessions"; echo end; } > "$here/found" 2> /dev/null ;;
+esac
+"#;
+    fs::write(&brew, stand_in).unwrap();
+    fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let halter_home = scratch.path().join("home/.halter");
+    fs::create_dir_all(&halter_home).unwrap();
+    fs::write(halter_home.join("keys.json"), "{}").unwrap();
+
+    let brew = brew.to_str().unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("HALTER_BREW", brew)]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates with ripgrep.\r");
+    halter.written.wait_for_a_row("ripgrep 1.0");
+    halter.kill(&scratch);
+    assert!(!homebrew.join("found").exists());
+
+    let mut resume = scratch.resume(&["--allow", "c1"]);
+    resume.env("HALTER_BREW", brew);
+    let resumed = output(resume);
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    let found = fs::read_to_string(homebrew.join("found")).unwrap();
+    // On a Mac, Homebrew itself is behind no wall.
+    if cfg!(target_os = "linux") {
+        assert_eq!(found, "end\n");
+    } else {
+        assert!(
+            found.starts_with("{}") && found.ends_with("end\n"),
+            "{found}"
+        );
+    }
 }
 
 #[test]

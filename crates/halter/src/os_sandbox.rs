@@ -325,7 +325,7 @@ pub(crate) fn private_folder(folder: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn sandbox_program() -> Result<SandboxProgram, String> {
-    let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)?;
+    let program = installed_bubblewrap()?;
     let version = std::process::Command::new(&program)
         .arg("--version")
         .output()
@@ -391,6 +391,12 @@ const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/run/current-system/sw/bi
 /// The variable that names bubblewrap's file when it is installed somewhere else.
 #[cfg(target_os = "linux")]
 const BUBBLEWRAP_VARIABLE: &str = "HALTER_BWRAP";
+
+/// The bubblewrap of this machine, or why there is none that Halter can use.
+#[cfg(target_os = "linux")]
+pub(crate) fn installed_bubblewrap() -> Result<PathBuf, String> {
+    bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)
+}
 
 /// The bubblewrap to use: the absolute path `named` by the variable when it is set, or the
 /// first one in `folders`.

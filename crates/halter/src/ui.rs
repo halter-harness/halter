@@ -32,6 +32,7 @@ mod glyphs;
 mod helpers_page;
 mod inline_text;
 mod inspection_page;
+pub(crate) mod install_question;
 pub(crate) mod item_lines;
 mod items;
 mod job_output;

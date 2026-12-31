@@ -20,6 +20,7 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
+use halter_core::brew::BREW_INSTALL;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -1982,6 +1983,7 @@ impl State {
                     PUSH if input["force"] == true => {
                         format!("{name} {} with force", text("branch"))
                     }
+                    BREW_INSTALL => format!("{name} {}", text("formula")),
                     PUSH => format!("{name} {}", text("branch")),
                     _ => format!("{name} {input}"),
                 },

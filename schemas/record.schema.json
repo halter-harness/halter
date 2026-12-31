@@ -3495,6 +3495,27 @@
           ]
         },
         {
+          "description": "The call would install a program on the user's machine with Homebrew.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "installs"
+            },
+            "plan": {
+              "description": "What it would bring, in Homebrew's words, one row each.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "finding",
+            "plan"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {

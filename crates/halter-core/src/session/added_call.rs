@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use super::hooks_before::HookVerdict;
-use super::push_call::ReadyPush;
+use super::push_call::{ReadyPush, was_answered_with};
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
     only_when_sent, recorded_servers_off, recorded_tool_words, unless_cancelled, until_done,
@@ -21,6 +21,10 @@ use crate::added_tool::{
     switched_off, tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question, need_a_certain_person};
+use crate::brew::{
+    BREW_INSTALL, BrewInput, PLAN_LIMIT, PlanInstall,
+    REFUSED_NOBODY_TO_ASK as REFUSED_NOBODY_TO_INSTALL,
+};
 use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::copy_out::{COPY_OUT, CopyInput, CopyPlaces, REFUSED_NOBODY_TO_ASK, unread};
@@ -55,6 +59,10 @@ enum FirstLook {
         opens: Option<String>,
     },
     Push(Box<ReadyPush>),
+    /// What an install would bring.
+    Install {
+        plan: Vec<String>,
+    },
 }
 
 /// The answer to a call that was made, once it is saved.
@@ -117,8 +125,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         // Only the user's own yes sends something to the web. The yes of a setting before a resume
-        // doesn't, and neither does it copy a file out of the project.
-        let only_the_user = matches!(tool.own, Some(OwnTool::Web(_) | OwnTool::CopyOut));
+        // doesn't, and neither does it copy a file out of the project or install a program.
+        let only_the_user = matches!(
+            tool.own,
+            Some(OwnTool::Web(_) | OwnTool::CopyOut | OwnTool::BrewInstall)
+        );
         let mut allowed = allowed && (!only_the_user || the_user_answered_last(&self.log.lines));
         let findings = self.findings_of(&tool, &input);
         // A person can judge one address, and a setting that answers every question can't. A no
@@ -249,9 +260,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// Looks at what a copy or a push would do before anyone is asked about it, and breaks with how the
-    /// prompt goes on when the call has its result already. The yes that a resume brings counts for a
-    /// push only when it still is what the user was shown, and is taken from `allowed` otherwise.
+    /// Looks at what a copy, an install or a push would do before anyone is asked about it, and breaks with how the
+    /// prompt goes on when the call has its result already. The yes that a resume brings counts for an
+    /// install or a push only when it still is what the user was shown, and is taken from `allowed` otherwise.
     async fn look_first(
         &mut self,
         tool: &AddedTool,
@@ -269,6 +280,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 ControlFlow::Continue(push) => {
                     *allowed = *allowed && self.yes_was_for(call_id, &push);
                     ControlFlow::Continue(FirstLook::Push(Box::new(push)))
+                }
+                ControlFlow::Break(ends) => ControlFlow::Break(ends),
+            });
+        }
+        if let ToolRunner::Install(installer) = &tool.runner {
+            let installer = installer.as_ref();
+            let planned = self
+                .look_before_installing(call_id, input, installer, can_ask || *allowed)
+                .await?;
+            return Ok(match planned {
+                ControlFlow::Continue(plan) => {
+                    let finding = Finding::Installs { plan: plan.clone() };
+                    let lines = &self.log.lines;
+                    *allowed = *allowed && was_answered_with(lines, call_id, &finding);
+                    ControlFlow::Continue(FirstLook::Install { plan })
                 }
                 ControlFlow::Break(ends) => ControlFlow::Break(ends),
             });
@@ -297,6 +323,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 opens: opens.clone(),
             }],
             FirstLook::Push(push) => push.findings(&self.log.lines),
+            FirstLook::Install { plan } => vec![Finding::Installs { plan: plan.clone() }],
         }
     }
 
@@ -307,6 +334,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
             Some(OwnTool::CopyOut) => vec![Finding::CopiesOut { opens: None }],
+            Some(OwnTool::BrewInstall) => vec![Finding::Installs { plan: Vec::new() }],
             Some(OwnTool::Push) => Vec::new(),
             Some(
                 OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
@@ -522,12 +550,65 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let text = format!("the input does not fit the {PUSH} tool: {problem}");
                 (ToolStatus::Rejected, text)
             }),
+            Some(OwnTool::BrewInstall) => BrewInput::read(input).err().map(|problem| {
+                let text = format!("the input does not fit the {BREW_INSTALL} tool: {problem}");
+                (ToolStatus::Rejected, text)
+            }),
             Some(OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding) | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
             None => Ok(tool.clone()),
         }
+    }
+
+    /// Finds out what the install that `input` asks for would bring. Gives the call its result when it
+    /// can't be made or `can_go_on` is false, as nobody said yes to it and nobody can be asked, and breaks then with how the prompt goes on.
+    async fn look_before_installing(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        installer: &dyn PlanInstall,
+        can_go_on: bool,
+    ) -> Result<ControlFlow<Option<EndReason>, Vec<String>>, SessionError> {
+        let planned = match BrewInput::read(input) {
+            Ok(asked) if can_go_on => {
+                let limit = PLAN_LIMIT.min(self.limits.time_left(self.prompt_time()));
+                let planning = installer.plan(&asked, limit);
+                let (inbox, log) = (&mut self.inbox, &mut self.log);
+                let planned = unless_cancelled(planning, inbox, log, &self.clock, self.prompt);
+                planned
+                    .await?
+                    .map(|planned| planned.map_err(|why| Box::new(not_planned(call_id, why))))
+            }
+            _ => {
+                let text = REFUSED_NOBODY_TO_INSTALL.to_owned();
+                let refused = ToolStatus::RefusedByBoundary;
+                Some(Err(Box::new(finished(call_id.to_owned(), refused, text))))
+            }
+        };
+        self.go_on_after_a_look(call_id, planned).await
+    }
+
+    /// Breaks with how the prompt goes on when what was `found` out about a call is its result, or
+    /// when the user cancelled before that, which is none.
+    pub(super) async fn go_on_after_a_look<T>(
+        &mut self,
+        call_id: &str,
+        found: Option<Result<T, Box<Entry>>>,
+    ) -> Result<ControlFlow<Option<EndReason>, T>, SessionError> {
+        let ends = match found {
+            Some(Ok(found)) => return Ok(ControlFlow::Continue(found)),
+            Some(Err(result)) => {
+                self.write(*result).await?;
+                None
+            }
+            None => {
+                self.end_before(call_id.to_owned(), EndReason::Cancelled)
+                    .await?
+            }
+        };
+        Ok(ControlFlow::Break(ends))
     }
 
     /// Gives a call to copy a file its result when nobody `can_ask` about it, its folder is never
@@ -552,19 +633,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 Some(Err((ToolStatus::RefusedByBoundary, text)))
             }
         };
-        let ends = match found {
-            Some(Ok(opens)) => return Ok(ControlFlow::Continue(opens)),
-            Some(Err((status, text))) => {
-                self.write(finished(call_id.to_owned(), status, text))
-                    .await?;
-                None
-            }
-            None => {
-                self.end_before(call_id.to_owned(), EndReason::Cancelled)
-                    .await?
-            }
-        };
-        Ok(ControlFlow::Break(ends))
+        let result = |(status, text)| Box::new(finished(call_id.to_owned(), status, text));
+        let found = found.map(|found| found.map_err(result));
+        self.go_on_after_a_look(call_id, found).await
     }
 
     /// The folder that the user could open instead when the copy `asked` for can be made, and otherwise
@@ -618,8 +689,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         looked: FirstLook,
     ) -> Result<(ToolAnswer, bool), SessionError> {
-        let runner = match &tool.runner {
-            ToolRunner::Tool(runner) => runner,
+        let runner: &dyn RunTool = match &tool.runner {
+            ToolRunner::Tool(runner) => runner.as_ref(),
+            ToolRunner::Install(installer) => installer.as_ref(),
             ToolRunner::Helper(helper) => {
                 let limit = self.limit_of(tool);
                 return self.answer_of_helper(helper, call_id, input, limit).await;
@@ -630,16 +702,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ToolRunner::Push(pusher) => {
                 return match looked {
                     FirstLook::Push(push) => self.answer_of_push(tool, pusher, *push).await,
-                    FirstLook::Nothing | FirstLook::Copy { .. } => {
+                    FirstLook::Nothing | FirstLook::Copy { .. } | FirstLook::Install { .. } => {
                         unreachable!("every push is looked at before it is sent")
                     }
                 };
             }
         };
         if writes_by_a_server(tool) {
-            return self
-                .answer_beside_git(tool, runner.as_ref(), call_id, input)
-                .await;
+            return self.answer_beside_git(tool, runner, call_id, input).await;
         }
         let limit = self.limit_of(tool);
         let (stop, stopped) = oneshot::channel::<()>();
@@ -802,4 +872,14 @@ fn not_called(why: &str) -> ToolAnswer {
         addresses: Vec::new(),
         network: None,
     }
+}
+
+/// The result of the call `call_id`, for which `why` tells that there is no plan. It can hold what
+/// Homebrew printed, which has words from the package.
+fn not_planned(call_id: &str, why: String) -> Entry {
+    let mut result = finished(call_id.to_owned(), ToolStatus::Failed, why);
+    if let Entry::ToolCallFinished { outside_text, .. } = &mut result {
+        *outside_text = true;
+    }
+    result
 }

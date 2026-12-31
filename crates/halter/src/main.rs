@@ -6,6 +6,7 @@ mod adapter;
 mod additions;
 mod advisor_setup;
 mod apple_tools;
+mod brew_setup;
 mod checkpoint_setup;
 mod closed_session;
 mod copy_setup;

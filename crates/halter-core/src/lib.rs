@@ -9,6 +9,7 @@ pub mod advisor;
 pub mod approval;
 pub mod attached_files;
 pub mod boundary;
+pub mod brew;
 pub mod call_gate;
 pub mod called_skill;
 mod changed_by_calls;

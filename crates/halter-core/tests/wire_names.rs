@@ -448,12 +448,24 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::AddressNotGiven
             | Finding::CopiesOut { .. }
             | Finding::Pushes(_)
+            | Finding::Installs { .. }
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);
         let read: Finding = serde_json::from_value(expected).unwrap();
         assert_eq!(read, finding);
     }
+}
+
+#[test]
+fn an_install_is_written_with_its_plan() {
+    let finding = Finding::Installs {
+        plan: vec!["ripgrep 15.1.0".to_owned()],
+    };
+    let expected = json!({"finding": "installs", "plan": ["ripgrep 15.1.0"]});
+    assert_eq!(written(&finding), expected);
+    let read: Finding = serde_json::from_value(expected).unwrap();
+    assert_eq!(read, finding);
 }
 
 #[test]
