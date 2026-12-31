@@ -556,6 +556,12 @@ fn review_answers_are_written_under_answer() {
             },
             json!({"answer": "none", "reason": "quote_not_found"}),
         ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::QuoteUsedBefore,
+            },
+            json!({"answer": "none", "reason": "quote_used_before"}),
+        ),
     ] {
         match answer {
             ReviewAnswer::Allow
@@ -566,7 +572,8 @@ fn review_answers_are_written_under_answer() {
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
                     | NoAnswerReason::Dropped
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => {}
         }
         assert_eq!(written(&answer), expected);

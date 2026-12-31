@@ -24,6 +24,7 @@ use crate::review_reply::{CheckedQuote, QuoteChecked, check_quotes, quoted_reply
 use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
+use crate::used_words::{WordsCount, words_left};
 
 /// The reviewer's fixed instructions, its system prompt for every question. An allow must quote
 /// the user's own words, which Halter then looks for itself.
@@ -64,6 +65,8 @@ pub struct Reviewer<M> {
     pub fallback: Fallback,
     /// Whether the reviewer is sent the script files a questioned command runs.
     pub send_files: bool,
+    /// How often the same words of the user back an allow.
+    pub words_count: WordsCount,
 }
 
 impl<M> Reviewer<M> {
@@ -219,7 +222,7 @@ pub(crate) fn review_request(
         profile,
         REVIEWER_INSTRUCTIONS,
         RequestForm::StepNamed,
-        &asking_prompts(lines, facts.findings),
+        &texts(asking_prompts(lines, facts.findings)),
         &denied_commands(lines),
         facts,
     )
@@ -544,20 +547,34 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 /// The answer a session takes from `reply`, with the quotes behind an allow: `deny`, or `allow`
 /// whose quotes are each found in the user's words in `lines` that can ask for the command. An
 /// allow with no quote, or with a quote that is not found, is no answer for `quote_not_found`.
-/// Anything else, a tool call included, is no answer.
+/// Anything else, a tool call included, is no answer. Words that count once and are used up are no
+/// answer either, for `quote_used_before`.
 pub(crate) fn quoted_answer(
     reply: &ModelReply,
     lines: &[Line],
     findings: &[Finding],
+    words_count: WordsCount,
 ) -> (ReviewAnswer, Vec<String>) {
-    match reply_text(reply) {
-        Some(text) => taken(check_quotes(
-            &quoted_reply(&text),
-            &asking_words(lines, findings),
-            findings,
-        )),
-        None => (no_answer(NoAnswerReason::NotAnAnswer), Vec::new()),
+    let Some(text) = reply_text(reply) else {
+        return (no_answer(NoAnswerReason::NotAnAnswer), Vec::new());
+    };
+    let reply = quoted_reply(&text);
+    let asked = texts(asking_words(lines, findings));
+    let answered = taken(check_quotes(&reply, &asked, findings));
+    if words_count == WordsCount::Always || answered.0 != ReviewAnswer::Allow {
+        return answered;
     }
+    let left = words_left(lines, findings);
+    let left: Vec<&str> = left.iter().map(String::as_str).collect();
+    match taken(check_quotes(&reply, &left, findings)) {
+        (ReviewAnswer::Allow, quotes) => (ReviewAnswer::Allow, quotes),
+        _ => (no_answer(NoAnswerReason::QuoteUsedBefore), Vec::new()),
+    }
+}
+
+/// The texts alone, without the numbers of their lines.
+fn texts(asked: Vec<(u64, &str)>) -> Vec<&str> {
+    asked.into_iter().map(|(_, text)| text).collect()
 }
 
 /// The position in the record of the line after which the user's words can ask for the second run
@@ -626,18 +643,18 @@ pub fn reviewer_retired(lines: &[Line]) -> bool {
 }
 
 /// The user's words that can ask for a command stopped for `findings`: their part of each text
-/// in `asking_prompts`, without the files that came with it.
-fn asking_words<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
+/// in `asking_prompts`, without the files that came with it, after the number of its line.
+pub(crate) fn asking_words<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<(u64, &'a str)> {
     let prompts = asking_prompts(lines, findings).into_iter();
-    prompts.map(own_words).collect()
+    prompts.map(|(seq, text)| (seq, own_words(text))).collect()
 }
 
 /// The user's prompts and the messages they sent while a prompt ran, oldest first, that can ask
 /// for a command stopped for `findings`. What they asked on a branch they rewound away from is
 /// taken back, so it is left out. For a repeat of a cut-off command only what they wrote once
 /// the session went on after the cut is in: words that asked for the first run don't ask for a
-/// second.
-fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
+/// second. Each comes after the number of its line.
+fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<(u64, &'a str)> {
     let after = last_cut(lines, findings);
     active_path(lines)
         .into_iter()
@@ -645,7 +662,7 @@ fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
         .filter_map(|line| {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
-                Some(text.as_str())
+                Some((line.seq, text.as_str()))
             } else {
                 None
             }
@@ -837,7 +854,7 @@ mod tests {
         // Prompt 3 follows a rewind to before prompt 2.
         lines[4].parent = Some(0);
         assert_eq!(
-            asking_words(&lines, &[]),
+            texts(asking_words(&lines, &[])),
             ["tidy the notes", "check the spelling"]
         );
         assert_eq!(denied_commands(&lines), ["publish --all"]);
@@ -852,7 +869,7 @@ mod tests {
         };
         let text = with_attached("Follow [1].", &[file]);
         assert_eq!(
-            asking_words(&[line(0, said(1, &text))], &[]),
+            texts(asking_words(&[line(0, said(1, &text))], &[])),
             ["Follow [1]."]
         );
     }
@@ -1008,7 +1025,7 @@ mod tests {
             ("deny\nquote: drop the table", (NOT_AN_ANSWER, Vec::new())),
         ] {
             assert_eq!(
-                quoted_answer(&text_reply(text), &lines, &findings),
+                quoted_answer(&text_reply(text), &lines, &findings, WordsCount::Always),
                 answer,
                 "{text:?}"
             );
@@ -1024,7 +1041,7 @@ mod tests {
             },
         ]);
         assert_eq!(
-            quoted_answer(&with_a_call, &lines, &findings),
+            quoted_answer(&with_a_call, &lines, &findings, WordsCount::Always),
             (NOT_AN_ANSWER, Vec::new())
         );
     }
@@ -1087,7 +1104,7 @@ mod tests {
         }];
         let answer = |lines: &[Line], findings: &[Finding], quote: &str| {
             let reply = text_reply(&format!("allow\nquote: {quote}"));
-            quoted_answer(&reply, lines, findings).0
+            quoted_answer(&reply, lines, findings, WordsCount::Always).0
         };
         let not_found = no_answer(NoAnswerReason::QuoteNotFound);
         let first = "deploy the site to production";

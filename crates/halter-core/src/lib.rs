@@ -155,6 +155,7 @@ mod typed_call;
 mod unchanged_file;
 mod unknown_key;
 pub mod unseen_characters;
+pub mod used_words;
 pub mod user_check;
 pub mod user_words;
 mod view_input;

@@ -230,6 +230,9 @@ pub enum NoAnswerReason {
     NotAnAnswer,
     /// The reply allowed with no quote, or with a quote that is not in the user's words.
     QuoteNotFound,
+    /// The reply allowed something that can't be undone with words of the user that already backed
+    /// another one.
+    QuoteUsedBefore,
     /// The review was dropped before it ended: the prompt was stopped, or the person answered
     /// first.
     Dropped,

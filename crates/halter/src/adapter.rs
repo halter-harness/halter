@@ -205,6 +205,7 @@ mod tests {
     use halter_core::profile::Profile;
     use halter_core::reviewer::Fallback;
     use halter_core::sandbox::session_sandbox::SandboxProgram;
+    use halter_core::used_words::WordsCount;
     use halter_models::{LlamaSetup, ProgramArchive, ProgramSource};
 
     use crate::model_choices::new_profile;
@@ -249,6 +250,7 @@ mod tests {
             profile: new_profile(),
             fallback: Fallback::Person,
             send_files: false,
+            words_count: WordsCount::Always,
         }
     }
 

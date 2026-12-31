@@ -47,7 +47,7 @@ use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::resumed_skills::skills_for_a_resume;
 use crate::reviewer_choice::{
-    fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer,
+    fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer, words_count,
 };
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
@@ -402,6 +402,11 @@ pub(crate) fn who_answers(
         session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    let words_count = words_count(when_asked);
+    let reviewer = reviewer.map(|reviewer| Reviewer {
+        words_count,
+        ..reviewer
+    });
     Ok((setting, reviewer))
 }
 
