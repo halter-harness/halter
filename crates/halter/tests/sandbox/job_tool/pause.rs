@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use halter_core::added_tool::StopCall;
-use halter_core::approval::Decision;
+use halter_core::approval::{Decision, Question};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SetHook};
@@ -17,6 +17,7 @@ use halter_core::hook::{Hook, HookRun, RunHook, RunningHook};
 use halter_core::job_ending::JobEnding;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::resume::{ResumeDecision, ResumeSetup, resume};
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, SessionError, SessionSetup};
 use halter_core::when_asked::WhenAsked;
@@ -25,7 +26,10 @@ use nix::unistd::Pid;
 use serde_json::json;
 
 use super::killed::stopped;
-use super::{Open, Reply, call, completed, endings, results, shell, start_job, with_jobs};
+use super::{
+    FIRST_LOOK, Open, Reply, call, completed, endings, results, shell, start_job, until_up,
+    with_jobs,
+};
 use crate::host_question::{Scratch, done, end_of, resume_setup, send};
 use crate::support::within_3_seconds;
 
@@ -94,14 +98,16 @@ fn looked(scratch: &Scratch) -> String {
 pub(super) fn granting_a_credential(
     mut setup: SessionSetup<ManualClock>,
 ) -> SessionSetup<ManualClock> {
-    let free = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
-    let granted = ["CI_TOKEN".to_owned()];
-    let value = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
-    setup.os_sandbox = setup.os_sandbox.map(|sandbox| {
-        let granted = sandbox.granting(&granted, value, &free, &[]);
-        granted.expect("the credential can be granted")
-    });
+    setup.os_sandbox = setup.os_sandbox.map(granting);
     setup
+}
+
+/// The same sandbox with that credential.
+fn granting(sandbox: SessionSandbox) -> SessionSandbox {
+    let free = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
+    let value = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
+    let granted = sandbox.granting(&["CI_TOKEN".to_owned()], value, &free, &[]);
+    granted.expect("the credential can be granted")
 }
 
 /// A call that runs `command` with that credential.
@@ -429,6 +435,80 @@ async fn jobs_run_on_when_a_command_is_refused_before_a_question_that_would_wait
     assert!(results[1].1.contains("a named pipe"), "{}", results[1].1);
     assert_eq!(results[2].1, "exit code 0\nwritten\n");
     assert!(!was_asked(&scratch));
+}
+
+#[tokio::test]
+async fn jobs_run_on_when_a_command_is_refused_again_without_a_question() {
+    let scratch = Scratch::new();
+    // The question also names what a command may have changed beside the script. One of these files has a
+    // credential for its name, which the record hides.
+    let tools = scratch.0.join("work/tools");
+    fs::create_dir(&tools).unwrap();
+    for file in ["deploy.sh", "made-up-token-0123456789"] {
+        fs::write(tools.join(file), "echo hi").unwrap();
+    }
+    let long_ago = ManualClock::new("2000-01-01T00:00:00Z".parse().unwrap());
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Wait,
+        clock: long_ago.clone(),
+        ..granting_a_credential(setup(&scratch))
+    };
+    let policy = setup.policy.clone();
+    let deploys = "echo deploy; sh tools/deploy.sh";
+    let open = Open::with(setup, vec![shell(deploys)]);
+    open.ask("do it").await;
+    let output = open.output_file(1);
+    let ended = within_3_seconds(open.session.finish()).await;
+    let waits = matches!(ended, Err(SessionError::WaitingForDecision { .. }));
+    assert!(waits, "{ended:?}");
+
+    let decision = ResumeDecision {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Refused,
+    };
+    let resumed = resume_setup(&scratch, policy, WhenAsked::Wait);
+    let setup = ResumeSetup {
+        decision: Some(decision),
+        clock: long_ago,
+        os_sandbox: resumed.os_sandbox.map(granting),
+        ..resumed
+    };
+    let clock = setup.clock.clone();
+    let replies = vec![
+        start_job(WRITES),
+        shell(deploys),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let model = ScriptedModel::new(replies);
+    let session = resume(stopped(&scratch), setup, None, model, None);
+    let start = async {
+        until_up(&output).await;
+        clock.advance_through_sleep(FIRST_LOOK).await;
+    };
+    let session = session.expect("the session resumes");
+    let (ended, ()) = tokio::join!(end_of(session), start);
+
+    assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
+    let results = results(&scratch);
+    assert!(results[2].1.contains("did not ask again"), "{results:?}");
+    assert_eq!(results[3].1, "exit code 0\nwritten\n");
+    let shown = scratch
+        .lines()
+        .into_iter()
+        .find_map(|line| match line.entry {
+            Entry::ApprovalRequested {
+                question: Question::Command { changed_beside, .. },
+                ..
+            } => Some(changed_beside),
+            _ => None,
+        });
+    let shown = shown.expect("the user is asked");
+    assert!(
+        shown.iter().any(|name| name.contains("CI_TOKEN")),
+        "{shown:?}"
+    );
 }
 
 /// The processes whose command line holds `word`, the oldest first.

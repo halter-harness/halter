@@ -1548,6 +1548,50 @@ fn decide(call_id: &str, decision: Decision) -> Command {
 }
 
 #[tokio::test]
+async fn a_refused_command_is_not_asked_about_again_until_the_user_writes() {
+    let scratch = Scratch::new();
+    let is_question = |entry: &Entry| matches!(entry, Entry::ApprovalRequested { .. });
+    let script = vec![
+        shell("call_1", QUESTIONED),
+        shell("call_2", QUESTIONED),
+        done("done"),
+        shell("call_3", QUESTIONED),
+        done("done"),
+    ];
+    let mut session = Opened::new(&scratch, ByTurnModel(script));
+    session.send(Command::Message("run it".to_owned())).await;
+    session.until(is_question).await;
+    session.send(decide("call_1", Decision::Refused)).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session
+        .send(Command::Message("run it after all".to_owned()))
+        .await;
+    session.until(is_question).await;
+    session.send(decide("call_3", Decision::Allowed)).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let sent = session.close().await;
+
+    let asked: Vec<&str> = sent
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ApprovalRequested { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, ["call_1", "call_3"]);
+    let refused = ToolStatus::RefusedByBoundary;
+    assert_eq!(
+        results(&sent),
+        [
+            ("call_1".to_owned(), refused),
+            ("call_2".to_owned(), refused),
+            ("call_3".to_owned(), ToolStatus::Completed)
+        ]
+    );
+    assert_eq!(times_run(&scratch), 1);
+}
+
+#[tokio::test]
 async fn an_answer_sent_as_the_prompt_is_carried_on_is_taken() {
     for (decision, other, status, runs) in [
         (

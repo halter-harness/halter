@@ -54,9 +54,10 @@ fn in_words(asked: &AskedQuestion) -> QuestionWords {
     }
 }
 
-/// `deploys` calls to `echo deploy`, one in each reply, and then the last words.
+/// `deploys` calls that start with `echo deploy`, one in each reply, and then the last words. Each is
+/// another command, since the user is not asked twice about one that they refused.
 pub(crate) fn deploying(deploys: usize) -> ScriptedModel {
-    let deploys = (0..deploys).map(|_| Ok(shell("echo deploy")));
+    let deploys = (0..deploys).map(|at| Ok(shell(&format!("echo deploy{}", " again".repeat(at)))));
     ScriptedModel::new(deploys.chain([Ok(done("Done."))]).collect())
 }
 
