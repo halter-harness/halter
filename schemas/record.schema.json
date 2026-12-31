@@ -3466,6 +3466,19 @@
           ]
         },
         {
+          "description": "The call would copy a file out of the project.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "copies_out"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {

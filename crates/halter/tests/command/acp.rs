@@ -317,7 +317,7 @@ fn the_editor_asks_about_the_web_search_once_and_the_answer_is_kept() {
     assert!(policy.contains("[search]\nenabled = false"), "{policy}");
     editor.wait();
 
-    // With no word that a person answers there, the search is not even offered.
+    // With no word that a person answers there, neither the search nor the copy is even offered.
     set_policy(&scratch, "");
     let mut editor = Editor::start(&scratch, &[]);
     let opened = editor.open(&scratch);
@@ -326,7 +326,15 @@ fn the_editor_asks_about_the_web_search_once_and_the_answer_is_kept() {
     editor.wait();
     assert_eq!(
         offered(&server.requests()[0].body),
-        ["shell", "edit", "job", "view", "web_search", "web_fetch"]
+        [
+            "shell",
+            "edit",
+            "job",
+            "view",
+            "copy_out",
+            "web_search",
+            "web_fetch"
+        ]
     );
     assert_eq!(
         offered(&server.requests()[2].body),

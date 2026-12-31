@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃  fix the failing date test       ⧉
+
+   ┃  Halter wants to copy a file
+   ┃  out of the project (rows 1 to
+   ┃  1 of 3):
+   ┃    out/report.pdf
+   ┃  y needs a bigger window
+   ┃  n don't copy it
+   ↑ ↓ show more of the paths
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

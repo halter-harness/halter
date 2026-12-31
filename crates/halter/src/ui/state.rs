@@ -28,6 +28,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
+use halter_core::copy_out::COPY_OUT;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
     SwitchedSkill, ToolStatus, Totals,
@@ -2040,6 +2041,7 @@ impl State {
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
+                    COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
                     _ => format!("{name} {input}"),
                 },
                 started: at,
@@ -5063,8 +5065,8 @@ mod tests {
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
     use crate::ui::sample::{
-        a_long_conversation, changed_to, delta, line, prompt_ended, prompt_started, reply,
-        session_started, turn_started,
+        a_long_conversation, changed_to, delta, line, own_call_started, prompt_ended,
+        prompt_started, reply, session_started, turn_started,
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
@@ -7033,6 +7035,29 @@ mod tests {
                 "duration_ms": 2000, "bytes_left_out": 0,
             }),
         ));
+    }
+
+    #[test]
+    fn a_step_of_one_of_halters_own_tools_says_what_it_is_about() {
+        for (name, input, shown) in [
+            (
+                PROPOSE_NOTE,
+                json!({"text": "Tests need Node 22."}),
+                "propose_note Tests need Node 22.",
+            ),
+            (
+                COPY_OUT,
+                json!({"from": "report.md", "to": "~/Desktop/report.md"}),
+                "copy_out report.md to ~/Desktop/report.md",
+            ),
+        ] {
+            let mut state = working();
+            state.take_event(own_call_started(3, "00:02.000", "call_1", (name, &input)));
+            let Some(Item::Command { command, .. }) = state.items.last() else {
+                panic!("a tool call is a step");
+            };
+            assert_eq!(command, shown);
+        }
     }
 
     fn start_a_check(state: &mut State) {

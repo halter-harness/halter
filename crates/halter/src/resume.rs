@@ -27,6 +27,7 @@ use crate::adapter::{Adapter, ForSession};
 use crate::additions::{Addition, given};
 use crate::advisor_setup::advisor_for_a_resume;
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::copy_setup::copy_for_a_resume;
 use crate::credentials::Credentials;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
@@ -45,7 +46,7 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
-use crate::resumed_skills::skills_for_a_resume;
+use crate::resumed_skills::{ResumedSkills, skills_for_a_resume};
 use crate::reviewer_choice::{
     fallback, hidden_keys, or_one_to_switch_to, reviewer, reviewer_warnings, warn_about_reviewer,
     words_count,
@@ -238,24 +239,13 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         ),
         None => (None, None),
     };
-    let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
-    let (policy, os_sandbox) = match prepared {
-        Some(prepared) => prepared,
-        None => prepare_to_run(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
-    };
+    let (mut stopped, policy, skills, os_sandbox) =
+        open_with(prepared, sessions_dir, session_id, |stopped| {
+            prepare_to_run(stopped.manifest(), stopped.lines(), sessions_dir, granted)
+        })?;
     drop(prepare_to_run);
-    let (skills, os_sandbox) = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox)
-        .map_err(Outcome::CannotRun)?;
     let sandbox = os_sandbox.as_ref();
-    // A Halter that was closing the session can have removed the folder after the sandbox was
-    // checked and before the record was locked.
-    if sandbox.is_some() {
-        make_session_temp(session_id)?;
-    }
-    let (when_asked, reviewer) = match who {
-        Some(who) => who,
-        None => who_answers(&policy, sandbox)?,
-    };
+    let (when_asked, reviewer) = who.map_or_else(|| who_answers(&policy, sandbox), Ok)?;
     let hooks = hooks.map_or_else(|| hooks_for_a_session(&policy, sandbox), Ok)?;
     let (model, reviewer) = both_models(stopped.manifest(), &policy, sandbox, &person, reviewer)?;
     let workspace = Path::new(&stopped.manifest().workspace);
@@ -271,7 +261,15 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         AskingAboutSearch::in_a_session(&person, when_asked, fallback),
         decision.as_ref(),
     );
-    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &person)?;
+    let own = own_tools(
+        &policy,
+        sandbox,
+        &stopped,
+        &model,
+        sessions_dir,
+        &person,
+        decision.as_ref(),
+    )?;
     let added = given(
         additions,
         &policy,
@@ -316,6 +314,37 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         .concat(),
         credentials,
     })
+}
+
+/// Opens the session with what was `prepared` for it, or else with what `prepare` makes once it is
+/// open. Returns it with its policy, its skills and its sandbox.
+fn open_with(
+    prepared: Option<Prepared>,
+    sessions_dir: &Path,
+    session_id: &str,
+    prepare: impl FnOnce(&StoppedSession) -> Result<Prepared, Outcome>,
+) -> Result<
+    (
+        StoppedSession,
+        Policy,
+        ResumedSkills,
+        Option<SessionSandbox>,
+    ),
+    Outcome,
+> {
+    let stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
+    let (policy, os_sandbox) = match prepared {
+        Some(prepared) => prepared,
+        None => prepare(&stopped)?,
+    };
+    let (skills, os_sandbox) = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox)
+        .map_err(Outcome::CannotRun)?;
+    // A Halter that was closing the session can have removed the folder after the sandbox was
+    // checked and before the record was locked.
+    if os_sandbox.is_some() {
+        make_session_temp(session_id)?;
+    }
+    Ok((stopped, policy, skills, os_sandbox))
 }
 
 /// What does as [`prepare`] does for a session that goes on. It fails when the policy allows only
@@ -368,6 +397,7 @@ fn own_tools(
     model: &Adapter,
     sessions_dir: &Path,
     person: &PersonAt,
+    decision: Option<&ResumeDecision>,
 ) -> Result<OwnTools, Outcome> {
     let manifest = stopped.manifest();
     let session_id = &manifest.session_id;
@@ -382,7 +412,12 @@ fn own_tools(
         Ok(advisor) => (advisor, None),
         Err(why) => (None, Some(why)),
     };
-    let tools = view.into_iter().chain(proposals).chain(explorer);
+    let copy = copy_for_a_resume(sandbox, stopped, &folder, person, decision);
+    let tools = view
+        .into_iter()
+        .chain(copy)
+        .chain(proposals)
+        .chain(explorer);
     Ok(OwnTools {
         tools: tools.chain(advisor).collect(),
         notices: no_advisor.into_iter().collect(),
