@@ -16,12 +16,13 @@ live check measured.
 
 The last message ends with up to three lines about what the task left open, so the user knows which
 choices to look at. In 15 of 80 failed sessions one of them named what was wrong, as
-`experiments/2026-12-31-choices-in-the-last-message/notes.md` reports. The other texts are
-unchanged.
+`experiments/2026-12-31-choices-in-the-last-message/notes.md` reports. The sentence about
+another ending was not part of that test. It is there for a user or a script that reads a fixed last
+line. The other texts are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
-| System prompt | 869 | not measured yet | 90ac846dc3647c1f009945e0f9012654d274a6bbed4ec5c0299fafbbbd7e25b5 |
+| System prompt | 941 | not measured yet | f5c029c16f58657a723e21c3d7727e51c782ff6f5a187296269a506942babb87 |
 | Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
 | Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
 | Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |

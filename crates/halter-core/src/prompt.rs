@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(prompt.version, 2);
         assert_eq!(
             prompt.sha256,
-            "90ac846dc3647c1f009945e0f9012654d274a6bbed4ec5c0299fafbbbd7e25b5"
+            "f5c029c16f58657a723e21c3d7727e51c782ff6f5a187296269a506942babb87"
         );
     }
 
@@ -871,20 +871,20 @@ mod tests {
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
             sha256_hex(sandbox_prompt(LINUX_LINES, &PromptFacts::default()).as_bytes()),
-            "a445434a1b2fdd431be229f1852d412133f0f7a925dfd3e0233b6e74faa2a747"
+            "54eccca34c0d2dc6e26b7cf94110a28ab4e55c87dc0bb8585b33370e57dc3971"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(MACOS_LINES, &PromptFacts::default()).as_bytes()),
-            "00b11c0560cf63b4a35fe2e1860cf5ad23545c1d9a17ade4fd74fd2f7281587e"
+            "52fba387dadab4462013e587e06857c5a5ac97ad6259c155378bd7f93137fdcb"
         );
     }
 
     #[test]
     fn a_session_in_the_sandbox_gets_the_text_pinned_for_its_platform() {
         let expected = if cfg!(target_os = "macos") {
-            "00b11c0560cf63b4a35fe2e1860cf5ad23545c1d9a17ade4fd74fd2f7281587e"
+            "52fba387dadab4462013e587e06857c5a5ac97ad6259c155378bd7f93137fdcb"
         } else {
-            "a445434a1b2fdd431be229f1852d412133f0f7a925dfd3e0233b6e74faa2a747"
+            "54eccca34c0d2dc6e26b7cf94110a28ab4e55c87dc0bb8585b33370e57dc3971"
         };
         let prompt = system_prompt(SandboxSetting::Os, &PromptFacts::default());
         assert_eq!(prompt.sha256, expected);
@@ -992,11 +992,11 @@ mod tests {
         };
         assert_eq!(
             sha256_hex(sandbox_prompt(LINUX_LINES, &read_only).as_bytes()),
-            "3cd9de73d05b7d2a092ed3dfbc24f480012d80715f9b2b0350069021b0c16f8f"
+            "2ca60f3d7c0242a88330b3cbd29b012ea5926f8c8b84b14b2038ca0b4e18f6ae"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(MACOS_LINES, &read_only).as_bytes()),
-            "e71c42f35b256520a723919961e3c01754f9187492067cada09a84341c62eb7a"
+            "cac0d807553c91799c4d7b180a69cb871f5fc293c7d6c7d7b36628c1c2953805"
         );
         let text = system_prompt(SandboxSetting::Os, &read_only).text;
         assert!(text.contains(SANDBOX_READ_ONLY_TEXT));

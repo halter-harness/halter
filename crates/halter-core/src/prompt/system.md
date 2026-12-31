@@ -11,4 +11,5 @@ When the task is done, reply with a short summary of what you changed and how yo
 it, and call no tool. End with up to three lines under "Choices to check". Each names one
 thing the task left open, what you picked, and what would change if the user meant
 something else. Say so if a requirement was not tested. Leave the lines out if there are
-none. If you cannot finish, say what stopped you.
+none. If the user or the project wants the reply to end another way, do that. If you cannot
+finish, say what stopped you.
