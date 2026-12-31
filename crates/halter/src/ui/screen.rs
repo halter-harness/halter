@@ -42,7 +42,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, PictureHint, Spacing, View};
 use crate::ui::listed_helpers::role_name;
-use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_facts::{ModelFacts, price_of_a_cache_miss};
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::named_rows::{Reader, named_rows};
@@ -469,7 +469,10 @@ fn cache_time_on_the_page(state: &State, facts: &Facts, now: Timestamp) -> Optio
         );
     }
     let time = state.cache_time(&facts.model, now)?;
-    Some(time.sentences(used.request_tokens, model.price_of_a_cache_miss))
+    let tokens = used.request_tokens;
+    let prices = model.prices.as_ref();
+    let price_of_a_miss = prices.map(|prices| price_of_a_cache_miss(prices, tokens));
+    Some(time.sentences(tokens, price_of_a_miss))
 }
 
 /// The rows of the status page, and those a click copies the meter's command from.
@@ -486,7 +489,7 @@ fn status_rows(
         meter_command: &facts.meter_command,
         copy_key: look.keys.copy,
         clicks: state.clicks,
-        prices_known: state.model(&facts.model).prices_known,
+        prices_known: state.model(&facts.model).prices.is_some(),
         searches: state.web_calls(WebTool::Search),
         pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
@@ -1966,7 +1969,7 @@ fn meter_parts(
     parts.extend(cache_part(row, cache_time, theme));
     let cost = match row {
         Some(row) => row.session_cost_usd,
-        None if model.prices_known => Some(0.0),
+        None if model.prices.is_some() => Some(0.0),
         None => None,
     };
     if let Some(cost) = cost {
@@ -2121,6 +2124,7 @@ pub(crate) mod tests {
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
+    use halter_core::profile::{LongPromptPrices, Prices};
     use halter_core::receipt::{
         LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
     };
@@ -2137,9 +2141,14 @@ pub(crate) mod tests {
             model: ModelFacts {
                 id: "deepseek-flash".to_owned(),
                 window_known: true,
-                prices_known: true,
+                prices: Some(Prices {
+                    input: 0.14,
+                    output: 0.28,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                    long_prompts: Vec::new(),
+                }),
                 reads_pictures: Some(true),
-                price_of_a_cache_miss: Some(0.14),
                 cache_life: None,
             },
             model_from: "Set in ~/.halter/profile.toml.".to_owned(),
@@ -2461,7 +2470,7 @@ pub(crate) mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 38)).expect("never fails");
         let mut unknown = facts();
         unknown.model.window_known = false;
-        unknown.model.prices_known = false;
+        unknown.model.prices = None;
         terminal
             .draw(|frame| draw(frame, &mut state, &unknown, &LOOK.keys, at("00:00.000")))
             .expect("never fails");
@@ -2819,6 +2828,28 @@ pub(crate) mod tests {
                 .expect("the test screen draws");
             assert_fixture(name, terminal.backend().buffer());
         }
+    }
+
+    #[test]
+    fn a_long_conversation_out_of_the_cache_is_read_again_at_the_long_prompts_price() {
+        let state = finished();
+        let used = state.cache_use.expect("the call used the cache");
+        let said = |over_tokens| {
+            let mut facts = facts_with(FIVE_MINUTES);
+            let prices = facts.model.prices.as_mut().expect("the model has prices");
+            // At a million dollars per million tokens, the cost is the count.
+            prices.long_prompts.push(LongPromptPrices {
+                over_tokens,
+                input: 1_000_000.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            });
+            cache_time_on_the_page(&state, &facts, at("07:00.000")).expect("the cache has a time")
+        };
+        let long = format!("about ${}.0000 more", used.request_tokens);
+        assert!(said(used.request_tokens - 1).contains(&long), "{long}");
+        assert!(!said(used.request_tokens).contains(&long), "{long}");
     }
 
     #[test]

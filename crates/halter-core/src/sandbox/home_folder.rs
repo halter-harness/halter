@@ -131,7 +131,6 @@ mod tests {
                 readable: vec![self.0.join(".halter/outputs")],
                 protected: Vec::new(),
                 hidden: hidden.iter().map(|path| self.0.join(path)).collect(),
-                apple_folders: Vec::new(),
             }
         }
     }

@@ -2,12 +2,14 @@
 
 use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line, NotesFailure, Totals};
+use crate::meter::tokens_in_request;
 use crate::model::Usage;
 use crate::profile::Prices;
 
-/// What one call cost in US dollars, or none without prices.
+/// What one call cost in US dollars at the prices for the length of its prompt, or none without
+/// prices.
 pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
-    let prices = prices?;
+    let prices = prices?.for_a_prompt_of(tokens_in_request(usage));
     #[expect(
         clippy::cast_precision_loss,
         reason = "token counts are far below 2^53, so the conversion is exact"
@@ -228,6 +230,39 @@ mod tests {
     use super::*;
     use crate::event::Totals;
     use crate::model::ModelFailure;
+    use crate::profile::LongPromptPrices;
+
+    #[test]
+    fn a_call_is_priced_by_the_length_of_its_own_prompt() {
+        let prices = Prices {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.1,
+            cache_write: 2.5,
+            long_prompts: vec![LongPromptPrices {
+                over_tokens: 272_000,
+                input: 4.0,
+                output: 15.0,
+                cache_read: 0.2,
+                cache_write: 5.0,
+            }],
+        };
+        // Tokens read from the cache and written to it count for the length too, and past it
+        // every token of the call has the higher price.
+        for (cache_read_tokens, expected) in [
+            (268_000, 0.002 + 0.0268 + 0.0075 + 0.01),
+            (268_001, 0.004 + 0.053_600_2 + 0.015 + 0.015),
+        ] {
+            let usage = Usage {
+                input_tokens: 1_000,
+                cache_read_tokens,
+                cache_write_tokens: 3_000,
+                output_tokens: 1_000,
+            };
+            let cost = cost_usd(&usage, Some(&prices)).unwrap();
+            assert!((cost - expected).abs() < 1e-12, "{cost} for {usage:?}");
+        }
+    }
 
     const BOUNDARY_RECORD: &str = include_str!("../tests/fixtures/boundary_record.jsonl");
 

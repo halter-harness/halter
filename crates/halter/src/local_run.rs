@@ -20,6 +20,7 @@ pub(crate) fn fill_local(profile: &mut Profile) {
         output: 0.0,
         cache_read: 0.0,
         cache_write: 0.0,
+        long_prompts: Vec::new(),
     });
     profile.model.reads_pictures.get_or_insert(false);
 }

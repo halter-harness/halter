@@ -264,6 +264,7 @@ async fn explorers_that_run_at_once_share_what_the_session_may_still_spend() {
             output: 0.0,
             cache_read: 0.0,
             cache_write: 0.0,
+            long_prompts: Vec::new(),
         });
         let asking = Asking::start(setup, 3, 3, |_| Some(0)).await;
 
@@ -298,6 +299,7 @@ async fn explorers_that_can_not_start_leave_a_reason_for_each_call() {
             output: 1.0,
             cache_read: 1.0,
             cache_write: 1.0,
+            long_prompts: Vec::new(),
         });
         let script = ScriptedModel::new(vec![asks_up_to(2), done()]);
         let mut session = open(setup, script, None).expect("the session opens");

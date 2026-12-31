@@ -10,13 +10,10 @@ pub(crate) struct ModelFacts {
     pub(crate) id: String,
     /// Whether the profile names the model's window, so the context share can be shown.
     pub(crate) window_known: bool,
-    /// Whether the profile has prices, so the session's cost can be shown.
-    pub(crate) prices_known: bool,
+    /// What the profile says the model costs, without which the session's cost can't be shown.
+    pub(crate) prices: Option<Prices>,
     /// Whether the model reads pictures, or none when nobody said.
     pub(crate) reads_pictures: Option<bool>,
-    /// What a million tokens of the conversation cost more in US dollars when a call reads them
-    /// without the cache, or none without prices.
-    pub(crate) price_of_a_cache_miss: Option<f64>,
     /// How long the provider keeps a cache that no call uses, or none when it states no fixed time.
     pub(crate) cache_life: Option<CacheLife>,
 }
@@ -24,20 +21,20 @@ pub(crate) struct ModelFacts {
 impl ModelFacts {
     /// What `profile` says of its model.
     pub(crate) fn of(profile: &Profile) -> ModelFacts {
-        let prices = profile.price_usd_per_million_tokens;
         ModelFacts {
             id: profile.model.id.clone(),
             window_known: profile.model.window_tokens.is_some(),
-            prices_known: prices.is_some(),
+            prices: profile.price_usd_per_million_tokens.clone(),
             reads_pictures: profile.model.reads_pictures,
-            price_of_a_cache_miss: prices.map(price_of_a_cache_miss),
             cache_life: cache_life(&profile.model),
         }
     }
 }
 
-/// What a million tokens cost more that are read anew and not from the cache.
-fn price_of_a_cache_miss(prices: Prices) -> f64 {
+/// What a million tokens cost more in US dollars when a call reads a conversation of `tokens`
+/// without the cache.
+pub(crate) fn price_of_a_cache_miss(prices: &Prices, tokens: u64) -> f64 {
+    let prices = prices.for_a_prompt_of(tokens);
     // A provider that has no price of its own for writing to the cache takes the input's.
     prices.input.max(prices.cache_write) - prices.cache_read
 }
@@ -47,6 +44,7 @@ mod tests {
     use std::time::Duration;
 
     use halter_core::changed_profile::profile_now;
+    use halter_core::profile::LongPromptPrices;
     use halter_core::session::Event;
 
     use super::*;
@@ -74,10 +72,23 @@ mod tests {
             output: 15.0,
             cache_read: 0.5,
             cache_write,
+            long_prompts: Vec::new(),
         };
         for (cache_write, more) in [(3.75, 3.25), (0.0, 2.5)] {
-            let missed = price_of_a_cache_miss(prices(cache_write));
+            let missed = price_of_a_cache_miss(&prices(cache_write), 1_000);
             assert!((missed - more).abs() < 1e-9, "{missed}");
+        }
+        let mut prices = prices(3.75);
+        prices.long_prompts.push(LongPromptPrices {
+            over_tokens: 1_000,
+            input: 6.0,
+            output: 22.5,
+            cache_read: 1.0,
+            cache_write: 7.5,
+        });
+        for (tokens, more) in [(1_000, 3.25), (1_001, 6.5)] {
+            let missed = price_of_a_cache_miss(&prices, tokens);
+            assert!((missed - more).abs() < 1e-9, "{missed} for {tokens}");
         }
     }
 }

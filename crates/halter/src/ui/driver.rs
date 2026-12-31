@@ -33,6 +33,7 @@ use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{
     ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
 };
+use halter_core::profile::Prices;
 use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
@@ -92,6 +93,7 @@ use crate::ui::item_lines::{conversation_lines, dollars, token_count};
 use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
@@ -1902,7 +1904,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.has_outside_text = state.has_outside_text();
     in_force.only_local.by_user = state.keeps_to_local(in_force.only_local.by_user);
     in_force.joining.clone_from(state.joining());
-    in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
+    in_force.uncached_once = uncached_once(state, state.model(&facts.model).prices.as_ref());
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
     }
@@ -2049,13 +2051,16 @@ fn key_providers_for_settings(
     Ok(providers)
 }
 
-/// What a model call costs more that reads the conversation without the cache, whose tokens each
-/// cost `price` more per million then, when that is known. None before the first reply.
-fn uncached_once(state: &State, price: Option<f64>) -> Option<String> {
+/// What a model call costs more at `prices` that reads the conversation without the cache, when
+/// they are known. None before the first reply.
+fn uncached_once(state: &State, prices: Option<&Prices>) -> Option<String> {
     let tokens = conversation_tokens(state.lines())?;
     let count = format!("{} tokens", token_count(tokens));
-    Some(match price {
-        Some(price) => format!("{count}, about {} more", dollars(cost_of(tokens, price))),
+    Some(match prices {
+        Some(prices) => {
+            let more = cost_of(tokens, price_of_a_cache_miss(prices, tokens));
+            format!("{count}, about {} more", dollars(more))
+        }
         None => count,
     })
 }
@@ -2625,7 +2630,15 @@ mod tests {
     #[test]
     fn a_read_without_the_cache_costs_the_last_request_and_its_reply() {
         let mut state = State::new();
-        assert_eq!(uncached_once(&state, Some(0.14)), None);
+        // At a million dollars per million tokens, the cost is the count.
+        let prices = Prices {
+            input: 1_000_000.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            long_prompts: Vec::new(),
+        };
+        assert_eq!(uncached_once(&state, Some(&prices)), None);
         state.take_event(session_started());
         state.take_event(prompt_started(1, "00:00.000", "hi"));
         state.take_event(turn_started(2, "00:00.010"));
@@ -2634,9 +2647,8 @@ mod tests {
         // 120 went to the model and 60 came back, which the next request carries too.
         let count = "180 tokens".to_owned();
         assert_eq!(uncached_once(&state, None), Some(count.clone()));
-        // At a million dollars per million tokens, the cost is the count.
         let cost = format!("{count}, about $180.0000 more");
-        assert_eq!(uncached_once(&state, Some(1_000_000.0)), Some(cost));
+        assert_eq!(uncached_once(&state, Some(&prices)), Some(cost));
     }
 
     #[test]

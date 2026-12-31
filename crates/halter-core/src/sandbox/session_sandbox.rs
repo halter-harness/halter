@@ -175,6 +175,10 @@ pub enum ServerSandboxError {
     Proxy(io::Error),
 }
 
+/// The variable that tells Apple's compilers where the system's headers and libraries are. A server
+/// or a hook does not get it, since the place can be one that it may not read.
+pub const SDK_VARIABLE: &str = "SDKROOT";
+
 impl SessionSandbox {
     /// The value a command in this sandbox gets for `name`, when it gets one that is text.
     pub(crate) fn passed_value(&self, name: &str) -> Option<String> {
@@ -207,20 +211,18 @@ impl SessionSandbox {
     ) -> Result<SessionSandbox, SessionSandboxError> {
         let rules =
             FileRules::for_session(paths, &PolicyPaths::from_policy(policy), workspace_access)?;
-        let also_pass: Vec<String> = policy
+        let mut also_pass: Vec<String> = policy
             .pass
             .iter()
             .filter(|name| !hidden_env.contains(name))
             .cloned()
             .collect();
+        also_pass.push(SDK_VARIABLE.to_owned());
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
         if let Some(skills) = &paths.skills {
             // Commands start in the workspace, so a path from Halter's own folder would mislead.
             let variable = (SKILLS_VARIABLE.into(), resolved(skills).into_os_string());
             environment.passed.push(variable);
-        }
-        if let Some(folders) = &paths.apple_folders {
-            environment = environment.with_apple_folders(folders.name());
         }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
@@ -1039,7 +1041,6 @@ mod tests {
     use crate::network_use::HostRefusal;
     use crate::policy::{ProjectExtensions, SourcedRule};
     use crate::request_target::connect_target;
-    use crate::sandbox::apple_folders::{AppleFolders, FOLDER_NAME_VARIABLE};
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -1052,7 +1053,6 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
-            apple_folders: None,
         }
     }
 
@@ -1412,22 +1412,17 @@ mod tests {
     }
 
     #[test]
-    fn commands_are_told_of_their_folders_for_apples_programs_and_a_server_is_not() {
-        let (temporary, cache) = (Path::new("/no-such-user/T"), Path::new("/no-such-user/C"));
-        let paths = SessionPaths {
-            apple_folders: Some(AppleFolders::new("s1", temporary, cache)),
-            ..paths()
-        };
+    fn commands_are_told_where_the_systems_headers_are_and_a_server_is_not() {
         let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),
         };
         let policy = Policy::default();
-        let users = [(FOLDER_NAME_VARIABLE.into(), "of-the-user".into())];
+        let current = [(SDK_VARIABLE.into(), "/developer/sdk".into())];
         let access = WorkspaceAccess::Writable;
         let sandbox =
-            SessionSandbox::new(program, &paths, &policy, &[], users.clone(), access).unwrap();
-        let told = sandbox.passed_value(FOLDER_NAME_VARIABLE);
-        assert_eq!(told.as_deref(), Some("halter-session-s1"));
+            SessionSandbox::new(program, &paths(), &policy, &[], current.clone(), access).unwrap();
+        let told = sandbox.passed_value(SDK_VARIABLE);
+        assert_eq!(told.as_deref(), Some("/developer/sdk"));
 
         let settings = LocalServer {
             command: vec!["/bin/sh".to_owned()],
@@ -1443,9 +1438,9 @@ mod tests {
             install: &install,
             password: ProxyPassword::new([7; 16]),
         };
-        let server = sandbox.for_server(server, &policy, users).unwrap();
+        let server = sandbox.for_server(server, &policy, current).unwrap();
         let mut names = server.environment.iter().map(|(name, _)| name);
-        assert!(names.all(|name| name != FOLDER_NAME_VARIABLE));
+        assert!(names.all(|name| name != SDK_VARIABLE));
     }
 
     #[test]
