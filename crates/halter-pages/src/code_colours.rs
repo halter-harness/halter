@@ -28,8 +28,13 @@ pub enum Role {
 /// One line of code as runs of one role each.
 pub type ColouredLine = Vec<(Role, String)>;
 
+/// The longest line that is coloured, in bytes. The time for one grows with the square of its longest
+/// word, and a line that nobody reads, such as a packed file, needs no colours.
+const LONGEST_COLOURED: usize = 2000;
+
 /// The lines of a code block in `language`, each piece with its role, or none when the language is
-/// not one Halter knows. It can't fail on any text: a line it can't read stays plain.
+/// not one Halter knows. It can't fail on any text: a line that is very long or that it can't read
+/// stays plain.
 pub fn coloured_lines(language: &str, lines: &[&str]) -> Option<Vec<ColouredLine>> {
     let syntaxes = syntaxes();
     let syntax = syntaxes.find_syntax_by_token(known_name(language))?;
@@ -37,6 +42,9 @@ pub fn coloured_lines(language: &str, lines: &[&str]) -> Option<Vec<ColouredLine
     let coloured = lines
         .iter()
         .map(|line| {
+            if line.len() > LONGEST_COLOURED {
+                return vec![(Role::Plain, (*line).to_owned())];
+            }
             // The grammars expect each line to end in a line break.
             let with_break = format!("{line}\n");
             match highlighter.highlight_line(&with_break, syntaxes) {
@@ -173,6 +181,16 @@ mod tests {
             .map(|line| line.iter().map(|(_, text)| text.as_str()).collect())
             .collect();
         assert_eq!(rebuilt, code);
+    }
+
+    #[test]
+    fn a_very_long_line_stays_plain_and_the_ones_around_it_do_not() {
+        let line = |length: usize| format!("fn {}", "a".repeat(length - 3));
+        let (longest, longer) = (line(LONGEST_COLOURED), line(LONGEST_COLOURED + 1));
+        let lines = coloured_lines("rust", &[&longest, &longer, "fn b"]).unwrap();
+        assert_eq!(lines[0][0], (Role::Keyword, "fn".to_owned()));
+        assert_eq!(lines[1], [(Role::Plain, longer)]);
+        assert_eq!(lines[2][0], (Role::Keyword, "fn".to_owned()));
     }
 
     #[test]

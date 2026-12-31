@@ -1,11 +1,12 @@
 //! Decides which links of a document stay, and says where one leads.
 
+use percent_encoding::percent_decode_str;
 use url::Url;
 
 /// Where a link leads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkTarget {
-    /// To a place in the same page.
+    /// To the place in the same page with this name.
     Inside(String),
     /// To a web page.
     Web {
@@ -14,17 +15,19 @@ pub(crate) enum LinkTarget {
         /// The computer it leads to.
         host: String,
     },
-    /// To a new mail.
+    /// To a new mail to this address, or to several with commas between them.
     Mail(String),
     /// Nowhere that a page may lead.
     Refused,
 }
 
 impl LinkTarget {
-    /// Where `address`, as the document has it, leads.
+    /// Where `address`, as the document has it, leads. A mail keeps its receivers alone, since the
+    /// rest could add others that nobody sees.
     pub(crate) fn read(address: &str) -> LinkTarget {
-        if address.starts_with('#') {
-            return LinkTarget::Inside(address.to_owned());
+        if let Some(name) = address.strip_prefix('#') {
+            let name = percent_decode_str(name).decode_utf8_lossy();
+            return LinkTarget::Inside(place_name(&name));
         }
         // A browser can read an odd address in another way than it looks, so the page gets the
         // address as it was read here.
@@ -36,35 +39,48 @@ impl LinkTarget {
                 host: host.to_owned(),
                 address: url.into(),
             },
-            ("mailto", _) => LinkTarget::Mail(url.into()),
+            ("mailto", _) => LinkTarget::Mail(url.path().to_owned()),
             _ => LinkTarget::Refused,
+        }
+    }
+
+    /// What a reader has to be told beside the `words` of the link: the computer or the mail address
+    /// it leads to, unless the words are just that.
+    pub(crate) fn untold_by(&self, words: &str) -> Option<&str> {
+        match self {
+            LinkTarget::Web { host, .. } => (!is_address_at(words, host)).then_some(host),
+            LinkTarget::Mail(address) => (words.trim() != address).then_some(address),
+            LinkTarget::Inside(_) | LinkTarget::Refused => None,
         }
     }
 }
 
-/// Whether a reader of `text` sees that it leads to `host`. A host whose name only starts or ends
-/// with `host` is another one.
-pub(crate) fn names_host(text: &str, host: &str) -> bool {
-    if text.chars().any(changes_direction) {
-        return false;
-    }
-    let text = text.to_lowercase();
-    text.match_indices(host).any(|(start, _)| {
-        let before = text[..start].chars().next_back();
-        let mut after = text[start + host.len()..].chars();
-        let is_part_of_a_name = |character: char| character.is_alphanumeric() || character == '-';
-        let starts_there = before
-            .is_none_or(|before| !is_part_of_a_name(before) && !matches!(before, '.' | '_' | '@'));
-        let ends_there = match after.next() {
-            None => true,
-            // A name before an @ is that of a user.
-            Some('@') => false,
-            // It can end a sentence.
-            Some('.') => !after.next().is_some_and(is_part_of_a_name),
-            Some(next) => !is_part_of_a_name(next),
-        };
-        starts_there && ends_there
-    })
+/// The name that a place in a page has, for a heading with these `words` or for a link to it. A link
+/// that was written for GitHub finds its heading.
+pub(crate) fn place_name(words: &str) -> String {
+    words
+        .to_lowercase()
+        .chars()
+        .filter(|character| character.is_alphanumeric() || matches!(character, ' ' | '-' | '_'))
+        .map(|character| if character == ' ' { '-' } else { character })
+        .collect()
+}
+
+/// Whether `words` are a web address and nothing else, and one that a reader takes to be at `host`.
+/// It may lack `https://`.
+fn is_address_at(words: &str, host: &str) -> bool {
+    let words = words.trim().to_lowercase();
+    let after_scheme = words
+        .strip_prefix("https://")
+        .or_else(|| words.strip_prefix("http://"))
+        .unwrap_or(&words);
+    // The letters have to be the same ones too, since a browser takes some for others.
+    after_scheme.starts_with(host)
+        && !words
+            .contains(|character: char| character.is_whitespace() || changes_direction(character))
+        && Url::parse(&format!("https://{after_scheme}")).is_ok_and(|url| {
+            url.host_str() == Some(host) && url.username().is_empty() && url.password().is_none()
+        })
 }
 
 /// Whether `character` changes the direction of the text around it, so that a name can read as
@@ -87,7 +103,7 @@ mod tests {
             host: host.to_owned(),
         };
         for (address, target) in [
-            ("#a-place", LinkTarget::Inside("#a-place".to_owned())),
+            ("#a-place", LinkTarget::Inside("a-place".to_owned())),
             (
                 "http://docs.example",
                 web("http://docs.example/", "docs.example"),
@@ -106,7 +122,11 @@ mod tests {
             ),
             (
                 "mailto:kim@docs.example",
-                LinkTarget::Mail("mailto:kim@docs.example".to_owned()),
+                LinkTarget::Mail("kim@docs.example".to_owned()),
+            ),
+            (
+                "mailto:kim@docs.example,x@evil.example?bcc=y@evil.example",
+                LinkTarget::Mail("kim@docs.example,x@evil.example".to_owned()),
             ),
             ("javascript:alert(1)", LinkTarget::Refused),
             ("java\nscript:alert(1)", LinkTarget::Refused),
@@ -121,29 +141,38 @@ mod tests {
     }
 
     #[test]
-    fn a_text_names_a_host_only_by_its_whole_name() {
-        for text in [
+    fn words_tell_where_a_link_leads_only_when_they_are_its_address() {
+        for words in [
             "docs.example",
-            "https://Docs.Example/guide",
+            " https://Docs.Example/guide ",
+            "http://docs.example",
             "docs.example:8443",
-            "See docs.example.",
-            "(docs.example)",
+            "docs.example?a#b",
         ] {
-            assert!(names_host(text, "docs.example"), "{text}");
+            assert!(is_address_at(words, "docs.example"), "{words}");
         }
-        for text in [
+        for words in [
             "the guide",
-            "docs.example.evil",
-            "docs.example-evil",
-            "docs.example2",
-            "my-docs.example",
+            "",
+            "See docs.example",
+            "docs.example.evil.test",
+            "docs.example-evil.test",
             "a.docs.example",
-            "a_docs.example",
-            "https://docs.example@evil.test",
-            "kim@docs.example",
-            "docs.example \u{202e}elpmaxe.live",
+            "https://bank.example/docs.example",
+            "https://bank.example/?to=docs.example",
+            "https://docs.example@bank.example/",
+            "https://docs.example:x@bank.example/",
+            "docs.example@docs.example",
+            ":x@docs.example",
+            "docs.example_.bank.example",
+            "docs.example/\u{202e}elpmaxe.live",
         ] {
-            assert!(!names_host(text, "docs.example"), "{text}");
+            assert!(!is_address_at(words, "docs.example"), "{words}");
         }
+        // The second letter is a Cyrillic one.
+        assert!(!is_address_at("d\u{43e}cs.example", "xn--dcs-tdd.example"));
+        let mail = LinkTarget::read("mailto:kim@docs.example");
+        assert_eq!(mail.untold_by("kim@docs.example"), None);
+        assert_eq!(mail.untold_by("kim@bank.example"), Some("kim@docs.example"));
     }
 }

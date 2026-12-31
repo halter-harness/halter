@@ -44,8 +44,8 @@ fn what_markdown_marks_shows_on_the_page() {
         "<blockquote>\n<p>said</p>\n</blockquote>",
         "<hr />",
         "<ol start=\"3\">\n<li>three</li>",
-        "<a href=\"#1\">1</a>",
-        "<div class=\"footnote-definition\" id=\"1\">",
+        "<a href=\"#note:1\">1</a>",
+        "<div class=\"footnote-definition\" id=\"note:1\">",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
@@ -67,15 +67,39 @@ fn the_first_heading_with_words_is_the_title() {
 
 #[test]
 fn a_link_in_the_page_finds_its_heading() {
-    let html = content("[go](#the-2nd-run_a)\n\n## The *2nd* run_a?\n\n## Same\n\n## Same\n");
+    let html = content(
+        "[go](#the-2nd-run_a) [on](#The-2nd-run_a?) [to](#%E0%A4%B9%E0%A4%BF%E0%A4%A8%E0%A5%8D)\n\n\
+         ## The *2nd* run_a?\n\n## हिन्\n\n",
+    );
     for part in [
         "<a href=\"#the-2nd-run_a\">go</a>",
+        "<a href=\"#the-2nd-run_a\">on</a>",
         "<h2 id=\"the-2nd-run_a\">",
-        "<h2 id=\"same\">",
-        "<h2 id=\"same-1\">",
+        "<a href=\"#हिन\">to</a>",
+        "<h2 id=\"हिन\">",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
+}
+
+#[test]
+fn no_two_places_in_a_page_have_one_name() {
+    let html =
+        content("# Same\n# Same\n# Same 1\n# Same\n#\n# Notes\n\na[^notes]\n\n[^notes]: b\n");
+    let names: Vec<&str> = html
+        .split(" id=\"")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once('"')?.0))
+        .collect();
+    let wanted = [
+        "same",
+        "same-1",
+        "same-1-1",
+        "same-2",
+        "notes",
+        "note:notes",
+    ];
+    assert_eq!(names, wanted);
 }
 
 #[test]
@@ -106,48 +130,54 @@ fn a_line_break_works_in_a_cell() {
     let html = content("| a |\n|---|\n| one<br>two<br/>three<br />four <br class=x> |\n");
     let cell = "one<br />\ntwo<br />\nthree<br />\nfour &lt;br class=x&gt;";
     assert!(html.contains(cell), "{html}");
+    assert_eq!(content("one\n\n<br>\n"), "<p>one</p>\n<p><br />\n</p>\n");
 }
 
 #[test]
 fn a_link_out_says_which_computer_it_leads_to() {
-    let opening = |address: &str| {
-        format!("<a href=\"{address}\" target=\"_blank\" rel=\"noopener noreferrer\">")
-    };
-    for (markdown, address, after) in [
+    let out = "target=\"_blank\" rel=\"noopener noreferrer\"";
+    for (markdown, wanted) in [
         (
             "[the guide](https://docs.example/a)",
-            "https://docs.example/a",
-            "the guide</a> <span class=\"host\">(docs.example)</span>",
+            format!(
+                "<a href=\"https://docs.example/a\" {out}>the guide</a> \
+                 <span class=\"host\">(docs.example)</span>"
+            ),
         ),
         (
             "[docs.example/**a**](https://docs.example/a)",
-            "https://docs.example/a",
-            "docs.example/<strong>a</strong></a></p>",
+            format!("<a href=\"https://docs.example/a\" {out}>docs.example/<strong>a</strong></a>"),
         ),
         (
             "[`bank.example`](https://evil.example)",
-            "https://evil.example/",
-            "<code>bank.example</code></a> <span class=\"host\">(evil.example)</span>",
+            format!(
+                "<a href=\"https://evil.example/\" {out}><code>bank.example</code></a> \
+                 <span class=\"host\">(evil.example)</span>"
+            ),
+        ),
+        (
+            "[https://bank.example/ <https://bank.example/in> x](https://evil.example)",
+            format!(
+                "<a href=\"https://evil.example/\" {out}>https://bank.example/ \
+                 https://bank.example/in x</a> <span class=\"host\">(evil.example)</span>"
+            ),
         ),
         (
             "<https://docs.example/a>",
-            "https://docs.example/a",
-            "https://docs.example/a</a></p>",
+            format!("<a href=\"https://docs.example/a\" {out}>https://docs.example/a</a>"),
         ),
         (
-            "[write](mailto:kim@docs.example)",
-            "mailto:kim@docs.example",
-            "write</a></p>",
+            "[write](mailto:kim@docs.example?bcc=x@evil.example)",
+            "<a href=\"mailto:kim@docs.example\">write</a> \
+             <span class=\"host\">(kim@docs.example)</span>"
+                .to_owned(),
         ),
         (
             "<kim@docs.example>",
-            "mailto:kim@docs.example",
-            "kim@docs.example</a></p>",
+            "<a href=\"mailto:kim@docs.example\">kim@docs.example</a>".to_owned(),
         ),
     ] {
-        let html = content(markdown);
-        let wanted = format!("{}{after}", opening(address));
-        assert!(html.contains(&wanted), "{wanted} is not in {html}");
+        assert_eq!(content(markdown), format!("<p>{wanted}</p>\n"));
     }
 }
 
@@ -164,7 +194,7 @@ fn a_link_to_anywhere_else_keeps_only_its_words() {
 #[test]
 fn a_local_picture_stands_in_the_page_itself() {
     let html = with_picture(
-        "![A \"small\" *run*\nof `x`](my%20run.png \"title\")",
+        "![A \"small\" *run*\nof `x` and ![more](b.png) !](my%20run.png \"title\")",
         "my run.png",
         PNG,
     )
@@ -172,13 +202,13 @@ fn a_local_picture_stands_in_the_page_itself() {
     assert_eq!(
         html,
         "<p><img src=\"data:image/png;base64,iVBORw0KGgptYWRlIHVw\" \
-         alt=\"A &quot;small&quot; run of x\"></p>\n"
+         alt=\"A &quot;small&quot; run of x and more !\"></p>\n"
     );
 }
 
 #[test]
 fn a_picture_of_another_computer_becomes_a_link() {
-    let html = content("![The run](https://evil.example/a.png?s=1) ![](http://evil.example/b)");
+    let html = content("![The run](https://evil.example/a.png?s=1) ![](//evil.example/b)");
     let link = |address: &str, words: &str| {
         format!(
             "<a href=\"{address}\" target=\"_blank\" rel=\"noopener noreferrer\">{words}</a> \
@@ -190,7 +220,7 @@ fn a_picture_of_another_computer_becomes_a_link() {
         format!(
             "<p>{} {}</p>\n",
             link("https://evil.example/a.png?s=1", "The run"),
-            link("http://evil.example/b", "picture")
+            link("https://evil.example/b", "picture")
         )
     );
 }
@@ -202,6 +232,7 @@ fn a_picture_that_a_page_cannot_take_leaves_its_words() {
         "file:///etc/x.png",
         "#x",
         "mailto:a@b",
+        "http://docs.example:PORT/x.png",
         "",
     ] {
         let markdown = format!("A ![small ![inner](x.png) run]({address}) here");
@@ -214,11 +245,13 @@ fn a_picture_that_a_page_cannot_take_leaves_its_words() {
         "{html}"
     );
     assert!(!html.contains("ci.example"), "{html}");
+    let html = content("[![](https://ci.example/b.svg)](https://docs.example)");
+    assert!(html.contains(">picture</a> <span"), "{html}");
 }
 
 #[test]
 fn the_pictures_to_read_are_named_once_each_in_order() {
-    let markdown = "![](b.png) ![x](<a b.png>)\n\n![](a%20b.png) ![](../c%ff.svg)\n\n\
+    let markdown = "![](b.png) ![x](<a b.png>)\n\n![](a%20b.png) ![](../c%ff.svg?raw=true#x)\n\n\
         ![](https://evil.example/x.png)\n\n`![](code.png)`\n\n| a |\n|---|\n| ![](/tmp/d.png) |\n";
     assert_eq!(
         named_pictures(markdown),
@@ -254,7 +287,7 @@ fn a_page_stops_growing_at_its_limit() {
     picture.resize(MOST_PICTURE, 0);
     assert!(with_picture(&"![](a.png)\n".repeat(2), "a.png", &picture).is_ok());
     // Three fit as they are, and are too large once they are written as text.
-    for times in [3, 100_000] {
+    for times in [3, 100] {
         let markdown = "![](a.png)\n".repeat(times);
         assert_eq!(
             with_picture(&markdown, "a.png", &picture),

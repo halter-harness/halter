@@ -1,15 +1,15 @@
 //! Turns a Markdown text into the content of a page.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
-use url::Url;
+use url::{ParseError, Url};
 
 use crate::code_html::code_html;
 use crate::escaped::escaped;
-use crate::link_target::{LinkTarget, names_host};
+use crate::link_target::{LinkTarget, place_name};
 use crate::local_picture::{MOST_PICTURE, picture_address};
 
 /// The most bytes of Markdown that become one page.
@@ -51,6 +51,7 @@ pub enum DocumentError {
 /// they come. A relative one starts from the folder of the Markdown file.
 pub fn named_pictures(markdown: &str) -> Vec<String> {
     let mut paths = Vec::new();
+    let mut seen = HashSet::new();
     // A picture inside the words for another one is not shown.
     let mut depth = 0_usize;
     for event in events(markdown) {
@@ -58,7 +59,7 @@ pub fn named_pictures(markdown: &str) -> Vec<String> {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 if depth == 0
                     && let PictureSource::Local(path) = PictureSource::read(&dest_url)
-                    && !paths.contains(&path)
+                    && seen.insert(path.clone())
                 {
                     paths.push(path);
                 }
@@ -76,8 +77,8 @@ pub fn named_pictures(markdown: &str) -> Vec<String> {
 ///
 /// HTML in the text shows as text, apart from `<br>`, so nothing in it runs or loads. A picture from
 /// another computer becomes a link. A link leads to a web page, a mail or a place in the page, and
-/// one whose words don't name the computer it leads to has that name after it. Any other link keeps
-/// only its words.
+/// one to the web or a mail has the name of the computer or the address it leads to after it, unless its
+/// words are just that. Any other link keeps only its words.
 ///
 /// Fails when a picture is missing, too large or none, and when the text or the page is too long.
 pub fn document(
@@ -128,14 +129,22 @@ impl PictureSource {
         match LinkTarget::read(address) {
             target @ LinkTarget::Web { .. } => PictureSource::Remote(target),
             LinkTarget::Inside(_) | LinkTarget::Mail(_) => PictureSource::Refused,
-            LinkTarget::Refused if address.is_empty() || Url::parse(address).is_ok() => {
-                PictureSource::Refused
-            }
-            LinkTarget::Refused => {
-                let path = percent_decode_str(address).decode_utf8();
-                PictureSource::Local(path.map_or_else(|_| address.to_owned(), Cow::into_owned))
-            }
+            LinkTarget::Refused => match address.strip_prefix("//") {
+                Some(rest) => PictureSource::read(&format!("https://{rest}")),
+                None => PictureSource::read_path(address),
+            },
         }
+    }
+
+    /// As [`PictureSource::read`], for an `address` that leads to no other computer.
+    fn read_path(address: &str) -> PictureSource {
+        // Pages for GitHub say more about a picture after its path.
+        let path = address.split(['?', '#']).next().unwrap_or_default();
+        if path.is_empty() || Url::parse(address) != Err(ParseError::RelativeUrlWithoutBase) {
+            return PictureSource::Refused;
+        }
+        let decoded = percent_decode_str(path).decode_utf8();
+        PictureSource::Local(decoded.map_or_else(|_| path.to_owned(), Cow::into_owned))
     }
 }
 
@@ -143,6 +152,8 @@ impl PictureSource {
 struct OpenLink {
     target: LinkTarget,
     words: String,
+    /// How many links stand open in its words. A page can't have one in another, so they are words.
+    inside: usize,
 }
 
 /// A picture whose words are still coming.
@@ -167,8 +178,10 @@ struct Writer<'a> {
     picture_bytes: usize,
     written: Vec<Event<'a>>,
     title: Option<String>,
-    /// How often each name of a heading was given out.
-    heading_names: HashMap<String, usize>,
+    /// The names that headings have.
+    names: HashSet<String>,
+    /// The last number that was put after each name.
+    numbers: HashMap<String, usize>,
     heading: Option<OpenHeading>,
     link: Option<OpenLink>,
     picture: Option<OpenPicture>,
@@ -183,7 +196,8 @@ impl<'a> Writer<'a> {
             picture_bytes: 0,
             written: Vec::new(),
             title: None,
-            heading_names: HashMap::new(),
+            names: HashSet::new(),
+            numbers: HashMap::new(),
             heading: None,
             link: None,
             picture: None,
@@ -203,11 +217,17 @@ impl<'a> Writer<'a> {
                 None => self.words(&text, Event::Text(text.clone())),
             },
             Event::Code(text) => self.words(&text, Event::Code(text.clone())),
-            Event::InlineHtml(tag) if is_line_break(&tag) => self.words(" ", Event::HardBreak),
+            Event::Html(tag) | Event::InlineHtml(tag) if is_line_break(&tag) => {
+                self.words(" ", Event::HardBreak);
+            }
             Event::Html(text) | Event::InlineHtml(text) => {
                 self.words(&text, Event::Text(text.clone()));
             }
             Event::SoftBreak | Event::HardBreak => self.words(" ", event),
+            Event::FootnoteReference(label) => {
+                self.written
+                    .push(Event::FootnoteReference(footnote_name(&label)));
+            }
             other => self.written.push(other),
         }
         Ok(())
@@ -268,6 +288,11 @@ impl<'a> Writer<'a> {
                     inside: 0,
                 });
             }
+            Tag::FootnoteDefinition(label) => {
+                let name = footnote_name(&label);
+                self.written
+                    .push(Event::Start(Tag::FootnoteDefinition(name)));
+            }
             other => self.written.push(Event::Start(other)),
         }
     }
@@ -293,50 +318,64 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Gives the heading that ended a name that links in the page lead to, as GitHub does.
+    /// Gives the heading that ended a name of its own, which links in the page lead to.
     fn name_heading(&mut self) {
         let Some(heading) = self.heading.take() else {
             return;
         };
         let words = in_one_line(&heading.words);
-        let name: String = words
-            .to_lowercase()
-            .chars()
-            .filter(|character| character.is_alphanumeric() || matches!(character, ' ' | '-' | '_'))
-            .map(|character| if character == ' ' { '-' } else { character })
-            .collect();
-        let earlier = self.heading_names.entry(name.clone()).or_insert(0);
-        let name = match *earlier {
-            0 => name,
-            earlier => format!("{name}-{earlier}"),
-        };
-        *earlier += 1;
+        if words.is_empty() {
+            return;
+        }
+        let wanted = place_name(&words);
+        let mut name = wanted.clone();
+        while !self.names.insert(name.clone()) {
+            let number = self.numbers.entry(wanted.clone()).or_insert(0);
+            *number += 1;
+            name = format!("{wanted}-{number}");
+        }
         if let Some(Event::Start(Tag::Heading { id, .. })) = self.written.get_mut(heading.start) {
             *id = Some(name.into());
         }
-        if self.title.is_none() && !words.is_empty() {
+        if self.title.is_none() {
             self.title = Some(words);
         }
     }
 
     fn open_link(&mut self, target: LinkTarget) {
-        match &target {
-            LinkTarget::Inside(address) => {
-                self.html(format!("<a href=\"{}\">", escaped(address)));
-            }
-            LinkTarget::Web { address, .. } | LinkTarget::Mail(address) => self.html(format!(
-                "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">",
-                escaped(address)
-            )),
-            LinkTarget::Refused => {}
+        if let Some(around) = &mut self.link {
+            around.inside += 1;
+            return;
+        }
+        let address = match &target {
+            LinkTarget::Inside(name) => Some(format!("#{name}")),
+            LinkTarget::Web { address, .. } => Some(address.clone()),
+            LinkTarget::Mail(address) => Some(format!("mailto:{address}")),
+            LinkTarget::Refused => None,
+        };
+        if let Some(address) = address {
+            let address = escaped(&address);
+            // A link out opens beside the page, which stays as the reader left it.
+            let beside = match target {
+                LinkTarget::Web { .. } => " target=\"_blank\" rel=\"noopener noreferrer\"",
+                LinkTarget::Inside(_) | LinkTarget::Mail(_) | LinkTarget::Refused => "",
+            };
+            self.html(format!("<a href=\"{address}\"{beside}>"));
         }
         self.link = Some(OpenLink {
             target,
             words: String::new(),
+            inside: 0,
         });
     }
 
     fn close_link(&mut self) {
+        if let Some(around) = &mut self.link
+            && around.inside > 0
+        {
+            around.inside -= 1;
+            return;
+        }
         let Some(link) = self.link.take() else {
             return;
         };
@@ -344,10 +383,9 @@ impl<'a> Writer<'a> {
             return;
         }
         self.html("</a>");
-        if let LinkTarget::Web { host, .. } = &link.target
-            && !names_host(&link.words, host)
-        {
-            self.html(format!(" <span class=\"host\">({})</span>", escaped(host)));
+        if let Some(place) = link.target.untold_by(&link.words) {
+            let place = escaped(place);
+            self.html(format!(" <span class=\"host\">({place})</span>"));
         }
     }
 
@@ -382,22 +420,24 @@ impl<'a> Writer<'a> {
                 let words = escaped(&words);
                 self.html(format!("<img src=\"{address}\" alt=\"{words}\">"));
             }
-            // A link can't stand in another one.
-            PictureSource::Remote(target) if self.link.is_none() => {
-                let words = if words.is_empty() {
-                    "picture".to_owned()
-                } else {
-                    words
-                };
+            PictureSource::Remote(target) => {
                 self.open_link(target);
-                self.words(&words, Event::Text(words.clone().into()));
+                self.words_for_picture(words);
                 self.close_link();
             }
-            PictureSource::Remote(_) | PictureSource::Refused => {
-                self.words(&words, Event::Text(words.clone().into()));
-            }
+            PictureSource::Refused => self.words_for_picture(words),
         }
         Ok(())
+    }
+
+    /// Writes the `words` of a picture that is not shown.
+    fn words_for_picture(&mut self, words: String) {
+        let words = if words.trim().is_empty() {
+            "picture".to_owned()
+        } else {
+            words
+        };
+        self.words(&words, Event::Text(words.clone().into()));
     }
 
     /// The address that holds the picture at `path`.
@@ -420,7 +460,13 @@ impl<'a> Writer<'a> {
 /// Whether `tag` is the one that starts a new line, which Markdown has no other way to write in a
 /// cell of a table.
 fn is_line_break(tag: &str) -> bool {
-    matches!(tag, "<br>" | "<br/>" | "<br />")
+    matches!(tag.trim(), "<br>" | "<br/>" | "<br />")
+}
+
+/// The name of the footnote with this `label` in the page. No heading can have it, since a colon is
+/// left out of theirs.
+fn footnote_name(label: &str) -> CowStr<'static> {
+    format!("note:{label}").into()
 }
 
 /// `words` with a single space for every run of spaces and line breaks.

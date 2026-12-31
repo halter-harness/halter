@@ -62,11 +62,15 @@ table { border-collapse: collapse; width: 100%; font-size: .94em; }
 th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--soft); font-weight: 600; }
 blockquote { margin: 0 0 1rem; padding: .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
-.footnote-definition { display: flex; gap: .6rem; font-size: .9em; }
+.footnote-definition { position: relative; padding-left: 1.6rem; font-size: .9em; }
+.footnote-definition-label { position: absolute; left: 0; }
 @media print {
   :root { color-scheme: light; --ink: #000; }
   main { max-width: none; padding: 0; }
   h1, h2, h3, h4 { break-after: avoid; }
   pre, tr, img { break-inside: avoid; }
   pre { white-space: pre-wrap; }
+  /* Paper can't scroll, so a table gets as narrow as the sheet. */
+  .wide { overflow: visible; }
+  th, td { overflow-wrap: anywhere; }
 }
