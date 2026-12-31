@@ -25,7 +25,7 @@ const MORE_READING_VERBS: [&str; 6] = [
 ];
 
 /// The options of `git clone` that take the next word.
-const CLONE: ValueOptions = ValueOptions {
+pub(crate) const CLONE: ValueOptions = ValueOptions {
     short: "bojcu",
     long: &[
         "branch",

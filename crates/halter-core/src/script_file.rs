@@ -188,6 +188,47 @@ fn is_python(program: &str) -> bool {
         .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
+/// The start of `arguments` that the interpreter `program` reads as its own, before a script, a module or
+/// code whose arguments follow, or none when nobody knows its options.
+///
+/// A word after a long option that nobody knows may be its value, so it is not taken for the script.
+pub(crate) fn before_the_script<'words>(
+    program: &str,
+    arguments: &'words [Word],
+) -> Option<&'words [Word]> {
+    let options = interpreter_options(program)?;
+    let mut at = 0;
+    let mut code = 0;
+    while let Some(Some(word)) = arguments.get(at) {
+        let letters = word.strip_prefix(['-', '+']).unwrap_or_default();
+        if letters.is_empty() || word == "--" {
+            break;
+        }
+        let value_may_follow = if letters.starts_with('-') {
+            let next = arguments.get(at + 1).and_then(Option::as_deref);
+            !letters.contains('=') && next.is_some_and(|next| !next.starts_with('-'))
+        } else {
+            match packed_letters(letters, &options) {
+                // Python hands all that follows its module or code to that.
+                Packed::GivesCode | Packed::RunsUnshown if is_python(program) => {
+                    let is_apart = letters.find(['c', 'm']) == Some(letters.len() - 1);
+                    at += if is_apart { 2 } else { 1 };
+                    break;
+                }
+                // A shell reads more options before its code.
+                Packed::GivesCode if SHELLS.contains(&program) => {
+                    code = 1;
+                    false
+                }
+                Packed::GivesCode | Packed::TakesNext | Packed::Moves => true,
+                Packed::RunsUnshown | Packed::Done => false,
+            }
+        };
+        at += if value_may_follow { 2 } else { 1 };
+    }
+    Some(&arguments[..(at + code).min(arguments.len())])
+}
+
 /// What an interpreter's `arguments` name: the first file after its options, and the word
 /// after a long option it does not know, which might be that option's value. Words that end
 /// with neither a file nor code leave the interpreter reading its standard input.
