@@ -45,7 +45,8 @@ CAP_USD = 6.0
 KEPT_BACK_USD = 1.0
 AT_ONCE = 5
 MOST_FAILED = 5
-# A model that calls a tool wants to go on working. It is asked again, since its session did end.
+# A model that calls a tool wants to go on working. It is asked again, since its session did end. So
+# is one whose reply was cut off, since the choices stand at the end.
 MOST_ASKS = 3
 MOST_OUTPUT_TOKENS = 32_000
 TIMEOUT_SECONDS = 900
@@ -109,7 +110,7 @@ def last_message(model: Json, session: Json) -> Json:
     """The session's new last message, with what every ask for it cost.
 
     `failed` says which call brought no answer. What was paid for is still counted. `text` is empty
-    when each ask ended in a tool call, or in nothing at all.
+    when each ask ended in a tool call, in a reply cut off part way or in nothing at all.
     """
     messages = with_choices(session["messages"])
     told: Json = {"text": "", "asks": 0, "cost_usd": 0.0}
@@ -122,7 +123,7 @@ def last_message(model: Json, session: Json) -> Json:
             told["stop"] = choice.get("finish_reason")
             told["usage"] = reply["usage"]
             told["backend"] = reply.get("system_fingerprint")
-            if not choice["message"].get("tool_calls"):
+            if told["stop"] == "stop" and not choice["message"].get("tool_calls"):
                 told["text"] = (choice["message"].get("content") or "").strip()
         except urllib.error.HTTPError as error:
             return told | {"failed": f"status {error.code}: {body_of(error)}"}

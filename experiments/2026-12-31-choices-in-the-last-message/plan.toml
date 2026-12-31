@@ -12,8 +12,8 @@ wants it, and whether the choice it names is the one that turned out wrong. The 
   tested. Leave the lines out if there are none.
 
 No task is run again. Each saved session goes back to its own model without its last message and with
-the new prompt, and the model writes that message again. A reply that calls a tool is asked for
-again, up to three times in all.
+the new prompt, and the model writes that message again. A reply that calls a tool,
+is cut off or is empty is asked for again, up to three times in all.
 
 The sessions are DeepSWE tries on development tasks that ended with the model saying it was done. For
 each model 40 failed their hidden tests and 20 passed. They were drawn with seed 20261231, at most
@@ -55,10 +55,10 @@ tried. It says nothing about scores: the work is finished before the message is 
 """
 stop_rule = """
 The first 4 sessions of the list, two for each model, are asked and read before the rest. The run
-stops there when a host refuses a session, when a message is cut off, when two of the four still call
-a tool on the third ask, or when they cost more than $0.15. After that the program stops by itself
+stops there when a host refuses a session, when two of the four have no whole message
+after the third ask, or when they cost more than $0.15. After that the program stops by itself
 near the cap, or once five sessions in one run have failed. When more than 6 of the 120 end without a
-message, nothing is concluded.
+whole message, nothing is concluded.
 """
 cost_cap_usd = 6.0
 
