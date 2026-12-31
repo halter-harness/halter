@@ -1,15 +1,23 @@
 //! What replies cost, and what a prompt and its session have used, counted from the record.
 
+use std::ops::RangeInclusive;
+
+use jiff::Timestamp;
+
 use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line, NotesFailure, Totals};
 use crate::meter::tokens_in_request;
 use crate::model::Usage;
 use crate::profile::Prices;
 
-/// What one call cost in US dollars at the prices for the length of its prompt, or none without
-/// prices.
-pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
-    let prices = prices?.for_a_prompt_of(tokens_in_request(usage));
+/// What one call that lasted `during` cost in US dollars, at the prices for then and for the length
+/// of its prompt, or none without prices.
+pub(crate) fn cost_usd(
+    usage: &Usage,
+    prices: Option<&Prices>,
+    during: &RangeInclusive<Timestamp>,
+) -> Option<f64> {
+    let prices = prices?.for_a_call(tokens_in_request(usage), during);
     #[expect(
         clippy::cast_precision_loss,
         reason = "token counts are far below 2^53, so the conversion is exact"
@@ -246,6 +254,7 @@ mod tests {
                 cache_read: 0.2,
                 cache_write: 5.0,
             }],
+            peak_hours: Vec::new(),
         };
         // Tokens read from the cache and written to it count for the length too, and past it
         // every token of the call has the higher price.
@@ -259,7 +268,8 @@ mod tests {
                 cache_write_tokens: 3_000,
                 output_tokens: 1_000,
             };
-            let cost = cost_usd(&usage, Some(&prices)).unwrap();
+            let during = Timestamp::UNIX_EPOCH..=Timestamp::UNIX_EPOCH;
+            let cost = cost_usd(&usage, Some(&prices), &during).unwrap();
             assert!((cost - expected).abs() < 1e-12, "{cost} for {usage:?}");
         }
     }

@@ -1135,6 +1135,7 @@ pub(crate) mod tests {
             cache_read: 9.0,
             cache_write: 9.0,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         });
         let filled = |names: &[&str]| ProfileDefaults {
             catalog: "made up".to_owned(),

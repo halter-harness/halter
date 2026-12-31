@@ -47,12 +47,13 @@ def record(
     return read
 
 
-def test_a_profile_with_other_prices_for_long_prompts_has_no_one_table() -> None:
-    profile = {"price_usd_per_million_tokens": dict(PRICES)}
-    assert price_table(profile) == PRICES
+def test_a_profile_whose_prices_differ_between_calls_has_no_one_table() -> None:
+    assert price_table({"price_usd_per_million_tokens": dict(PRICES)}) == PRICES
     long = {**PRICES, "over_tokens": 1000}
-    profile["price_usd_per_million_tokens"]["long_prompts"] = [long]
-    assert price_table(profile) is None
+    peak = {"days": ["mon"], "from": "01:00", "to": "04:00", "factor": 2}
+    for name, some in (("long_prompts", long), ("peak_hours", peak)):
+        profile = {"price_usd_per_million_tokens": {**PRICES, name: [some]}}
+        assert price_table(profile) is None
 
 
 def test_a_halter_try_takes_tokens_from_its_record_and_prices_cache_writes(

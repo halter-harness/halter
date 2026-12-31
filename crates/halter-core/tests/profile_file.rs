@@ -52,6 +52,7 @@ fn the_example_profile_reads_with_every_value() {
             cache_read: 0.05,
             cache_write: 0.6,
             long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
         })
     );
 }
@@ -177,6 +178,7 @@ fn a_prompt_gets_the_prices_of_the_longest_length_that_it_is_past() {
         cache_read,
         cache_write,
         long_prompts: Vec::new(),
+        peak_hours: Vec::new(),
     };
     for (tokens, expected) in [
         (0, of(0.5, 2.0, 0.05, 0.6)),
@@ -758,4 +760,57 @@ fn the_guards_table_is_part_of_the_hash_only_when_given() {
             .ends_with(r#""guards":{"finish_check":true}}"#)
     );
     assert_ne!(with.sha256(), without.sha256());
+}
+
+/// The example with twice the prices in some hours of a Monday and a Friday.
+fn with_peak_hours() -> String {
+    example_with(
+        "cache_write = 0.60",
+        "cache_write = 0.60\npeak_hours = [{ days = [\"mon\", \"fri\"], from = \"01:00\", to = \"24:00\", \
+         factor = 2 }]",
+    )
+}
+
+#[test]
+fn a_call_in_peak_hours_costs_more_whatever_the_length_of_its_prompt() {
+    let profile = read(&with_peak_hours()).unwrap();
+    let mut prices = profile.price_usd_per_million_tokens.unwrap();
+    prices.long_prompts = read(&with_long_prompts())
+        .unwrap()
+        .price_usd_per_million_tokens
+        .unwrap()
+        .long_prompts;
+    for (tokens, at, expected) in [
+        (0, "2027-01-11T00:59:00Z", [0.5, 2.0, 0.05, 0.6]),
+        (0, "2027-01-11T01:00:00Z", [1.0, 4.0, 0.1, 1.2]),
+        (5_001, "2027-01-12T01:00:00Z", [3.0, 4.0, 0.3, 3.6]),
+        (5_001, "2027-01-15T23:59:00Z", [6.0, 8.0, 0.6, 7.2]),
+    ] {
+        let at: jiff::Timestamp = at.parse().unwrap();
+        let of = prices.for_a_call(tokens, &(at..=at));
+        let found = [of.input, of.output, of.cache_read, of.cache_write];
+        assert_eq!(found, expected, "{tokens} tokens at {at}");
+    }
+}
+
+#[test]
+fn a_mistake_in_the_peak_hours_is_refused() {
+    let text = with_peak_hours();
+    for (right, wrong, says) in [
+        ("[\"mon\", \"fri\"]", "[]", "name at least one day"),
+        ("\"01:00\"", "\"24:00\"", "end later than they start"),
+        ("factor = 2", "factor = 0.5", "have a factor of 1 or more"),
+        ("factor = 2", "factor = inf", "have a factor of 1 or more"),
+    ] {
+        let error = read(&text.replace(right, wrong)).unwrap_err();
+        let says = format!("each of the peak_hours must {says}");
+        assert_eq!(error.to_string(), says, "for {wrong}");
+    }
+    for (right, wrong) in [("\"mon\"", "\"monday\""), ("\"01:00\"", "\"1am\"")] {
+        let error = read(&text.replace(right, wrong)).unwrap_err();
+        assert!(matches!(error, ProfileError::Unreadable(_)), "{error}");
+    }
+    assert!(read(&text.replace("factor = 2", "factor = 1")).is_ok());
+    let none = example_with("cache_write = 0.60", "cache_write = 0.60\npeak_hours = []");
+    assert_eq!(read(&none).unwrap(), read(EXAMPLE).unwrap());
 }

@@ -49,6 +49,8 @@ pub(crate) struct SwitchPage {
     last: Option<LastPrompt>,
     /// The background jobs that run, which every choice stops.
     jobs: Vec<u32>,
+    /// When the question came up, which its prices are for.
+    asked_at: Timestamp,
     /// Since when it is in sight.
     shown_at: Option<Timestamp>,
 }
@@ -95,13 +97,14 @@ pub(crate) enum Asked {
 }
 
 impl SwitchPage {
-    /// The question for the session with the record `lines` that is to go on with `picked`, or
-    /// `picked` itself when there is no conversation to ask about.
+    /// The question that comes up `now` for the session with the record `lines` that is to go on with
+    /// `picked`, or `picked` itself when there is no conversation to ask about.
     pub(crate) fn about(
         picked: Box<Picked>,
         lines: &[RecordLine],
+        now: Timestamp,
     ) -> Result<SwitchPage, Box<Picked>> {
-        let (Some(last), Some(now)) = (last_prompt(lines), profile_now(lines)) else {
+        let (Some(last), Some(before)) = (last_prompt(lines), profile_now(lines)) else {
             return Err(picked);
         };
         let tokens = conversation_tokens(lines);
@@ -117,13 +120,14 @@ impl SwitchPage {
         };
         Ok(SwitchPage {
             picked,
-            before: plain(&now.model.id),
+            before: plain(&before.model.id),
             tokens,
             leaves,
             choices,
             chosen: 0,
             last: fits.then_some(last),
             jobs: running_jobs(lines),
+            asked_at: now,
             shown_at: None,
         })
     }
@@ -270,7 +274,7 @@ impl SwitchPage {
     /// What it costs per million tokens to read what is in no cache yet.
     fn price(&self) -> Option<f64> {
         let prices = self.picked.prices.as_ref()?;
-        let prices = prices.for_a_prompt_of(self.sent().unwrap_or(0));
+        let prices = prices.for_a_call(self.sent().unwrap_or(0), &(self.asked_at..=self.asked_at));
         // A provider that charges nothing extra for a write may list no price for it.
         Some(prices.input.max(prices.cache_write))
     }
@@ -576,7 +580,7 @@ mod tests {
     }
 
     fn page(picked: Box<Picked>, lines: &[RecordLine]) -> SwitchPage {
-        SwitchPage::about(picked, lines).unwrap()
+        SwitchPage::about(picked, lines, Timestamp::UNIX_EPOCH).unwrap()
     }
 
     #[test]
@@ -599,6 +603,7 @@ mod tests {
                 cache_read: 0.1,
                 cache_write: 0.0,
                 long_prompts: Vec::new(),
+                peak_hours: Vec::new(),
             });
             assert_eq!(page(picked.clone(), &record(9_820)).short_length(), says);
         }
@@ -617,6 +622,7 @@ mod tests {
                     cache_read: 0.1,
                     cache_write: 0.0,
                     long_prompts: Vec::new(),
+                    peak_hours: Vec::new(),
                 })
                 .input = input;
             assert_eq!(page(picked.clone(), &record(0)[..3]).short_length(), says);
@@ -679,6 +685,7 @@ mod tests {
                 cache_read: 0.1,
                 cache_write: 0.0,
                 long_prompts: Vec::new(),
+                peak_hours: Vec::new(),
             });
             page(picked, &lines)
         };
@@ -703,7 +710,8 @@ mod tests {
 
     #[test]
     fn a_session_with_no_prompt_has_nothing_to_ask_about() {
-        assert_eq!(SwitchPage::about(picked(), &record(0)[..2]), Err(picked()));
+        let asked = SwitchPage::about(picked(), &record(0)[..2], Timestamp::UNIX_EPOCH);
+        assert_eq!(asked, Err(picked()));
     }
 
     #[test]
@@ -798,6 +806,7 @@ mod tests {
                 cache_read: 0.1,
                 cache_write,
                 long_prompts: Vec::new(),
+                peak_hours: Vec::new(),
             })
         };
         let mut picked = picked();
