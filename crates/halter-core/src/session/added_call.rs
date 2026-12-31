@@ -31,7 +31,6 @@ use crate::notes::proposal;
 use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
-use crate::sha256::sha256_hex;
 use crate::tool::ToolSpec;
 use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
 use crate::tool_findings::tool_findings;
@@ -302,17 +301,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
-        let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
-        self.write(Entry::ApprovalRequested {
-            call_id: call_id.to_owned(),
-            input_sha256: sha256_hex(&input_bytes),
-            question: Question::ToolCall {
-                name: tool.spec.name.clone(),
-                server: tool.server.clone(),
-                findings: findings.clone(),
-            },
-        })
-        .await?;
+        let question = Question::ToolCall {
+            name: tool.spec.name.clone(),
+            server: tool.server.clone(),
+            findings: findings.clone(),
+        };
+        if !self.write_question(call_id, input, question).await? {
+            return Ok(Answer::Refused(None));
+        }
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
