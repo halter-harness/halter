@@ -28,6 +28,9 @@ pub(super) struct ReadyPush {
 /// The result of a push that the end of the prompt's time came before.
 const NO_TIME_LEFT: &str = "Nothing was pushed: the time of this prompt is up.";
 
+/// The remote that a clone came from.
+const ORIGIN: &str = "origin";
+
 /// Why no push comes of a call, as its result has it.
 type NoPush = (ToolStatus, String);
 
@@ -216,6 +219,7 @@ async fn look(
             "Nothing was pushed: the remote {remote} leads to no repository on GitHub."
         )));
     };
+    let is_other_repository = remote != ORIGIN && !is_the_origin(&job, &repository, clock).await;
     let server = pusher.server.as_ref();
     let not_told = |why: String| failed(&format!("Nothing was pushed. {why}"));
     let view = server.view(&repository).await.map_err(not_told)?;
@@ -248,8 +252,18 @@ async fn look(
         to: commit,
         pack: looked_at.pack,
     };
-    let facts = PushFacts::new(&view, &branch, looked_at.look, erases);
+    let facts = PushFacts {
+        is_other_repository,
+        ..PushFacts::new(&view, &branch, looked_at.look, erases)
+    };
     Ok(ReadyPush { facts, order })
+}
+
+/// Whether the project's `origin` leads to `repository` too.
+async fn is_the_origin(job: &PushLookJob, repository: &str, clock: &impl Clock) -> bool {
+    let origin = job.remote(ORIGIN, clock).await.ok();
+    let origin = origin.and_then(|origin| github_repository(&origin.address));
+    origin.is_some_and(|origin| origin.eq_ignore_ascii_case(repository))
 }
 
 /// The result of a push without `force` that would erase commits. It quotes nothing from GitHub, whose
@@ -311,7 +325,20 @@ fn ending_of(outcome: Pushed, facts: &PushFacts) -> CallEnding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::push::push_facts::tests::made_up_push;
+    use crate::push::push_facts::tests::{answered, made_up_push};
+
+    #[test]
+    fn only_the_users_yes_to_the_same_call_counts() {
+        let facts = made_up_push();
+        let finding = Finding::Pushes(Box::new(facts.clone()));
+        let counts = |call_id: &str, decision: &str, by: &str| {
+            was_answered_with(&answered(&facts, decision, by), call_id, &finding)
+        };
+        assert!(counts("call_1", "allowed", "person"));
+        assert!(!counts("call_1", "refused", "person"));
+        assert!(!counts("call_2", "allowed", "person"));
+        assert!(!counts("call_1", "allowed", "reviewer"));
+    }
 
     #[test]
     fn the_result_speaks_of_git_lfs_only_when_a_file_is_kept_there() {

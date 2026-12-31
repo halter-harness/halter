@@ -5,15 +5,15 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Session, SessionError, sha256_of_input, unless_cancelled};
-use crate::approval::{Decision, Question};
+use super::{Session, SessionError, unless_cancelled};
+use crate::approval::{DecidedBy, Decision, Question};
 use crate::clock::Clock;
 use crate::earlier_no::was_kept_closed;
 use crate::event::EndReason;
 use crate::model::ModelClient;
 use crate::open_folders::{
-    ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, OPENED_FOLDER_LINE,
-    recorded_open_folders,
+    ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, NOT_OPENED_LINE,
+    OPENED_FOLDER_LINE, recorded_open_folders,
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
 
@@ -51,24 +51,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 continue;
             }
             let line = if recorded_open_folders(&self.log.lines).contains(&folder) {
-                Some(COULD_NOT_OPEN_LINE)
+                Some(COULD_NOT_OPEN_LINE.to_owned())
             } else if was_kept_closed(&self.log.lines, &folder) {
-                Some(KEPT_CLOSED_FOLDER_LINE)
+                Some(KEPT_CLOSED_FOLDER_LINE.to_owned())
             } else if !self.can_open_folders() {
                 // While a job runs, what the user has in the folder can't be told from what it adds.
-                Some(ASKED_WITHOUT_JOBS_LINE)
+                Some(ASKED_WITHOUT_JOBS_LINE.to_owned())
             } else {
                 let question = Question::Folder {
                     folder: folder.clone(),
                 };
-                let input_sha256 = sha256_of_input(input);
+                let command = input["command"].as_str().unwrap_or_default();
                 match self
-                    .ask_after_the_call(call_id, input_sha256, question)
+                    .ask_after_the_call(call_id, input, command, question)
                     .await?
                 {
-                    (_, true) => return Ok(Some(EndReason::Cancelled)),
-                    (Decision::Refused, false) => None,
-                    (Decision::Allowed, false) => Some(self.opened_line(&folder).await?),
+                    (_, DecidedBy::Cancel) => return Ok(Some(EndReason::Cancelled)),
+                    (Decision::Refused, DecidedBy::Reviewer) => {
+                        Some(NOT_OPENED_LINE.replace("{what}", &folder))
+                    }
+                    (Decision::Refused, _) => None,
+                    (Decision::Allowed, _) => Some(self.opened_line(&folder).await?.to_owned()),
                 }
             };
             if let Some(line) = line {

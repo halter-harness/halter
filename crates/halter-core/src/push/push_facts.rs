@@ -43,6 +43,10 @@ pub struct PushFacts {
     pub is_new_branch: bool,
     /// Whether it is the project's main branch.
     pub is_main_branch: bool,
+    /// Whether it goes to another repository than the project's `origin`.
+    // Left out of the line when false, as it is for nearly every push.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_other_repository: bool,
     /// The files that a CI server goes by and that the push changes.
     pub ci_files: Vec<String>,
     /// Where something looks like a password or a key.
@@ -90,6 +94,7 @@ impl PushFacts {
             titles: look.titles,
             is_new_branch: !view.branches.contains_key(branch),
             is_main_branch: branch == view.default_branch || MAIN_BRANCHES.contains(&branch),
+            is_other_repository: false,
             ci_files: look.ci_files,
             may_hold_keys: look.may_hold_keys,
             not_searched: look.not_searched,
@@ -121,6 +126,21 @@ impl PushFacts {
             || !self.ci_files.is_empty()
             || !self.may_hold_keys.is_empty()
             || !self.not_searched.is_empty()
+    }
+
+    /// Whether no reviewer may answer for the user: it goes to the main branch or to another
+    /// repository, changes what a CI server runs, may hold a key, or takes off commits that may be
+    /// someone else's.
+    pub(crate) fn only_the_user_answers(&self) -> bool {
+        let may_be_of_others = |erased: &Erased| {
+            erased.commits == 0 || erased.without_author > 0 || !erased.others.is_empty()
+        };
+        self.is_main_branch
+            || self.is_other_repository
+            || !self.ci_files.is_empty()
+            || !self.may_hold_keys.is_empty()
+            || !self.not_searched.is_empty()
+            || self.erases.as_ref().is_some_and(may_be_of_others)
     }
 
     /// Whether both are about the same branch of the same repository.
@@ -304,6 +324,7 @@ pub(crate) mod tests {
             titles: vec!["Fix the total".to_owned()],
             is_new_branch: false,
             is_main_branch: false,
+            is_other_repository: false,
             ci_files: Vec::new(),
             may_hold_keys: Vec::new(),
             not_searched: Vec::new(),
@@ -324,7 +345,7 @@ pub(crate) mod tests {
     }
 
     /// A question about `facts` and the answer that `decided_by` gave.
-    fn answered(facts: &PushFacts, decision: &str, decided_by: &str) -> Vec<Line> {
+    pub(crate) fn answered(facts: &PushFacts, decision: &str, decided_by: &str) -> Vec<Line> {
         let finding = Finding::Pushes(Box::new(facts.clone()));
         vec![
             line(
@@ -433,6 +454,55 @@ pub(crate) mod tests {
             // And a yes to it was said to be for it alone.
             let yes_to_it = answered(&facts, "allowed", "person");
             assert!(needs_a_yes(&yes_to_it, &made_up_push()), "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_user_answers_about_a_push_that_can_reach_others() {
+        assert!(!made_up_push().only_the_user_answers());
+        let erasing = |commits, others: &[&str], without_author| PushFacts {
+            erases: Some(Erased {
+                commits,
+                titles: Vec::new(),
+                others: others.iter().map(|name| (*name).to_owned()).collect(),
+                without_author,
+            }),
+            ..made_up_push()
+        };
+        assert!(!erasing(2, &[], 0).only_the_user_answers());
+        let elsewhere = PushFacts {
+            is_other_repository: true,
+            ..made_up_push()
+        };
+        let main = PushFacts {
+            is_main_branch: true,
+            ..made_up_push()
+        };
+        let ci = PushFacts {
+            ci_files: vec!["ci.yml".to_owned()],
+            ..made_up_push()
+        };
+        let too_large = PushFacts {
+            not_searched: vec!["film.mov".to_owned()],
+            ..made_up_push()
+        };
+        let key = PushFacts {
+            may_hold_keys: vec![KeyPlace {
+                place: "a".to_owned(),
+                what: "a token".to_owned(),
+            }],
+            ..made_up_push()
+        };
+        let erasing = [
+            erasing(0, &[], 0),
+            erasing(2, &["ana"], 0),
+            erasing(2, &[], 1),
+        ];
+        for facts in [elsewhere, main, ci, too_large, key]
+            .into_iter()
+            .chain(erasing)
+        {
+            assert!(facts.only_the_user_answers(), "{facts:?}");
         }
     }
 

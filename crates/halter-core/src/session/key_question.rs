@@ -34,6 +34,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(Some(Answer::Refused(None)));
         }
+        self.write_arrived().await?;
         let asked = Shown {
             findings: grants_of(&names),
             script_files: Vec::new(),

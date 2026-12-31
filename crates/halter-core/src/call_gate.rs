@@ -68,6 +68,11 @@ pub(crate) const CALL_REFUSED_BY_THE_USER: &str = "Halter did not make this call
 {finding}, and the user refused it. Do not try another way to do the same thing; ask the user \
 how to go on.";
 
+/// The result of a call to another tool that the reviewer's table refused. `{finding}` is filled in.
+pub(crate) const CALL_REFUSED_NOT_ASKED_FOR: &str = "Halter did not make this call. It {finding}, \
+and nothing the user wrote asks for it. Do not try another way to do the same thing. Go on \
+without it, or tell the user what you need and why.";
+
 /// The result of a call to another tool whose question was open when the prompt was stopped.
 pub(crate) const CALL_REFUSED_BY_A_STOP: &str = "Halter did not make this call: the prompt was \
 stopped while it waited for the user's answer.";
@@ -257,16 +262,11 @@ impl CallGate {
             }
             Verdict::Findings { findings } => findings,
         };
-        let needs_a_decision = !asked.is_empty()
-            || findings
-                .iter()
-                .any(|finding| !matches!(finding, Finding::Unreadable { .. }));
-        let unreadable_asks =
-            self.asks_about_unreadable() || (self.tells_unreadable && needs_a_decision);
+        let unreadable_asks = self.asks_about_unreadable();
         asked.extend(
-            findings.into_iter().filter(|finding| {
-                unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
-            }),
+            findings
+                .into_iter()
+                .filter(|finding| unreadable_asks || !is_unreadable(finding)),
         );
         if let Some(repeated) = earlier
             .cut_off
@@ -286,6 +286,30 @@ impl CallGate {
             GateStep::Ask(asked)
         }
     }
+
+    /// Adds to `findings` that `command`, whose call lists the grants in `listed`, can't be read, when
+    /// that is so and whoever decides has to know. Without another finding nobody decides, so call
+    /// this once all of them are there.
+    pub(crate) fn tell_unreadable(
+        &self,
+        command: &str,
+        listed: &[String],
+        findings: &mut Vec<Finding>,
+    ) {
+        if !self.tells_unreadable || findings.is_empty() || findings.iter().any(is_unreadable) {
+            return;
+        }
+        let environment = |name: &str| self.environment.get(name);
+        if let Verdict::Findings { findings: read } =
+            read_command_with(command, listed, &self.rules, &environment)
+        {
+            findings.extend(read.into_iter().filter(is_unreadable));
+        }
+    }
+}
+
+fn is_unreadable(finding: &Finding) -> bool {
+    matches!(finding, Finding::Unreadable { .. })
 }
 
 /// The finding that a call listing `listed` asks for a credential one of `cut_off` held. When
@@ -378,8 +402,9 @@ pub(crate) fn refused_unasked(findings: &[Finding]) -> String {
 pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> String {
     let template = match decided_by {
         DecidedBy::Cancel => return CALL_REFUSED_BY_A_STOP.to_owned(),
-        // The reviewer is never asked about one.
-        DecidedBy::RefuseSetting | DecidedBy::Reviewer => CALL_REFUSED_WITH_NOBODY_TO_ASK,
+        DecidedBy::RefuseSetting => CALL_REFUSED_WITH_NOBODY_TO_ASK,
+        // Only the table lets a reviewer answer about one.
+        DecidedBy::Reviewer => CALL_REFUSED_NOT_ASKED_FOR,
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
             CALL_REFUSED_BY_THE_USER
         }
@@ -1000,8 +1025,16 @@ mod tests {
     fn a_command_with_a_credential_says_that_it_can_t_be_read_where_the_table_rules() {
         let mut gate = granted(&[("EX_KEY", GrantUse::Ask)]);
         gate.tells_unreadable = true;
-        let ask = |command: &str, names: &[&str]| {
-            gate.check(command, &listed(names), &Earlier::default())
+        let told = |gate: &CallGate, command: &str, names: &[&str]| {
+            let names = listed(names);
+            match gate.check(command, &names, &Earlier::default()) {
+                GateStep::Run => Vec::new(),
+                GateStep::Ask(mut findings) => {
+                    gate.tell_unreadable(command, &names, &mut findings);
+                    findings
+                }
+                GateStep::Refuse(text) => panic!("{text}"),
+            }
         };
         let key = Finding::Grant {
             name: "EX_KEY".to_owned(),
@@ -1010,13 +1043,19 @@ mod tests {
             reason: UnreadableReason::WordNotLiteral,
         };
         assert_eq!(
-            ask("terraform $verb", &["EX_KEY"]),
-            GateStep::Ask(vec![key.clone(), unreadable])
+            told(&gate, "terraform $verb", &["EX_KEY"]),
+            [key.clone(), unreadable.clone()]
         );
-        assert_eq!(ask("terraform $verb", &[]), GateStep::Run);
+        assert_eq!(told(&gate, "terraform $verb", &[]), []);
+        assert_eq!(told(&gate, "terraform plan", &["EX_KEY"]).len(), 1);
+        // What the session finds itself, such as a branch that would be lost, counts too.
+        let mut found = vec![teardown()];
+        gate.tell_unreadable("terraform $verb", &[], &mut found);
+        assert_eq!(found, [teardown(), unreadable.clone()]);
+        gate.tell_unreadable("terraform $verb", &[], &mut found);
+        assert_eq!(found, [teardown(), unreadable], "it is said once");
         gate.tells_unreadable = false;
-        let asked = gate.check("terraform $verb", &listed(&["EX_KEY"]), &Earlier::default());
-        assert_eq!(asked, GateStep::Ask(vec![key]));
+        assert_eq!(told(&gate, "terraform $verb", &["EX_KEY"]), [key]);
     }
 
     #[test]

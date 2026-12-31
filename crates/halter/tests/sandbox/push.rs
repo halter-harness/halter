@@ -20,12 +20,14 @@ use halter_core::push::push_server::{
 };
 use halter_core::push::push_tool::{PUSH, Pusher, push_tool};
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
+use halter_core::reviewer::Fallback;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionSetup, start};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::host_question::{SESSION, Scratch, clock, done, end_of, reply, resume_setup};
+use crate::own_steps::{self, BY_PERSON, BY_REVIEWER, Task};
 use crate::support::within_3_seconds;
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
@@ -41,7 +43,7 @@ fn git(folder: &Path, arguments: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// A stand-in for GitHub that has the repository `acme/shop`.
+/// A stand-in for GitHub that has the repository `acme/shop`, and a copy of it with the same branches.
 #[derive(Debug)]
 struct Hub {
     branches: Mutex<BTreeMap<String, String>>,
@@ -61,10 +63,14 @@ const TOO_LONG: Duration = Duration::from_hours(3);
 
 impl PushServer for Hub {
     fn view<'a>(&'a self, repository: &'a str) -> Asking<'a, Result<ServerView, String>> {
-        assert_eq!(repository, "acme/shop");
+        let known = ["acme/shop", "acme/shop-copy"];
+        let named = known
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(repository));
+        let named = *named.expect("the stand-in has the repository");
         Box::pin(async {
             Ok(ServerView {
-                repository: "acme/shop".to_owned(),
+                repository: named.to_owned(),
                 default_branch: "trunk".to_owned(),
                 branches: self.branches.lock().expect("no holder panicked").clone(),
             })
@@ -192,6 +198,19 @@ fn results_in(scratch: &Scratch) -> Vec<(ToolStatus, String)> {
         .collect()
 }
 
+/// A session that pushes to `hub`.
+fn setup_with(scratch: &Scratch, hub: &Arc<Hub>) -> SessionSetup<ManualClock> {
+    SessionSetup {
+        clock: hub.clock.clone(),
+        added_tools: vec![push_tool(Pusher {
+            git: find_git().expect("git is installed"),
+            signed_in_by: "github".to_owned(),
+            server: hub.clone(),
+        })],
+        ..scratch.setup(Policy::default())
+    }
+}
+
 /// Runs a session in `shop` whose model makes `calls`, one in each reply, and gives each question the
 /// next of `answers`. A question without one stops the session at once, as a kill does.
 async fn run(
@@ -208,13 +227,7 @@ async fn run(
     let hub = Arc::new(hub);
     let setup = SessionSetup {
         when_asked,
-        clock: hub.clock.clone(),
-        added_tools: vec![push_tool(Pusher {
-            git: find_git().expect("git is installed"),
-            signed_in_by: "github".to_owned(),
-            server: hub.clone(),
-        })],
-        ..scratch.setup(Policy::default())
+        ..setup_with(&scratch, &hub)
     };
     let calls = calls.into_iter().enumerate();
     let calls = calls.map(|(at, (name, input))| {
@@ -393,6 +406,21 @@ async fn a_yes_to_another_branch_sends_no_branch_that_was_just_refused() {
     };
     assert_eq!(sent.branch, "cart");
     assert_eq!(ran.results[2].0, ToolStatus::RefusedByBoundary);
+}
+
+#[tokio::test]
+async fn a_push_to_a_repository_other_than_origins_is_marked_as_one() {
+    for (address, is_another) in [
+        ("https://github.com/Acme/Shop.git", false),
+        ("https://github.com/acme/shop-copy.git", true),
+    ] {
+        let shop = Shop::new();
+        shop.git(&["remote", "add", "second", address]);
+        let call = (PUSH, json!({"branch": "fix", "remote": "second"}));
+        let ran = run(shop, WhenAsked::Ask, vec![call], &[Decision::Allowed]).await;
+        assert_eq!(ran.asked[0].is_other_repository, is_another, "{address}");
+        assert_eq!(ran.got.len(), 1, "{address}");
+    }
 }
 
 #[tokio::test]
@@ -648,4 +676,63 @@ async fn a_yes_after_a_kill_counts_only_for_the_push_that_was_shown() {
         };
         assert_eq!(said.0, status, "{}", said.1);
     }
+}
+
+/// Runs a session in `shop` whose user asks for a push of `fix`, where a reviewer answers.
+async fn reviewed(
+    shop: Shop,
+    calls: Vec<(&str, Value)>,
+    verdicts: &[(&str, &str)],
+) -> (own_steps::Ran, Vec<PushOrder>) {
+    let hub = Arc::new(shop.hub);
+    let setup = setup_with(&shop.scratch, &hub);
+    let task = Task {
+        words: "Force push fix.",
+        calls,
+        verdicts,
+        fallback: Fallback::Person,
+    };
+    let ran = own_steps::run(&shop.scratch, setup, task).await;
+    let got = hub.got.lock().expect("no holder panicked").clone();
+    (ran, got)
+}
+
+#[tokio::test]
+async fn a_reviewer_answers_about_each_push_but_never_about_one_only_the_user_may_answer() {
+    let shop = Shop::new();
+    shop.git(&["branch", "-q", "other", "fix"]);
+    shop.git(&["remote", "add", "copy", "https://github.com/Acme/Shop.git"]);
+    let to_a_copy = (PUSH, json!({"branch": "other", "remote": "copy"}));
+    let calls = vec![push("fix"), to_a_copy, push("trunk")];
+    shop.git(&["branch", "-q", "-f", "trunk", "fix"]);
+    let verdicts = [("can be put back", "this"); 2];
+    let (ran, got) = reviewed(shop, calls, &verdicts).await;
+
+    assert_eq!(ran.decided, [BY_REVIEWER, BY_REVIEWER, BY_PERSON]);
+    assert_eq!(got.len(), 3);
+    let step = "push the branch fix to acme/shop on GitHub, with 1 new commit";
+    assert!(ran.told[0].contains(step), "{}", ran.told[0]);
+}
+
+#[tokio::test]
+async fn a_push_that_erases_what_another_person_wrote_is_the_users_to_answer() {
+    let (ran, got) = reviewed(with_a_commit_by_ana(), vec![push_by_force("fix")], &[]).await;
+    assert_eq!(ran.decided, [BY_PERSON]);
+    assert_eq!(got.len(), 1);
+}
+
+#[tokio::test]
+async fn the_users_words_back_one_push_that_erases_their_own_commits() {
+    let mut shop = with_a_commit_by_ana();
+    for lost in shop.hub.only_there.values_mut() {
+        lost.commits[0].is_by_the_user = true;
+    }
+    shop.is_there("other", &"a".repeat(40));
+    shop.git(&["branch", "-q", "other", "fix"]);
+    let calls = vec![push_by_force("fix"), push_by_force("other")];
+    let verdicts = [("can't be undone", "this"); 2];
+    let (ran, got) = reviewed(shop, calls, &verdicts).await;
+
+    assert_eq!(ran.decided, [BY_REVIEWER, BY_PERSON]);
+    assert_eq!(got.len(), 2);
 }

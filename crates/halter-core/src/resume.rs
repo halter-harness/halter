@@ -1168,6 +1168,12 @@ fn take_approval<'a>(
     if reviewed.is_some() {
         rest.next();
     }
+    // A resume can look at a call anew and ask about it once more. Only the last question counts.
+    if let Some(Entry::ApprovalRequested { call_id, .. }) = rest.peek().map(|line| &line.entry)
+        && ours(call_id)
+    {
+        return take_approval(rest, call_id);
+    }
     let asked = match rest.peek().map(|line| &line.entry) {
         Some(Entry::ApprovalDecided {
             call_id,
@@ -2476,6 +2482,27 @@ mod tests {
                 },
                 "after line {last_seq}"
             );
+        }
+    }
+
+    #[test]
+    fn of_two_questions_about_a_call_the_last_one_counts() {
+        // The first one asked, and asked and reviewed.
+        for last_seq in [12, 13] {
+            let entries = |last_seq| {
+                let record = boundary_record_through(last_seq);
+                record.into_iter().map(|line| line.entry)
+            };
+            let again: Vec<Entry> = entries(last_seq).chain(entries(12).skip(12)).collect();
+            let answered: Vec<Entry> = entries(last_seq).chain(entries(14).skip(12)).collect();
+            let asked = asked_after(&lines(again));
+            assert!(
+                matches!(&asked, Asked::Open { reviewed: None, findings, .. }
+                    if *findings == call_3_findings()),
+                "{asked:?}"
+            );
+            let refused = asked_after(&lines(answered));
+            assert!(matches!(refused, Asked::Refused { .. }), "{refused:?}");
         }
     }
 

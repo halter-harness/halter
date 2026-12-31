@@ -13,7 +13,8 @@ pub(crate) const REFUSED_KEY: &str = "Halter did not run this command. The user 
 user how to go on.";
 
 /// The credentials among `findings` whose first use in the session of `lines` this would be: no person
-/// has said yes to one of them, nor to a command that was given it. A yes on a branch that they rewound
+/// has said yes to one of them, nor to a command that was given it. One that the policy marks `free` has
+/// the user's yes there. A yes on a branch that they rewound
 /// away from does not count.
 pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<String> {
     let mut allowed = BTreeSet::new();

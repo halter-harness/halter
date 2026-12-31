@@ -357,7 +357,7 @@ async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_comma
         let results = results(&lines);
         assert!(
             results[0].0.ends_with(&format!(
-                "The user then allowed localhost:{port} for the rest of this session, so a \
+                "Halter then opened localhost:{port} for the rest of this session, so a \
                  command can reach them now."
             )),
             "{}",
@@ -610,7 +610,8 @@ async fn a_host_the_person_refused_is_not_asked_about_again() {
         let lines = scratch.lines();
         let results = results(&lines);
         for (output, refused) in &results {
-            assert!(!output.contains("The user then allowed"), "{output}");
+            assert!(!output.contains("Halter then opened"), "{output}");
+            assert!(!output.contains("nothing the user wrote"), "{output}");
             assert_eq!(*refused, Some(HostRefusal::NotAllowed));
         }
         let says_why = |(output, _): &(String, _)| output.contains("The user already said no to");
@@ -646,16 +647,18 @@ async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_go
     .await;
 }
 
-/// Runs a session at the terminal in which `when_asked` answers, with a reviewer whose unanswered
+/// Runs a session of `person` in which `when_asked` answers, with a reviewer whose unanswered
 /// questions go to `fallback`, and whose one call asks for a new host. Refuses the host when asked,
 /// and returns every decision once the prompt has completed.
 async fn decisions_about_a_new_host(
+    person: PersonAt,
     when_asked: WhenAsked,
     fallback: Option<Fallback>,
 ) -> Vec<(Decision, DecidedBy)> {
     let scratch = Scratch::new();
     let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
     let mut setup = scratch.setup(Policy::default());
+    setup.person = person;
     setup.when_asked = when_asked;
     let reviewer = fallback.map(|fallback| Reviewer {
         fallback,
@@ -688,11 +691,12 @@ async fn decisions_about_a_new_host(
 #[tokio::test]
 async fn a_terminal_session_set_to_refuse_goes_on_without_asking_about_a_new_host() {
     while_it_goes_on(async {
-        let refuse = decisions_about_a_new_host(WhenAsked::Refuse, None).await;
+        let refuse = decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Refuse, None).await;
         assert_eq!(refuse, []);
 
         let refuse = Some(Fallback::Refuse);
-        let review_then_refuse = decisions_about_a_new_host(WhenAsked::Review, refuse).await;
+        let review_then_refuse =
+            decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Review, refuse).await;
         assert_eq!(review_then_refuse, []);
     })
     .await;
@@ -702,12 +706,26 @@ async fn a_terminal_session_set_to_refuse_goes_on_without_asking_about_a_new_hos
 async fn a_terminal_session_that_allows_or_reviews_commands_still_asks_about_a_new_host() {
     while_it_goes_on(async {
         let by_the_person = [(Decision::Refused, DecidedBy::Person)];
-        let allow = decisions_about_a_new_host(WhenAsked::Allow, None).await;
+        let allow = decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Allow, None).await;
         assert_eq!(allow, by_the_person);
 
         let person = Some(Fallback::Person);
-        let review = decisions_about_a_new_host(WhenAsked::Review, person).await;
+        let review =
+            decisions_about_a_new_host(PersonAt::Terminal, WhenAsked::Review, person).await;
         assert_eq!(review, by_the_person);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_editor_is_asked_about_a_new_host_only_while_the_questions_are_the_persons() {
+    while_it_goes_on(async {
+        let editor = || PersonAt::Editor("example-editor".to_owned());
+        let ask = decisions_about_a_new_host(editor(), WhenAsked::Ask, None).await;
+        assert_eq!(ask, [(Decision::Refused, DecidedBy::Editor)]);
+
+        let allow = decisions_about_a_new_host(editor(), WhenAsked::Allow, None).await;
+        assert_eq!(allow, []);
     })
     .await;
 }

@@ -69,6 +69,7 @@ use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, T
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
+use crate::first_key_use::first_used;
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
@@ -85,6 +86,8 @@ use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, Usage,
 };
 use crate::nested_git::GitFindings;
+use crate::open_folders::NOT_OPENED_LINE;
+use crate::own_step::OwnStep;
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
 use crate::picture_clearing::pictures_to_clear;
@@ -1247,7 +1250,7 @@ pub fn switched_since_opened(lines: &[Line]) -> SessionChange {
 
 /// Who the person last switched the answers to in the session of `lines` since it was last opened,
 /// or none when they switched nothing. A rewind changes nothing about it.
-fn recorded_when_asked(lines: &[Line]) -> Option<WhenAsked> {
+pub fn recorded_when_asked(lines: &[Line]) -> Option<WhenAsked> {
     let since_opened = lines
         .iter()
         .rev()
@@ -2461,6 +2464,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             findings.extend_from_slice(&unsaved);
         }
+        self.gate_now()
+            .tell_unreadable(command, grants, &mut findings);
         let shown = if findings.is_empty() {
             None
         } else if let Some(shown) = allowed {
@@ -2586,19 +2591,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         {
                             self.wait_for_person(&call.id).await?
                         }
+                        // Before the table ruled, less was found out about the call, and what is found
+                        // may have changed since. So the call is looked at and asked about anew. A
+                        // question that the table gave to the user stays theirs.
+                        Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
+                            if self.form_now() == Some(ReviewForm::TwoAnswers)
+                                && reviewed != Some(ReviewAnswer::AsksUser) =>
+                        {
+                            return Ok(None);
+                        }
                         Checked::Shell { input, .. } | Checked::Job { input, .. } => {
                             let ports = ports_of_a_start(&call.name, input);
-                            self.reviewed_or_fallback(
-                                &call.id,
-                                input,
-                                ports
+                            let asked = ForReview {
+                                starts: ports
                                     .as_deref()
                                     .map_or(Starts::Command, |serves| Starts::Job { serves }),
-                                &findings,
-                                &script_files,
-                                reviewed,
-                            )
-                            .await?
+                                findings: &findings,
+                                script_files: &script_files,
+                                ..ForReview::of(input)
+                            };
+                            self.reviewed_or_fallback(&call.id, asked, reviewed).await?
                         }
                         Checked::Other { .. } => self.fallback_answer(&call.id, &findings).await?,
                         Checked::Edit { .. } | Checked::Rejected(_) => {
@@ -2634,11 +2646,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         gated: GatedCommand<'_>,
-        findings: Vec<Finding>,
+        mut findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
         let GatedCommand {
             input,
             command,
+            grants,
             starts,
             ..
         } = gated;
@@ -2652,6 +2665,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let script_files = seen.files.clone();
+        // A switch to `allow` that came meanwhile has the table rule on this question.
+        self.write_arrived().await?;
+        self.gate_now()
+            .tell_unreadable(command, grants, &mut findings);
         let question = command_question(&findings, seen);
         if !self.write_question(call_id, input, question).await? {
             return Ok(Answer::Refused(None));
@@ -2669,8 +2686,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
             WhenAsked::Review => {
-                self.reviewed_or_fallback(call_id, input, starts, &findings, &script_files, None)
-                    .await?
+                let asked = ForReview {
+                    starts,
+                    findings: &findings,
+                    script_files: &script_files,
+                    ..ForReview::of(input)
+                };
+                self.reviewed_or_fallback(call_id, asked, None).await?
             }
         };
         let waited = self.since(asked_at);
@@ -2766,31 +2788,52 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn reviewed_or_fallback(
         &mut self,
         call_id: &str,
-        input: &serde_json::Value,
-        starts: Starts<'_>,
-        findings: &[Finding],
-        script_files: &[ScriptFile],
+        asked: ForReview<'_>,
         reviewed: Option<ReviewAnswer>,
     ) -> Result<(Decision, DecidedBy), SessionError> {
+        let findings = asked.findings;
+        // The question about a credential comes before this one, but not when the switch to the mode
+        // `allow` came in between.
+        if self.form_now() == Some(ReviewForm::TwoAnswers)
+            && !first_used(&self.log.lines, findings).is_empty()
+        {
+            return self.answer_about_keys(call_id, findings).await;
+        }
+        match self.reviewed(call_id, asked, reviewed).await? {
+            Some(decided) => Ok(decided),
+            None => self.fallback_answer(call_id, findings).await,
+        }
+    }
+
+    /// What [`Session::reviewed_or_fallback`] does before its fallback: none when the question is for
+    /// the user.
+    async fn reviewed(
+        &mut self,
+        call_id: &str,
+        asked: ForReview<'_>,
+        reviewed: Option<ReviewAnswer>,
+    ) -> Result<Option<(Decision, DecidedBy)>, SessionError> {
         let answer = match reviewed {
             Some(answer) => answer,
             None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
-            None => match self
-                .review_once(call_id, input, starts, findings, script_files)
-                .await?
-            {
+            None => match self.review_once(call_id, asked).await? {
                 Said::Answer(answer) => answer,
-                Said::ByPerson(decision) => return Ok((decision, self.answered_by())),
-                Said::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
+                Said::ByPerson(decision) => return Ok(Some((decision, self.answered_by()))),
+                Said::Cancelled => return Ok(Some((Decision::Refused, DecidedBy::Cancel))),
             },
         };
-        match answer {
-            ReviewAnswer::Allow => Ok((Decision::Allowed, DecidedBy::Reviewer)),
-            ReviewAnswer::Deny => Ok((Decision::Refused, DecidedBy::Reviewer)),
-            ReviewAnswer::AsksUser | ReviewAnswer::None { .. } => {
-                self.fallback_answer(call_id, findings).await
-            }
-        }
+        Ok(match answer {
+            ReviewAnswer::Allow => Some((Decision::Allowed, DecidedBy::Reviewer)),
+            ReviewAnswer::Deny => Some((Decision::Refused, DecidedBy::Reviewer)),
+            ReviewAnswer::AsksUser | ReviewAnswer::None { .. } => None,
+        })
+    }
+
+    /// The step behind `question`, about a call with `input`, when the reviewer answers it now.
+    fn step_to_review(&self, question: &Question, input: &serde_json::Value) -> Option<OwnStep> {
+        (self.form_now() == Some(ReviewForm::TwoAnswers))
+            .then(|| OwnStep::behind(question, input))
+            .flatten()
     }
 
     /// Who answers a call that needs a decision now: whom the person last switched to, or else whom
@@ -2855,10 +2898,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn review_once(
         &mut self,
         call_id: &str,
-        input: &serde_json::Value,
-        starts: Starts<'_>,
-        findings: &[Finding],
-        script_files: &[ScriptFile],
+        asked: ForReview<'_>,
     ) -> Result<Said, SessionError> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
@@ -2867,18 +2907,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let folder = self.workspace.display().to_string();
         let scripts = scripts_for_review(
             &self.workspace,
-            script_files,
+            asked.script_files,
             review.reviewer.send_files,
             &self.mask,
         );
         let reachable_hosts = review.reachable_hosts();
         let facts = ReviewFacts {
-            command: input["command"].as_str().unwrap_or_default(),
+            command: asked.command,
             folder: &folder,
-            findings,
-            own_step: None,
+            // A step of Halter's own says all that was found.
+            findings: asked.own_step.map_or(asked.findings, |_| &[]),
+            own_step: asked.own_step,
             allowed_hosts: reachable_hosts.as_deref(),
-            job_ports: match starts {
+            job_ports: match asked.starts {
                 Starts::Job { serves } => Some(serves),
                 Starts::Command => None,
             },
@@ -2894,50 +2935,52 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let dropped = || Reviewed::unanswered(NoAnswerReason::Dropped);
         let (said, reviewed, usage) = loop {
             tokio::select! {
-                biased;
-                arrival = self.inbox.next() => match arrival {
-                    Arrival::Cancel => break (Said::Cancelled, dropped(), sink.usage_seen()),
-                    Arrival::Message(kept) => {
-                        let entry = kept.during(self.prompt);
-                        self.log.write_now(&self.clock, entry)?;
-                    }
-                    Arrival::Line(entry) => {
-                        self.log.write_now(&self.clock, entry)?;
-                        // The person wants to answer from now on, this question included.
-                        if recorded_when_asked(&self.log.lines) == Some(WhenAsked::Ask) {
-                            let answer = no_answer(NoAnswerReason::Dropped);
-                            break (Said::Answer(answer), dropped(), sink.usage_seen());
-                        }
-                    }
-                    Arrival::Decide { call_id: answered, decision } => {
-                        if answered == call_id {
-                            break (Said::ByPerson(decision), dropped(), sink.usage_seen());
-                        }
-                    }
-                },
-                () = &mut out_of_time => {
-                    let late = Reviewed::unanswered(NoAnswerReason::TimedOut);
-                    break (Said::Answer(late.answer), late, sink.usage_seen());
-                }
-                result = &mut call => {
-                    let (answered, usage) = match result {
-                        Ok(reply) => {
-                            let lines = &self.log.lines;
-                            let answered = match form {
-                                ReviewForm::AllowOrDeny => quoted_answer(&reply, lines, findings),
-                                ReviewForm::TwoAnswers => ruled_answer(&reply, lines, findings),
-                            };
-                            (answered, reply.usage.or_else(|| sink.usage_seen()))
-                        }
-                        Err(_) => (
-                            Reviewed::unanswered(NoAnswerReason::ModelFailed),
-                            sink.usage_seen(),
-                        ),
-                    };
-                    break (Said::Answer(answered.answer), answered, usage);
-                }
-                () = self.log.send_one() => {}
+                            biased;
+                            arrival = self.inbox.next() => match arrival {
+                                Arrival::Cancel => break (Said::Cancelled, dropped(), sink.usage_seen()),
+                                Arrival::Message(kept) => {
+                                    let entry = kept.during(self.prompt);
+                                    self.log.write_now(&self.clock, entry)?;
+                                }
+                                Arrival::Line(entry) => {
+                                    self.log.write_now(&self.clock, entry)?;
+                                    // The person wants to answer from now on, this question included.
+                                    if recorded_when_asked(&self.log.lines) == Some(WhenAsked::Ask) {
+                                        let answer = no_answer(NoAnswerReason::Dropped);
+                                        break (Said::Answer(answer), dropped(), sink.usage_seen());
+                                    }
+                                }
+                                Arrival::Decide { call_id: answered, decision } => {
+                                    if answered == call_id {
+                                        break (Said::ByPerson(decision), dropped(), sink.usage_seen());
+                                    }
+                                }
+                            },
+                            () = &mut out_of_time => {
+                                let late = Reviewed::unanswered(NoAnswerReason::TimedOut);
+                                break (Said::Answer(late.answer), late, sink.usage_seen());
+                            }
+                            result = &mut call => {
+                                let (answered, usage) = match result {
+                                    Ok(reply) => {
+                                        let lines = &self.log.lines;
+                                        let answered = match form {
+                                            ReviewForm::AllowOrDeny => quoted_answer(&reply, lines, asked.findings),
+                                            ReviewForm::TwoAnswers => {
+             ruled_answer(&reply, lines, asked.findings, asked.own_step)
             }
+                                        };
+                                        (answered, reply.usage.or_else(|| sink.usage_seen()))
+                                    }
+                                    Err(_) => (
+                                        Reviewed::unanswered(NoAnswerReason::ModelFailed),
+                                        sink.usage_seen(),
+                                    ),
+                                };
+                                break (Said::Answer(answered.answer), answered, usage);
+                            }
+                            () = self.log.send_one() => {}
+                        }
         };
         // Tokens a provider never reported add nothing, as for the session's own failed calls.
         let usage = usage.unwrap_or_default();
@@ -3002,7 +3045,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes the `question` about a call with `input`, or false when the user has just refused the
     /// same one. The call then has its result here and nobody is asked. An answer that a setting
-    /// gives is no question to the user, so it is given each time.
+    /// gives is no question to the user, so it is given each time. The caller first takes in what has
+    /// arrived, so that a switch of who answers counts for this question.
     async fn write_question(
         &mut self,
         call_id: &str,
@@ -3010,8 +3054,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         mut question: Question,
     ) -> Result<bool, SessionError> {
         mask_question(&mut question, &self.mask);
-        // A switch of who answers that came meanwhile counts for this question.
-        self.write_arrived().await?;
         let input_sha256 = sha256_of_input(input);
         let asks_the_user = match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
@@ -3084,7 +3126,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Whether a person is asked about a host the proxy refused or a folder that is closed to
-    /// commands. An editor is asked only while questions are the person's to answer. The terminal is
+    /// commands. An editor is asked while questions are the person's to answer, and its reviewer where
+    /// the table rules. The terminal is
     /// asked unless the user chose to have what nobody answers refused, since they may have left it.
     fn asks_about_what_is_closed(&self) -> bool {
         match self.person {
@@ -3093,7 +3136,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 WhenAsked::Refuse => false,
                 WhenAsked::Review => self.fallback() != Some(Fallback::Refuse),
             },
-            PersonAt::Editor(_) => self.when_asked() == WhenAsked::Ask,
+            PersonAt::Editor(_) => {
+                self.when_asked() == WhenAsked::Ask
+                    || self.form_now() == Some(ReviewForm::TwoAnswers)
+            }
             PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
         }
     }
@@ -3186,9 +3232,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refused = run.network.as_ref().map(|network| &network.refused);
         let hosts = hosts_to_ask_about(refused.map_or(&[], Vec::as_slice));
         if self.asks_about_what_is_closed() && ends.is_none() && !hosts.is_empty() {
-            let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
             let (lines, cancelled) = self
-                .ask_about_hosts(&call_id, sha256_hex(&input), hosts)
+                .ask_about_hosts(&call_id, input, command, hosts)
                 .await?;
             for line in lines {
                 run.output.push('\n');
@@ -3222,15 +3267,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
-    /// Asks the person whether the proxy may let later commands through to `hosts`, which it
-    /// refused while the command of `call_id` ran, and writes the question and the answer. One
+    /// Asks whether the proxy may let later commands through to `hosts`, which it refused while
+    /// `command` ran, for the call `call_id` with `input`, and writes the question and the answer. One
     /// that they refused earlier in the session is left out of the question.
     /// The prompt's time does not run while the question is open. Returns the lines for the call's
     /// result, and whether the person stopped the prompt instead of answering.
     async fn ask_about_hosts(
         &mut self,
         call_id: &str,
-        input_sha256: String,
+        input: &serde_json::Value,
+        command: &str,
         hosts: Vec<String>,
     ) -> Result<(Vec<String>, bool), SessionError> {
         let (hosts, refused_before) = without_refused_hosts(&self.log.lines, hosts);
@@ -3244,37 +3290,63 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let question = Question::Hosts {
             hosts: hosts.clone(),
         };
-        let (decision, cancelled) = self
-            .ask_after_the_call(call_id, input_sha256, question)
+        let (decision, decided_by) = self
+            .ask_after_the_call(call_id, input, command, question)
             .await?;
-        let allowed = match decision {
-            Decision::Allowed => self.allow_hosts(hosts),
-            Decision::Refused => Vec::new(),
-        };
-        if !allowed.is_empty() {
-            lines.push(allowed_hosts_line(&allowed));
+        match decision {
+            Decision::Allowed => {
+                let allowed = self.allow_hosts(hosts);
+                if !allowed.is_empty() {
+                    lines.push(allowed_hosts_line(&allowed));
+                }
+            }
+            Decision::Refused if decided_by == DecidedBy::Reviewer => {
+                lines.push(NOT_OPENED_LINE.replace("{what}", &hosts.join(", ")));
+            }
+            Decision::Refused => {}
         }
-        Ok((lines, cancelled))
+        Ok((lines, decided_by == DecidedBy::Cancel))
     }
 
-    /// Asks the person `question` about what the command of `call_id` came up against, and writes the
-    /// question and the answer. The prompt's time does not run while it is open. Returns the answer,
-    /// and whether the person stopped the prompt instead of giving one.
+    /// Asks `question` about what `command` came up against, for the call `call_id` with `input`, and
+    /// writes the question and the answer. The reviewer answers where the table rules, and the person
+    /// where it leaves the question to them. The prompt's time does not run while it is open. Returns
+    /// the answer and who gave it.
     async fn ask_after_the_call(
         &mut self,
         call_id: &str,
-        input_sha256: String,
+        input: &serde_json::Value,
+        command: &str,
         question: Question,
-    ) -> Result<(Decision, bool), SessionError> {
+    ) -> Result<(Decision, DecidedBy), SessionError> {
+        let step = self.step_to_review(&question, input);
         self.write(Entry::ApprovalRequested {
             call_id: call_id.to_owned(),
-            input_sha256,
+            input_sha256: sha256_of_input(input),
             question,
         })
         .await?;
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
-        let (decision, decided_by) = self.wait_for_person(call_id).await?;
+        let reviewed = match &step {
+            Some(step) => {
+                let asked = ForReview {
+                    command,
+                    own_step: Some(step),
+                    ..ForReview::of(input)
+                };
+                self.reviewed(call_id, asked, None).await?
+            }
+            None => None,
+        };
+        let (decision, decided_by) = match reviewed {
+            Some(decided) => decided,
+            // The command has run already, so nothing can wait for a resume here.
+            None if step.is_some() && self.fallback() == Some(Fallback::Refuse) => {
+                (Decision::Refused, DecidedBy::RefuseSetting)
+            }
+            None => self.wait_for_person(call_id).await?,
+        };
         let waited = self.since(asked_at);
         self.go_on_from_prompt_time(spent);
         self.write(Entry::ApprovalDecided {
@@ -3285,16 +3357,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             editor: self.editor_behind(decided_by),
         })
         .await?;
-        let cancelled = match decided_by {
-            DecidedBy::Cancel => true,
-            DecidedBy::Person
-            | DecidedBy::Editor
-            | DecidedBy::Reviewer
-            | DecidedBy::RefuseSetting
-            | DecidedBy::AllowSetting
-            | DecidedBy::ResumeFlag => false,
-        };
-        Ok((decision, cancelled))
+        Ok((decision, decided_by))
     }
 
     /// Lets later commands reach each of `hosts` for the rest of the session. Returns the hosts
@@ -4554,6 +4617,30 @@ fn command_question(findings: &[Finding], seen: ScriptsSeen) -> Question {
 fn sha256_of_input(input: &serde_json::Value) -> String {
     let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
     sha256_hex(&input)
+}
+
+/// What a reviewer is asked about.
+#[derive(Debug, Clone, Copy)]
+struct ForReview<'a> {
+    command: &'a str,
+    starts: Starts<'a>,
+    findings: &'a [Finding],
+    script_files: &'a [ScriptFile],
+    /// The step of Halter's own that it is about, or none when it is the command.
+    own_step: Option<&'a OwnStep>,
+}
+
+impl<'a> ForReview<'a> {
+    /// The command in a call's `input`, with nothing found about it.
+    fn of(input: &'a serde_json::Value) -> ForReview<'a> {
+        ForReview {
+            command: input["command"].as_str().unwrap_or_default(),
+            starts: Starts::Command,
+            findings: &[],
+            script_files: &[],
+            own_step: None,
+        }
+    }
 }
 
 /// What a question before a call is about.

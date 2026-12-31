@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::push_call::{ReadyPush, was_answered_with};
 use super::{
-    Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
+    Answer, AskedAbout, Before, ForReview, Session, SessionError, Shown, Watched, finished, millis,
     only_when_sent, recorded_servers_off, recorded_tool_words, unless_cancelled, until_done,
     writes_by_a_server,
 };
@@ -39,7 +39,7 @@ use crate::notes::proposal;
 use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::push::push_tool::{PUSH, PushInput};
-use crate::reviewer::Fallback;
+use crate::reviewer::{Fallback, ReviewForm};
 use crate::tool::ToolSpec;
 use crate::tool::file_read::FileRequest;
 use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
@@ -142,8 +142,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await?;
             return Ok(None);
         }
+        // The reviewer can answer about a step of Halter's own.
+        let can_answer =
+            self.a_person_is_there() || self.form_now() == Some(ReviewForm::TwoAnswers);
         let looked = match self
-            .look_first(&tool, &call_id, &input, can_ask, &mut allowed)
+            .look_first(&tool, &call_id, &input, can_answer, &mut allowed)
             .await?
         {
             ControlFlow::Continue(looked) => looked,
@@ -278,7 +281,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         allowed: &mut bool,
     ) -> Result<ControlFlow<Option<EndReason>, FirstLook>, SessionError> {
         if let ToolRunner::Push(pusher) = &tool.runner {
-            let can_ask = self.a_person_is_there();
             let looked = self
                 .look_before_pushing(call_id, input, pusher, can_ask)
                 .await?;
@@ -405,7 +407,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes the question about a call to `tool` with `input`, gets the answer the session's
     /// setting gives, and writes the decision. A refused call gets its result here. The reviewer
-    /// model is told how to judge commands and nothing else, so `review` goes to its fallback.
+    /// is asked only about a step of Halter's own, and only where the table rules.
     /// The prompt's time does not run while the question is open. Under `wait` the question stays
     /// open and the session stops with `WaitingForDecision`, its prompt not ended.
     async fn ask_about(
@@ -415,11 +417,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
+        self.write_arrived().await?;
         let question = Question::ToolCall {
             name: tool.spec.name.clone(),
             server: tool.server.clone(),
             findings: findings.clone(),
         };
+        let step = self.step_to_review(&question, input);
         if !self.write_question(call_id, input, question).await? {
             return Ok(Answer::Refused(None));
         }
@@ -438,7 +442,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 });
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
-            WhenAsked::Review => self.fallback_answer(call_id, &findings).await?,
+            WhenAsked::Review => match &step {
+                Some(step) => {
+                    let asked = ForReview {
+                        findings: &findings,
+                        own_step: Some(step),
+                        ..ForReview::of(input)
+                    };
+                    self.reviewed_or_fallback(call_id, asked, None).await?
+                }
+                None => self.fallback_answer(call_id, &findings).await?,
+            },
         };
         let waited = self.since(asked_at);
         self.go_on_from_prompt_time(spent);

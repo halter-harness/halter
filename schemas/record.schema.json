@@ -2253,6 +2253,10 @@
       "description": "The reviewer a session was set up with.",
       "type": "object",
       "properties": {
+        "gives_two_answers": {
+          "description": "Whether it gives two answers that Halter's table rules on, and is asked about folders, hosts,\ncopies, pushes and installs too.",
+          "type": "boolean"
+        },
         "model": {
           "description": "The model the profile names.",
           "type": "string"
@@ -5448,6 +5452,10 @@
         },
         "is_new_branch": {
           "description": "Whether GitHub has no such branch yet.",
+          "type": "boolean"
+        },
+        "is_other_repository": {
+          "description": "Whether it goes to another repository than the project's `origin`.",
           "type": "boolean"
         },
         "left_out": {

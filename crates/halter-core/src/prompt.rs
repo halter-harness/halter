@@ -178,11 +178,12 @@ mod tests {
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
     use crate::call_gate::{
-        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
-        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_NOT_ASKED_FOR, REFUSED_SCRIPT_CHANGED,
-        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
-        REFUSED_WITH_NOBODY_TO_ASK, STOPPED_AFTER_REFUSALS, step_text,
+        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_NOT_ASKED_FOR,
+        CALL_REFUSED_WITH_NOBODY_TO_ASK, FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE,
+        REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN,
+        REFUSED_NOT_ASKED_FOR, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
+        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
+        STOPPED_AFTER_REFUSALS, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -205,7 +206,8 @@ mod tests {
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
     use crate::open_folders::{
-        ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, OPENED_FOLDER_LINE,
+        ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, NOT_OPENED_LINE,
+        OPENED_FOLDER_LINE,
     };
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
@@ -379,8 +381,12 @@ mod tests {
     }
 
     /// The lines about a folder outside the project that a command could not write in.
-    fn folder_lines() -> [(&'static str, Vec<u8>); 4] {
+    fn folder_lines() -> [(&'static str, Vec<u8>); 5] {
         [
+            (
+                "Line naming what stays closed since nobody asked for it",
+                NOT_OPENED_LINE.as_bytes().to_vec(),
+            ),
             (
                 "Line naming a folder the user opened",
                 OPENED_FOLDER_LINE.as_bytes().to_vec(),
@@ -627,6 +633,10 @@ mod tests {
             (
                 "Refusal of a tool call with nobody to ask",
                 CALL_REFUSED_WITH_NOBODY_TO_ASK,
+            ),
+            (
+                "Refusal of a tool call that the user did not ask for",
+                CALL_REFUSED_NOT_ASKED_FOR,
             ),
             (
                 "Refusal of a tool call by the user",

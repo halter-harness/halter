@@ -20,6 +20,8 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
+#[cfg(test)]
+use halter_core::boundary::BoundaryReviewer;
 use halter_core::brew::BREW_INSTALL;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::check_said::CheckSaid;
@@ -48,6 +50,7 @@ use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::open_folders::recorded_open_folders;
+use halter_core::own_step::OwnStep;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
@@ -63,6 +66,7 @@ use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
+    recorded_when_asked,
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
@@ -3301,10 +3305,9 @@ impl State {
             boundary.writable.extend(recorded_open_folders(record));
             boundary
         });
-        let job_ports = call.and_then(|call| {
-            let input = serde_json::from_str(&call.input).ok()?;
-            ports_of_a_start(&call.name, &input)
-        });
+        let input = call.and_then(|call| serde_json::from_str(&call.input).ok());
+        let input: Value = input.unwrap_or_default();
+        let job_ports = call.and_then(|call| ports_of_a_start(&call.name, &input));
         let asked = GateQuestion::new(
             call_id,
             question,
@@ -3319,7 +3322,7 @@ impl State {
         });
         self.page = None;
         self.drop_key_picker();
-        if self.waits_for_the_user(record, question) {
+        if self.waits_for_the_user(record, question, &input) {
             self.ring();
         }
     }
@@ -4674,9 +4677,20 @@ impl State {
         }
     }
 
-    /// Whether a `question` just asked in the session `record` waits for the user. A setting can answer it instead, and so can the reviewer.
-    fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
+    /// Whether a `question` just asked in the session `record`, about a call with `input`, waits for the
+    /// user. A setting can answer it instead, and so can the reviewer.
+    fn waits_for_the_user(&self, record: &[Line], question: &Question, input: &Value) -> bool {
         let set = self.boundary.as_ref().and_then(|it| it.when_asked);
+        let reviewer = self.boundary.as_ref().and_then(|it| it.reviewer.as_ref());
+        // A user who switched is in the mode `allow`, where the reviewer gives two answers.
+        let gives_two_answers = recorded_when_asked(record).is_some()
+            || reviewer.is_some_and(|reviewer| reviewer.gives_two_answers);
+        if set == Some(WhenAsked::Review)
+            && gives_two_answers
+            && OwnStep::behind(question, input).is_some()
+        {
+            return false;
+        }
         match (question, set) {
             (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
@@ -7559,7 +7573,7 @@ mod tests {
             stop_a_command(&mut state);
             assert_eq!(state.screen_action, rings, "{when_asked:?}");
         }
-        // The reviewer is asked about commands only.
+        // A reviewer that allows or denies is asked about commands only.
         for question in [
             serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]}),
             serde_json::json!({
@@ -7572,6 +7586,39 @@ mod tests {
             });
             state.take_event(line(3, "00:02.000", "approval_requested", fields));
             assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
+        }
+    }
+
+    #[test]
+    fn what_the_table_gives_to_the_reviewer_does_not_ring_the_bell() {
+        let hosts = serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]});
+        let page = serde_json::json!({
+            "kind": "tool_call", "name": "web_fetch", "findings": [{"finding": "tool_asks"}]
+        });
+        let bell = Some(ScreenAction::Bell);
+        for (question, switched, rings) in [
+            (&hosts, false, None),
+            (&page, false, bell.clone()),
+            (&hosts, true, None),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            if switched {
+                let fields = serde_json::json!({"when_asked": "review"});
+                state.take_event(line(3, "00:01.500", "session_changed", fields));
+            } else {
+                let boundary = state.boundary.as_mut().unwrap();
+                boundary.reviewer = Some(BoundaryReviewer {
+                    profile: "reviewer.toml".to_owned(),
+                    model: "example-model-2".to_owned(),
+                    session_model: false,
+                    gives_two_answers: true,
+                });
+            }
+            let fields = serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            });
+            state.take_event(line(4, "00:02.000", "approval_requested", fields));
+            assert_eq!(state.screen_action, rings, "{question} {switched}");
         }
     }
 

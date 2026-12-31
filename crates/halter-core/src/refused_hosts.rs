@@ -22,7 +22,7 @@ pub(crate) fn refused_hosts_line(refused: &[RefusedHost]) -> String {
 
 /// The line added to a call's result when the user allowed hosts the proxy had refused it.
 /// `{hosts}` is filled in with the hosts.
-pub(crate) const ALLOWED_HOSTS_LINE: &str = "The user then allowed {hosts} for the rest of this \
+pub(crate) const ALLOWED_HOSTS_LINE: &str = "Halter then opened {hosts} for the rest of this \
     session, so a command can reach them now.";
 
 /// [`ALLOWED_HOSTS_LINE`] for `allowed`.
@@ -137,7 +137,7 @@ mod tests {
     fn the_allowed_line_names_each_host() {
         assert_eq!(
             allowed_hosts_line(&["pypi.org".to_owned(), "files.example:8443".to_owned()]),
-            "The user then allowed pypi.org, files.example:8443 for the rest of this session, \
+            "Halter then opened pypi.org, files.example:8443 for the rest of this session, \
              so a command can reach them now."
         );
     }

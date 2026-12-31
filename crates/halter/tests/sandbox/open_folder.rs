@@ -172,8 +172,8 @@ async fn a_yes_to_desktop_leaves_documents_closed_and_library_is_never_offered()
         }
         let desktop = at_home(&scratch, "Desktop");
         let said = format!(
-            "The user then let commands write in {} for the rest of this session. Halter did not \
-             run this command again.",
+            "Halter then opened {} for the rest of this session, so a command can write in it now. \
+             Halter did not run this command again.",
             desktop.display()
         );
         let outputs = outputs(&scratch);

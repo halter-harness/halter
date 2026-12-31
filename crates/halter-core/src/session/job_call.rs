@@ -32,7 +32,6 @@ use crate::job_texts::{
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
 use crate::refused_hosts::{hosts_to_ask_about, refused_hosts_line};
-use crate::sha256::sha256_hex;
 use crate::tool::job_output::Found;
 use crate::when_asked::WhenAsked;
 
@@ -555,15 +554,28 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if !goes_on || hosts.is_empty() || !self.asks_about_what_is_closed() {
             return Ok((Some(text), false));
         }
-        let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+        let command = self.command_of_job(job);
         let (lines, cancelled) = self
-            .ask_about_hosts(call_id, sha256_hex(&input), hosts)
+            .ask_about_hosts(call_id, input, &command, hosts)
             .await?;
         for line in lines {
             text.push('\n');
             text.push_str(&line);
         }
         Ok((Some(text), cancelled))
+    }
+
+    /// The command that the job numbered `job` runs.
+    fn command_of_job(&self, job: u32) -> String {
+        let started = self.log.lines.iter().find_map(|line| match &line.entry {
+            Entry::JobStarted {
+                job: number,
+                command,
+                ..
+            } => (*number == job).then(|| command.clone()),
+            _ => None,
+        });
+        started.unwrap_or_default()
     }
 
     /// Sees to it that no job changes a file while the question about `call_id`, the `gated` command

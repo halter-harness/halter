@@ -14,6 +14,7 @@ use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::model::{Block, StopReason};
 use halter_core::policy::Policy;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
+use halter_core::reviewer::Fallback;
 use halter_core::sandbox::file_rules::WorkspaceAccess;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::sandbox::thin_wall::ThinWall;
@@ -23,6 +24,7 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
 use crate::host_question::{SESSION, Scratch, clock, done, end_of, program, reply, resume_setup};
+use crate::own_steps::{self, BY_REVIEWER, Task};
 use crate::support::within_3_seconds;
 
 /// Answers as Homebrew does. An install writes what it was started with, and what it finds in the
@@ -421,4 +423,26 @@ fn a_homebrew_is_told_by_every_folder_that_can_change_it() {
     fs::create_dir_all(scratch.0.join("work/cache")).unwrap();
     symlink(scratch.0.join("work/cache"), home.join(".cache")).unwrap();
     assert!(is_reached("brew/bin/brew"));
+}
+
+#[tokio::test]
+async fn an_install_the_user_asked_for_runs_on_a_reviewers_word() {
+    let scratch = with_homebrew();
+    let setup = SessionSetup {
+        added_tools: vec![tool(&scratch)],
+        ..scratch.setup(Policy::default())
+    };
+    let task = Task {
+        words: "Install ripgrep for me.",
+        calls: vec![(BREW_INSTALL, json!({"formula": "ripgrep"}))],
+        verdicts: &[("opens a place", "this")],
+        fallback: Fallback::Person,
+    };
+    let ran = own_steps::run(&scratch, setup, task).await;
+
+    assert_eq!(ran.decided, [BY_REVIEWER]);
+    assert_eq!(ran.results[0].0, ToolStatus::Completed);
+    assert!(left_by_the_install(&scratch, "started-with").is_some());
+    let step = "install ripgrep from Homebrew's main list";
+    assert!(ran.told[0].contains(step), "{}", ran.told[0]);
 }

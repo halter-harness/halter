@@ -984,7 +984,7 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
 
     let results = completed(&scratch);
     let allowed = format!(
-        "The user then allowed localhost:{port} for the rest of this session, so a command can \
+        "Halter then opened localhost:{port} for the rest of this session, so a command can \
         reach them now."
     );
     assert!(results[2].ends_with(&allowed), "{}", results[2]);

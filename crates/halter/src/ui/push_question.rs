@@ -201,6 +201,7 @@ pub(crate) mod tests {
             ],
             is_new_branch: true,
             is_main_branch: false,
+            is_other_repository: false,
             ci_files: Vec::new(),
             may_hold_keys: Vec::new(),
             not_searched: Vec::new(),
@@ -215,6 +216,7 @@ pub(crate) mod tests {
         PushFacts {
             is_new_branch: false,
             is_main_branch: true,
+            is_other_repository: false,
             branch: "main".to_owned(),
             ci_files: vec![".github/workflows/test.yml".to_owned()],
             may_hold_keys: vec![KeyPlace {

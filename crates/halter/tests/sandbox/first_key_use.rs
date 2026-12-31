@@ -353,3 +353,51 @@ async fn only_the_table_leaves_the_first_use_of_a_key_to_a_question_of_its_own()
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_command_asked_about_before_the_table_ruled_still_needs_a_person_for_its_key() {
+    while_it_goes_on(async {
+        for answered in [None, Some(Decision::Allowed)] {
+            let scratch = Scratch::new();
+            let mut setup = setup(&scratch);
+            setup.when_asked = WhenAsked::Wait;
+            let model = ScriptedModel::new(vec![with_the_key("call_1")]);
+            let task = "look at the build".to_owned();
+            let session =
+                halter_core::session::start(setup, task, model, None).expect("the session starts");
+            let stopped = end_of(session).await;
+            assert!(
+                matches!(&stopped, Err(SessionError::WaitingForDecision { .. })),
+                "{stopped:?}"
+            );
+
+            // The reviewer would let it run, so the test fails if it is asked.
+            let (reviewer, asked) = reviewer(&scratch, 1, Fallback::Wait);
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Review);
+            setup.os_sandbox = setup.os_sandbox.map(granting);
+            setup.decision = answered.map(|decision| ResumeDecision {
+                call_id: "call_1".to_owned(),
+                decision,
+            });
+            let model = ScriptedModel::new(vec![done()]);
+            let session =
+                resume(stopped, setup, None, model, Some(reviewer)).expect("the session resumes");
+            let end = end_of(session).await;
+
+            assert_eq!(asked.requests().len(), 0);
+            if answered.is_some() {
+                assert_eq!(end.expect("the prompt runs"), EndReason::Completed);
+                assert!(outputs(&scratch)[0].contains("it is set."));
+            } else {
+                assert!(
+                    matches!(&end, Err(SessionError::WaitingForDecision { .. })),
+                    "{end:?}"
+                );
+                assert_eq!(outputs(&scratch), [""; 0]);
+            }
+        }
+    })
+    .await;
+}

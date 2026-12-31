@@ -15,7 +15,7 @@ What GitHub returns goes to your model, and the arguments of each call go to Git
 
 ## Pushes
 
-With GitHub on in a project, the model can also push a branch. Only you can say yes to that: no mode and no reviewer model does, and a run with nobody to ask doesn't have the tool.
+With GitHub on in a project, the model can also push a branch. A yes comes from you or, with `--mode allow`, from the reviewer when you asked for the push. A run with nobody to ask doesn't have the tool.
 
 Halter's app needs one more permission for this, **Contents: Read and write**. GitHub asks you to accept it once the app wants it: open `https://github.com/settings/installations`, choose the app and accept. Until then a push fails and says so, and issues and pull requests work as before.
 
@@ -25,6 +25,8 @@ The question names the repository, the branch and the new commits. After a yes, 
 - a forced push that takes commits off a branch, with their titles and who else wrote them
 - one that changes a file GitHub Actions or another CI service runs
 - one that may hold a key or a password, or a file too large to search for one
+
+With `--mode allow`, all of these stay yours to answer, except a forced push that takes off only your own commits, and so does a push to another repository than `origin`'s. The reviewer's yes covers one push.
 
 A no holds for that branch until you write again. While GitHub is switched off in a session, nothing is pushed.
 

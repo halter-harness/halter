@@ -34,6 +34,7 @@ fn made_up_push() -> PushFacts {
         titles: vec!["Fix the total".to_owned()],
         is_new_branch: true,
         is_main_branch: false,
+        is_other_repository: false,
         ci_files: vec![".github/workflows/test.yml".to_owned()],
         may_hold_keys: vec![KeyPlace {
             place: "a.txt".to_owned(),

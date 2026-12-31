@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::active_path::active_path;
-use crate::approval::{Finding, NoAnswerReason, ReviewAnswer, ScriptFile};
+use crate::approval::{DecidedBy, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile};
 use crate::attached_files::{attached_list, own_words};
 use crate::boundary::BoundaryReviewer;
 use crate::call_gate::{findings_text, step_text};
@@ -16,7 +16,7 @@ use crate::clock::Clock;
 use crate::credential_files::holds_credentials;
 use crate::event::{Entry, Line};
 use crate::grant::Mask;
-use crate::judgement::{AskedFor, Judgement, Ruling, WhatItDoes, at_least, judged, two_answers};
+use crate::judgement::{AskedFor, Judgement, Ruling, WhatItDoes, judged, two_answers};
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::own_step::{OwnStep, least_serious};
 use crate::profile::Profile;
@@ -78,6 +78,7 @@ impl<M> Reviewer<M> {
             profile: self.profile_path.clone(),
             model: self.profile.model.id.clone(),
             session_model: self.profile.model.id == model_id,
+            gives_two_answers: self.form == ReviewForm::TwoAnswers,
         }
     }
 }
@@ -599,15 +600,21 @@ impl Reviewed {
     }
 }
 
-/// The table's ruling on the two answers in `reply` about a command stopped for `findings`, with the
+/// The table's ruling on the two answers in `reply` about a command stopped for `findings`, or about
+/// `own_step` when that is what the call was stopped for, with the
 /// quotes looked for in the user's words in `lines` that can ask for it. For an action that can't be
 /// undone, words that already backed one count no more, so the user asked for this one in general.
 /// A reply in another form, a tool call included, is no answer.
-pub(crate) fn ruled_answer(reply: &ModelReply, lines: &[Line], findings: &[Finding]) -> Reviewed {
+pub(crate) fn ruled_answer(
+    reply: &ModelReply,
+    lines: &[Line],
+    findings: &[Finding],
+    own_step: Option<&OwnStep>,
+) -> Reviewed {
     let Some(answers) = reply_text(reply).and_then(|text| two_answers(&text)) else {
         return Reviewed::unanswered(NoAnswerReason::NotAnAnswer);
     };
-    let least = at_least(findings);
+    let least = least_serious(own_step, findings);
     let asked = texts(asking_words(lines, findings));
     let (mut judgement, _) = judged(&answers, least, &asked);
     if judgement.does == WhatItDoes::CannotBeUndone {
@@ -645,7 +652,12 @@ pub(crate) fn has_to_stop(lines: &[Line]) -> bool {
     let mut in_a_row = 0;
     for line in lines {
         match &line.entry {
-            Entry::PromptStarted { .. } | Entry::UserMessage { .. } => in_a_row = 0,
+            Entry::PromptStarted { .. }
+            | Entry::UserMessage { .. }
+            | Entry::ToolCallStarted { .. } => in_a_row = 0,
+            Entry::ApprovalDecided { decided_by, .. } if *decided_by != DecidedBy::Reviewer => {
+                in_a_row = 0;
+            }
             Entry::ApprovalReviewed {
                 answer,
                 judgement: Some(_),
@@ -768,15 +780,19 @@ fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<(u64, &'a 
         .collect()
 }
 
-/// The commands of the calls the reviewer denied, oldest first, on every branch of the record:
-/// a rewind takes back no denial.
+/// The commands the reviewer denied, oldest first, on every branch of the record: a rewind takes
+/// back no denial. A command that ran and was then denied a host or a folder is not one of them.
 fn denied_commands(lines: &[Line]) -> Vec<String> {
     // The calls of the last reply that have not ended. They run in their order, and a provider can
     // give two of them one id, so an id means the first that has it.
     let mut calls: Vec<(&str, Option<&str>)> = Vec::new();
     let mut denied = Vec::new();
+    let mut is_about_a_command = true;
     for line in lines {
         match &line.entry {
+            Entry::ApprovalRequested { question, .. } => {
+                is_about_a_command = matches!(question, Question::Command { .. });
+            }
             Entry::AssistantMessage { blocks, .. } => {
                 calls = blocks
                     .iter()
@@ -798,7 +814,7 @@ fn denied_commands(lines: &[Line]) -> Vec<String> {
                 call_id,
                 answer: ReviewAnswer::Deny,
                 ..
-            } => {
+            } if is_about_a_command => {
                 let asked = calls.iter().find(|(id, _)| id == call_id);
                 denied.extend(asked.and_then(|(_, command)| command.map(str::to_owned)));
             }
@@ -811,7 +827,7 @@ fn denied_commands(lines: &[Line]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::{Effect, NoAnswerReason, Question};
+    use crate::approval::{Decision, Effect};
     use crate::attached_files::{Attached, with_attached};
     use crate::limits::Limits;
     use crate::manifest::BuildInfo;
@@ -957,6 +973,36 @@ mod tests {
             ["tidy the notes", "check the spelling"]
         );
         assert_eq!(denied_commands(&lines), ["publish --all"]);
+    }
+
+    #[test]
+    fn a_command_that_ran_and_was_denied_a_host_is_no_denied_command() {
+        let requested = |question| Entry::ApprovalRequested {
+            call_id: "call_1".to_owned(),
+            input_sha256: "0".repeat(64),
+            question,
+        };
+        let about_the_command = Question::Command {
+            findings: Vec::new(),
+            script_files: Vec::new(),
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
+        };
+        let about_a_host = Question::Hosts {
+            hosts: vec!["example.org".to_owned()],
+        };
+        for (question, denied) in [
+            (about_a_host, vec![]),
+            (about_the_command, vec!["npm test"]),
+        ] {
+            let lines = numbered(vec![
+                asked_to_run("call_1", "npm test"),
+                requested(question),
+                reviewed("call_1", ReviewAnswer::Deny),
+            ]);
+            assert_eq!(denied_commands(&lines), denied);
+        }
     }
 
     #[test]
@@ -1663,6 +1709,20 @@ mod tests {
         let runs = || ruled("c", WhatItDoes::OnlyReads, AskedFor::InGeneral);
         let unanswered = || reviewed("c", no_answer(NoAnswerReason::TimedOut));
         let asked = || said(1, "tidy up");
+        let no_of_the_user = || Entry::ApprovalDecided {
+            call_id: "c".to_owned(),
+            decision: Decision::Refused,
+            decided_by: DecidedBy::Person,
+            waited_ms: 0,
+            editor: None,
+        };
+        let started = || {
+            serde_json::from_value(serde_json::json!({
+                "type": "tool_call_started", "call_id": "d", "name": "shell",
+                "input": {"command": "ls"},
+            }))
+            .expect("the line is one of a record")
+        };
         for (entries, stops) in [
             (vec![asked(), refused(), refused()], false),
             (vec![asked(), refused(), refused(), refused()], true),
@@ -1680,6 +1740,14 @@ mod tests {
             ),
             (
                 vec![asked(), refused(), refused(), refused(), asked()],
+                false,
+            ),
+            (
+                vec![asked(), refused(), refused(), started(), refused()],
+                false,
+            ),
+            (
+                vec![asked(), refused(), refused(), no_of_the_user(), refused()],
                 false,
             ),
         ] {
@@ -1700,7 +1768,7 @@ mod tests {
         let asked = said(1, "Force push feature-x to the fork");
         let reads = "does: only reads\nasked: this\nquote: force push feature-x";
         let judge =
-            |lines: &[Line], text: &str| ruled_answer(&text_reply(text), lines, &force_push);
+            |lines: &[Line], text: &str| ruled_answer(&text_reply(text), lines, &force_push, None);
 
         let first = judge(&numbered(vec![asked.clone()]), reads);
         assert_eq!(first.answer, ReviewAnswer::Allow);
@@ -1728,6 +1796,12 @@ mod tests {
         assert_eq!(second.answer, ReviewAnswer::AsksUser);
         assert_eq!(second.quotes, [""; 0]);
         assert_eq!(second.judgement.unwrap().asked, AskedFor::InGeneral);
+
+        // Words the user never wrote back nothing, and are not shown as theirs.
+        let made_up = text_reply("does: only reads\nasked: this\nquote: list all branches");
+        let general = ruled_answer(&made_up, &used, &[], None);
+        assert_eq!(general.answer, ReviewAnswer::Allow);
+        assert_eq!(general.quotes, [""; 0]);
 
         let other_form = judge(&used, ALLOW_WITH_A_QUOTE);
         assert_eq!(

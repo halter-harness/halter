@@ -5,10 +5,10 @@ use crate::active_path::active_path;
 use crate::approval::{Decision, Question};
 use crate::event::{Entry, Line};
 
-/// The line added to a call's result when the user opened a folder that its command could not write
+/// The line added to a call's result when a folder was opened that its command could not write
 /// in. `{folder}` is filled in.
-pub(crate) const OPENED_FOLDER_LINE: &str = "The user then let commands write in {folder} for the \
-    rest of this session. Halter did not run this command again.";
+pub(crate) const OPENED_FOLDER_LINE: &str = "Halter then opened {folder} for the rest of this \
+    session, so a command can write in it now. Halter did not run this command again.";
 
 /// The line added to a call's result when its command could not write in a folder that the user kept
 /// closed earlier in the session. `{folder}` is filled in.
@@ -17,9 +17,14 @@ pub(crate) const KEPT_CLOSED_FOLDER_LINE: &str = "The user already said no to co
 
 /// The line added to a call's result when the user opened a folder that Halter can't open. `{folder}`
 /// is filled in.
-pub(crate) const COULD_NOT_OPEN_LINE: &str = "The user lets commands write in {folder}, but Halter \
+pub(crate) const COULD_NOT_OPEN_LINE: &str = "Commands may write in {folder} now, but Halter \
     could not open it: it is gone, its disk does not answer, or it holds too many files to look \
     after the Git repositories in it.";
+
+/// The line added to a call's result when the reviewer's table kept what its command came up against
+/// closed. `{what}` is filled in with the folder or the hosts.
+pub(crate) const NOT_OPENED_LINE: &str = "Halter kept {what} closed, since nothing the user wrote \
+    asks for it. Do not try another way. Go on without it, or tell the user what you need and why.";
 
 /// The line added to a call's result when its command could not write in a folder that the user can't
 /// be asked about yet. `{folder}` is filled in.
