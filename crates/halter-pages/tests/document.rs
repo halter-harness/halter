@@ -298,6 +298,7 @@ fn a_page_stops_growing_at_its_limit() {
 
 #[test]
 fn markdown_past_its_limit_is_refused() {
+    assert_eq!(MOST_MARKDOWN, 2_097_152);
     let markdown = "a".repeat(MOST_MARKDOWN);
     assert!(document(&markdown, &BTreeMap::new()).is_ok());
     assert_eq!(
