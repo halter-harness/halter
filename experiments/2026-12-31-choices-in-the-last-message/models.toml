@@ -1,0 +1,18 @@
+# The models that sessions.jsonl names, each on the host its sessions ran on, with its prices for a
+# million tokens. DeepSeek's are its prices outside its peak hours.
+
+[deepseek]
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+key_name = "DEEPSEEK_API_KEY"
+input_usd = 0.15
+cached_usd = 0.003
+output_usd = 0.60
+
+[qwen]
+id = "Qwen/Qwen4-35B-A3B"
+base_url = "https://api.deepinfra.com/v1/openai"
+key_name = "DEEPINFRA_API_KEY"
+input_usd = 0.06
+cached_usd = 0.003
+output_usd = 0.36
