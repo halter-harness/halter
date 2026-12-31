@@ -2,7 +2,6 @@
 
 import contextlib
 import json
-import os
 import runpy
 import socket
 import subprocess
@@ -79,9 +78,25 @@ if prompt in does.get("dies", []): lines.pop()
 """
 
 
-# Linux gives ports from 32768 up to whatever asks for any, and macOS from 49152, so another test
-# could be given one of those before this one uses it. Each process starts at its own hundred.
-PORTS = iter(range(20_000 + os.getpid() % 120 * 100, 32_768))
+def own_hundred() -> tuple[socket.socket, Iterator[int]]:
+    """A hold on the first port of a hundred that no other test process has, and its other ports.
+
+    Linux gives ports from 32768 up to whatever asks for any, and macOS from 49152, so another test
+    could be given one of those before this one uses it.
+    """
+    for first in range(20_000, 32_700, 100):
+        hold = socket.socket()
+        try:
+            hold.bind(("127.0.0.1", first))
+        except OSError:
+            hold.close()
+            continue
+        return hold, iter(range(first + 1, first + 100))
+    raise AssertionError("no hundred ports are free")
+
+
+# The hundred stays this process's own for as long as the hold is open.
+HOLD, PORTS = own_hundred()
 
 
 def free_port() -> int:

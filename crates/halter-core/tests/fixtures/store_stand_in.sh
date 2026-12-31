@@ -8,8 +8,10 @@
 # `answers/compare` is run in place of the answer that nothing changed between two snapshots. No
 # snapshot leaves anything out, or lacks what nobody had looked at yet, except as a file
 # `answers/note 3` says it of the third one. With a file `no_summary`, the store can't be looked at.
+#
+# It starts no other program: a session asks for many jobs, and a busy Mac takes long to start one.
 
-job=$(cat)
+IFS= read -r job
 printf '%s\n' "$job" >> jobs
 case $job in
 *'"job":"open"'*)
@@ -34,8 +36,9 @@ case $job in
     fi
     ;;
 *'"job":"snapshot'*)
-    cat ../workspace/state.txt >> seen
-    number=$(($(wc -l < seen)))
+    while IFS= read -r line; do printf '%s\n' "$line" >> seen; done < ../workspace/state.txt
+    number=0
+    while read -r _; do number=$((number + 1)); done < seen
     if [ -f "answers/$number" ]; then
         . "./answers/$number"
     else
