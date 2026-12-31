@@ -34,7 +34,7 @@ Style, naming and tidiness are a Nit at most.
 
 - No secret, real message, real trace or personal data in code, tests or fixtures.
 - No meta commentary and no words from planning in code, comments, commit messages or the pull request.
-- Each commit message is one line with no body, and the pull request description is one line at most. The lines that credit Halter don't count.
+- Each commit message is one line with no body and no trailer. The pull request description is one line at most, and the line that credits Halter under it doesn't count.
 - No type, error or field name from a provider's API outside that provider's adapter.
 - Every `expect` outside a test states something that is really always true.
 - No lint switched off, test skipped or check loosened to get a pass.
