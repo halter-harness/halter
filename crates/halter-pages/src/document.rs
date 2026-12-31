@@ -8,12 +8,16 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Ta
 use url::{ParseError, Url};
 
 use crate::code_html::code_html;
-use crate::escaped::escaped;
+use crate::escaped::{escaped, turns_text};
 use crate::link_target::{LinkTarget, place_name};
 use crate::local_picture::{MOST_PICTURE, picture_address};
 
 /// The most bytes of Markdown that become one page.
 pub const MOST_MARKDOWN: usize = 2 * 1024 * 1024;
+
+/// The most characters of a link with the place it leads to after it. Longer words could push that
+/// name out of sight, so it comes before them.
+const LONGEST_LINK: usize = 200;
 
 /// The most bytes of one page, with its pictures.
 pub const MOST_PAGE: usize = 20 * 1024 * 1024;
@@ -151,7 +155,13 @@ impl PictureSource {
 /// A link whose words are still coming.
 struct OpenLink {
     target: LinkTarget,
+    /// Where it starts in what is written, which is an empty piece of HTML.
+    start: usize,
     words: String,
+    /// Whether something in it is struck out, so that its words can read as another address.
+    is_struck: bool,
+    /// Whether it holds a picture, which can show an address too.
+    has_picture: bool,
     /// How many links stand open in its words. A page can't have one in another, so they are words.
     inside: usize,
 }
@@ -206,6 +216,7 @@ impl<'a> Writer<'a> {
     }
 
     fn take(&mut self, event: Event<'a>) -> Result<(), DocumentError> {
+        let event = without_turned_text(event);
         if self.picture.is_some() {
             return self.take_in_picture(event);
         }
@@ -233,7 +244,8 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Writes `event`, which shows `words`.
+    /// Writes `event`, which shows `words`. A link stays in one line, so that what follows it is
+    /// beside it.
     fn words(&mut self, words: &str, event: Event<'a>) {
         if let Some(heading) = &mut self.heading {
             heading.words.push_str(words);
@@ -241,7 +253,12 @@ impl<'a> Writer<'a> {
         if let Some(link) = &mut self.link {
             link.words.push_str(words);
         }
-        self.written.push(event);
+        let is_break = matches!(event, Event::SoftBreak | Event::HardBreak);
+        self.written.push(if is_break && self.link.is_some() {
+            Event::Text(" ".into())
+        } else {
+            event
+        });
     }
 
     /// Writes `html`, which is Halter's own.
@@ -292,6 +309,12 @@ impl<'a> Writer<'a> {
                 let name = footnote_name(&label);
                 self.written
                     .push(Event::Start(Tag::FootnoteDefinition(name)));
+            }
+            Tag::Strikethrough => {
+                if let Some(link) = &mut self.link {
+                    link.is_struck = true;
+                }
+                self.written.push(Event::Start(tag));
             }
             other => self.written.push(Event::Start(other)),
         }
@@ -347,6 +370,8 @@ impl<'a> Writer<'a> {
             around.inside += 1;
             return;
         }
+        let start = self.written.len();
+        self.html("");
         let address = match &target {
             LinkTarget::Inside(name) => Some(format!("#{name}")),
             LinkTarget::Web { address, .. } => Some(address.clone()),
@@ -364,7 +389,10 @@ impl<'a> Writer<'a> {
         }
         self.link = Some(OpenLink {
             target,
+            start,
             words: String::new(),
+            is_struck: false,
+            has_picture: false,
             inside: 0,
         });
     }
@@ -383,9 +411,16 @@ impl<'a> Writer<'a> {
             return;
         }
         self.html("</a>");
-        if let Some(place) = link.target.untold_by(&link.words) {
-            let place = escaped(place);
-            self.html(format!(" <span class=\"host\">({place})</span>"));
+        // Words that hold a line through some of them are never just the address.
+        let words = if link.is_struck { "" } else { &link.words };
+        let Some(place) = link.target.untold_by(words) else {
+            return;
+        };
+        let note = format!("<span class=\"host\">({})</span>", escaped(place));
+        if link.has_picture || link.words.chars().count() > LONGEST_LINK {
+            self.written[link.start] = Event::Html(format!("{note} ").into());
+        } else {
+            self.html(format!(" {note}"));
         }
     }
 
@@ -418,6 +453,9 @@ impl<'a> Writer<'a> {
             PictureSource::Local(path) => {
                 let address = self.address_of(path)?;
                 let words = escaped(&words);
+                if let Some(link) = &mut self.link {
+                    link.has_picture = true;
+                }
                 self.html(format!("<img src=\"{address}\" alt=\"{words}\">"));
             }
             PictureSource::Remote(target) => {
@@ -454,6 +492,19 @@ impl<'a> Writer<'a> {
             return Err(DocumentError::PageTooLarge);
         }
         picture_address(file).ok_or(DocumentError::NotAPicture(path))
+    }
+}
+
+/// `event` without the characters that turn text around. The parser makes some of them from names
+/// such as `&#8238;`, so they are taken out after it.
+fn without_turned_text(event: Event<'_>) -> Event<'_> {
+    let cleaned = |text: CowStr<'_>| -> CowStr<'_> { text.replace(turns_text, "").into() };
+    match event {
+        Event::Text(text) if text.contains(turns_text) => Event::Text(cleaned(text)),
+        Event::Code(text) if text.contains(turns_text) => Event::Code(cleaned(text)),
+        Event::Html(text) if text.contains(turns_text) => Event::Html(cleaned(text)),
+        Event::InlineHtml(text) if text.contains(turns_text) => Event::InlineHtml(cleaned(text)),
+        other => other,
     }
 }
 

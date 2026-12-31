@@ -182,6 +182,54 @@ fn a_link_out_says_which_computer_it_leads_to() {
 }
 
 #[test]
+fn nothing_in_a_link_hides_where_it_leads() {
+    let link = "<a href=\"https://evil.example/\" target=\"_blank\" rel=\"noopener noreferrer\">";
+    let note = "<span class=\"host\">(evil.example)</span>";
+    let long = "x".repeat(200);
+    for (words, wanted) in [
+        ("a<br>b  \nc\nd", format!("{link}a b c d</a> {note}")),
+        (
+            "~~evil.example~~/bank.example",
+            format!("{link}<del>evil.example</del>/bank.example</a> {note}"),
+        ),
+        (&long, format!("{link}{long}</a> {note}")),
+        (&format!("{long}x"), format!("{note} {link}{long}x</a>")),
+    ] {
+        let html = content(&format!("[{words}](https://evil.example)"));
+        assert_eq!(html, format!("<p>{wanted}</p>\n"));
+    }
+    let html = with_picture("[![bank](a.png)](https://evil.example)", "a.png", PNG).unwrap();
+    assert!(
+        html.starts_with(&format!("<p>{note} {link}<img src=")),
+        "{html}"
+    );
+}
+
+#[test]
+fn no_text_on_a_page_is_turned_around() {
+    let turning = "&#8238;\u{202a}\u{202e}\u{2066}\u{2069}";
+    let raw = "\u{202b}\u{202d}\u{2067}\u{2068}";
+    let markdown = format!(
+        "# {turning}Title{raw}\n\n{turning}a `{raw}b`<i{raw}> ![{turning}c](d.png)\n\n\
+         <div {raw}>\n\n```rust\nfn {raw}e() {{}}\n```\n"
+    );
+    let pictures = BTreeMap::from([("d.png".to_owned(), PNG.to_vec())]);
+    let document = document(&markdown, &pictures).unwrap();
+    let file = page_file(&format!("{raw}T"), &document.content);
+    assert!(!file.contains(|character| {
+        matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }));
+    for part in [
+        "<title>T</title>",
+        ">a <code>b</code>&lt;i&gt; <img",
+        "alt=\"c\"",
+    ] {
+        assert!(file.contains(part), "{part} is not in {file}");
+    }
+    assert_eq!(document.title, Some("Title".to_owned()));
+}
+
+#[test]
 fn a_link_to_anywhere_else_keeps_only_its_words() {
     for address in ["javascript:alert(1)", "data:text/html,x", "other.md", ""] {
         assert_eq!(
