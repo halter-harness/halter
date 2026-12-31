@@ -74,11 +74,11 @@ fn reports_a_fault() -> Result<ModelReply, ModelFailure> {
 
 /// Waits for `work`, and fails when neither it nor the session's programs get anywhere for 3 seconds.
 /// The session tells nothing while its store and its inspector work, and a busy machine starts their
-/// many programs slowly.
+/// many programs slowly. Work that goes on without an end fails after ten times that.
 async fn while_it_works<T>(scratch: &Scratch, work: impl Future<Output = T>) -> T {
     let mut work = pin!(work);
     let mut bytes_before = bytes_of_work(scratch);
-    loop {
+    for _ in 0..10 {
         if let Ok(done) = tokio::time::timeout(PATIENCE, &mut work).await {
             return done;
         }
@@ -86,6 +86,7 @@ async fn while_it_works<T>(scratch: &Scratch, work: impl Future<Output = T>) -> 
         assert!(bytes > bytes_before, "nothing happened for 3 seconds");
         bytes_before = bytes;
     }
+    panic!("the work goes on and on");
 }
 
 /// How much the store has been asked and the inspector has recorded so far. Both only grow.
