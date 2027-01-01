@@ -267,6 +267,9 @@ impl MessageFiles {
             Some(Action::ReadStep(of)) => {
                 self.answers.parts.read_step(of, &mut self.looking);
             }
+            Some(Action::ReadList(of)) => {
+                self.answers.parts.read_list(of, &mut self.looking);
+            }
             Some(Action::SendWithFiles(text, picked)) => {
                 let keeper = keeper.clone();
                 self.keeping = Some(Box::pin(async move { keeper.keep(text, picked).await }));

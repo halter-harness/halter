@@ -23,7 +23,7 @@ use crate::workspace_path::WorkspacePath;
 
 /// How many pairs of snapshots one job reads the notes of. Each note names every file that its snapshot
 /// leaves out.
-const PAIRS_OF_NOTES_AT_ONCE: usize = 10;
+pub(super) const PAIRS_OF_NOTES_AT_ONCE: usize = 10;
 
 /// The files that a part of the work changed, from its first step to its last.
 ///

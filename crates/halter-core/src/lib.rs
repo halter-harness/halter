@@ -16,6 +16,7 @@ mod changed_by_calls;
 pub mod changed_profile;
 pub mod check_command;
 pub mod check_said;
+mod checkbox_items;
 pub mod checkpoint_store;
 pub mod checkpoints;
 pub mod clearing;
