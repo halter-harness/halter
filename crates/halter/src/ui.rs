@@ -19,6 +19,7 @@ mod driver;
 mod dropped_files;
 mod edit_diff;
 mod editor;
+mod end_block;
 mod exit_print;
 mod failure_reason;
 mod file_answers;
@@ -2082,7 +2083,7 @@ async fn leave(
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
     {
-        opening.give_up().await;
+        Box::pin(opening.give_up()).await;
     }
     printed
 }

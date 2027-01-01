@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
+use crate::ui::end_block::end_block;
 use crate::ui::failure_reason::failure_reason;
 use crate::ui::item_shape::{Gap, Shape};
 use crate::ui::layout::{Detail, Heading, Layout, Spacing};
@@ -384,7 +385,15 @@ fn item_lines(
             end,
             totals,
             seconds,
-        } => end_rows(end, totals, *seconds, width, theme),
+        } => {
+            let mut lines = Vec::new();
+            if let Some(result) = shape.result {
+                lines.extend(end_block(result, width, theme));
+                lines.extend((spacing == Spacing::Roomy).then(|| rail_row(theme)));
+            }
+            lines.extend(end_rows(end, totals, *seconds, width, theme));
+            lines
+        }
     }
 }
 
@@ -850,6 +859,7 @@ pub(crate) mod tests {
     use crate::ui::item_shape::{Arranged, Turned};
     use crate::ui::items::all_lines;
     use crate::ui::layout::View;
+    use crate::ui::run_parts::ShownWork;
     use crate::ui::theme::DARK;
 
     /// The rows of `items`, which make no part, in a window so wide.
@@ -865,7 +875,7 @@ pub(crate) mod tests {
         };
         let without_parts = Arranged {
             items,
-            parts: &[],
+            work: &ShownWork::default(),
             turned: &Turned::default(),
         };
         let lines = all_lines(without_parts, Activity::Idle, Timestamp::UNIX_EPOCH, &look);
@@ -916,6 +926,7 @@ pub(crate) mod tests {
             detail: Detail::Closed,
             failure: None,
             shows_live: false,
+            result: None,
         };
         let reply = Item::Reply {
             text: "Done.".to_owned(),

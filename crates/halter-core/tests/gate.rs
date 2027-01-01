@@ -1120,6 +1120,7 @@ fn a_program_that_a_setting_of_git_starts_is_read_like_any_other() {
         "git -c grep.lineNumber=true grep a",
         "git -c status.short=true -c column.ui=always status",
         "git -c core.whitespace=cr-at-eol diff",
+        "git -c core.sshCommand= fetch",
         "git -c credential.helper='!gh auth git-credential' fetch",
         "GIT_SEQUENCE_EDITOR='sed -i s/a/b/' git rebase -i main",
         "export \"terraform destroy\" \"a b=c\"; git log",
@@ -1143,6 +1144,12 @@ fn a_program_that_a_setting_of_git_starts_is_read_like_any_other() {
     ] {
         assert_eq!(verdict(command), Verdict::Clear, "{command}");
     }
+}
+
+#[test]
+fn a_name_for_a_credential_is_not_read_as_a_program() {
+    let command = "git -c credential.username='terraform destroy' fetch";
+    assert_eq!(effects(command), []);
 }
 
 #[test]
@@ -1352,6 +1359,21 @@ const RULE_CASES: &[RuleCase] = &[
         &["sudo npm list install", "sudo -g npm install a"],
     ),
     (
+        "sudo npm -g install",
+        &["sudo npm install -g a", "sudo npm -g install a"],
+        &["sudo npm install a"],
+    ),
+    (
+        "git log -c main",
+        &["git log main -c", "git log -c main"],
+        &["git log main"],
+    ),
+    (
+        "kubectl delete -n prod",
+        &["kubectl delete pod -n prod", "kubectl delete -n=prod pod"],
+        &["kubectl delete prod -n test"],
+    ),
+    (
         "sudo docker system prune",
         &["sudo docker -D system prune"],
         &["sudo docker -D system df"],
@@ -1372,7 +1394,11 @@ const RULE_CASES: &[RuleCase] = &[
     ),
     (
         "git -c",
-        &["git --no-pager -c a.b=c log", "git --new a -c a.b=c log"],
+        &[
+            "git --no-pager -c a.b=c log",
+            "git --new a -c a.b=c log",
+            "git -P -c a.b=c",
+        ],
         &[
             "git --no-pager switch -c fix main",
             "git -p switch -c fix main",
@@ -1392,6 +1418,14 @@ const RULE_CASES: &[RuleCase] = &[
         "git push --no-force-with-lease",
         &["git push --no-force-w"],
         &["git push --no-force"],
+    ),
+    (
+        "http POST",
+        &[
+            "http --auth a:b POST https://a.example",
+            "http -a a:b POST https://a.example",
+        ],
+        &["http --auth POST GET https://a.example"],
     ),
     (
         "wget -r",

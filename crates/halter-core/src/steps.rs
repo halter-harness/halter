@@ -37,6 +37,8 @@ pub struct Step {
     pub(crate) around: Around,
     /// Whether `git stash` had put work away while it ran, so that it says nothing of the work.
     pub(crate) work_was_away: bool,
+    /// Whether it was stopped part way, so that nobody knows how far it came.
+    pub(crate) was_cut_off: bool,
 }
 
 /// What a step does for the work.
@@ -157,6 +159,13 @@ impl Steps {
         Some(bare_command(command, &self.workspace))
     }
 
+    /// Whether `step` only put the work away with `git stash` or brought it back, which changes files and
+    /// leaves the work as it was.
+    pub(crate) fn only_moved_the_work(&self, step: &Step) -> bool {
+        let moves = |command: &String| !stashes(command, &self.workspace).is_empty();
+        step.work_was_away && step.command.as_ref().is_some_and(moves)
+    }
+
     fn take(&mut self, line: &Line, so_far: &[&Line]) {
         if let Entry::ToolCallFinished { output, .. } = &line.entry {
             self.read_what_a_job_printed(output, so_far);
@@ -206,9 +215,7 @@ impl Steps {
                 // What a later process found can be the doing of anyone meanwhile.
                 let after = workspace_after.as_deref().filter(|_| !closed_late);
                 step.around.end(after);
-                if *status != ToolStatus::Completed {
-                    step.edited = None;
-                }
+                step.ended_with(*status);
                 // The end of a job is a line of its own.
                 if !starts_a_job {
                     step.command_ended(*status, *exit_code, output);
@@ -409,14 +416,44 @@ impl Step {
             edited: None,
             around: Around::NotNeeded,
             work_was_away: false,
+            was_cut_off: false,
         }
     }
 
     /// Whether its command works on the project, as far as its words tell: it does not only look at
-    /// something, and tries nothing out. What the edit tool does is not meant.
+    /// something, and tries nothing out. Of the edits only those count that were cut off, since the
+    /// others say themselves what they changed.
     #[must_use]
     pub fn may_change_files(&self) -> bool {
-        self.command.is_some() && self.looked_at.is_none() && self.kind == StepKind::Works
+        match self.kind {
+            StepKind::Edits => self.was_cut_off,
+            StepKind::Works => self.command.is_some() && self.looked_at.is_none(),
+            StepKind::Checks(_) | StepKind::AboutAJob => false,
+        }
+    }
+
+    /// Whether it changed a file, or was cut off and nobody can tell. What checks leave behind does not
+    /// count.
+    pub(crate) fn changed_a_file(&self) -> bool {
+        let made_its_edit = self.ended.is_some() && self.edited.is_some();
+        match (&self.kind, &self.around) {
+            (StepKind::Edits | StepKind::Works, Around::Both(around)) => {
+                made_its_edit || around.before != around.after
+            }
+            (StepKind::Edits | StepKind::Works, Around::Missing) => {
+                made_its_edit || (self.was_cut_off && self.looked_at.is_none())
+            }
+            (StepKind::Edits | StepKind::Works, Around::NotNeeded | Around::Before(_)) => {
+                made_its_edit
+            }
+            (StepKind::Checks(_) | StepKind::AboutAJob, _) => false,
+        }
+    }
+
+    /// Whether it is a search that found nothing, which ends with the exit code of a failure.
+    pub(crate) fn found_nothing(&self) -> bool {
+        let verdict = self.result.map(|result| result.verdict);
+        self.outcome == Outcome::Passed && verdict == Some(CommandVerdict::Failed)
     }
 
     /// The programs in it that try out the work.
@@ -465,6 +502,14 @@ impl Step {
     /// Whether it proves that tests passed.
     pub(crate) fn passed_tests(&self) -> bool {
         self.outcome == Outcome::Passed && self.result.is_some_and(|result| result.tests.is_some())
+    }
+
+    /// Notes whether its call came to its end.
+    fn ended_with(&mut self, status: ToolStatus) {
+        self.was_cut_off = matches!(status, ToolStatus::Cancelled | ToolStatus::Unknown);
+        if status != ToolStatus::Completed {
+            self.edited = None;
+        }
     }
 
     /// Notes how the step's command went, if it has one.

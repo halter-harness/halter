@@ -92,6 +92,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         profile: &args.profile,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        may_have_pages: false,
         credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);

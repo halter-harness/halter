@@ -261,7 +261,7 @@ pub(crate) fn run_screen(
                         }
                         News::PictureOpened(Ok(())) => {}
                         News::PictureOpened(Err(why)) => state.picture_not_opened(why),
-                        News::PartRead { of, read } => state.part_read(&of, read),
+                        News::PartRead { of, read } => state.part_read(&of, &read),
                         News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;

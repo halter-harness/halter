@@ -73,6 +73,7 @@ async fn a_write_to_the_git_hooks_fails() {
 fn session_rules(scratch: &Scratch) -> FileRules {
     let halter_home = scratch.path("home/.halter");
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp: scratch.path("temp"),
         cache: scratch.path("outside"),

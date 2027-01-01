@@ -96,6 +96,7 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
         fs::create_dir_all(folder).expect("the scratch folder is writable");
     }
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp,
         cache,

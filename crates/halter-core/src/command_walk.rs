@@ -880,6 +880,23 @@ mod tests {
     }
 
     #[test]
+    fn what_runs_after_a_failure_is_known_where_git_starts_programs_in_between() {
+        let walk = walk_command("git -c core.pager=p log && a || c");
+        let programs = |calls: &[Call]| -> Vec<Word> {
+            calls.iter().map(|call| call.words[0].clone()).collect()
+        };
+        assert_eq!(
+            programs(&walk.calls),
+            ["git", "p", "a", "c"].map(|name| Some(name.to_owned()))
+        );
+        assert_eq!(walk.calls[0].when_it_fails, WhenItFails::AnotherRuns(3));
+        assert_eq!(walk.calls[2].when_it_fails, WhenItFails::AnotherRuns(3));
+        // One that ran before has not moved.
+        let walk = walk_command("a || git -c core.pager=p log");
+        assert_eq!(walk.calls[0].when_it_fails, WhenItFails::AnotherRuns(1));
+    }
+
+    #[test]
     fn every_part_of_a_command_is_visited() {
         let found = programs(
             "a 1 | b && (c; { d; }) || e $(f) \"`g`\" <(h) > >(i) && for x in $(j); do k; done; \

@@ -10,10 +10,10 @@
    ●  Fixed. valid now checks the day against the real length of the month, leap years         ⧉
    │  included. All 6 tests pass.
    │
+   │  Changed        src/dates.py                                                           +1 −1
+   │  Last command   python3 -m pytest tests/test_dates.py                               finished
+   │
    ╰─ Done. It took 42s and cost $0.0041.
-
-
-
 
 
 
