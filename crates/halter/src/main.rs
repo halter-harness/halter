@@ -6,6 +6,7 @@ mod adapter;
 mod additions;
 mod advisor_setup;
 mod apple_tools;
+mod check_words;
 mod checkpoint_setup;
 mod closed_session;
 mod command_words;
@@ -155,6 +156,7 @@ use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::ModelSettings;
 
+use crate::check_words::why_refused;
 use crate::exit::Outcome;
 use crate::models_command::ModelsCommand;
 use crate::output::OutputForm;
@@ -681,11 +683,11 @@ struct CommonArgs {
 }
 
 /// Reads the value of `--check`.
-fn check_command(text: &str) -> Result<String, &'static str> {
+fn check_command(text: &str) -> Result<String, String> {
     if text.trim().is_empty() {
-        return Err("it names no command");
+        return Err("it names no command".to_owned());
     }
-    Ok(text.to_owned())
+    why_refused(text).map_or_else(|| Ok(text.to_owned()), Err)
 }
 
 /// The most model calls a prompt may make when neither the flag nor the profile says. In 603

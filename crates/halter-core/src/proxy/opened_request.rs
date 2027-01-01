@@ -3,24 +3,33 @@
 
 use std::fmt;
 use std::io;
+use std::pin::pin;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
 
 use crate::held_key::HeldKey;
 use crate::proxy::body_reader::{BodyLength, BodyReader};
-use crate::proxy::logged_host;
+use crate::proxy::cleaned_answer::AnswerHead;
+use crate::proxy::key_cleaner::KeyCleaner;
 use crate::proxy::message_text::{MessageText, write_now};
 use crate::proxy::request_head::{HOP_HEADERS, RequestHead, read_head};
+use crate::proxy::{Reply, logged_host, reply};
 use crate::request_target::{Target, read_host, split_port};
 
 /// More headers that are about one connection, or that the proxy writes itself. They are left out
 /// of what the server gets.
-const OWN_HEADERS: [&str; 5] = [
+const OWN_HEADERS: [&str; 9] = [
     "content-length",
     "transfer-encoding",
     "expect",
     "te",
     "trailer",
+    // An answer must come whole and as it is, or a key in it could go unseen.
+    "accept-encoding",
+    "accept-charset",
+    "range",
+    "if-range",
 ];
 
 /// Why a request is not passed on. The text is for the command's output.
@@ -140,11 +149,14 @@ impl OpenedRequest {
 
     /// Sends the request to `server` and the server's answer to `client`, and then ends what it
     /// writes to `client`. Each of `keys` is filled in where its stand-in stands in its login
-    /// header, as [`HeldKey::fill_in`] does. No other part of the request changes.
+    /// header, as [`HeldKey::fill_in`] does. If the server sends one of them back, the client gets
+    /// the stand-in in its place. An answer that can't be checked for the keys, such as a compressed
+    /// one, is not passed on, and the client gets the reason.
     ///
     /// The server is asked to close after its answer, so a connection carries one request. The
-    /// client may get the answer before it has sent the whole body. What it still sends then is left
-    /// unread, and closing a connection with unread bytes can cost the client the end of the answer.
+    /// client may get the answer before it has sent the whole body, and the server still gets the
+    /// rest. What the client sends after a body that the server stopped taking may be left unread,
+    /// and closing a connection with unread bytes can cost the client the end of the answer.
     ///
     /// # Errors
     ///
@@ -160,24 +172,46 @@ impl OpenedRequest {
         for key in keys {
             key.fill_in(&mut self.headers);
         }
+        let cleaner = KeyCleaner::new(keys);
+        let method = self.method.clone();
         let (mut from_client, mut to_client) = tokio::io::split(client);
         let (mut from_server, to_server) = tokio::io::split(server);
         if self.waits_for_go_ahead {
             write_now(&mut to_client, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
-        let until_client_leaves = async {
+        let body_sent = Notify::new();
+        let mut until_client_leaves = pin!(async {
             self.send(&mut from_client, to_server).await?;
+            body_sent.notify_one();
             // The client has nothing more to say, so what comes is dropped.
             tokio::io::copy(&mut from_client, &mut tokio::io::sink()).await?;
             Err(io::ErrorKind::ConnectionAborted.into())
-        };
+        });
         let answering = async {
-            tokio::io::copy(&mut from_server, &mut to_client).await?;
-            to_client.shutdown().await
+            match AnswerHead::read(&mut from_server, &method).await {
+                Ok(head) => {
+                    head.pass_on(&mut from_server, &mut to_client, &cleaner)
+                        .await?;
+                    to_client.shutdown().await
+                }
+                Err(refusal) => {
+                    reply(&mut to_client, Reply::AnswerRefused(refusal)).await;
+                    Ok(())
+                }
+            }
         };
         tokio::select! {
-            left = until_client_leaves => left,
-            answered = answering => answered,
+            left = &mut until_client_leaves => left,
+            answered = answering => {
+                answered?;
+                // A server that keeps its end open may still be reading the body it has answered.
+                let mut nowhere = tokio::io::sink();
+                tokio::select! {
+                    left = until_client_leaves => left,
+                    () = body_sent.notified() => Ok(()),
+                    _ = tokio::io::copy(&mut from_server, &mut nowhere) => Ok(()),
+                }
+            }
         }
     }
 
@@ -209,6 +243,7 @@ impl OpenedRequest {
         let mut text = MessageText::starting(&format!("{} {} HTTP/1.1", self.method, self.path));
         text.header("Host", self.host.as_bytes());
         text.headers(&self.headers);
+        text.header("Accept-Encoding", b"identity");
         if let Some(length) = self.length {
             text.length(length);
         }
