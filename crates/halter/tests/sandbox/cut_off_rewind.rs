@@ -80,6 +80,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         workspace_before: Some(before),
         server: None,
         cannot_write_workspace: false,
+        settled_by: None,
     };
     let at = "2027-01-12T09:00:56Z".parse().expect("the time is valid");
     record

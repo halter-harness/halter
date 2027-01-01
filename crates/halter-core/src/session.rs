@@ -42,7 +42,7 @@ use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
 };
 use crate::approval::{
-    DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
+    DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile, SettledBy,
 };
 use crate::boundary::Boundary;
 use crate::call_gate::{
@@ -2294,12 +2294,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     starts: Starts::Command,
                 };
                 let passed = self.pass_gate(&call.id, gated, allowed).await?;
-                let MayStart { before, reaches } = match passed {
+                let MayStart {
+                    before,
+                    reaches,
+                    settled_by,
+                } = match passed {
                     ControlFlow::Continue(may_start) => may_start,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
                 let before = self.checkpoints.newest_before(before);
-                let line = started(&call.id, call.name.clone(), input.clone(), None, before);
+                let name = call.name.clone();
+                let settled = Some(settled_by);
+                let line = started(&call.id, name, input.clone(), None, before, settled);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
                 self.run_shell(call.id, &call.name, &input, (&command, limit), reaches)
@@ -2411,16 +2417,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
         }
         // An answer covers only what its question named.
-        let was_shown = |loss| {
-            shown
-                .as_ref()
-                .is_some_and(|shown| shown.findings.contains(loss))
-        };
-        if !unsaved.iter().all(was_shown) {
+        if !names_each(shown.as_ref(), &unsaved) {
             let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
+        let settled_by = settled_by(shown.as_ref(), grants);
         // Until the command has ended, no job may change a file that somebody looked at or that a
         // command with a credential reads. Under `allow` nobody looked. A process that outlived its
         // sandbox on macOS is in no job, and nothing pauses it.
@@ -2445,7 +2447,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
-        Ok(ControlFlow::Continue(MayStart { before, reaches }))
+        let may_start = MayStart {
+            before,
+            reaches,
+            settled_by,
+        };
+        Ok(ControlFlow::Continue(may_start))
     }
 
     /// Ends a call that the boundary refuses with `text` as its result.
@@ -3249,7 +3256,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
         let before = self.checkpoints.newest_before(before);
-        let line = started(&call_id, name.clone(), input.clone(), hashes, before);
+        let line = started(&call_id, name.clone(), input.clone(), hashes, before, None);
         self.write(line).await?;
         let mut made = self
             .apply_planned(&call_id, edit, before_sha256, after_sha256)
@@ -4238,6 +4245,8 @@ struct MayStart {
     before: Option<String>,
     /// The ports of jobs that it reaches.
     reaches: OthersPorts,
+    /// The check that let it.
+    settled_by: SettledBy,
 }
 
 /// A call about to run, and what the record shows it was asked before.
@@ -4655,14 +4664,33 @@ pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
     }
 }
 
+/// Whether what was `shown` in a question names each of `losses`.
+fn names_each(shown: Option<&Shown>, losses: &[Finding]) -> bool {
+    let named = shown.map_or(&[][..], |shown| &shown.findings);
+    losses.iter().all(|loss| named.contains(loss))
+}
+
+/// Which check settled that a command may start, when it was `shown` in a question or asks for the
+/// credentials in `grants`.
+fn settled_by(shown: Option<&Shown>, grants: &[String]) -> SettledBy {
+    if shown.is_some() {
+        SettledBy::Question
+    } else if grants.is_empty() {
+        SettledBy::NothingToDecide
+    } else {
+        SettledBy::EarlierAnswer
+    }
+}
+
 /// The intent line of a call. `edit_hashes` are those of the file an edit changes, before and
-/// after it.
+/// after it, and `settled_by` is the check that let a command start.
 fn started(
     call_id: &str,
     name: String,
     input: serde_json::Value,
     edit_hashes: Option<(Option<String>, String)>,
     workspace_before: Option<String>,
+    settled_by: Option<SettledBy>,
 ) -> Entry {
     let (before_sha256, after_sha256) = match edit_hashes {
         Some((before, after)) => (before, Some(after)),
@@ -4677,6 +4705,7 @@ fn started(
         workspace_before,
         server: None,
         cannot_write_workspace: false,
+        settled_by,
     }
 }
 

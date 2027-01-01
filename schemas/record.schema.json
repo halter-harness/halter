@@ -536,6 +536,10 @@
           "description": "The MCP server the call goes to, or none for one of Halter's own tools.",
           "$ref": "#/$defs/CalledServer"
         },
+        "settled_by": {
+          "description": "Which of Halter's checks settled that a command may start, or none when the call runs no\ncommand. A command that was refused has no such line. The line of a hook or of an\nanswer says what refused it, or else its result does.",
+          "$ref": "#/$defs/SettledBy"
+        },
         "type": {
           "type": "string",
           "const": "tool_call_started"
@@ -5821,6 +5825,26 @@
         "tools",
         "command",
         "pin_sha256"
+      ]
+    },
+    "SettledBy": {
+      "description": "Which check settled that a command may start. They come in this order, and the first that\nsettles it is the last one made.",
+      "oneOf": [
+        {
+          "description": "Nothing in the command needs a decision, so it runs in what the session's sandbox setting\nallows.",
+          "type": "string",
+          "const": "nothing_to_decide"
+        },
+        {
+          "description": "It needs only what the user's policy settled before the session: the credentials it asks for\nare marked `free`.",
+          "type": "string",
+          "const": "earlier_answer"
+        },
+        {
+          "description": "It was asked about. The line with the decision says who answered.",
+          "type": "string",
+          "const": "question"
+        }
       ]
     },
     "ShortenedDigest": {
