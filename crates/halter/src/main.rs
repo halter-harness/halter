@@ -10,6 +10,7 @@ mod check_words;
 mod checkpoint_setup;
 mod closed_session;
 mod command_words;
+mod copy_setup;
 mod credential_warning;
 mod credentials;
 mod drive;

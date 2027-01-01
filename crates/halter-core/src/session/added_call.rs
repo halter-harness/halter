@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, recorded_servers_off, recorded_tool_words, until_done, writes_by_a_server,
+    only_when_sent, recorded_servers_off, recorded_tool_words, unless_cancelled, until_done,
+    writes_by_a_server,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
@@ -21,6 +23,7 @@ use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::compaction::most_conversation_tokens;
+use crate::copy_out::{COPY_OUT, CopyInput, CopyPlaces, REFUSED_NOBODY_TO_ASK, unread};
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
 use crate::more_tools::offered_tools;
@@ -33,11 +36,15 @@ use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::shown_page::ShownPage;
 use crate::tool::ToolSpec;
+use crate::tool::file_read::FileRequest;
 use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
 use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
 use crate::when_asked::WhenAsked;
+
+/// How long the look at a file may take that the user is asked about copying.
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
 
 /// The answer to a call that was made, once it is saved.
 pub(super) struct SavedAnswer {
@@ -101,9 +108,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         // Only the user's own yes sends something to the web. The yes of a setting before a resume
-        // doesn't.
-        let is_for_the_web = matches!(tool.own, Some(OwnTool::Web(_)));
-        let mut allowed = allowed && (!is_for_the_web || the_user_answered_last(&self.log.lines));
+        // doesn't, and neither does it copy a file out of the project.
+        let only_the_user = matches!(tool.own, Some(OwnTool::Web(_) | OwnTool::CopyOut));
+        let mut allowed = allowed && (!only_the_user || the_user_answered_last(&self.log.lines));
         let findings = self.findings_of(&tool, &input);
         // A person can judge one address, and a setting that answers every question can't. A no
         // to a question about the search as well would not say what it is a no to.
@@ -113,6 +120,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.write(finished(call_id, ToolStatus::RefusedByBoundary, text))
                 .await?;
             return Ok(None);
+        }
+        if tool.own == Some(OwnTool::CopyOut)
+            && !allowed
+            && let ControlFlow::Break(ends) =
+                self.look_before_copying(&call_id, &input, can_ask).await?
+        {
+            return Ok(ends);
         }
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
@@ -230,6 +244,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
+            Some(OwnTool::CopyOut) => vec![Finding::CopiesOut],
             Some(
                 OwnTool::ProposeNote
                 | OwnTool::View
@@ -443,6 +458,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
+            Some(OwnTool::CopyOut) => CopyInput::read(input).err().map(|problem| {
+                let text = format!("the input does not fit the {COPY_OUT} tool: {problem}");
+                (ToolStatus::Rejected, text)
+            }),
             Some(OwnTool::View | OwnTool::Show | OwnTool::Helper | OwnTool::ReportFinding)
             | None => None,
         };
@@ -450,6 +469,81 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(refusal) => Err(refusal),
             None => Ok(tool.clone()),
         }
+    }
+
+    /// Gives a call to copy a file its result when nobody `can_ask` about it, its folder is never
+    /// offered or its file can't be read, so that the user is never asked about a copy that can't be
+    /// made. Breaks then, with how the prompt goes on.
+    async fn look_before_copying(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        can_ask: bool,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        let found = match (CopyInput::read(input), &self.sandbox) {
+            (Ok(asked), Some(sandbox)) if can_ask => {
+                let places = sandbox.copy_places();
+                self.problem_of_a_copy(asked, places).await?
+            }
+            _ => {
+                let text = REFUSED_NOBODY_TO_ASK.to_owned();
+                Some(Err((ToolStatus::RefusedByBoundary, text)))
+            }
+        };
+        let ends = match found {
+            Some(Ok(())) => return Ok(ControlFlow::Continue(())),
+            Some(Err((status, text))) => {
+                self.write(finished(call_id.to_owned(), status, text))
+                    .await?;
+                None
+            }
+            None => {
+                self.end_before(call_id.to_owned(), EndReason::Cancelled)
+                    .await?
+            }
+        };
+        Ok(ControlFlow::Break(ends))
+    }
+
+    /// Whether the copy `asked` for can be made, and otherwise the status and the text of its result.
+    /// None when the user cancelled first.
+    async fn problem_of_a_copy(
+        &mut self,
+        asked: CopyInput,
+        places: CopyPlaces,
+    ) -> Result<Option<Result<(), (ToolStatus, String)>>, SessionError> {
+        let limit = CHECK_LIMIT.min(self.limits.time_left(self.prompt_time()));
+        let Session {
+            shell,
+            workspace,
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let CopyInput { from, to } = asked;
+        let request = FileRequest {
+            workspace: workspace.clone(),
+            path: PathBuf::from(&from),
+        };
+        let looking = async {
+            let folder = tokio::select! {
+                biased;
+                folder = places.look(to) => folder,
+                () = clock.sleep(limit) => Err("Its folder did not answer in time.".to_owned()),
+            };
+            if let Err(why) = folder {
+                return Err((ToolStatus::RefusedByBoundary, why));
+            }
+            let problem = match shell.read_file(request, clock.sleep(limit), &*clock).await {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(problem)) => problem,
+                Err(()) => "it could not be read in time".to_owned(),
+            };
+            Err((ToolStatus::Failed, unread(&from, &problem)))
+        };
+        unless_cancelled(looking, inbox, log, &*clock, *prompt).await
     }
 
     /// Makes one call and waits for its answer. A cancel asks it to stop, and a message that

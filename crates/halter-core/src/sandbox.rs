@@ -18,6 +18,7 @@ mod home_folder;
 pub mod job_ports;
 pub(crate) mod kept_output;
 pub(crate) mod model_sandbox;
+pub(crate) mod outside_folder;
 pub mod own_ports;
 pub mod pause_pipes;
 mod process_filter;

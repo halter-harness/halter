@@ -27,6 +27,7 @@ pub mod compacted_line;
 pub mod compacted_view;
 pub mod compaction;
 pub mod context;
+pub mod copy_out;
 #[cfg(feature = "crash-points")]
 mod crash_point;
 pub mod credential_files;
