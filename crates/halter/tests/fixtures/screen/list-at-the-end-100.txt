@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+   │      1 failed, 32 passed in 2.50s
+   │
+ ▸ ▪  Changed importer.py and 2 more                                           +55 −11    2 steps
+   │
+   ●  The first two items are done. The other three are still open.                            ⧉
+   │
+   │  Changed        src/importer.py                                                       +22 −9
+   │                 src/progress.py                                                       +31 −0
+   │                 todo.md                                                                +2 −2
+   │
+   │  todo.md        [x] Read large files in blocks of 64 KB   when ticked: ✗ 1 failed, 32 passed
+   │                 [x] Show progress during an import        when ticked: ✗ 1 failed, 32 passed
+   │                 These 2 were ticked at once.
+   │                 [ ] Refuse a file with a bad header                                     open
+   │                 [ ] Add the new flags to the README                                     open
+   │                 [x] Raise the version to 1.4                       ticked before this prompt
+   │
+   │  Not passed     python3 -m pytest -q                                   ✗ 1 failed, 32 passed
+   │  Last command   mypy src                                                            finished
+   │
+   ╰─ Done. It took 26s and cost $0.0041.
+
+   ┃
+   ┃    Type what you want done next, or @ to add a file
+   ┃
+
+   return send   tab open   ⌃O detail            context ━━━━━━━━ <0.1%   cache 0%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

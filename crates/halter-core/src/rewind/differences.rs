@@ -153,7 +153,7 @@ async fn held(
     }))
 }
 
-fn readable(bytes: Vec<u8>, mask: &Mask) -> FileContents {
+pub(super) fn readable(bytes: Vec<u8>, mask: &Mask) -> FileContents {
     let length = bytes.len();
     if length > MOST_FILE_BYTES {
         return FileContents::TooLong { bytes: length };

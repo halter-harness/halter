@@ -1,4 +1,5 @@
-//! What is told of the files that a command changed when a credential of the session is in them.
+//! What is told of the files and the checkboxes that a command changed when a credential of the session
+//! is in them.
 
 use std::fs;
 
@@ -8,6 +9,7 @@ use halter_core::clock::ManualClock;
 use halter_core::event::Line;
 use halter_core::parts::changed_by_command;
 use halter_core::policy::CheckpointSettings;
+use halter_core::rewind::checkbox_file::{ItemsAtTheEnd, checkbox_file, named_files};
 use halter_core::rewind::part_changes::part_differences;
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::steps::Steps;
@@ -25,7 +27,7 @@ fn record(before: &str, after: &str) -> Vec<Line> {
     let first = RECORD.lines().next().expect("the fixture has a first line");
     let lines = [
         serde_json::from_str(first).expect("the fixture's lines are JSON"),
-        json!({"type": "prompt_started", "prompt": 1, "text": "save the setting"}),
+        json!({"type": "prompt_started", "prompt": 1, "text": "save the setting, as in todo.md"}),
         json!({"type": "tool_call_started", "call_id": "call_1", "name": "shell",
             "input": {"command": "./save.sh"}, "before_sha256": null, "after_sha256": null,
             "workspace_before": before}),
@@ -56,7 +58,11 @@ async fn a_credential_in_a_file_that_a_command_changed_is_hidden() {
     let limits = SnapshotLimits::DEFAULT;
     let mut snapshots = Vec::new();
     for text in ["token = none\n".to_owned(), format!("token = {TOKEN}\n")] {
-        fs::write(scratch.path("work/settings.ini"), text).expect("the folder is writable");
+        let list = format!("- [ ] Save {TOKEN}\n- [x] Read\n");
+        for (path, text) in [("settings.ini", text), ("todo.md", list)] {
+            let path = scratch.path("work").join(path);
+            fs::write(path, text).expect("the folder is writable");
+        }
         let mut progress = |_| ();
         let taken = jobs.snapshot("session-1", &limits, &clock, &mut progress);
         snapshots.push(
@@ -76,4 +82,13 @@ async fn a_credential_in_a_file_that_a_command_changed_is_hidden() {
     let told = format!("{:?}", read.expect("the store has both snapshots"));
     assert!(told.contains("token = [CI_TOKEN]"), "{told}");
     assert!(!told.contains(TOKEN), "{told}");
+
+    let named = named_files("save the setting, as in todo.md", &steps).expect("it names a file");
+    let read = checkbox_file(&named, &setup, Some(&sandbox), &clock);
+    let read = within_3_seconds(read).await.expect("the store reads");
+    let list = read.expect("the store has both snapshots");
+    let ItemsAtTheEnd::Read(items) = list.items else {
+        panic!("{list:?}");
+    };
+    assert_eq!(items[0].text, "Save [CI_TOKEN]");
 }
