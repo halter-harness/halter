@@ -2,9 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::approval::{DecidedBy, Decision, Finding, Question};
+use crate::approval::{DecidedBy, Decision, Question};
 use crate::event::{Entry, Line};
-use crate::push::push_facts::{PushFacts, push_in};
 
 /// The result of a call that the user refused before, word for word.
 pub(crate) const REFUSED_BEFORE: &str = "Halter did not run this and did not ask again: the user \
@@ -12,21 +11,19 @@ refused the very same call, and has written nothing since. Do not try another wa
 thing; ask the user how to go on.";
 
 /// A question of the record with the answer it got.
-pub(crate) struct Answered<'record> {
+struct Answered<'record> {
     input_sha256: &'record str,
     /// The place of the answer's line in the record.
     seq: u64,
-    pub(crate) question: &'record Question,
-    pub(crate) decision: Decision,
+    question: &'record Question,
+    decision: Decision,
 }
 
 /// The questions in `lines` that a person answered, in the record's order. A decision answers the
 /// last question asked, for the same call.
-pub(crate) fn answered_by_a_person<'record>(
-    lines: impl IntoIterator<Item = &'record Line>,
-) -> impl Iterator<Item = Answered<'record>> {
+fn answered_by_a_person(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
     let mut open: Option<(&str, &str, &Question)> = None;
-    lines.into_iter().filter_map(move |line| {
+    lines.iter().filter_map(move |line| {
         if let Entry::ApprovalRequested {
             call_id,
             input_sha256,
@@ -57,10 +54,10 @@ pub(crate) fn answered_by_a_person<'record>(
 fn is_a_person(decided_by: DecidedBy) -> bool {
     match decided_by {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
-        DecidedBy::Reviewer
+        DecidedBy::Unanswered
+        | DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
-        | DecidedBy::BypassSetting
         | DecidedBy::Cancel => false,
     }
 }
@@ -91,19 +88,6 @@ pub(crate) fn without_refused_hosts(
         .partition(|host| !refused.contains(&without_port(host)))
 }
 
-/// Whether the user's last answer about `folder` in the session of `lines` was to keep it closed. As
-/// with a host, a rewind takes that back no more than it does a yes given later.
-pub(crate) fn was_kept_closed(lines: &[Line], folder: &str) -> bool {
-    let answers = answered_by_a_person(lines).filter_map(|answered| match answered.question {
-        Question::Folder { folder: asked } => (asked == folder).then_some(answered.decision),
-        Question::Command { .. }
-        | Question::Keys { .. }
-        | Question::Hosts { .. }
-        | Question::ToolCall { .. } => None,
-    });
-    answers.last() == Some(Decision::Refused)
-}
-
 /// The name or address of `host` in small letters, without a port.
 fn without_port(host: &str) -> String {
     let name = match host.rsplit_once(':') {
@@ -114,60 +98,28 @@ fn without_port(host: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Whether the user refused a push of the same branch as `facts` since they last wrote.
-pub(crate) fn push_was_just_refused(lines: &[Line], facts: &PushFacts) -> bool {
-    since_the_user_wrote(lines).any(|answered| {
-        let refused = push_in(answered.question);
-        answered.decision == Decision::Refused
-            && refused.is_some_and(|refused| refused.is_the_same_place(facts))
-    })
-}
-
 /// Whether the user refused this very call since they last wrote: the same input, stopped for the
-/// same reasons and running the same script files. A no to a push is one to that branch, whatever its
-/// input and its commits are by now.
+/// same reasons and running the same script files.
 ///
 /// Once they write again it is asked about again, since they may have changed their mind.
 pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Question) -> bool {
-    if let Some(facts) = push_in(question) {
-        return push_was_just_refused(lines, facts);
-    }
-    since_the_user_wrote(lines).any(|answered| {
-        answered.decision == Decision::Refused
-            && answered.input_sha256 == input_sha256
-            && is_the_same(answered.question, question)
-    })
-}
-
-/// The answers that a person gave since they last wrote.
-pub(crate) fn since_the_user_wrote(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
     let is_written = |line: &Line| {
         matches!(
             line.entry,
             Entry::PromptStarted { .. } | Entry::UserMessage { .. }
         )
     };
-    // They may have written while the question was open.
     let wrote = lines
         .iter()
         .rfind(|line| is_written(line))
         .map(|line| line.seq);
-    answered_by_a_person(lines).filter(move |answered| Some(answered.seq) > wrote)
-}
-
-/// Whether two questions about the same input ask the same. Whether a copy's folder could be opened
-/// instead changes with what runs meanwhile, and nothing about the copy.
-fn is_the_same(one: &Question, other: &Question) -> bool {
-    let about_a_copy = |question: &Question| match question {
-        Question::ToolCall { findings, .. } => {
-            matches!(**findings, [Finding::CopiesOut { .. }])
-        }
-        Question::Command { .. }
-        | Question::Keys { .. }
-        | Question::Hosts { .. }
-        | Question::Folder { .. } => false,
-    };
-    one == other || about_a_copy(one) && about_a_copy(other)
+    answered_by_a_person(lines).any(|answered| {
+        // They may have written while the question was open.
+        Some(answered.seq) > wrote
+            && answered.decision == Decision::Refused
+            && answered.input_sha256 == input_sha256
+            && answered.question == question
+    })
 }
 
 #[cfg(test)]
@@ -175,7 +127,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::*;
-    use crate::push::push_facts::tests::made_up_push;
+    use crate::approval::Finding;
 
     fn recorded(entries: Vec<Entry>) -> Vec<Line> {
         let entries = entries.into_iter().zip(0..);
@@ -223,7 +175,6 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
-            pasted: Vec::new(),
         }
     }
 
@@ -276,6 +227,7 @@ mod tests {
             ["a.example"]
         );
         for by in [
+            DecidedBy::Unanswered,
             DecidedBy::Cancel,
             DecidedBy::RefuseSetting,
             DecidedBy::Reviewer,
@@ -324,50 +276,5 @@ mod tests {
             &same,
             &asked()
         ));
-    }
-
-    #[test]
-    fn a_refused_copy_is_the_same_whether_or_not_its_folder_could_be_opened_instead() {
-        let copy = |opens: Option<&str>| {
-            call(Finding::CopiesOut {
-                opens: opens.map(str::to_owned),
-            })
-        };
-        let no = answered(
-            copy(Some("/home/user/Desktop")),
-            Decision::Refused,
-            DecidedBy::Person,
-        );
-        let lines = recorded(no.into());
-        let same = "a".repeat(64);
-        assert!(was_just_refused(&lines, &same, &copy(None)));
-        assert!(!was_just_refused(&lines, &"b".repeat(64), &copy(None)));
-        assert!(!was_just_refused(&lines, &same, &call(Finding::ToolAsks)));
-    }
-
-    #[test]
-    fn a_refused_push_is_the_same_whatever_its_commits_are_by_now() {
-        let push = |facts: PushFacts| call(Finding::Pushes(Box::new(facts)));
-        let no = answered(push(made_up_push()), Decision::Refused, DecidedBy::Person);
-        let lines = recorded(no.into());
-        let same = "a".repeat(64);
-        let later = PushFacts {
-            commit: "3".repeat(40),
-            commits: 2,
-            ..made_up_push()
-        };
-        let elsewhere = PushFacts {
-            repository: "acme/site".to_owned(),
-            ..made_up_push()
-        };
-        assert!(was_just_refused(&lines, &same, &push(later)));
-        // The model wrote out what it had left out before.
-        let other_input = "b".repeat(64);
-        assert!(was_just_refused(
-            &lines,
-            &other_input,
-            &push(made_up_push())
-        ));
-        assert!(!was_just_refused(&lines, &same, &push(elsewhere)));
     }
 }

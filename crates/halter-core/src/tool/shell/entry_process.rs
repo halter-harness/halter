@@ -164,23 +164,16 @@ impl EntryProcess {
 
     /// Kills the mode, which has not been waited for, with everything it started.
     fn kill(&self) {
-        kill_with_children(self.group.command);
+        // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
+        // only after the mode has started. Until then no kill of the group reaches it. A stopped
+        // bubblewrap starts no process that is not listed here, and frees no number that is.
+        send(self.group.command, Signal::SIGSTOP);
+        for process in started_by(self.group.command) {
+            // It fails only for a process that has ended.
+            let _ = kill(process, Signal::SIGKILL);
+        }
         self.group.kill();
     }
-}
-
-/// Kills the process group that `leader` leads, and the children of `leader` that left it. The leader
-/// must not have been waited for, since its number can belong to another process then.
-pub(crate) fn kill_with_children(leader: Pid) {
-    // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
-    // only after its program has started. Until then no kill of the group reaches it. A stopped
-    // bubblewrap starts no process that is not listed here, and frees no number that is.
-    send(leader, Signal::SIGSTOP);
-    for process in started_by(leader) {
-        // It fails only for a process that has ended.
-        let _ = kill(process, Signal::SIGKILL);
-    }
-    send(leader, Signal::SIGKILL);
 }
 
 impl Drop for EntryProcess {

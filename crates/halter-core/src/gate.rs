@@ -34,15 +34,9 @@ pub enum Verdict {
     },
 }
 
-/// The variables whose values the gate asks for: the ones that point a database client at a server,
-/// which `read_command` asks its `environment` for, and the one that names the user's home folder.
-pub fn variables_read() -> impl Iterator<Item = &'static str> {
-    let servers = crate::database_wipe::SERVER_VARIABLES.iter().copied();
-    servers.chain([HOME_VARIABLE])
-}
-
-/// The variable that names the user's home folder.
-pub(crate) const HOME_VARIABLE: &str = "HOME";
+/// The variables whose values `read_command` asks its `environment` for: the ones that point a
+/// database client at a server.
+pub const ENVIRONMENT_READ: &[&str] = crate::database_wipe::SERVER_VARIABLES;
 
 /// The programs a command starts, as the gate reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,7 +299,7 @@ fn passes_words_on(words: &[Word], watched: &[&str]) -> bool {
 }
 
 /// The values a variable may hold when the call starts: the call's own setting, or every value
-/// the command sets it to and the environment's.
+/// that the command or what starts the call sets it to, and the environment's.
 fn variable_values(
     call: &Call,
     set_variables: &[(String, Word)],
@@ -315,8 +309,10 @@ fn variable_values(
     if let Some((_, value)) = call.assignments.iter().rev().find(|(set, _)| set == name) {
         return vec![value.clone()];
     }
+    let passed_on = call.passed_on.iter().flat_map(|set| set.iter());
     let mut values: Vec<Word> = set_variables
         .iter()
+        .chain(passed_on)
         .filter(|(set, _)| set == name)
         .map(|(_, value)| value.clone())
         .collect();

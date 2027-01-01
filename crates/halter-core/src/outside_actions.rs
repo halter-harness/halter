@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
 use crate::event::{CalledServer, Entry, Line, SessionChange, ToolStatus};
@@ -12,9 +10,10 @@ use crate::extensions::OfferedServer;
 use crate::job_ending::JobEnding;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
+use crate::page_store::PAGES_VARIABLE;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
-use crate::run_outside::{OutsideInput, RUN_OUTSIDE};
 use crate::sandbox_setting::SandboxSetting;
+use crate::show_tool::SHOW;
 use crate::tool_call::{Checked, check};
 use crate::tool_findings::never_sent;
 use crate::tool_word::ToolWord;
@@ -33,7 +32,8 @@ pub(crate) struct OutsideReach {
     pub(crate) actions: Vec<OutsideAction>,
     /// The calls to MCP servers that may have changed something, in the record's order.
     pub(crate) outside_calls: Vec<OutsideCall>,
-    /// The folders outside the workspace that the commands could write to, sorted.
+    /// The folders outside the workspace that the commands could write to, sorted. The project's folder
+    /// for pages is one of them only when a call named it, since nothing gets there by chance.
     pub(crate) folders: Vec<String>,
     /// Those of `folders` that are Halter's own: the session's temporary folder, which goes when
     /// the session is closed, and the project's cache.
@@ -93,7 +93,11 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     continue;
                 }
                 reach.calls += 1;
-                if let Some((command, grants, boundary)) = command_of(name, input, boundary) {
+                add_pages(&mut reach, boundary, session, (name, input));
+                if let Checked::Shell {
+                    command, grants, ..
+                } = check(name, input)
+                {
                     add_command(&mut reach, boundary, workspace, session);
                     let action = started(line.seq, command, grants, allowed_when_asked);
                     begin(&mut reach, &mut running, RunBy::Call(call_id), action);
@@ -144,25 +148,6 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     reach
 }
 
-/// The command that a call to the tool `name` with `input` runs, its credentials and the boundary that
-/// holds it, or none when it runs none. The `boundary` holds the commands of the shell.
-fn command_of<'a>(
-    name: &str,
-    input: &Value,
-    boundary: Option<&'a Boundary>,
-) -> Option<(String, Vec<String>, Option<&'a Boundary>)> {
-    if name == RUN_OUTSIDE {
-        let asked = OutsideInput::read(input).ok()?;
-        return Some((asked.command, Vec::new(), None));
-    }
-    match check(name, input) {
-        Checked::Shell {
-            command, grants, ..
-        } => Some((command, grants, boundary)),
-        _ => None,
-    }
-}
-
 /// A background job that has started, with nothing known yet of how it ended.
 struct RunningJob<'a> {
     action: OutsideAction,
@@ -187,9 +172,7 @@ impl<'a> Questions<'a> {
             } => {
                 self.asked = match question {
                     Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
-                    Question::Keys { .. } | Question::Hosts { .. } | Question::Folder { .. } => {
-                        None
-                    }
+                    Question::Hosts { .. } => None,
                 };
             }
             Entry::ApprovalDecided {
@@ -485,6 +468,23 @@ fn add_command(
     add_reach(reach, boundary, workspace, session);
 }
 
+/// Adds the project's folder for pages when the call `name` with this `input` names it.
+fn add_pages(
+    reach: &mut OutsideReach,
+    boundary: Option<&Boundary>,
+    session: &str,
+    (name, input): (&str, &serde_json::Value),
+) {
+    let pages = boundary.and_then(|boundary| boundary.pages_folder(session));
+    let Some(pages) = pages.filter(|pages| !reach.folders.contains(pages)) else {
+        return;
+    };
+    let input = input.to_string();
+    if name == SHOW || input.contains(PAGES_VARIABLE) || input.contains(pages.as_str()) {
+        reach.folders.push(pages.clone());
+    }
+}
+
 /// Adds the folders outside the workspace that commands of the session with the id `session`
 /// could write to, and whether Halter's proxy counted the hosts they reached.
 fn add_reach(
@@ -496,9 +496,11 @@ fn add_reach(
     reach.network_known &= goes_through_the_proxy(boundary);
     let writable = boundary.map_or(&[][..], |boundary| &boundary.writable);
     let halter_home = boundary.and_then(|boundary| boundary.halter_home(session));
+    let pages = boundary.and_then(|boundary| boundary.pages_folder(session));
     for folder in writable {
         let path = Path::new(folder);
-        if path.starts_with(workspace) || reach.folders.contains(folder) {
+        let is_known = path.starts_with(workspace) || reach.folders.contains(folder);
+        if is_known || pages == Some(folder) {
             continue;
         }
         reach.folders.push(folder.clone());
@@ -521,7 +523,7 @@ fn worth_naming(action: OutsideAction) -> Option<OutsideAction> {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::event::CalledServer;
@@ -657,23 +659,30 @@ mod tests {
     }
 
     #[test]
-    fn a_command_outside_the_sandbox_is_named_and_leaves_its_hosts_unknown() {
-        let question = json!({"kind": "tool_call", "name": "run_outside",
-            "findings": [{"finding": "runs_outside"}]});
-        let mut outside = ran("c2", "./deploy.sh", &[]);
-        outside[0]["name"] = json!("run_outside");
-        let reach = reach(vec![
-            ran("c1", "./deploy.sh", &[]),
-            decided("c2", &question, "allowed"),
-            outside,
-        ]);
-        let expected = OutsideAction {
-            allowed_when_asked: true,
-            ..action(5, "./deploy.sh")
+    fn the_folder_for_pages_counts_once_a_call_names_it() {
+        let pages = "/home/someone/.halter/pages/project/files";
+        let folders = |name: &str, input: Value| {
+            let mut call = started("c1", &input);
+            call["name"] = json!(name);
+            let mut lines = record(vec![call, finished("c1", "completed", &[])]);
+            let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+                panic!("line 0 starts the session");
+            };
+            let boundary = manifest.boundary.as_mut().unwrap();
+            boundary.writable.push(pages.to_owned());
+            let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+            assert!(!reach.own_folders.contains(&pages.to_owned()));
+            reach.folders.contains(&pages.to_owned())
         };
-        assert_eq!(reach.actions, [expected]);
-        assert_eq!((reach.calls, reach.commands), (2, 2));
-        assert!(!reach.network_known);
+        let edit = |path: String| json!({"path": path, "old_text": "", "new_text": "a"});
+        assert!(folders("show", json!({"path": "report.md"})));
+        assert!(folders(
+            "shell",
+            json!({"command": "ls > \"$HALTER_PAGES/a.md\""})
+        ));
+        assert!(folders("edit", edit(format!("{pages}/a.md"))));
+        assert!(!folders("shell", json!({"command": "ls"})));
+        assert!(!folders("edit", edit("a.md".to_owned())));
     }
 
     /// A line 0 or a resume's servers: GitHub's tools with the user's word on each.

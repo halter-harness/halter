@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::gate::variables_read;
+use crate::gate::ENVIRONMENT_READ;
 use crate::sandbox::session_sandbox::SessionSandbox;
 
 /// The value of each variable the gate reads that is set where commands run, by name.
@@ -12,7 +12,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 pub struct GateEnvironment(BTreeMap<String, String>);
 
 impl GateEnvironment {
-    /// Holds `values`, which should name only variables of `gate::variables_read`.
+    /// Holds `values`, which should name only variables in `gate::ENVIRONMENT_READ`.
     pub fn new(values: BTreeMap<String, String>) -> GateEnvironment {
         GateEnvironment(values)
     }
@@ -25,8 +25,9 @@ impl GateEnvironment {
     /// The values commands in `sandbox` get, which hold only the variables it passes on.
     pub(crate) fn in_sandbox(sandbox: &SessionSandbox) -> GateEnvironment {
         GateEnvironment(
-            variables_read()
-                .filter_map(|name| Some((name.to_owned(), sandbox.passed_value(name)?)))
+            ENVIRONMENT_READ
+                .iter()
+                .filter_map(|&name| Some((name.to_owned(), sandbox.passed_value(name)?)))
                 .collect(),
         )
     }
@@ -52,6 +53,7 @@ mod tests {
     /// `PGHOST` and `DATABASE_URL`.
     fn sandbox_passing_pghost() -> SessionSandbox {
         let paths = SessionPaths {
+            pages: None,
             workspace: PathBuf::from("/no-such-root/work"),
             temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
             cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),

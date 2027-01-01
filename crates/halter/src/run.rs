@@ -40,7 +40,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::AskingAboutSearch;
-use crate::when_asked_choice::{about_who_answers, warn_of_unasked};
+use crate::when_asked_choice::{about_who_answers, refuses_unreadable, warn_of_allow};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -72,7 +72,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     warn_of_unapplied_settings(sandbox, &policy);
     let (flag, nobody) = (args.who_answers.given(), PersonAt::Nowhere);
     let (when_asked, mut reviewer) = who_answers(flag, &policy, &session, &nobody, now)?;
-    warn_of_unasked(when_asked, sandbox);
+    warn_of_allow(when_asked, sandbox);
     warn_before_the_start(about_who_answers(flag, &policy, &nobody).as_slice());
     model.share_with(&mut reviewer)?;
     warn_about_reviewer(reviewer.as_ref(), &profile.model.id);
@@ -87,6 +87,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         profile: &args.profile,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        may_have_pages: false,
         credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
@@ -95,9 +96,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &policy,
         &places,
         os_sandbox.as_ref(),
-        AskingAboutSearch::in_a_session(&nobody, when_asked, None),
-        (&nobody, when_asked),
-        &hidden_env,
+        AskingAboutSearch::NotPossible,
+        &PersonAt::Nowhere,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);
@@ -114,6 +114,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     warn_before_the_start(&added.notices);
     let caps = &args.common.caps;
     let setup = SessionSetup {
+        refuses_unreadable: refuses_unreadable(flag),
         limits: caps.limits(&profile.model, &policy, &PersonAt::Nowhere),
         profile,
         workspace,

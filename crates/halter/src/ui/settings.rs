@@ -1,4 +1,4 @@
-//! The look the user chose and whether the bell rings, kept in `ui.toml` in Halter's home folder so the next session
+//! What the user chose for the screen, kept in `ui.toml` in Halter's home folder so the next session
 //! opens the same way.
 
 use std::fs;
@@ -21,6 +21,20 @@ pub(crate) enum Setting {
     Theme(ThemeName),
     /// The bell from /bell.
     Bell(Bell),
+    /// Who writes the titles, from the settings page.
+    StepTitles(StepTitles),
+    /// What a new page does, from /open-pages.
+    OpenPages(OpenPages),
+}
+
+/// Whether a page opens in the browser by itself when a session shows it for the first time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OpenPages {
+    /// It opens.
+    #[default]
+    On,
+    /// It waits for the user's key.
+    Off,
 }
 
 /// Whether the terminal's bell rings when Halter waits for the user or a long prompt ends.
@@ -31,6 +45,16 @@ pub(crate) enum Bell {
     On,
     /// It never rings.
     Off,
+}
+
+/// Who writes the titles of the parts of the work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StepTitles {
+    /// The session's model, in small calls beside the work.
+    #[default]
+    Descriptive,
+    /// Halter, by the files and commands of the steps.
+    FileNames,
 }
 
 /// The settings kept from earlier sessions. One that is missing is left to the screen.
@@ -44,6 +68,10 @@ pub(crate) struct Settings {
     pub(crate) theme: Option<ThemeName>,
     /// Whether the bell rings.
     pub(crate) bell: Option<Bell>,
+    /// Who writes the titles.
+    pub(crate) step_titles: Option<StepTitles>,
+    /// Whether a page opens in the browser by itself.
+    pub(crate) open_pages: Option<OpenPages>,
 }
 
 /// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
@@ -68,10 +96,13 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
         }
         index
     };
-    let view = known("view", &VIEW_NAMES).map(|index| VIEWS[index]);
+    let older_view = older_view(&table);
+    let view = older_view.or_else(|| known("view", &VIEW_NAMES).map(|index| VIEWS[index]));
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
+    let step_titles = known("step_titles", &STEP_TITLES_NAMES).map(|index| STEP_TITLES[index]);
+    let open_pages = known("open_pages", &OPEN_PAGES_NAMES).map(|index| OPEN_PAGES[index]);
     let problem = (!problems.is_empty())
         .then(|| format!("{} is not used: {}", path.display(), problems.join("; ")));
     (
@@ -80,6 +111,8 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
             spacing,
             theme,
             bell,
+            step_titles,
+            open_pages,
         },
         problem,
     )
@@ -98,14 +131,18 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
         Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
         Setting::Theme(theme) => ("theme", theme.name()),
         Setting::Bell(bell) => ("bell", bell_name(bell)),
+        Setting::StepTitles(titles) => ("step_titles", step_titles_name(titles)),
+        Setting::OpenPages(open) => ("open_pages", open_pages_name(open)),
     };
     table.insert(key.to_owned(), Value::String(name.to_owned()));
     write_whole(path, &table.to_string())
         .map_err(|error| format!("cannot save {}: {error}", path.display()))
 }
 
-const VIEWS: [View; 3] = [View::Outline, View::Folded, View::Full];
-const VIEW_NAMES: [&str; 3] = ["outline", "folded", "full"];
+const VIEWS: [View; 3] = [View::Summary, View::Steps, View::Full];
+const VIEW_NAMES: [&str; 3] = ["summary", "steps", "full"];
+/// Names that a file can still hold for a view, each with the view that stands in its place now.
+const OLDER_VIEW_NAMES: [(&str, View); 2] = [("folded", View::Summary), ("outline", View::Steps)];
 const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
 const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
 const THEMES: [ThemeName; 4] = [
@@ -119,10 +156,37 @@ const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
 const BELLS: [Bell; 2] = [Bell::On, Bell::Off];
 const BELL_NAMES: [&str; 2] = ["on", "off"];
 
+const STEP_TITLES: [StepTitles; 2] = [StepTitles::Descriptive, StepTitles::FileNames];
+const STEP_TITLES_NAMES: [&str; 2] = ["descriptive", "file names"];
+const OPEN_PAGES: [OpenPages; 2] = [OpenPages::On, OpenPages::Off];
+const OPEN_PAGES_NAMES: [&str; 2] = ["on", "off"];
+
+pub(crate) fn open_pages_name(open: OpenPages) -> &'static str {
+    match open {
+        OpenPages::On => OPEN_PAGES_NAMES[0],
+        OpenPages::Off => OPEN_PAGES_NAMES[1],
+    }
+}
+
+fn older_view(table: &Table) -> Option<View> {
+    let name = table.get("view")?.as_str()?;
+    let mut older = OLDER_VIEW_NAMES.iter();
+    older
+        .find(|(older, _)| *older == name)
+        .map(|(_, view)| *view)
+}
+
 pub(crate) fn bell_name(bell: Bell) -> &'static str {
     match bell {
         Bell::On => BELL_NAMES[0],
         Bell::Off => BELL_NAMES[1],
+    }
+}
+
+pub(crate) fn step_titles_name(titles: StepTitles) -> &'static str {
+    match titles {
+        StepTitles::Descriptive => STEP_TITLES_NAMES[0],
+        StepTitles::FileNames => STEP_TITLES_NAMES[1],
     }
 }
 
@@ -200,11 +264,13 @@ mod tests {
         let folder = folder("back");
         let path = folder.path().join("home").join("ui.toml");
 
-        remember(&path, Setting::View(View::Outline)).unwrap();
+        remember(&path, Setting::View(View::Steps)).unwrap();
         remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
         remember(&path, Setting::View(View::Full)).unwrap();
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
         remember(&path, Setting::Bell(Bell::Off)).unwrap();
+        remember(&path, Setting::StepTitles(StepTitles::FileNames)).unwrap();
+        remember(&path, Setting::OpenPages(OpenPages::Off)).unwrap();
 
         assert_eq!(
             read(&path),
@@ -214,12 +280,28 @@ mod tests {
                     spacing: Some(Spacing::Compact),
                     theme: Some(ThemeName::Light),
                     bell: Some(Bell::Off),
+                    step_titles: Some(StepTitles::FileNames),
+                    open_pages: Some(OpenPages::Off),
                 },
                 None
             )
         );
         let left: Vec<_> = fs::read_dir(folder.path().join("home")).unwrap().collect();
         assert_eq!(left.len(), 1, "only ui.toml is left: {left:?}");
+    }
+
+    #[test]
+    fn a_view_kept_under_an_older_name_opens_the_one_in_its_place() {
+        let folder = folder("older");
+        let path = folder.path().join("ui.toml");
+        for (name, view) in [("folded", View::Summary), ("outline", View::Steps)] {
+            fs::write(&path, format!("view = \"{name}\"\n")).unwrap();
+            let kept = Settings {
+                view: Some(view),
+                ..Settings::default()
+            };
+            assert_eq!(read(&path), (kept, None));
+        }
     }
 
     #[test]
@@ -251,11 +333,13 @@ mod tests {
                 spacing: Some(Spacing::Compact),
                 theme: None,
                 bell: None,
+                step_titles: None,
+                open_pages: None,
             }
         );
         let problem = problem.unwrap();
         assert!(
-            problem.contains("view = \"sideways\" is not one of outline, folded, full"),
+            problem.contains("view = \"sideways\" is not one of summary, steps, full"),
             "{problem}"
         );
     }

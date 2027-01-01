@@ -1,5 +1,6 @@
 //! Reads what a rewind would change in each file, for a person to look at before it is done.
 
+use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -81,8 +82,18 @@ pub(crate) async fn differences(
     mask: &Mask,
     clock: &impl Clock,
 ) -> Result<FileDifferences, CheckpointFailure> {
-    let mut paths: Vec<(String, &PathToRestore)> = plan
-        .restore
+    differences_at(&plan.restore, jobs, mask, clock).await
+}
+
+/// What `paths` hold now and held then, as [`differences`] tells it of a plan.
+pub(super) async fn differences_at(
+    paths: &[PathToRestore],
+    jobs: &StoreJobs,
+    mask: &Mask,
+    clock: &impl Clock,
+) -> Result<FileDifferences, CheckpointFailure> {
+    let all = paths.len();
+    let mut paths: Vec<(String, &PathToRestore)> = paths
         .iter()
         .map(|path| (mask.text(&path.path.to_string()), path))
         .collect();
@@ -116,7 +127,7 @@ pub(crate) async fn differences(
             then,
         });
     }
-    let more = (plan.restore.len() - files.len()) as u64;
+    let more = (all - files.len()) as u64;
     Ok(FileDifferences { files, more })
 }
 
@@ -183,7 +194,7 @@ mod tests {
 
     use super::*;
     use crate::checkpoint_store::serve_job::StorePaths;
-    use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+    use crate::checkpoint_store::store_jobs::StorePlace;
     use crate::clock::ManualClock;
     use crate::grant::mask_for;
     use crate::rewind_plan::RewindPlan;

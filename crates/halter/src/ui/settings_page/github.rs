@@ -284,7 +284,7 @@ pub(super) fn review_row(draft: &Draft, in_force: &InForce) -> Row {
     words.extend(draft.beyond_this_project());
     words.push(draft.summary());
     words.push("Tool arguments go to GitHub. Tool results can be read by the model.".to_owned());
-    if matches!(in_force.when_asked, WhenAsked::Allow | WhenAsked::Bypass) {
+    if in_force.when_asked == WhenAsked::Allow {
         words.push("This session allows gated calls without asking you.".to_owned());
     } else if in_force.when_asked == WhenAsked::Refuse {
         words.push("This session refuses gated calls without asking you.".to_owned());

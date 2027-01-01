@@ -1,37 +1,19 @@
 //! Opens a picture that the model got in the user's own viewer.
 
 use std::path::Path;
-use std::process::Stdio;
 
 use halter_core::picture::SavedPicture;
-use tokio::process::Command;
 
-use crate::ui::clipboard::is_over_ssh;
-use crate::ui::foreground::OUTSIDE_ANY_PROJECT;
+use crate::ui::desktop_opener::{DesktopOpener, open_with};
 
-/// The program that opens a file in the viewer the user chose for its kind, when one can run here.
+/// Opens pictures in the viewer the user chose for them, when a program can open here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PictureViewer(Option<&'static str>);
+pub(crate) struct PictureViewer(pub(crate) DesktopOpener);
 
 impl PictureViewer {
-    /// The one of this machine, from the operating system `os`, as `std::env::consts::OS` names it,
-    /// and the environment that `variable` reads. Over SSH a viewer would open where nobody sees it.
-    pub(crate) fn for_this_machine(
-        os: &str,
-        variable: impl Fn(&str) -> Option<String>,
-    ) -> PictureViewer {
-        let set = |name: &str| variable(name).is_some_and(|value| !value.is_empty());
-        PictureViewer(match os {
-            _ if is_over_ssh(&variable) => None,
-            "macos" => Some("open"),
-            _ if set("WAYLAND_DISPLAY") || set("DISPLAY") => Some("xdg-open"),
-            _ => None,
-        })
-    }
-
     /// Whether there is one.
     pub(crate) fn is_here(self) -> bool {
-        self.0.is_some()
+        self.0.0.is_some()
     }
 
     /// Opens `picture` of the session in `session_folder`, and waits until the program has ended,
@@ -54,23 +36,13 @@ impl PictureViewer {
         }
         let place = session_folder.join(&picture.file);
         let is_at = format!("The picture is at {}", place.display());
-        let Some(program) = self.0 else {
+        let Some(command) = self.0.0 else {
             return Err(format!("Halter can't open a viewer here. {is_at}"));
         };
-        // Like the pager, it starts outside the workspace. A process group of its own keeps the
-        // terminal's signals from it.
-        let ended = Command::new(program)
-            .arg(&place)
-            .current_dir(OUTSIDE_ANY_PROJECT)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .status()
-            .await;
-        match ended {
-            Ok(status) if status.success() => Ok(()),
-            Ok(_) | Err(_) => Err(format!("{program} didn't open the picture. {is_at}")),
+        if open_with(command, &place).await {
+            Ok(())
+        } else {
+            Err(format!("{command} didn't open the picture. {is_at}"))
         }
     }
 }
@@ -119,24 +91,13 @@ mod tests {
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nmade up";
 
-    #[test]
-    fn each_machine_has_its_own_program_where_the_user_can_see_it() {
-        let machine = |os: &str, set: &'static str| {
-            let variable = |name: &str| (name == set).then(|| "here".to_owned());
-            PictureViewer::for_this_machine(os, variable).0
-        };
-        assert_eq!(machine("macos", ""), Some("open"));
-        assert_eq!(machine("linux", "DISPLAY"), Some("xdg-open"));
-        assert_eq!(machine("linux", "WAYLAND_DISPLAY"), Some("xdg-open"));
-        assert_eq!(machine("linux", ""), None);
-        assert_eq!(machine("macos", "SSH_TTY"), None);
-    }
-
     #[tokio::test]
     async fn the_program_gets_the_path_of_an_unchanged_picture() {
         let (session, picture) = Session::with("opens", PNG);
         // `test` with one word succeeds, and `ls` only for a file that is there.
-        let opened = PictureViewer(Some("ls")).open(&session.0, &picture).await;
+        let opened = PictureViewer(DesktopOpener(Some("ls")))
+            .open(&session.0, &picture)
+            .await;
         assert_eq!(opened, Ok(()));
 
         let place = session.0.join("4-1.png");
@@ -145,8 +106,10 @@ mod tests {
             (Some("halter-no-such-program"), "didn't open the picture"),
             (None, "Halter can't open a viewer here"),
         ] {
-            let why = PictureViewer(viewer).open(&session.0, &picture).await;
-            let why = why.unwrap_err();
+            let name = viewer;
+            let viewer = PictureViewer(DesktopOpener(name));
+            assert_eq!(viewer.is_here(), name.is_some());
+            let why = viewer.open(&session.0, &picture).await.unwrap_err();
             assert!(why.contains(said), "{why}");
             assert!(why.ends_with(place.to_str().unwrap()), "{why}");
         }
@@ -157,7 +120,7 @@ mod tests {
         let (session, picture) = Session::with("changed", PNG);
         let place = session.0.join("4-1.png");
         fs::write(&place, b"\x89PNG\r\n\x1a\nchanged").unwrap();
-        let viewer = PictureViewer(Some("ls"));
+        let viewer = PictureViewer(DesktopOpener(Some("ls")));
         let changed = viewer.open(&session.0, &picture).await.unwrap_err();
         assert!(changed.contains("gone or has changed"), "{changed}");
 

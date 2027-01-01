@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      disk is full
+
+      What you wrote is nowhere else,
+      and it is gone once you leave
+      this page. Halter can't keep
+      it: the disk is full.
+      return write yours to the file
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

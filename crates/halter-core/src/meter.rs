@@ -65,6 +65,8 @@ pub enum CallOutcome {
     /// A call for the model's notes, made before older turns left its view. It counts in the turn
     /// before it.
     Notes,
+    /// A call for the title of a part of the work, made beside the work.
+    Title,
     /// All calls of a helper, added up. It may be another model with its own prices and window.
     Helper,
 }
@@ -282,11 +284,18 @@ fn rows_and_cache(lines: &[Line]) -> (Vec<MeterRow>, CacheSoFar) {
 }
 
 /// The latest call in `lines`, with its window share worked out for the model the session goes by
-/// now, or none before the first call.
+/// now, or none before the first call. A call for a title is passed over but for its cost, since it says
+/// nothing of the conversation.
 ///
 /// After a change of model it says nothing of the cache, which was the other model's.
 pub fn meter_now(lines: &[Line]) -> Option<MeterRow> {
-    let mut row = meter_rows(lines).pop()?;
+    let mut rows = meter_rows(lines);
+    let session_cost_usd = rows.last()?.session_cost_usd;
+    rows.retain(|row| row.outcome != CallOutcome::Title);
+    let mut row = MeterRow {
+        session_cost_usd,
+        ..rows.pop()?
+    };
     let now = profile_now(lines)?;
     let called = profile_now(&lines[..lines.partition_point(|line| line.seq < row.seq)])?;
     if !is_same_model(called, now) {
@@ -294,7 +303,7 @@ pub fn meter_now(lines: &[Line]) -> Option<MeterRow> {
         row.cold = None;
     }
     row.window_share = match row.outcome {
-        CallOutcome::Review | CallOutcome::Helper => None,
+        CallOutcome::Review | CallOutcome::Helper | CallOutcome::Title => None,
         CallOutcome::Reply | CallOutcome::Failed | CallOutcome::Stopped | CallOutcome::Notes => {
             window_share(row.request_tokens, Some(now))
         }
@@ -345,6 +354,7 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
@@ -370,7 +380,7 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
 }
 
 /// The row of what is not one of the conversation's own turns, or none for any other line: a review,
-/// a call for notes, or a helper with all its calls. Where it stands and what the session has cost are for the caller
+/// a call for notes or a title, or a helper with all its calls. Where it stands and what the session has cost are for the caller
 /// to fill in.
 ///
 /// It has no cache check. The requests of a review and of a helper are not the session's, so they
@@ -383,6 +393,10 @@ fn apart_row(line: &Line, profile: Option<&Profile>) -> Option<MeterRow> {
         Entry::NotesWritten {
             usage, cost_usd, ..
         } => (CallOutcome::Notes, *usage, *cost_usd, profile),
+        // Its request is not the conversation's, so it has no share of the window.
+        Entry::PartTitled {
+            usage, cost_usd, ..
+        } => (CallOutcome::Title, *usage, *cost_usd, None),
         Entry::HelperEnded { used, .. } => {
             (CallOutcome::Helper, Some(used.usage), used.cost_usd, None)
         }

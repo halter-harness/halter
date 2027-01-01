@@ -16,7 +16,7 @@ use halter_core::inspection::left_changed;
 use halter_core::job_input::{JOB, ports_of_a_start};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
-use halter_core::open_folders::recorded_open_folders;
+use halter_core::page_comments::commented_page;
 use halter_core::picture::SavedPicture;
 use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
@@ -98,10 +98,6 @@ pub(crate) struct EventUpdates {
     left_open: Option<(String, Question)>,
     /// The background jobs that run.
     jobs_running: BTreeSet<u32>,
-    /// The folders the user has opened to commands since the session began.
-    folders_opened: Vec<String>,
-    /// The folder of the question that waits for an answer, if it is about one.
-    folder_asked: Option<String>,
     /// The hosts of the question that waits for an answer, if it is about hosts.
     hosts_asked: Vec<String>,
     /// The calls of the last reply that have not ended, in the order that they run in. A provider
@@ -148,8 +144,6 @@ impl EventUpdates {
             boundary_at_start: None,
             boundary: None,
             hosts_allowed: Vec::new(),
-            folders_opened: Vec::new(),
-            folder_asked: None,
             left_open: None,
             jobs_running: BTreeSet::new(),
             hosts_asked: Vec::new(),
@@ -168,6 +162,8 @@ impl EventUpdates {
         // No job outlives the process that ran it, and a rewind leaves the line about its end behind
         // on another branch.
         self.jobs_running.clear();
+        // What the user took back stays so on every branch of the record.
+        self.hosts_allowed = recorded_allowed_hosts(lines);
         // The process that runs the session says in its own line what commands reach, and a
         // rewind it finished first leaves that line behind on another branch.
         let resumed = lines.iter().rev().find_map(|line| match &line.entry {
@@ -177,19 +173,16 @@ impl EventUpdates {
         if let Some(now) = resumed {
             self.runs_under(now);
         }
-        // What the user took back stays so on every branch of the record.
-        self.hosts_allowed = recorded_allowed_hosts(lines, self.when_asked);
-        self.folders_opened = recorded_open_folders(lines, self.when_asked);
         shown
     }
 
     /// Decides whether the question the session stopped on is asked again, once a message
     /// carries its prompt on, and returns what the user should know of it. None when it stopped
-    /// on no question, or on one about hosts or a folder, which the session asks again when a command
-    /// wants them. `certain_person` says that nothing in the editor answers by itself.
+    /// on no question, or on one about hosts, which the session asks again when a command
+    /// reaches them. `certain_person` says that nothing in the editor answers by itself.
     pub(crate) fn settle_left_open(&mut self, certain_person: bool) -> Option<&'static str> {
         let (call_id, question) = self.left_open.take()?;
-        if let Question::Hosts { .. } | Question::Folder { .. } = question {
+        if let Question::Hosts { .. } = question {
             return None;
         }
         match self.when_asked {
@@ -201,10 +194,6 @@ impl EventUpdates {
                 "It had a question that only a person can answer, and your editor may answer by \
                  itself, so the answer is no.",
             ),
-            WhenAsked::Review if matches!(question, Question::Keys { .. }) => {
-                self.left_open = Some((call_id, question));
-                Some("It had a question for you, which Halter then asks again.")
-            }
             WhenAsked::Review => {
                 Some("It had a question for you, which the reviewer you set answers this time.")
             }
@@ -215,10 +204,6 @@ impl EventUpdates {
             WhenAsked::Allow => Some(
                 "It had a question for you. The answer is yes this time, as you set it with \
                  when_asked.",
-            ),
-            WhenAsked::Bypass => Some(
-                "It had a question for you. The answer is yes this time, since you started Halter in \
-                 bypass mode.",
             ),
             // Halter refuses this setting for an editor.
             WhenAsked::Wait => None,
@@ -375,6 +360,7 @@ impl EventUpdates {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
@@ -516,30 +502,17 @@ impl EventUpdates {
     fn asked(&mut self, call_id: String, question: Question) -> Option<Told> {
         self.hosts_asked = match &question {
             Question::Hosts { hosts } => hosts.clone(),
-            Question::Command { .. }
-            | Question::Keys { .. }
-            | Question::Folder { .. }
-            | Question::ToolCall { .. } => Vec::new(),
-        };
-        self.folder_asked = match &question {
-            Question::Folder { folder } => Some(folder.clone()),
-            Question::Command { .. }
-            | Question::Keys { .. }
-            | Question::Hosts { .. }
-            | Question::ToolCall { .. } => None,
+            Question::Command { .. } | Question::ToolCall { .. } => Vec::new(),
         };
         self.question(call_id, question)
     }
 
     /// Takes in the answer to the last question.
     fn decided(&mut self, decision: Decision, decided_by: DecidedBy) -> Told {
-        // Commands reach an allowed host and an opened folder from here on, so later questions say
-        // so.
+        // Commands reach an allowed host from here on, so later questions say so.
         let hosts = std::mem::take(&mut self.hosts_asked);
-        let folder = self.folder_asked.take();
         if decision == Decision::Allowed {
             self.hosts_allowed.extend(hosts);
-            self.folders_opened.extend(folder);
         }
         Told::Decided {
             in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
@@ -553,11 +526,8 @@ impl EventUpdates {
         if let Some(boundary) = &mut boundary {
             let allowed = &mut boundary.allowed_hosts;
             allowed.extend_from_slice(&self.hosts_allowed);
-            boundary.writable.extend_from_slice(&self.folders_opened);
         }
-        let only_the_user =
-            self.when_asked == WhenAsked::Review && matches!(question, Question::Keys { .. });
-        (self.when_asked == WhenAsked::Ask || only_the_user).then(|| {
+        (self.when_asked == WhenAsked::Ask).then(|| {
             let (called_with, job_ports) = self
                 .waiting(&call_id)
                 .map_or_else(Default::default, |call| {
@@ -611,12 +581,15 @@ impl EventUpdates {
 }
 
 /// The user's own words in the prompt or message `text`, which the line `seq` holds, with the
-/// names of what they attached and the pictures the model got.
+/// names of what they attached, what their comments are on and the pictures the model got.
 fn user_message(seq: u64, text: &str, files: &[MessageFile]) -> Told {
     let attached = attached_list(text);
     let mut words = own_words(text).to_owned();
     if !attached.is_empty() {
         words = format!("{words}\n\n{}", attached.join("\n"));
+    }
+    if let Some(page) = commented_page(text) {
+        words = format!("{words}\n\n{page}");
     }
     let id = MessageId::new(format!("user.{seq}"));
     let chunk = ContentChunk::new(words.into()).message_id(id);
@@ -749,9 +722,30 @@ mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model::{Provider, ProviderContent};
     use halter_core::nested_git::{GitFinding, GitFindings};
+    use halter_core::page_comments::{PageComment, PageComments};
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_editor_shows_what_the_comments_of_a_prompt_are_on() {
+        let all = PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: Some("The gap grew".to_owned()),
+                words: "Say when.".to_owned(),
+            }],
+        };
+        let told = user_message(3, &all.prompt(), &[]);
+        let (Told::WithPictures { update, .. } | Told::Update(update)) = told else {
+            panic!("a message is an update");
+        };
+        let SessionUpdate::UserMessageChunk(chunk) = *update else {
+            panic!("it is a message of the user's");
+        };
+        assert_eq!(chunk.content, all.prompt().into());
+    }
 
     fn recorded(entry: Entry) -> Event {
         Event::Recorded(line(1, entry))
@@ -941,7 +935,6 @@ mod tests {
                 prompt: 2,
                 text: "Go on.".to_owned(),
                 attached: Vec::new(),
-                pasted: Vec::new(),
             }),
             turn(1),
             replied(ReplyStop::Refused, vec![text("Let me not.")]),
@@ -1092,6 +1085,7 @@ mod tests {
 
     fn call_finished() -> Event {
         recorded(Entry::ToolCallFinished {
+            page: None,
             call_id: "call_1".to_owned(),
             status: ToolStatus::Completed,
             output: "done".to_owned(),
@@ -1380,48 +1374,6 @@ mod tests {
         }
     }
 
-    fn about_a_folder() -> Question {
-        Question::Folder {
-            folder: "/home/user/Desktop".to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_folder_the_user_opened_is_named_in_what_later_questions_say_commands_write() {
-        let written = |told: &[Told]| {
-            let [Told::Question(asked)] = told else {
-                panic!("the editor is asked: {told:?}");
-            };
-            asked.boundary.as_ref().unwrap().writable.clone()
-        };
-        for (decision, folders) in [
-            (Decision::Allowed, &["/home/user/Desktop"][..]),
-            (Decision::Refused, &[]),
-        ] {
-            let new = || {
-                let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
-                updates.boundary = Some(boundary("a.example"));
-                updates.boundary_at_start = updates.boundary.clone();
-                updates
-            };
-            let answers = [requested("call_1", about_a_folder()), decided(decision)];
-
-            let mut updates = new();
-            for entry in answers.clone() {
-                updates.of(recorded(entry));
-            }
-            let told = updates.of(recorded(requested("call_2", about_a_command())));
-            assert_eq!(written(&told), folders, "{decision:?}");
-
-            let mut opened_again = new();
-            let lines = (0..).zip(answers).map(|(seq, entry)| line(seq, entry));
-            let lines: Vec<_> = lines.collect();
-            opened_again.catch_up(&lines);
-            let told = opened_again.of(recorded(requested("call_2", about_a_command())));
-            assert_eq!(written(&told), folders, "{decision:?}");
-        }
-    }
-
     fn resumed(boundary: Option<Box<Boundary>>) -> Entry {
         let entry = json!({
             "type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
@@ -1482,19 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_use_of_a_key_is_put_to_the_user_while_the_reviewer_answers() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Review);
-        let about_a_key = Question::Keys {
-            names: vec!["DEPLOY_TOKEN".to_owned()],
-        };
-        let told = updates.of(recorded(requested("call_1", about_a_key)));
-        assert!(matches!(&told[..], [Told::Question(_)]), "{told:?}");
-        updates.of(recorded(decided(Decision::Allowed)));
-        let told = updates.of(recorded(requested("call_1", about_a_command())));
-        assert!(!matches!(&told[..], [Told::Question(_)]), "{told:?}");
-    }
-
-    #[test]
     fn a_question_is_asked_in_a_session_whose_record_has_no_boundary() {
         let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let told = updates.of(recorded(requested("call_1", about_a_command())));
@@ -1515,7 +1454,6 @@ mod tests {
             prompt: 1,
             text: "Go on.".to_owned(),
             attached: Vec::new(),
-            pasted: Vec::new(),
         });
         let asked = matches!(updates.of(carried_on)[..], [Told::Question(_)]);
         (said, asked)
@@ -1535,17 +1473,10 @@ mod tests {
         let ask = WhenAsked::Ask;
         assert_eq!(left_open(about_a_command(), ask, false), again);
         assert_eq!(left_open(about_the_search(), ask, true), again);
-        let about_a_key = || Question::Keys {
-            names: vec!["DEPLOY_TOKEN".to_owned()],
-        };
-        assert_eq!(left_open(about_a_key(), ask, false), again);
-        assert_eq!(left_open(about_a_key(), WhenAsked::Review, false), again);
         assert_eq!(left_open(about_a_host(), ask, true), (None, false));
-        assert_eq!(left_open(about_a_folder(), ask, true), (None, false));
         for (question, when_asked, part) in [
             (about_the_search(), ask, "only a person can answer"),
             (about_a_command(), WhenAsked::Allow, "The answer is yes"),
-            (about_a_command(), WhenAsked::Bypass, "The answer is yes"),
             (about_a_command(), WhenAsked::Refuse, "The answer is no"),
             (about_a_command(), WhenAsked::Review, "the reviewer you set"),
         ] {

@@ -1164,21 +1164,15 @@ fn a_test_run_that_failed_behind_a_pipe_needs_a_look_and_one_that_is_not_known_d
     record.run("make | tail -5", 0, "exit code 0\n");
     record.run("pytest -x | tail -5", 0, failed);
     record.run("pytest -x | tail -5", 0, "exit code 0\n6 passed in 0.06s\n");
-    let input = json!({"command": "pytest web | tail -5"});
-    record.asks_for("run_outside", &input);
-    record.starts("run_outside", &input);
-    record.ends("completed", Some(0), failed);
-    let outside = record.lines.last().unwrap().seq - 1;
 
     let found = session_report(&record.lines, None).needs_a_look;
 
     let result = CommandResult::new("pytest | tail -5", 0, failed);
-    let look = |seq, text| NeedsALook::CommandFailed {
-        call: named(seq, text),
+    let look = NeedsALook::CommandFailed {
+        call: named(3, "pytest | tail -5"),
         result: Some(result),
     };
-    let outside = look(outside, "run_outside pytest web | tail -5");
-    assert_eq!(found, [look(3, "pytest | tail -5"), outside]);
+    assert_eq!(found, [look]);
 }
 
 #[test]

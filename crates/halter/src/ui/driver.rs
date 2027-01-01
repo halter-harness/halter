@@ -2,6 +2,7 @@
 //! ask for, and redraws when something changed.
 
 mod github_connect;
+mod page_work;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::stored_keys::stored_keys;
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use halter_core::advisor::ASK_ADVISOR;
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::explorer::EXPLORE;
@@ -39,6 +41,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::request_estimate::conversation_tokens;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::part_changes::PartChanges;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -82,6 +85,7 @@ use crate::server_config::ServerConfig;
 use crate::server_review::{ReadServer, Started};
 use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
+use crate::show_setup::Pages;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
 use crate::ui::ansi_text::ansi_text;
@@ -90,16 +94,20 @@ use crate::ui::file_differences::difference_lines;
 use crate::ui::file_list::ListedFile;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
-use crate::ui::item_lines::{conversation_lines, dollars, token_count};
+use crate::ui::item_lines::{ItemLook, dollars, token_count};
 use crate::ui::item_lines::{cost_of, plain};
+use crate::ui::items::Items;
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::mode_switch::{switch_mode, who_answers_now};
 use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
+use crate::ui::page_server::SentComments;
+use crate::ui::run_parts::FilesOfPart;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
+use crate::ui::settings::Setting;
 use crate::ui::settings_page::api_keys::{KeyUse, KeyUser};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, SettingsPage,
@@ -109,7 +117,7 @@ use crate::ui::settings_page::{
     words_for_the_search,
 };
 use crate::ui::state::{
-    Action, Activity, Focus, Item, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+    Action, Activity, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
 };
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings, with_home_as_tilde};
@@ -134,6 +142,8 @@ pub(crate) struct Handover {
     pub(crate) clipboard: Clipboard,
     /// The user's notes about the project, or why there is nowhere to keep them.
     pub(crate) notes: Result<ProjectNotes, String>,
+    /// The pages of the project, or none when the session can show none.
+    pub(crate) pages: Option<Pages>,
     /// What the screen's thread waits on for answers from this machine's model servers.
     pub(crate) runtime: Handle,
     /// Where a new session has its profile from, or why there is no such place.
@@ -195,7 +205,18 @@ pub(crate) enum News {
         taken: Result<Taken, String>,
     },
     /// A picture was opened in the user's viewer, or the user is told this.
-    PictureOpened(Result<(), String>),
+    Opened(Result<(), String>),
+    /// Which files a part of the work changed was read.
+    PartRead {
+        /// The part.
+        of: FilesOfPart,
+        /// What it changed, or none when nobody can tell.
+        read: Result<Option<PartChanges>, CheckpointFailure>,
+    },
+    /// The session was asked to end from outside the screen, as by a signal.
+    SessionEnds,
+    /// The user sent comments from a page in their browser.
+    Comments(SentComments),
     /// The project is on this branch now, or on none.
     BranchSwitched(Option<String>),
 }
@@ -249,8 +270,17 @@ pub(crate) fn run_screen(
                         News::PictureTaken { arrival, taken } => {
                             state.picture_taken(arrival, taken);
                         }
-                        News::PictureOpened(Ok(())) => {}
-                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
+                        News::Opened(Ok(())) => {}
+                        News::Opened(Err(why)) => state.not_opened(why),
+                        News::PartRead { of, read } => state.part_read(&of, &read),
+                        News::Comments(sent) => {
+                            if state.is_held() {
+                                // A local model's server may have started since.
+                                look_at_its_model(&in_force_now(state, facts, handover), state);
+                            }
+                            take_comments(state, sent, actions);
+                        }
+                        News::SessionEnds => state.session_ends(),
                         News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;
@@ -320,7 +350,7 @@ fn look_at_jobs(
         return false;
     };
     let outputs = sessions.join(&facts.session_id).join(OUTPUTS_FOLDER);
-    state.look_at_jobs(&outputs, &facts.workspace, now)
+    state.look_at_jobs(&outputs, now)
 }
 
 /// Does what the last key asked of the screen itself, if anything.
@@ -376,6 +406,9 @@ fn do_screen_action(
             Err(why) => state.note = Some(format!("Your prompt was not changed: {why}.")),
         },
         ScreenAction::Remember(setting) => {
+            if let (Setting::OpenPages(open), Some(pages)) = (setting, &handover.pages) {
+                pages.browser.opens_by_itself(open);
+            }
             let kept = handover
                 .settings_file
                 .as_ref()
@@ -397,6 +430,9 @@ fn do_screen_action(
                 }
             },
         },
+        ScreenAction::Pages(ask) => {
+            page_work::do_with_pages(screen, state, facts, handover, ask)?;
+        }
         ScreenAction::Models(ask) => {
             let asked = do_with_models(screen, state, facts, handover, clock.now(), ask)?;
             ask_the_session(actions, asked);
@@ -460,18 +496,23 @@ fn settings_action(
 /// pager is for reading all of it, so it is in the full view.
 fn whole_conversation(
     state: &State,
-    items: &[Item],
+    items: &Items,
     activity: Activity,
     now: Timestamp,
     width: usize,
 ) -> String {
     let theme = state.colours();
-    let everything = Layout {
-        view: View::Full,
-        spacing: Spacing::Roomy,
-        picture_hint: None,
+    let everything = ItemLook {
+        width,
+        layout: Layout {
+            view: View::Full,
+            spacing: Spacing::Roomy,
+            picture_hint: None,
+            page_key: None,
+        },
+        theme,
     };
-    let lines = conversation_lines(items, activity, now, width, everything, &theme);
+    let lines = items.whole_lines(activity, now, &everything);
     state.glyphs.text(ansi_text(&lines, &theme))
 }
 
@@ -576,6 +617,30 @@ fn add_model_key(state: &mut State, facts: &Facts, handover: &Handover, provider
     if !state.show_model_key_form(SettingsPage::new(file, in_force), provider) {
         state.note =
             Some("Halter cannot open the add-key form with the current settings.".to_owned());
+    }
+}
+
+/// What a page is told when the session has too much to take in, or has just ended.
+const BUSY: &str = "Halter is busy. Try again.";
+
+/// Sends on the comments that came from a page, and tells the page whether they are on their way.
+fn take_comments(state: &mut State, sent: SentComments, actions: &Sender<Action>) {
+    let SentComments { comments, taken } = sent;
+    let place = match state.keeps_comments_out() {
+        Some(why) => Err(why),
+        None => actions.try_reserve().map_err(|_| BUSY.to_owned()),
+    };
+    let place = match place {
+        Ok(place) => place,
+        Err(why) => {
+            // The page can be closed by now.
+            let _ = taken.send(Err(why));
+            return;
+        }
+    };
+    // A page that was told that nobody answered still has them, and the user can send them again.
+    if taken.send(Ok(())).is_ok() {
+        place.send(state.comments_came(&comments));
     }
 }
 
@@ -729,12 +794,7 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
-    if model_came(&in_force, state) {
-        state.takes_new_key();
-    } else {
-        // What held it back can have been that its first line was not here yet.
-        state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
-    }
+    look_at_its_model(&in_force, state);
     let (choices, problem) = models_here(
         &handover.runtime,
         state.lines(),
@@ -1965,6 +2025,16 @@ fn why_this_one_waits(
     }
 }
 
+/// Looks again at what keeps the session from its model, and has it open again when that has come.
+fn look_at_its_model(in_force: &InForce, state: &mut State) {
+    if model_came(in_force, state) {
+        state.takes_new_key();
+    } else {
+        // What held it back can have been that its first line was not here yet.
+        state.still_held(why_this_one_waits(in_force.only_local, in_force, state));
+    }
+}
+
 /// Whether the key or the local model that the session had to open without is there by now, as when
 /// another Halter saved the key.
 fn model_came(in_force: &InForce, state: &State) -> bool {
@@ -2412,6 +2482,8 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::pty::openpty;
+
+    use halter_core::page_comments::{PageComment, PageComments};
 
     use super::*;
     use crate::hooks::ReadHook;
@@ -3088,6 +3160,85 @@ mod tests {
         let sent = state.looked_again(None);
         assert_eq!(sent, Some(Action::Send("a".to_owned())));
         assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn a_page_hears_that_its_comments_are_taken_before_they_go_to_the_session() {
+        let comments = PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: None,
+                words: "Shorter.".to_owned(),
+            }],
+        };
+        let mut state = State::new();
+        state.take_event(session_started());
+        let (actions, mut sent) = tokio::sync::mpsc::channel(1);
+        let mut take = |state: &mut State, still_waits: bool| {
+            let (taken, mut answer) = tokio::sync::oneshot::channel();
+            if !still_waits {
+                answer.close();
+            }
+            let comments = comments.clone();
+            take_comments(state, SentComments { comments, taken }, &actions);
+            (answer.try_recv().ok(), sent.try_recv().ok())
+        };
+        // The page was told that nobody answered, so the user can send them again.
+        assert_eq!(take(&mut state, false), (None, None));
+        assert_eq!(state.activity, Activity::Idle);
+
+        let prompt = Action::Send(comments.prompt());
+        assert_eq!(take(&mut state, true), (Some(Ok(())), Some(prompt)));
+        assert_eq!(state.activity, Activity::Working);
+
+        state.session_ends();
+        let (answer, action) = take(&mut state, true);
+        assert!(answer.unwrap().unwrap_err().contains("closing"));
+        assert_eq!(action, None);
+    }
+
+    #[test]
+    fn a_look_at_the_model_lets_comments_in_and_leaves_what_the_user_types() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.hold_prompts(Some(HeldPrompts::NotLocal {
+            why: "no server answers on port 8000".to_owned(),
+        }));
+        state.screen_action = None;
+        state.take_key(KeyEvent::from(KeyCode::Char('a')));
+        assert!(state.keeps_comments_out().is_some());
+        assert!(state.is_held());
+
+        look_at_its_model(&in_force(), &mut state);
+        assert!(!state.is_held());
+        assert_eq!(state.keeps_comments_out(), None);
+        assert_eq!(state.activity, Activity::Idle);
+        let sent = state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+    }
+
+    #[test]
+    fn comments_stay_on_their_page_when_the_session_has_no_room_for_them() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let (actions, mut sent) = tokio::sync::mpsc::channel(1);
+        actions.blocking_send(Action::Cancel).unwrap();
+        for ends in [false, true] {
+            if ends {
+                sent.close();
+            }
+            let (taken, mut answer) = tokio::sync::oneshot::channel();
+            let comments = PageComments {
+                title: "Report".to_owned(),
+                version: 1,
+                comments: Vec::new(),
+            };
+            take_comments(&mut state, SentComments { comments, taken }, &actions);
+            let why = answer.try_recv().unwrap().unwrap_err();
+            assert!(why.contains("Try again."), "{why}");
+            assert_eq!(state.activity, Activity::Idle);
+        }
     }
 
     #[test]

@@ -13,12 +13,10 @@ use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionSetup;
-use halter_core::when_asked::WhenAsked;
 use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::advisor_setup::advisor;
-use crate::brew_setup::brew_for_a_new_session;
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::copy_setup::copy_for_a_new_session;
 use crate::credential_warning::credential_warning;
@@ -37,21 +35,19 @@ use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
-use crate::outside_setup::{COMMANDS_CAN_RUN_OUTSIDE, outside_commands};
 use crate::policy_file::check_policy;
 use crate::price_list;
-use crate::push_setup::push_for_a_new_session;
 use crate::resume::who_answers;
 use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
+use crate::show_setup::{Pages, show_for_a_new_session};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{WhoAnswers, about_who_answers};
-use crate::yes_to_own_step::YesToOwnStep;
+use crate::when_asked_choice::{WhoAnswers, about_who_answers, refuses_unreadable};
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
@@ -67,6 +63,8 @@ pub(crate) struct ReadyToStart {
     pub(crate) profile_file: PathBuf,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
+    /// What the screen does with its pages, when it can show some.
+    pub(crate) pages: Option<Pages>,
 }
 
 /// Gets a new session in `workspace` ready, or says why it can't start.
@@ -136,6 +134,7 @@ fn ready_as(
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        may_have_pages: person == PersonAt::Terminal,
         credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
@@ -147,8 +146,7 @@ fn ready_as(
         &places,
         in_sandbox,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
-        (&person, who_answers),
-        &hidden_env,
+        &person,
     )?;
     let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
     added.tools.extend(tools);
@@ -162,16 +160,15 @@ fn ready_as(
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     let reviewer = or_one_to_switch_to(reviewer, &policy, &model, &session, &person, now);
-    let granted = in_sandbox.map(|sandbox| grant_warning(sandbox.grants()));
-    notices.extend(granted.unwrap_or_default());
+    notices.extend(in_sandbox.map_or_else(Vec::new, |sandbox| grant_warning(sandbox.grants())));
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
-    notices.extend(no_checkpoints);
     let (extensions, about_extensions) =
         extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, session_id);
-    notices.extend(about_extensions);
+    notices.extend(no_checkpoints.into_iter().chain(about_extensions));
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
+        refuses_unreadable: refuses_unreadable(when_asked),
         limits: args.caps.limits(&profile.model, &policy, &person),
         profile,
         workspace,
@@ -202,6 +199,7 @@ fn ready_as(
         notices,
         profile_file,
         credentials,
+        pages: added.pages,
     })
 }
 
@@ -217,6 +215,8 @@ pub(crate) struct Added {
     pub(crate) hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
     pub(crate) notices: Vec<String>,
+    /// What the screen does with the pages that the session shows, when it can show some.
+    pages: Option<Pages>,
 }
 
 impl Added {
@@ -236,15 +236,13 @@ impl Added {
 }
 
 /// The hooks and the tools for showing and copying files, of the MCP servers, of the web search and for
-/// proposing notes that the session in these `places` gets, or why it can't start. A command outside the
-/// sandbox never gets the variables named in `hidden_env`.
+/// proposing notes that the session in these `places` gets, or why it can't start.
 pub(crate) fn added_tools(
     policy: &Policy,
     places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
     asking: AskingAboutSearch,
-    (person, when_asked): (&PersonAt, WhenAsked),
-    hidden_env: &[String],
+    person: &PersonAt,
 ) -> Result<Added, Outcome> {
     let SandboxPlaces {
         workspace,
@@ -258,20 +256,12 @@ pub(crate) fn added_tools(
     let servers = servers_for_a_new_session(policy, sandbox, credentials)?;
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
-    let yes = YesToOwnStep::in_a_session(person, when_asked);
-    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, yes);
-    let brew = brew_for_a_new_session(sandbox, sessions_dir, yes);
-    let push = push_for_a_new_session(policy, sandbox, credentials, yes);
-    let outside = outside_commands(sandbox, when_asked, workspace, sessions_dir, hidden_env);
-    let about_outside = outside
-        .as_ref()
-        .map(|_| COMMANDS_CAN_RUN_OUTSIDE.to_owned());
+    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
+    let (show, pages) = show_for_a_new_session(sandbox, workspace, &session_folder).unzip();
     let tools = view
+        .chain(show)
         .chain(copy)
-        .chain(brew)
-        .chain(push)
-        .chain(outside)
         .chain(servers.tools)
         .chain(web.tools)
         .chain(proposals);
@@ -280,7 +270,8 @@ pub(crate) fn added_tools(
         search: web.service,
         tools: tools.collect(),
         hooks,
-        notices: [servers.notices, web.notices, Vec::from_iter(about_outside)].concat(),
+        notices: [servers.notices, web.notices].concat(),
+        pages,
     })
 }
 

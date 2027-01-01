@@ -17,13 +17,15 @@ crash-points = ["halter-core/crash-points"]
 [dependencies]
 clap.workspace = true
 crossterm.workspace = true
-futures-util = { workspace = true, features = ["std"] }
 halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
 halter-mcp = { path = "../halter-mcp" }
 halter-models = { path = "../halter-models" }
 halter-pages = { path = "../halter-pages" }
 halter-reader = { path = "../halter-reader" }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 ignore.workspace = true
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "term"] }
@@ -32,7 +34,7 @@ ratatui-textarea.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt", "signal", "sync"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync"] }
 toml.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["std", "v4", "v7"] }
@@ -47,7 +49,6 @@ rustix.workspace = true
 proc_pidinfo = { workspace = true }
 
 [dev-dependencies]
-base64.workspace = true
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }
 tokio = { workspace = true, features = ["test-util"] }
 

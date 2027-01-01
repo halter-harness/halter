@@ -113,6 +113,7 @@ def test_a_paid_call_with_no_result_breaks_a_rule() -> None:
         (1, {"type": "model_call_failed"}, "the totals say 2 turns and the record holds 1 replies"),
         # Its tokens and cost still count, so only the number of turns is wrong.
         (1, {"type": "notes_written"}, "the totals say 2 turns and the record holds 1 replies"),
+        (1, {"type": "part_titled"}, "the totals say 2 turns and the record holds 1 replies"),
         (
             8,
             {"type": "turn_started"},

@@ -24,22 +24,13 @@ pub(crate) fn who_answers_now(state: &State, in_force: &InForce) -> WhenAsked {
 
 /// Switches the session, which goes by `in_force`, to the other of the two modes and says so on
 /// the screen. Returns what tells the session, or none when no reviewer can answer. From a setting
-/// that is neither of the two it goes to ask, but from the mode bypass, which stays.
+/// that is neither of the two it goes to ask.
 ///
 /// Ask mode takes in the question that the reviewer has right now. In allow mode a question that the
 /// user has stays with them.
 pub(crate) fn switch_mode(state: &mut State, in_force: &InForce) -> Option<Action> {
     match in_force.when_asked {
         WhenAsked::Ask | WhenAsked::Wait => {}
-        // It was chosen on the command line for as long as Halter runs, and could not be chosen again.
-        WhenAsked::Bypass => {
-            state.note = Some(
-                "Bypass mode stays on until you close Halter. Start it without --mode bypass to be \
-                 asked."
-                    .to_owned(),
-            );
-            return None;
-        }
         WhenAsked::Review | WhenAsked::Refuse | WhenAsked::Allow => {
             state.note = Some("Ask mode. You answer every question.".to_owned());
             return Some(state.switch_who_answers(WhenAsked::Ask));
@@ -150,15 +141,6 @@ mod tests {
             );
             assert_eq!(said_on_the_start_screen(&state), [""; 0]);
         }
-    }
-
-    #[test]
-    fn the_key_does_not_leave_bypass() {
-        let mut state = State::new();
-        assert_eq!(switched_to(&mut state, &asking(WhenAsked::Bypass)), None);
-        let said = state.note.clone().unwrap_or_default();
-        assert!(said.starts_with("Bypass mode stays on"), "{said}");
-        assert_eq!(state.who_answers_switched(), None);
     }
 
     #[test]

@@ -165,6 +165,7 @@ fn loader(
         let earlier = stopped.lines().to_vec();
         let new = setup(&scratch, "s1", scratch.work());
         let setup = ResumeSetup {
+            refuses_unreadable: false,
             limits: new.limits,
             halter: new.halter,
             clock: new.clock,

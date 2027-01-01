@@ -511,6 +511,8 @@ async fn git_adds_a_whole_project_that_has_no_settings_for_halter() {
     let mut rules = scratch.rules_with_git_pointers();
     let settings = work.join(".halter");
     rules.protected.push(settings.clone());
+    // A file that the user froze before there is one.
+    rules.protected.push(settings.join("policy.toml"));
     let mut shell = scratch.sandboxed_with(&rules);
     let added = "echo new > new && git -c safe.directory='*' add -A && \
         git -c safe.directory='*' ls-files | grep -c -e '^new$' -e halter";
@@ -667,6 +669,7 @@ async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
     );
     fs::write(scratch.path("home/.rd/docker.sock"), "").unwrap();
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp: scratch.path("temp"),
         cache: scratch.path("outside/cache"),

@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
 use halter_core::manifest::Manifest;
+use halter_core::page_store::files_folder;
 use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{
-    HOOK_FOLDER_ENDING, PUSH_FOLDER_ENDING, SandboxProgram, SessionSandbox, WATCH_FOLDER_ENDING,
+    HOOK_FOLDER_ENDING, SandboxProgram, SessionSandbox, WATCH_FOLDER_ENDING,
 };
 use halter_core::sandbox::stand_in::remove_left_stand_ins;
 use halter_core::sandbox_setting::SandboxSetting;
@@ -39,6 +40,8 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) workspace_access: WorkspaceAccess,
     /// Whether the session may get a copy of the user's skills for commands to read.
     pub(crate) may_have_skills: bool,
+    /// Whether the session may show pages, and so gets a folder where commands write their files.
+    pub(crate) may_have_pages: bool,
     /// The credentials that the session's servers and its search get.
     pub(crate) credentials: &'a Credentials,
 }
@@ -191,7 +194,7 @@ fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str)
     }
 }
 
-/// What was left beside `temp`: the folders for the watch's markers and for the look at a push, and from servers and hooks that
+/// What was left beside `temp`: the folder for the watch's markers, and from servers and hooks that
 /// were killed their own folders and the sockets of the servers' proxies.
 fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let (Some(beside), Some(name)) = (temp.parent(), temp.file_name()) else {
@@ -200,17 +203,13 @@ fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let name = name.to_string_lossy();
     let of_hooks = format!("{name}{HOOK_FOLDER_ENDING}");
     let of_the_watch = format!("{name}{WATCH_FOLDER_ENDING}");
-    let of_a_push = format!("{name}{PUSH_FOLDER_ENDING}");
     let of_a_server = format!("{name}.mcp-");
     let entries = fs::read_dir(beside).into_iter().flatten().flatten();
     entries
         .filter(|entry| {
             let found = entry.file_name();
             let found = found.to_string_lossy();
-            found == of_hooks
-                || found == of_the_watch
-                || found == of_a_push
-                || found.starts_with(&of_a_server)
+            found == of_hooks || found == of_the_watch || found.starts_with(&of_a_server)
         })
         .map(|entry| entry.path())
         .collect()
@@ -229,7 +228,10 @@ pub(crate) fn session_sandbox(
     let home = home_folder().ok_or_else(|| cannot("HOME is not set".to_owned()))?;
     let temp = temp_folder(&halter_home, places.session_id);
     let cache = cache_folder(&halter_home, places.workspace);
-    for folder in [&temp, &cache] {
+    let pages = places
+        .may_have_pages
+        .then(|| files_folder(&pages_folder(&halter_home, places.workspace)));
+    for folder in [&temp, &cache].into_iter().chain(&pages) {
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
         // Halter makes a real folder, so a command put the link there, and the sandbox would let
@@ -253,6 +255,7 @@ pub(crate) fn session_sandbox(
         workspace: places.workspace.to_owned(),
         temp,
         cache,
+        pages,
         home,
         halter_home,
         outputs: session_folder.join(OUTPUTS_FOLDER),
@@ -295,6 +298,11 @@ pub(crate) fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
     halter_home.join("cache").join(project_name(workspace))
 }
 
+/// The project's folder for pages.
+pub(crate) fn pages_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+    halter_home.join("pages").join(project_name(workspace))
+}
+
 /// The name of a project's own folders in Halter's home: the workspace's name, for a person
 /// reading the folder, and a hash of its whole path, so two projects with the same name never
 /// share one.
@@ -325,7 +333,7 @@ pub(crate) fn private_folder(folder: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn sandbox_program() -> Result<SandboxProgram, String> {
-    let program = installed_bubblewrap()?;
+    let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)?;
     let version = std::process::Command::new(&program)
         .arg("--version")
         .output()
@@ -391,12 +399,6 @@ const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/run/current-system/sw/bi
 /// The variable that names bubblewrap's file when it is installed somewhere else.
 #[cfg(target_os = "linux")]
 const BUBBLEWRAP_VARIABLE: &str = "HALTER_BWRAP";
-
-/// The bubblewrap of this machine, or why there is none that Halter can use.
-#[cfg(target_os = "linux")]
-pub(crate) fn installed_bubblewrap() -> Result<PathBuf, String> {
-    bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)
-}
 
 /// The bubblewrap to use: the absolute path `named` by the variable when it is set, or the
 /// first one in `folders`.
@@ -474,8 +476,6 @@ mod tests {
             "s1.mcp-github/cache",
             "s1.hook",
             "s1.watch/markers",
-            "s1.push/project",
-            "s2.push",
             "s2.mcp-github",
             "s2.hook",
             "s10",
@@ -490,10 +490,7 @@ mod tests {
             .collect();
         left.sort();
         fs::remove_dir_all(&scratch).unwrap();
-        assert_eq!(
-            left,
-            ["s10", "s2.hook", "s2.mcp-github", "s2.push", "sessions"]
-        );
+        assert_eq!(left, ["s10", "s2.hook", "s2.mcp-github", "sessions"]);
     }
 
     #[test]

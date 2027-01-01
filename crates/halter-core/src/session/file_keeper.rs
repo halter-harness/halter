@@ -7,7 +7,6 @@ use crate::called_skill::words_of_a_call;
 use crate::event::Entry;
 use crate::grant::Mask;
 use crate::message_file::{MessageFile, MessageFileKind};
-use crate::pasted_text::PastedPart;
 use crate::picked_file::PickedFile;
 use crate::picture_clearing::Held;
 use crate::sha256::sha256_hex;
@@ -24,18 +23,9 @@ const LARGEST_ORIGINAL: u64 = 16 * 1024 * 1024;
 pub struct KeptMessage {
     pub(super) text: String,
     pub(super) attached: Vec<MessageFile>,
-    pub(super) pasted: Vec<PastedPart>,
 }
 
 impl KeptMessage {
-    /// The message with these long pastes marked in the text it was made from. They must be in their
-    /// order and not overlap. What a paste says is not taken for the user's own words.
-    #[must_use]
-    pub fn with_pasted(mut self, pasted: Vec<PastedPart>) -> KeptMessage {
-        self.pasted = pasted;
-        self
-    }
-
     /// Whether each picture that comes with the message goes to the model as one, in their order. The
     /// model gets the name of another, with the reason.
     pub fn shows_pictures(&self) -> Vec<bool> {
@@ -54,7 +44,6 @@ impl KeptMessage {
             prompt,
             text: self.text,
             attached: self.attached,
-            pasted: self.pasted,
         }
     }
 }
@@ -64,7 +53,6 @@ impl From<String> for KeptMessage {
         KeptMessage {
             text,
             attached: Vec::new(),
-            pasted: Vec::new(),
         }
     }
 }
@@ -145,7 +133,6 @@ impl FileKeeper {
         KeptMessage {
             text: format!("{}{skill}", with_attached(words, &told)),
             attached,
-            pasted: Vec::new(),
         }
     }
 

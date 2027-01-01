@@ -984,7 +984,7 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
 
     let results = completed(&scratch);
     let allowed = format!(
-        "Halter then opened localhost:{port} for the rest of this session, so a command can \
+        "The user then allowed localhost:{port} for the rest of this session, so a command can \
         reach them now."
     );
     assert!(results[2].ends_with(&allowed), "{}", results[2]);
@@ -1007,34 +1007,6 @@ async fn a_host_that_nobody_can_allow_is_named_without_a_question() {
     assert!(
         result.contains("Halter's proxy refused 127.0.0.1:"),
         "{result}"
-    );
-}
-
-#[tokio::test]
-async fn a_stopped_prompt_asks_about_no_host_that_a_job_was_refused() {
-    let scratch = Scratch::new();
-    let command = "mkfifo gate; echo up; read -r word < gate; \
-                   curl -sS --noproxy '' http://later.example/; echo first; exec sleep 1000";
-    let mut open = Open::new(&scratch, vec![start_job(command), wait(1)]);
-    open.ask("do it").await;
-    open.let_start(1).await;
-    open.result().await;
-    open.waiting().await;
-    fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
-    let printed = open.output_file(1);
-    let until_refused = async {
-        while !fs::read_to_string(&printed).is_ok_and(|text| text.contains("first\n")) {
-            tokio::task::yield_now().await;
-        }
-    };
-    within_3_seconds(until_refused).await;
-    send(&open.session, Command::Cancel).await;
-    assert_eq!(open.end().await, EndReason::Cancelled);
-    open.close().await;
-    let told = &results(&scratch)[1].1;
-    assert!(
-        told.contains("Halter's proxy refused later.example"),
-        "{told}"
     );
 }
 

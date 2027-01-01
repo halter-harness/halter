@@ -520,6 +520,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::HelperEnded { .. }
         | Entry::PromptEnded { .. } => false,
@@ -799,7 +800,6 @@ mod tests {
             prompt: 1,
             text: "made-up".to_owned(),
             attached: Vec::new(),
-            pasted: Vec::new(),
         };
 
         let first = record.append(Timestamp::UNIX_EPOCH, entry()).unwrap_err();

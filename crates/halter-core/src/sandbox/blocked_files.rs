@@ -3,9 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::command_walk::{Call, walk_command};
 use crate::sandbox::file_rules::{ClosedPath, FileRules};
-use crate::workspace_loss::without_dots;
 
 /// The line for a file outside the folders that commands write. `{path}` is filled in. An error
 /// doesn't say whether the program was reading or writing, so the line doesn't either.
@@ -40,29 +38,14 @@ const HIDDEN_WORDS: [&str; 2] = ["permission denied", "no such file or directory
 /// Where devices and what the system tells of processes lie, which are no files to write elsewhere.
 const NOT_FILES: [&str; 2] = ["/dev", "/proc"];
 
-/// What a command's own errors say of the sandbox.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct BlockedFiles {
-    /// The lines to add to its result.
-    pub(crate) lines: Vec<String>,
-    /// The files these lines name that lie outside the folders commands write.
-    pub(crate) outside: Vec<PathBuf>,
-}
-
-/// What to add to a result whose command printed the whole lines `output` under `rules`, which is
-/// nothing when no error in them is one of the sandbox's. `failed` says whether the command failed.
+/// The lines to add to a result whose command printed the whole lines `output` under `rules`, or
+/// none when no error in them is one of the sandbox's. `failed` says whether the command failed.
 ///
 /// The files come from what the command printed, so a command can have any closed file named here,
 /// and nothing may be opened because of these lines alone. A file that a command may write is never
 /// named, and neither is one whose name has no clear end in its line. A refusal that names no other
-/// file counts as one that the sandbox may be the cause of. A name that begins with `../` counts from
-/// `folder`, the one that the command stayed in, and names no file when that is not known.
-pub(crate) fn blocked_files(
-    output: &str,
-    failed: bool,
-    folder: Option<&Path>,
-    rules: &FileRules,
-) -> BlockedFiles {
+/// file counts as one that the sandbox may be the cause of.
+pub(crate) fn blocked_files_lines(output: &str, failed: bool, rules: &FileRules) -> Vec<String> {
     let mut named: Vec<(PathBuf, ClosedPath)> = Vec::new();
     let mut is_refused = false;
     for line in output.lines() {
@@ -83,38 +66,21 @@ pub(crate) fn blocked_files(
             continue;
         };
         let file = path_in(&line[..words.start], &line[words.end..]).map(Path::new);
-        let file = file.and_then(|path| {
-            if path.is_absolute() {
-                return Some(path.to_owned());
-            }
-            Some(without_dots(&folder?.join(path)))
-        });
         if let Some(path) = file
-            && let Some(closed) = rules.closes(&path)
-            && counts(&path, closed)
-            && !named.iter().any(|(known, _)| *known == path)
+            && let Some(closed) = rules.closes(path)
+            && counts(path, closed)
+            && !named.iter().any(|(known, _)| known == path)
         {
-            named.push((path, closed));
+            named.push((path.to_owned(), closed));
             if named.len() == MOST_NAMED {
                 break;
             }
         }
     }
     if named.is_empty() && is_refused && failed {
-        return BlockedFiles {
-            lines: vec![MAYBE_BLOCKED_LINE.to_owned()],
-            outside: Vec::new(),
-        };
+        return vec![MAYBE_BLOCKED_LINE.to_owned()];
     }
-    let lines = named.iter().map(blocked_line).collect();
-    let outside = named
-        .into_iter()
-        .filter(|(_, closed)| *closed == ClosedPath::Outside)
-        .map(|(path, _)| path);
-    BlockedFiles {
-        lines,
-        outside: outside.collect(),
-    }
+    named.iter().map(blocked_line).collect()
 }
 
 fn blocked_line((path, closed): &(PathBuf, ClosedPath)) -> String {
@@ -126,17 +92,7 @@ fn blocked_line((path, closed): &(PathBuf, ClosedPath)) -> String {
     line.replace("{path}", &path.display().to_string())
 }
 
-/// Whether nothing in `command` goes to another folder, as far as its words tell.
-pub(crate) fn stays_in_its_folder(command: &str) -> bool {
-    let walk = walk_command(command);
-    let goes = |call: &Call| {
-        let program = call.words.first().and_then(Option::as_deref);
-        matches!(program, Some("cd" | "pushd" | "popd"))
-    };
-    walk.unreadable.is_empty() && !walk.calls.iter().any(goes)
-}
-
-/// The path, whole or from `../` on, that an error is about, from the text `before` and `after` the system's own
+/// The whole path that an error is about, from the text `before` and `after` the system's own
 /// words, or none when neither names one with a clear end. A program names the file just before
 /// those words or at the end of the line, and of two files the one it was making comes last.
 fn path_in<'a>(before: &'a str, after: &'a str) -> Option<&'a str> {
@@ -169,12 +125,11 @@ fn path_before(text: &str) -> Option<&str> {
     is_one_name.then_some(path)
 }
 
-/// Where the last path in `text` that is whole or begins with `../` starts, and the quote that ends it when one stands before it.
+/// Where the last whole path in `text` starts, and the quote that ends it when one stands before it.
 fn last_start(text: &str) -> Option<(usize, Option<char>)> {
     text.match_indices('/')
         .rev()
-        .map(|(at, _)| text[..at].strip_suffix("..").map_or(at, str::len))
-        .find_map(|at| match text[..at].chars().next_back() {
+        .find_map(|(at, _)| match text[..at].chars().next_back() {
             None => Some((at, None)),
             Some(quote @ ('\'' | '"' | '`')) => Some((at, Some(quote))),
             Some('‘') => Some((at, Some('’'))),
@@ -191,6 +146,7 @@ mod tests {
 
     fn rules() -> FileRules {
         FileRules {
+            pages: None,
             workspace: PathBuf::from("/no-such/work/shop"),
             workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/no-such/temp"),
@@ -206,7 +162,7 @@ mod tests {
     }
 
     fn lines(output: &str) -> Vec<String> {
-        blocked_files(output, true, None, &rules()).lines
+        blocked_files_lines(output, true, &rules())
     }
 
     #[test]
@@ -275,15 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_outside_the_writable_folders_leads_to_a_folder_to_ask_about() {
-        let error = "touch: /no-such/sam/x: Operation not permitted
-touch: /no-such/work/shop/.git/config: Operation not permitted";
-        let blocked = blocked_files(error, true, None, &rules());
-        assert_eq!(blocked.outside, [Path::new("/no-such/sam/x")]);
-        assert_eq!(blocked.lines.len(), 2);
-    }
-
-    #[test]
     fn a_file_a_command_may_write_is_not_named() {
         for path in [
             "/no-such/work/shop/x",
@@ -321,7 +268,7 @@ touch: /no-such/work/shop/.git/config: Operation not permitted";
                 assert_eq!(lines(&format!("cat: {path}: {words}")), [""; 0]);
             }
             assert_eq!(
-                blocked_files(&format!("cat: {hidden}: {words}"), true, None, &rules).lines,
+                blocked_files_lines(&format!("cat: {hidden}: {words}"), true, &rules),
                 [BLOCKED_HIDDEN_LINE.replace("{path}", &hidden)]
             );
         }
@@ -369,40 +316,9 @@ touch: /no-such/work/shop/.git/config: Operation not permitted";
     fn an_error_with_no_file_in_it_may_be_the_sandboxs_when_the_command_failed() {
         let error = "Caused by: Read-only file system (os error 30)";
         assert_eq!(lines(error), [MAYBE_BLOCKED_LINE]);
-        assert_eq!(blocked_files(error, false, None, &rules()).lines, [""; 0]);
+        assert_eq!(blocked_files_lines(error, false, &rules()), [""; 0]);
         assert_eq!(lines("make: Permission denied"), [""; 0]);
         let named = format!("{error}\nrm: /no-such/sam/x: Operation not permitted");
         assert_eq!(lines(&named), [outside("/no-such/sam/x")]);
-    }
-
-    #[test]
-    fn a_name_from_the_folder_above_counts_only_when_the_folder_is_known() {
-        let rules = rules();
-        for (error, path) in [
-            (
-                "bash: line 1: ../other/x.txt: Read-only file system",
-                "/no-such/work/other/x.txt",
-            ),
-            (
-                "cp: cannot create regular file '../../sam/a b': Read-only file system",
-                "/no-such/sam/a b",
-            ),
-        ] {
-            let named = blocked_files(error, true, Some(&rules.workspace), &rules);
-            assert_eq!(named.outside, [PathBuf::from(path)], "{error}");
-            let unknown = blocked_files(error, true, None, &rules);
-            assert_eq!(unknown.lines, [MAYBE_BLOCKED_LINE], "{error}");
-        }
-        let inside = "touch: src/../../other/x: Read-only file system";
-        let named = blocked_files(inside, true, Some(&rules.workspace), &rules);
-        assert_eq!(named.lines, [MAYBE_BLOCKED_LINE]);
-    }
-
-    #[test]
-    fn a_command_that_goes_elsewhere_or_can_not_be_read_stays_nowhere() {
-        assert!(stays_in_its_folder("make && echo x > ../other/x.txt"));
-        for command in ["cd src && make", "(pushd src; make)", "eval \"$BUILD\""] {
-            assert!(!stays_in_its_folder(command), "{command}");
-        }
     }
 }

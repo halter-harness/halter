@@ -1,10 +1,10 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
- ▸ ◫  view bill.pdf, page 1           ⧉
-   │  ✓ sent at 1385x866 in 0.2s
- ▸ ◫  view bill.pdf, page 2           ⧉
-   │  ✓ sent at 1385x866 in 0.2s
+   ┃  ◫  bar.png    sent at 1385x…
+ ▾ ◐  Looked at bill.pdf, page 1 and…
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
    │  Click it or press ⌃S to open it
    │  in your viewer
    ┆  waiting for the model, 2s
@@ -14,7 +14,7 @@
 
 
 
-
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 
 

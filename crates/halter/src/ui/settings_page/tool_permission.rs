@@ -160,7 +160,7 @@ fn freedom(word: ToolWord) -> u8 {
 fn runs_unasked(word: ToolWord, when_asked: WhenAsked) -> bool {
     match word {
         ToolWord::Free | ToolWord::Read => true,
-        ToolWord::Ask => matches!(when_asked, WhenAsked::Allow | WhenAsked::Bypass),
+        ToolWord::Ask => when_asked == WhenAsked::Allow,
         ToolWord::Off => false,
     }
 }
@@ -174,9 +174,6 @@ fn asks_nobody(when_asked: WhenAsked) -> Option<&'static str> {
             "This session allows every call that needs approval, so such a call runs without a \
              question.",
         ),
-        WhenAsked::Bypass => {
-            Some("This session is in bypass mode, so such a call runs without a question.")
-        }
         WhenAsked::Refuse => Some(
             "This session refuses every call that needs approval, so such a call never runs and \
              you aren't asked.",
@@ -261,8 +258,7 @@ impl SetTool {
     /// What a yes to it makes possible.
     pub(super) fn words(&self, policy: &Policy, in_force: &InForce) -> String {
         let SetTool { server, tool, .. } = self;
-        let always =
-            runs_unasked(ToolWord::Ask, in_force.when_asked) || self.word == ToolWord::Read;
+        let always = in_force.when_asked == WhenAsked::Allow || self.word == ToolWord::Read;
         let runs = if always {
             format!(
                 "The model can then call {tool} without asking you, also after it has read a web \
@@ -484,7 +480,6 @@ mod tests {
         };
         for (when_asked, words) in [
             (WhenAsked::Allow, "runs without a question."),
-            (WhenAsked::Bypass, "runs without a question."),
             (WhenAsked::Refuse, "never runs and you aren't asked."),
         ] {
             for word in [ToolWord::Ask, ToolWord::Free] {

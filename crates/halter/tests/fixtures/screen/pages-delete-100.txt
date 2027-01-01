@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Delete Three agents on one task set?
+
+      Its 2 versions go for good.
+      The file it was made from stays: /home/maya/shop/agents.md
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      y   delete it
+      n   keep it
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,16 +1,25 @@
-#!/bin/bash
-# Run the sessions of the reviewer's tests many times on a busy Mac and tell which events are slow.
-set -u
-bin=$(cargo test --locked -p halter-harness --test sandbox --no-run 2>&1 | sed -n 's/.*(\(.*\))/\1/p' | tail -1)
-case $bin in /*) ;; *) bin="$PWD/$bin";; esac
-ls -l "$bin"; cd crates/halter; mkdir -p /tmp/o
-export CARGO_MANIFEST_DIR=$PWD
-# One lane keeps the machine as busy as the whole suite does.
-( for i in 1 2 3; do "$bin" >/tmp/o/all.$i 2>&1; done ) &
-for l in 1 2; do ( for i in $(seq 1 60); do "$bin" a_host_that_a_job_was_refused --nocapture --test-threads 2 > /tmp/o/$l.$i 2>&1; done ) & done
-wait
-grep -h "test result" /tmp/o/* | cut -c1-60 | sort | uniq -c
-grep -h "FAILED" /tmp/o/* | sort | uniq -c
-grep -h "^SLOW" /tmp/o/* | cut -c1-420 | head -30
-f=$(grep -l HUNG /tmp/o/* | head -1); [ -n "$f" ] && cut -c1-400 "$f" | tail -40
-true
+#!/usr/bin/env bash
+# Repeats the core's unit tests with the memory test of the file reader as it is on main and changed.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+file=crates/halter-core/src/file_reader.rs
+build() { cargo test -p halter-core --lib --locked --no-run --message-format=json 2>/dev/null | python3 -c '
+import sys,json
+for l in sys.stdin:
+    d=json.loads(l)
+    if d.get("executable") and d["target"]["name"]=="halter_core": print(d["executable"])' | tail -1; }
+cp "$(build)" /tmp/changed
+git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD -- $file && touch $file
+cp "$(build)" /tmp/before
+test=file_reader::tests::a_reader_that_uses_more_memory_than_it_may_is_stopped
+cd crates/halter-core
+run() { # name number
+  start=$(date +%s)
+  perl -e 'alarm 120; exec @ARGV' "/tmp/$1" > "/tmp/$1-$2.log" 2>&1; code=$?
+  echo "$1 $2 exit $code $(( $(date +%s) - start ))s $(grep -c "^test $test .*ok" "/tmp/$1-$2.log") $(grep -E '^test .*FAILED|panicked' "/tmp/$1-$2.log" | cut -c1-150 | tr '\n' ';')"
+}
+for i in $(seq 1 20); do
+  for name in before changed; do
+    run $name $i-a & run $name $i-b & run $name $i-c & wait
+  done
+done

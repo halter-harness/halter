@@ -2,8 +2,8 @@
 //! one call against it.
 
 use crate::approval::Effect;
-use crate::database_wipe::{CallText, DatabaseCall, database_call};
-use crate::http_delete::{CURL, http_delete};
+use crate::database_wipe::{CallText, DatabaseCall, client_options, database_call};
+use crate::http_delete::{CURL, HTTPIE, WGET, http_delete};
 use crate::tool_arguments::{BOTH_READINGS, ValueOptions, first_positional, long_name, readings};
 use crate::wrapper_command::{Word, program_name};
 
@@ -107,6 +107,11 @@ pub(crate) fn options_of(program: &str) -> ValueOptions {
         "gh" => GH,
         "git" => GIT,
         "curl" => CURL,
+        "wget" => WGET,
+        "http" => HTTPIE,
+        "dropdb" | "mariadb" | "mongosh" | "mysql" | "psql" | "redis-cli" => {
+            client_options(program)
+        }
         _ => ValueOptions {
             short: "",
             long: &[],

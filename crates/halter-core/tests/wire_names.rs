@@ -12,8 +12,6 @@ use halter_core::event::{CalledServer, EndReason, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
 use halter_core::network_use::HostRefusal;
-use halter_core::push::look::{KeyPlace, LeftOut};
-use halter_core::push::push_facts::{Erased, PushFacts};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
@@ -22,38 +20,6 @@ use serde_json::{Value, json};
 
 fn written<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("the record's types hold only plain JSON values")
-}
-
-/// A push that has something in each of its facts.
-fn made_up_push() -> PushFacts {
-    PushFacts {
-        repository: "acme/shop".to_owned(),
-        branch: "fix".to_owned(),
-        commit: "2".repeat(40),
-        commits: 1,
-        titles: vec!["Fix the total".to_owned()],
-        is_new_branch: true,
-        is_main_branch: false,
-        is_other_repository: false,
-        ci_files: vec![".github/workflows/test.yml".to_owned()],
-        may_hold_keys: vec![KeyPlace {
-            place: "a.txt".to_owned(),
-            what: "a GitHub token".to_owned(),
-        }],
-        not_searched: vec!["b.bin".to_owned()],
-        lfs_pointers: 0,
-        left_out: LeftOut {
-            ci_files: 4,
-            may_hold_keys: 5,
-            not_searched: 6,
-        },
-        erases: Some(Erased {
-            commits: 1,
-            titles: vec!["Add the cart".to_owned()],
-            others: vec!["ana".to_owned()],
-            without_author: 1,
-        }),
-    }
 }
 
 #[test]
@@ -345,15 +311,13 @@ fn answer_settings_have_their_written_names() {
         (WhenAsked::Refuse, "refuse"),
         (WhenAsked::Review, "review"),
         (WhenAsked::Allow, "allow"),
-        (WhenAsked::Bypass, "bypass"),
     ] {
         match setting {
             WhenAsked::Ask
             | WhenAsked::Wait
             | WhenAsked::Refuse
             | WhenAsked::Review
-            | WhenAsked::Allow
-            | WhenAsked::Bypass => {}
+            | WhenAsked::Allow => {}
         }
         assert_eq!(written(&setting), json!(name));
     }
@@ -426,11 +390,7 @@ fn findings_are_written_under_finding_with_their_details() {
             Finding::AddressNotGiven,
             json!({"finding": "address_not_given"}),
         ),
-        (
-            Finding::CopiesOut { opens: None },
-            json!({"finding": "copies_out"}),
-        ),
-        (Finding::RunsOutside, json!({"finding": "runs_outside"})),
+        (Finding::CopiesOut, json!({"finding": "copies_out"})),
         (
             Finding::RepeatsUnanswered {
                 started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
@@ -450,27 +410,13 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::GrantAfterOutsideText { .. }
             | Finding::SearchNotChosen
             | Finding::AddressNotGiven
-            | Finding::CopiesOut { .. }
-            | Finding::Pushes(_)
-            | Finding::Installs { .. }
-            | Finding::RunsOutside
+            | Finding::CopiesOut
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);
         let read: Finding = serde_json::from_value(expected).unwrap();
         assert_eq!(read, finding);
     }
-}
-
-#[test]
-fn an_install_is_written_with_its_plan() {
-    let finding = Finding::Installs {
-        plan: vec!["ripgrep 15.1.0".to_owned()],
-    };
-    let expected = json!({"finding": "installs", "plan": ["ripgrep 15.1.0"]});
-    assert_eq!(written(&finding), expected);
-    let read: Finding = serde_json::from_value(expected).unwrap();
-    assert_eq!(read, finding);
 }
 
 #[test]
@@ -525,17 +471,6 @@ fn unreadable_reasons_have_their_written_names() {
 }
 
 #[test]
-fn a_copy_names_the_folder_that_can_be_opened_instead() {
-    let finding = Finding::CopiesOut {
-        opens: Some("/home/user/Desktop".to_owned()),
-    };
-    assert_eq!(
-        written(&finding),
-        json!({"finding": "copies_out", "opens": "/home/user/Desktop"})
-    );
-}
-
-#[test]
 fn questions_are_written_under_kind() {
     let hosts = Question::Hosts {
         hosts: vec!["cdn.example.org".to_owned()],
@@ -543,20 +478,6 @@ fn questions_are_written_under_kind() {
     assert_eq!(
         written(&hosts),
         json!({"kind": "hosts", "hosts": ["cdn.example.org"]})
-    );
-    let keys = Question::Keys {
-        names: vec!["DEPLOY_TOKEN".to_owned()],
-    };
-    assert_eq!(
-        written(&keys),
-        json!({"kind": "keys", "names": ["DEPLOY_TOKEN"]})
-    );
-    let folder = Question::Folder {
-        folder: "/home/user/Desktop".to_owned(),
-    };
-    assert_eq!(
-        written(&folder),
-        json!({"kind": "folder", "folder": "/home/user/Desktop"})
     );
     let command = Question::Command {
         findings: Vec::new(),
@@ -598,11 +519,7 @@ fn questions_are_written_under_kind() {
             "findings": [{"finding": "tool_asks"}]})
     );
     match command {
-        Question::Command { .. }
-        | Question::Keys { .. }
-        | Question::Hosts { .. }
-        | Question::Folder { .. }
-        | Question::ToolCall { .. } => {}
+        Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => {}
     }
 }
 
@@ -611,7 +528,6 @@ fn review_answers_are_written_under_answer() {
     for (answer, expected) in [
         (ReviewAnswer::Allow, json!({"answer": "allow"})),
         (ReviewAnswer::Deny, json!({"answer": "deny"})),
-        (ReviewAnswer::AsksUser, json!({"answer": "asks_user"})),
         (
             ReviewAnswer::None {
                 reason: NoAnswerReason::TimedOut,
@@ -652,7 +568,6 @@ fn review_answers_are_written_under_answer() {
         match answer {
             ReviewAnswer::Allow
             | ReviewAnswer::Deny
-            | ReviewAnswer::AsksUser
             | ReviewAnswer::None {
                 reason:
                     NoAnswerReason::TimedOut
@@ -681,20 +596,20 @@ fn decisions_and_who_decided_have_their_written_names() {
     for (decided_by, name) in [
         (DecidedBy::Person, "person"),
         (DecidedBy::Editor, "editor"),
+        (DecidedBy::Unanswered, "unanswered"),
         (DecidedBy::Reviewer, "reviewer"),
         (DecidedBy::RefuseSetting, "refuse_setting"),
         (DecidedBy::AllowSetting, "allow_setting"),
-        (DecidedBy::BypassSetting, "bypass_setting"),
         (DecidedBy::ResumeFlag, "resume_flag"),
         (DecidedBy::Cancel, "cancel"),
     ] {
         match decided_by {
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
-            | DecidedBy::BypassSetting
             | DecidedBy::ResumeFlag
             | DecidedBy::Cancel => {}
         }
@@ -788,30 +703,4 @@ fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
             ending
         );
     }
-}
-
-#[test]
-fn a_push_is_written_with_each_fact_that_the_user_is_shown() {
-    let finding = Finding::Pushes(Box::new(made_up_push()));
-    let written = serde_json::to_value(&finding).unwrap();
-    assert_eq!(
-        written,
-        json!({
-            "finding": "pushes", "repository": "acme/shop", "branch": "fix",
-            "commit": "2222222222222222222222222222222222222222", "commits": 1,
-            "titles": ["Fix the total"], "is_new_branch": true, "is_main_branch": false,
-            "ci_files": [".github/workflows/test.yml"],
-            "may_hold_keys": [{"place": "a.txt", "what": "a GitHub token"}],
-            "not_searched": ["b.bin"], "lfs_pointers": 0,
-            "left_out": {"ci_files": 4, "may_hold_keys": 5, "not_searched": 6},
-            "erases": {"commits": 1, "titles": ["Add the cart"], "others": ["ana"], "without_author": 1}
-        })
-    );
-    assert_eq!(serde_json::from_value::<Finding>(written).unwrap(), finding);
-    let plain = PushFacts {
-        erases: None,
-        ..made_up_push()
-    };
-    let written = serde_json::to_value(plain).unwrap();
-    assert_eq!(written.get("erases"), None);
 }

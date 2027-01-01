@@ -263,10 +263,7 @@ fn switched_to(word: ToolWord) -> Option<Decision> {
 fn asks_about_the_search(question: &Question) -> bool {
     match question {
         Question::ToolCall { findings, .. } => findings.contains(&Finding::SearchNotChosen),
-        Question::Command { .. }
-        | Question::Keys { .. }
-        | Question::Hosts { .. }
-        | Question::Folder { .. } => false,
+        Question::Command { .. } | Question::Hosts { .. } => false,
     }
 }
 
@@ -274,10 +271,10 @@ fn asks_about_the_search(question: &Question) -> bool {
 fn is_the_users(decided_by: DecidedBy) -> bool {
     match decided_by {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
-        DecidedBy::Reviewer
+        DecidedBy::Unanswered
+        | DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
-        | DecidedBy::BypassSetting
         | DecidedBy::Cancel => false,
     }
 }
@@ -348,7 +345,6 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
-            pasted: Vec::new(),
         }
     }
 
@@ -409,7 +405,6 @@ mod tests {
                 prompt: 1,
                 text: "and later.example/notes".to_owned(),
                 attached: Vec::new(),
-                pasted: Vec::new(),
             },
             found(
                 "https://found.example/a",

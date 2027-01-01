@@ -28,6 +28,7 @@ use crate::text_log::shown;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
+use crate::ui::comment_rows::in_one_line;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
@@ -35,14 +36,14 @@ use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::helpers_page::HelpersPage;
 use crate::ui::inspection_page::InspectionPage;
 use crate::ui::item_lines::{
-    ItemLook, MARGIN, TEXT_START, display_width, dollars, duration, most_columns, pieces, plain,
-    wrap,
+    ItemLook, MARGIN, ShownHeading, TEXT_START, display_width, dollars, duration, most_columns,
+    pieces, plain, wrap,
 };
 use crate::ui::items::RowsInSight;
 use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
-use crate::ui::layout::{Layout, PictureHint, Spacing, View};
+use crate::ui::layout::{Detail, Layout, PictureHint, Spacing};
 use crate::ui::listed_helpers::role_name;
 use crate::ui::mode_switch::who_answers_now;
 use crate::ui::model_facts::{ModelFacts, price_of_a_cache_miss};
@@ -50,6 +51,7 @@ use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::named_rows::{Reader, named_rows};
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
+use crate::ui::pages_page::PagesPage;
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
 use crate::ui::selection::{ScreenText, Spot};
@@ -57,8 +59,7 @@ use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{
-    Activity, CHECK_RUNS, ConversationView, CopyRow, DISCLOSURE_COLUMN, Page, PictureRow, State,
-    StepRow,
+    Activity, CHECK_RUNS, ConversationView, CopyRow, HeadingRow, Page, PictureRow, State,
 };
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
@@ -189,7 +190,7 @@ fn draw_everything(
         .as_mut()
         .and_then(|cut_off| cut_off.shown_at.take());
     if is_too_small(area) {
-        state.hide_step_rows();
+        state.hide_heading_rows();
         ask_for_a_bigger_window(buffer, theme);
         return 0..0;
     }
@@ -201,7 +202,7 @@ fn draw_everything(
         &header(facts, state.model(&facts.model), width, theme),
     );
     if state.page.is_some() {
-        state.hide_step_rows();
+        state.hide_heading_rows();
         draw_page(frame, state, facts, now, look);
         return 0..0;
     }
@@ -254,22 +255,48 @@ fn draw_everything(
         Some(PictureRow { row, picture })
     });
     state.set_picture_rows(picture_rows.collect());
-    let mut steps = Vec::new();
-    if state.clicks {
-        for (line, item, view) in sight.disclosures {
-            if let Some(row) = shown_row(conversation, 0, line) {
-                let arrow = if view == View::Full { "▾" } else { "▸" };
-                buffer.set_string(DISCLOSURE_COLUMN, row, arrow, Style::new().fg(theme.faint));
-                steps.push(StepRow { row, item });
-            }
+    let chosen = state.chosen_row();
+    let mut headings = Vec::new();
+    for heading in sight.headings {
+        if let Some(row) = shown_row(conversation, 0, heading.row) {
+            draw_arrow(buffer, row, &heading, chosen == Some(heading.opens), theme);
+            headings.push(HeadingRow {
+                row,
+                column: heading.column,
+                opens: heading.opens,
+            });
         }
     }
-    state.set_step_rows(steps);
+    if !state.clicks {
+        headings.clear();
+    }
+    state.set_heading_rows(headings);
     note_drawn(state, bar_seen_since, now);
     draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
     let status = status_line(state, facts, now, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
+}
+
+/// Draws the arrow of `heading` on the screen's row `row`, or the mark of the row that is chosen.
+fn draw_arrow(
+    buffer: &mut Buffer,
+    row: u16,
+    heading: &ShownHeading,
+    is_chosen: bool,
+    theme: &Theme,
+) {
+    let (arrow, style) = match heading.detail {
+        _ if is_chosen => {
+            let line = Rect::new(0, row, buffer.area.width, 1);
+            buffer.set_style(line, Style::new().bg(theme.chosen_fill));
+            let bold = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
+            (marks::CHOSEN, bold)
+        }
+        Detail::Open => ("▾", Style::new().fg(theme.faint)),
+        Detail::Closed => ("▸", Style::new().fg(theme.faint)),
+    };
+    buffer.set_string(heading.column, row, arrow, style);
 }
 
 /// The rows of the conversation, or of the start page before there is one, that a place of `width`
@@ -293,6 +320,7 @@ fn rows_in_sight(
                 view: state.view,
                 spacing,
                 picture_hint,
+                page_key: Some(look.keys.open_picture),
             },
             theme: look.theme,
         };
@@ -539,6 +567,7 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
             | Page::Jobs(_)
             | Page::Helpers(_)
             | Page::Report(_)
+            | Page::Pages(_)
             | Page::Inspection(_),
         )
         | None => {}
@@ -601,6 +630,26 @@ fn inspection_page(
     let (lines, chosen, heading) = page.lines(usize::from(area.width), &look.theme);
     *in_sight = Some((chosen, heading));
     let foot = foot_keys(&page.keys(&look.keys), area, &look.theme);
+    (lines.into(), foot)
+}
+
+/// The lines of the page with the project's pages, the keys at its foot and, in `in_sight`, the chosen
+/// row.
+fn pages_page(
+    page: &PagesPage,
+    in_sight: &mut Option<(Range<usize>, usize)>,
+    now: Timestamp,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let (lines, chosen, heading) = page.lines(now, usize::from(area.width), &look.theme);
+    *in_sight = Some((chosen, heading));
+    let keys = if area.height < ROOM_FOR_SENTENCES.1 {
+        page.short_keys(&look.keys)
+    } else {
+        page.keys(&look.keys)
+    };
+    let foot = foot_keys(&keys, area, &look.theme);
     (lines.into(), foot)
 }
 
@@ -685,6 +734,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Inspection(page)) => inspection_page(page, &mut in_sight, area, look),
+        Some(Page::Pages(page)) => pages_page(page, &mut in_sight, now, area, look),
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
             copy_lines = command;
@@ -1253,7 +1303,6 @@ fn question_lines(
         after.extend(wrap(text, width));
     }
     let mut keys = vec![question.allow_key()];
-    keys.extend(question.open_key());
     keys.extend(question.other_keys());
     let heading = wrap(&question.first_line, width);
     // An empty row goes before the command, before why it was stopped and before the keys.
@@ -1344,15 +1393,14 @@ fn tight_question_lines(
     room: usize,
     theme: &Theme,
 ) -> QuestionView {
-    let with_the_others = |first: KeyHint, second: Option<KeyHint>| {
+    let with_the_others = |first: KeyHint| {
         let mut keys = vec![first];
-        keys.extend(second);
         keys.extend(question.other_keys());
         side_by_side(&keys, width, theme)
     };
-    let answer_keys = with_the_others(question.allow_key(), question.open_key());
-    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"), None);
-    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"), None);
+    let answer_keys = with_the_others(question.allow_key());
+    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"));
+    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"));
     // The rows the keys take are set aside first, whichever keys end up shown, so keys in two
     // rows never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
@@ -1440,13 +1488,8 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command
-        | Asking::ToolCall
-        | Asking::Address
-        | Asking::Copy
-        | Asking::Push
-        | Asking::Install => theme.red,
-        Asking::Keys | Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
+        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy => theme.red,
+        Asking::Hosts | Asking::Search => theme.green,
     }
 }
 
@@ -1474,6 +1517,8 @@ fn draw_writing(
         // A question waits for the user: red for a command the gate stopped, green for hosts
         // the proxy refused.
         _ if let Some(question) = &state.question => question_colour(question, theme),
+        // The keys go to the conversation.
+        _ if state.chosen_row().is_some() => theme.rail,
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
@@ -1527,7 +1572,12 @@ fn draw_writing(
         put_in_writing_area(buffer, text, lines);
         return;
     }
-    let cursor = cursor_style(theme);
+    // No cursor shows while the keys go to the conversation.
+    let cursor = if state.chosen_row().is_some() {
+        fill
+    } else {
+        cursor_style(theme)
+    };
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
         buffer.set_string(text.x, text.y, " ", cursor);
@@ -1566,10 +1616,18 @@ fn cursor_style(theme: &Theme) -> Style {
 /// What an empty writing area says where its width has room for all of it.
 const NEW_PROMPT: &str = "Type what you want done, or @ to add a file";
 const NEXT_PROMPT: &str = "Type what you want done next, or @ to add a file";
+const BACK_TO_TYPING: &str = "Press esc to go back to typing";
 
 /// What an empty writing area of `width` columns is for at this moment.
 fn placeholder(state: &State, width: usize) -> &'static str {
     let fits = |words: &str| display_width(words) < width;
+    if state.chosen_row().is_some() {
+        return if fits(BACK_TO_TYPING) {
+            BACK_TO_TYPING
+        } else {
+            "Press esc to type"
+        };
+    }
     match (state.activity, state.has_conversation()) {
         (Activity::Idle | Activity::CutOff, false) if fits(NEW_PROMPT) => NEW_PROMPT,
         (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
@@ -1608,7 +1666,7 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
             ]));
             break;
         }
-        let first_line = plain(message.text.lines().next().unwrap_or_default());
+        let first_line = in_one_line(&message.text);
         let room = width.saturating_sub(TEXT_START + MARGIN + display_width(when) + 2);
         let text = cut(&first_line, room.max(1));
         let gap =
@@ -1652,7 +1710,8 @@ impl StatusWords {
 fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
-        Page::Rewind(_) | Page::Notes(_) => ("close", false),
+        Page::Pages(page) if page.is_in_a_step() => ("go back", false),
+        Page::Rewind(_) | Page::Notes(_) | Page::Pages(_) => ("close", false),
         Page::Models(page) => (page.escape(), false),
         Page::Switch(page) => {
             return vec![KeyHint::new(keys.escape, page.escape())];
@@ -1670,6 +1729,44 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         hints.push(KeyHint::new("↑ ↓", "scroll"));
     }
     hints
+}
+
+/// The keys for the chosen row, where `detail` says whether it is open. The way out comes first, so
+/// that it always has room.
+fn keys_at_a_row(detail: Detail, keys: &KeyNames) -> [KeyHint; 4] {
+    let opens = match detail {
+        Detail::Closed => "open",
+        Detail::Open => "close",
+    };
+    [
+        KeyHint::new(keys.escape, "type"),
+        KeyHint::new(keys.send, opens),
+        KeyHint::new("↑ ↓", "choose"),
+        KeyHint::new("c", "copy"),
+    ]
+}
+
+/// The keys that open parts of the conversation, once there is something to open.
+fn opening_keys(state: &State, keys: &KeyNames) -> Vec<KeyHint> {
+    if state.items.headings().next().is_none() {
+        return Vec::new();
+    }
+    vec![
+        KeyHint::new("tab", "open"),
+        KeyHint::new(keys.view, "detail"),
+    ]
+}
+
+/// What the keys that scroll a question for `asking` do.
+fn more_of(asking: Asking) -> &'static str {
+    match asking {
+        Asking::Command => "show more of the command",
+        Asking::ToolCall => "show more of the arguments",
+        Asking::Hosts => "show more of the hosts",
+        Asking::Search => "show more of the search",
+        Asking::Address => "show more of the address",
+        Asking::Copy => "show more of the paths",
+    }
 }
 
 /// What the left of the status line has at `now`, where all of the line is `width` columns wide.
@@ -1692,6 +1789,7 @@ fn status_words(
         }
     };
     let escape = |does: &str| KeyHint::new(keys.escape, does);
+    let opening = opening_keys(state, keys);
     if state.quit_armed {
         return StatusWords::Said(format!("Press {} again to quit.", keys.stop));
     }
@@ -1712,11 +1810,15 @@ fn status_words(
     StatusWords::Keys(if let Some(question) = &state.question {
         let mut keys = vec![stop()];
         if question.scrolls {
-            keys.insert(0, KeyHint::new("↑ ↓", question.more()));
+            keys.insert(0, KeyHint::new("↑ ↓", more_of(question.asking)));
         }
         keys
     } else if let Some(page) = &state.page {
         page_keys(page, state.page_fits, keys)
+    } else if let Some(chosen) = state.chosen_row() {
+        let stop = state.runs().then(stop);
+        let at_the_row = keys_at_a_row(state.items.detail_of(chosen, state.view), keys);
+        stop.into_iter().chain(at_the_row).collect()
     } else if state.file_list().is_some_and(|(rows, _)| !rows.is_empty()) {
         vec![KeyHint::new("↑ ↓", "choose"), send("add"), escape("close")]
     } else if !state.command_list().0.is_empty() {
@@ -1724,19 +1826,11 @@ fn status_words(
     } else if state.typing_command() {
         vec![send("run"), escape("clear")]
     } else if state.scrolled_to.is_some() {
-        vec![KeyHint::new(keys.newest, "go to the newest line")]
+        let newest = KeyHint::new(keys.newest, "go to the newest line");
+        let stop = state.runs().then(stop);
+        stop.into_iter().chain([newest]).collect()
     } else if let Some(wait) = &state.model_wait {
         return StatusWords::Said(wait.words(now, &facts.time_zone, keys, width));
-    } else if state.view != View::Folded {
-        let view = match state.view {
-            View::Full => "show less",
-            View::Outline | View::Folded => "show more",
-        };
-        let then = match state.activity {
-            Activity::Idle | Activity::CutOff => scroll(),
-            Activity::Waiting(..) | Activity::Working => stop(),
-        };
-        vec![KeyHint::new(keys.view, view), then, all_keys()]
     } else if let Some(progress) = state.storing {
         return StatusWords::Said(format!(
             "Saving your files: {} of {} so far.",
@@ -1749,12 +1843,15 @@ fn status_words(
             Activity::Idle if state.waits_for_notes() => {
                 vec![escape("stay with this model"), all_keys()]
             }
-            Activity::Idle => vec![
-                send(or_read("send")),
-                all_keys(),
-                KeyHint::new("/", "commands"),
-                KeyHint::new(keys.new_line, "new line"),
-            ],
+            Activity::Idle => {
+                let commands = KeyHint::new("/", "commands");
+                let rest = [
+                    all_keys(),
+                    commands,
+                    KeyHint::new(keys.new_line, "new line"),
+                ];
+                [vec![send(or_read("send"))], opening, rest.to_vec()].concat()
+            }
             Activity::Waiting(..) | Activity::Working if let Some(calls) = state.inspecting => {
                 let noun = if calls == 1 { "call" } else { "calls" };
                 let stops = format!("{} twice", keys.escape);
@@ -1768,7 +1865,8 @@ fn status_words(
                 });
             }
             Activity::Waiting(..) | Activity::Working => {
-                vec![stop(), send(or_read("add a message")), all_keys()]
+                let rest = vec![send(or_read("add a message")), all_keys()];
+                [vec![stop()], opening, rest].concat()
             }
         }
     })
@@ -1793,9 +1891,9 @@ fn status_line(
     if let Some(helpers) = helpers_part(&state.helpers_running, theme) {
         parts.insert(0, helpers);
     }
-    if let Some(mode) = mode_part(who_answers_now(state, &facts.in_force), theme) {
+    if who_answers_now(state, &facts.in_force) == WhenAsked::Review {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
-        parts.insert(before_the_cost, mode);
+        parts.insert(before_the_cost, allow_mode_part(theme));
     }
     if let Some(said) = state.check_said {
         let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
@@ -1869,8 +1967,6 @@ enum Shows {
     Check,
     AllowMode,
     Cost,
-    /// It must not be forgotten that nobody is asked, so this goes last.
-    BypassMode,
 }
 
 /// One part of the meter.
@@ -1921,16 +2017,11 @@ fn helpers_part(running: &[HelperRole], theme: &Theme) -> Option<MeterPart> {
     Some(MeterPart::new(Shows::Helpers, spans))
 }
 
-/// The mode, where the reviewer model answers for the user or nobody is asked. Without this part they
-/// answer themselves, unless an older flag said otherwise as the session began.
-fn mode_part(when_asked: WhenAsked, theme: &Theme) -> Option<MeterPart> {
-    let (shows, words, colour) = match when_asked {
-        WhenAsked::Review => (Shows::AllowMode, "allow mode", theme.amber),
-        WhenAsked::Bypass => (Shows::BypassMode, "bypass mode", theme.red),
-        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return None,
-    };
-    let spans = vec![Span::styled(words, Style::new().fg(colour))];
-    Some(MeterPart::new(shows, spans))
+/// That the reviewer model answers for the user. Without this part they answer themselves, unless an
+/// older flag said otherwise as the session began.
+fn allow_mode_part(theme: &Theme) -> MeterPart {
+    let spans = vec![Span::styled("allow mode", Style::new().fg(theme.amber))];
+    MeterPart::new(Shows::AllowMode, spans)
 }
 
 /// What the last run of the user's check said of the work.
@@ -2097,7 +2188,6 @@ pub(crate) mod tests {
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
     use crate::ui::model_wait::ModelWait;
-    use crate::ui::push_question::tests::{plain_push, risky_push};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -2127,15 +2217,18 @@ pub(crate) mod tests {
     use crate::ui::glyphs::Glyphs;
     use crate::ui::item_lines::tests::LAID_OUT;
     use crate::ui::key_names::MAC;
+    use crate::ui::layout::{Heading, View};
     use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::model_page::BesideTheAdvisor;
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
+    use crate::ui::pages_page::tests::{here, made_up_pages};
+    use crate::ui::pages_page::{Copy, Edited, PagesAsk, WayIn};
     use crate::ui::sample::{
-        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
-        inspection, job_ended, job_exit, job_started, line, own_call_started, prompt_ended,
-        prompt_started, reply, reply_with_calls, search_started, session_of, session_started,
-        session_started_in, turn_started, two_faults,
+        a_long_conversation, a_run_of_three_parts, call_finished, changed_to, command_started,
+        delta, edit_started, inspection, job_ended, job_exit, job_started, line, own_call_started,
+        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_of,
+        session_started, session_started_in, turn_started, two_faults,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -2143,6 +2236,7 @@ pub(crate) mod tests {
     use crate::ui::settings_page::tests::{file as policy_file, in_force};
     use crate::ui::state::{Action, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
+    use crate::ui::to_open::ToOpen;
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -2151,6 +2245,8 @@ pub(crate) mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
+    use halter_core::page_comments::{PageComment, PageComments};
+    use halter_core::page_store::PageList;
     use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -2205,15 +2301,10 @@ pub(crate) mod tests {
     }
 
     fn drawn(state: &mut State, width: u16, height: u16, now: &str) -> Buffer {
-        drawn_by(state, &facts(), width, height, now)
-    }
-
-    /// `state` drawn in a session that goes by `facts`.
-    fn drawn_by(state: &mut State, facts: &Facts, width: u16, height: u16, now: &str) -> Buffer {
         let mut terminal =
             Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
         terminal
-            .draw(|frame| draw(frame, state, facts, &LOOK.keys, at(now)))
+            .draw(|frame| draw(frame, state, &facts(), &LOOK.keys, at(now)))
             .expect("a test backend never fails");
         terminal.backend().buffer().clone()
     }
@@ -2711,7 +2802,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_status_line_tells_of_a_wait_for_the_model_in_every_view() {
-        for view in [View::Folded, View::Full, View::Outline] {
+        for view in [View::Summary, View::Steps, View::Full] {
             let mut state = finished();
             state.view = view;
             state.model_wait = Some(ModelWait {
@@ -3310,6 +3401,7 @@ pub(crate) mod tests {
     fn a_run_scrolled_up_a_page_shows_earlier_steps_and_how_to_get_back() {
         let folder = Folder::new("scrolled");
         let mut state = finished_run(&folder);
+        state.view = View::Steps;
         drawn(&mut state, 100, 14, "00:50.000");
 
         state.take_key(KeyEvent::from(KeyCode::PageUp));
@@ -3554,13 +3646,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_icon_beside_a_prompt_a_reply_or_a_command_copies_it_in_any_view() {
+    fn the_icon_beside_a_prompt_a_reply_or_a_command_copies_it() {
         let folder = Folder::new("icons");
         let mut state = finished_run(&folder);
-        for view_keys in [0, 2] {
-            for _ in 0..view_keys {
-                state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-            }
+        for view in [View::Steps, View::Full] {
+            state.view = view;
             let screen = text(&drawn(&mut state, 100, 46, "00:50.000"));
             for (words, copied, what) in [
                 ("fix the failing", "fix the failing date test", "the prompt"),
@@ -3610,6 +3700,15 @@ pub(crate) mod tests {
         u16::try_from(row.unwrap_or_else(|| panic!("no row with {words}:\n{screen}"))).unwrap()
     }
 
+    /// Where the arrow is in the row with these `words`.
+    fn arrow_at(screen: &str, words: &str) -> (u16, u16) {
+        let row = row_with(screen, words);
+        let line = screen.lines().nth(usize::from(row)).unwrap_or_default();
+        let column = line.chars().position(|mark| matches!(mark, '▸' | '▾'));
+        let column = column.unwrap_or_else(|| panic!("no arrow beside {words}:\n{screen}"));
+        (u16::try_from(column).unwrap(), row)
+    }
+
     fn click_step(state: &mut State, (column, row): (u16, u16), ms: i64) {
         let left = MouseButton::Left;
         state.take_mouse(mouse(MouseEventKind::Down(left), column, row), at_ms(ms));
@@ -3620,27 +3719,24 @@ pub(crate) mod tests {
     fn clicking_a_command_or_edit_only_opens_that_step() {
         let folder = Folder::new("disclosure");
         let mut state = finished_run(&folder);
+        state.view = View::Steps;
         let screen = |state: &mut State| text(&drawn(state, 100, 35, "00:50.000"));
         let before = screen(&mut state);
-        let test_row = row_with(&before, "python3 -m pytest tests/test_dates.py");
+        let test = arrow_at(&before, "python3 -m pytest tests/test_dates.py");
         assert!(!before.contains("AssertionError"));
         assert!(!before.contains("if day >"));
-        click_step(&mut state, (DISCLOSURE_COLUMN, test_row), 0);
+        click_step(&mut state, test, 0);
         let opened = screen(&mut state);
         assert!(opened.contains("AssertionError"), "{opened}");
         assert!(!opened.contains("   │  ......"), "{opened}");
         assert!(!opened.contains("if day >"), "{opened}");
         assert!(opened.lines().any(|line| line.contains("▾ $")), "{opened}");
-        assert_eq!(state.view, View::Folded);
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&opened, "▾ $")),
-            100,
-        );
+        assert_eq!(state.view, View::Steps);
+        click_step(&mut state, arrow_at(&opened, "▾ $"), 100);
         let closed = screen(&mut state);
         assert!(!closed.contains("▾ $"), "{closed}");
 
-        let edit = row_with(&closed, "±  src/dates.py");
+        let edit = row_with(&closed, "± src/dates.py");
         click_step(&mut state, (10, edit), 200);
         assert!(state.time_passed(at_ms(800)));
         let edited = screen(&mut state);
@@ -3651,6 +3747,7 @@ pub(crate) mod tests {
 
     fn helper_and_job() -> State {
         let mut state = State::new();
+        state.view = View::Steps;
         let helper = own_call_started(
             2,
             "00:01.000",
@@ -3711,27 +3808,22 @@ pub(crate) mod tests {
             assert!(!brief.contains(hidden), "{brief}");
         }
         let job_end = row_with(&brief, "job exited with code 101");
+        let line = brief.lines().nth(usize::from(job_end)).unwrap();
+        let mark = line.chars().position(|mark| mark == '✗').unwrap();
+        let buffer = drawn(&mut state, 80, 26, "00:07.000");
         assert_eq!(
-            colour_at(&drawn(&mut state, 80, 26, "00:07.000"), 6, job_end).0,
+            colour_at(&buffer, u16::try_from(mark).unwrap(), job_end).0,
             DARK.red
         );
-        let job = row_with(&brief, "Wait for job 17");
-        click_step(&mut state, (DISCLOSURE_COLUMN, job), 0);
+        let job = arrow_at(&brief, "Wait for job 17");
+        click_step(&mut state, job, 0);
         let open = screen(&mut state);
         assert!(open.contains("JOB-OUTPUT-DETAIL"), "{open}");
         assert!(!open.contains("HELPER-QUESTION-DETAIL"), "{open}");
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&open, "Wait for job 17")),
-            100,
-        );
+        click_step(&mut state, arrow_at(&open, "Wait for job 17"), 100);
         let closed = screen(&mut state);
         assert!(!closed.contains("JOB-OUTPUT-DETAIL"), "{closed}");
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&closed, "explore")),
-            200,
-        );
+        click_step(&mut state, arrow_at(&closed, "◇ explore"), 200);
         let open = screen(&mut state);
         assert!(
             open.contains("HELPER-QUESTION-DETAIL") && open.contains("HELPER-ANSWER-DETAIL"),
@@ -3744,7 +3836,7 @@ pub(crate) mod tests {
     fn two_quick_clicks_on_different_headings_open_both_steps() {
         let mut state = helper_and_job();
         let brief = text(&drawn(&mut state, 80, 26, "00:07.000"));
-        click_step(&mut state, (7, row_with(&brief, "explore")), 0);
+        click_step(&mut state, (7, row_with(&brief, "◇ explore")), 0);
         click_step(&mut state, (7, row_with(&brief, "Wait for job 17")), 100);
         assert!(state.time_passed(at_ms(800)));
         let open = text(&drawn(&mut state, 80, 26, "00:07.000"));
@@ -3753,19 +3845,25 @@ pub(crate) mod tests {
     }
 
     fn three_steps() -> State {
+        steps_that_print(&[
+            ("alpha", "ALPHA-FIRST\nALPHA-SECOND"),
+            ("bravo", "BRAVO-DETAIL"),
+            ("charlie", "CHARLIE-DETAIL"),
+        ])
+    }
+
+    /// A prompt with one step for each of these names, which prints the text beside it.
+    fn steps_that_print(steps: &[(&str, &str)]) -> State {
         let mut state = State::new();
+        state.view = View::Steps;
         state.take_event(session_started());
         state.take_event(prompt_started(1, "00:00.000", "Check all three steps"));
-        for (seq, name, output) in [
-            (2, "alpha", "ALPHA-FIRST\nALPHA-SECOND"),
-            (4, "bravo", "BRAVO-DETAIL"),
-            (6, "charlie", "CHARLIE-DETAIL"),
-        ] {
+        for ((name, output), seq) in steps.iter().zip((2..).step_by(2)) {
             state.take_event(command_started(
                 seq,
                 "00:01.000",
                 name,
-                &format!("printf {name}"),
+                &format!("make {name}"),
             ));
             state.take_event(call_finished(
                 seq + 1,
@@ -3777,33 +3875,34 @@ pub(crate) mod tests {
                 None,
             ));
         }
-        state.take_event(prompt_ended(8, "00:03.000"));
+        let end = 2 + 2 * u64::try_from(steps.len()).unwrap();
+        state.take_event(prompt_ended(end, "00:03.000"));
         state
     }
 
     #[test]
     fn reflow_between_press_and_release_does_not_open_a_different_step() {
-        let mut state = three_steps();
+        let mut state = steps_that_print(&[
+            ("alpha", "ALPHA-FIRST\nALPHA-SECOND\nALPHA-THIRD"),
+            ("bravo", "BRAVO-DETAIL"),
+            ("charlie", "CHARLIE-DETAIL"),
+            ("delta", "DELTA-DETAIL"),
+            ("echo", "ECHO-DETAIL"),
+        ]);
         let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
         let before = screen(&mut state);
-        click_step(&mut state, (7, row_with(&before, "printf alpha")), 0);
-        let at = row_with(&before, "printf charlie");
+        click_step(&mut state, (7, row_with(&before, "$ make alpha")), 0);
+        let (arrow, at) = arrow_at(&before, "make echo");
         let left = MouseButton::Left;
-        state.take_mouse(
-            mouse(MouseEventKind::Down(left), DISCLOSURE_COLUMN, at),
-            at_ms(510),
-        );
+        state.take_mouse(mouse(MouseEventKind::Down(left), arrow, at), at_ms(510));
         assert!(state.time_passed(at_ms(530)));
         let shifted = screen(&mut state);
-        assert_eq!(row_with(&shifted, "printf bravo"), at, "{shifted}");
-        state.take_mouse(
-            mouse(MouseEventKind::Up(left), DISCLOSURE_COLUMN, at),
-            at_ms(540),
-        );
+        assert_eq!(row_with(&shifted, "make bravo"), at, "{shifted}");
+        state.take_mouse(mouse(MouseEventKind::Up(left), arrow, at), at_ms(540));
         let after = screen(&mut state);
         assert!(after.contains("ALPHA-FIRST"), "{after}");
         assert!(
-            !after.contains("BRAVO-DETAIL") && !after.contains("CHARLIE-DETAIL"),
+            !after.contains("BRAVO-DETAIL") && !after.contains("ECHO-DETAIL"),
             "{after}"
         );
     }
@@ -3813,16 +3912,105 @@ pub(crate) mod tests {
         let mut state = three_steps();
         let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:04.000"));
         let before = screen(&mut state);
-        let row = row_with(&before, "printf charlie");
+        let row = row_with(&before, "make charlie");
         click_step(&mut state, (7, row), 0);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
         assert!(state.time_passed(at_ms(600)));
         let opened = screen(&mut state);
         assert!(
-            opened.contains("▾ $  printf charlie") && opened.contains("CHARLIE-DETAIL"),
+            opened.contains("▾ $  make charlie") && opened.contains("CHARLIE-DETAIL"),
             "{opened}"
         );
         assert!(!opened.contains("BRAVO-DETAIL"), "{opened}");
+    }
+
+    #[test]
+    fn a_page_over_the_conversation_takes_back_a_click_that_still_waits() {
+        let mut state = three_parts_done();
+        let screen = |state: &mut State| text(&drawn(state, 100, 38, "00:30.000"));
+        let closed = screen(&mut state);
+        click_step(&mut state, (10, row_with(&closed, "Changed dates.py")), 0);
+        typed(&mut state, "/status");
+        state.take_key(key(KeyCode::Enter));
+        assert_ne!(screen(&mut state), closed);
+        state.time_passed(at_ms(900));
+        state.take_key(key(KeyCode::Esc));
+        let after = screen(&mut state);
+        assert!(!after.contains("The report takes every year"), "{after}");
+    }
+
+    #[test]
+    fn a_press_counts_though_the_screen_is_drawn_again_before_the_release() {
+        let mut state = three_parts_done();
+        let screen = |state: &mut State| text(&drawn(state, 100, 38, "00:30.000"));
+        let closed = screen(&mut state);
+        let row = row_with(&closed, "Changed dates.py");
+        let left = MouseButton::Left;
+        state.take_mouse(mouse(MouseEventKind::Down(left), 10, row), at_ms(0));
+        screen(&mut state);
+        state.take_mouse(mouse(MouseEventKind::Up(left), 10, row), at_ms(20));
+        assert!(state.time_passed(at_ms(900)));
+        let open = screen(&mut state);
+        assert!(open.contains("The report takes every year"), "{open}");
+    }
+
+    /// More steps than a short window has rows for.
+    fn many_steps() -> State {
+        let names: Vec<String> = (0..20).map(|number| format!("step-{number}")).collect();
+        let details: Vec<String> = names
+            .iter()
+            .map(|name| format!("detail of {name}"))
+            .collect();
+        let steps = names.iter().zip(&details);
+        let steps: Vec<_> = steps
+            .map(|(name, detail)| (name.as_str(), detail.as_str()))
+            .collect();
+        steps_that_print(&steps)
+    }
+
+    #[test]
+    fn a_step_that_opens_in_the_first_row_stays_there() {
+        let mut state = many_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 14, "00:04.000"));
+        let closed = screen(&mut state);
+        let first = closed.lines().nth(usize::from(HEADER_ROWS));
+        let words = first.unwrap_or_default().split_whitespace();
+        let name = words.filter(|word| word.starts_with("step-"));
+        let name = name.collect::<String>();
+        assert!(!name.is_empty(), "{closed}");
+        click_step(&mut state, arrow_at(&closed, &name), 0);
+        let open = screen(&mut state);
+        assert!(open.contains(&format!("detail of {name}")), "{open}");
+        assert_eq!(row_with(&open, "▾ $"), HEADER_ROWS, "{open}");
+    }
+
+    #[test]
+    fn a_step_that_opens_in_the_last_row_makes_room_for_what_is_in_it() {
+        let mut state = many_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 14, "00:04.000"));
+        screen(&mut state);
+        state.scrolled_to = Some(4);
+        let closed = screen(&mut state);
+        let last = closed.lines().rfind(|row| row.contains("step-"));
+        click_step(&mut state, arrow_at(&closed, last.unwrap_or_default()), 0);
+        let open = screen(&mut state);
+        assert!(open.contains("detail of step-"), "{open}");
+    }
+
+    #[test]
+    fn a_step_that_opens_above_the_window_leaves_it_at_the_newest_row() {
+        let mut state = three_steps();
+        let screen = |state: &mut State| text(&drawn(state, 80, 14, "00:07.000"));
+        let before = screen(&mut state);
+        click_step(&mut state, (7, row_with(&before, "charlie")), 0);
+        state.take_event(prompt_started(9, "00:04.000", "Continue"));
+        state.take_event(reply(10, "00:05.000", &"Later text.\n\n".repeat(15), 0));
+        screen(&mut state);
+        assert!(state.time_passed(at_ms(900)));
+        state.take_event(reply(11, "00:06.000", "The newest text.", 0));
+        let after = screen(&mut state);
+        assert!(after.contains("The newest text."), "{after}");
+        assert_eq!(state.scrolled_to, None);
     }
 
     fn three_steps_with_scroll_room() -> State {
@@ -3841,13 +4029,13 @@ pub(crate) mod tests {
         let bravo = state.items.first_row(2).unwrap();
         state.scrolled_to = Some(bravo - 2);
         let start = screen(&mut state);
-        let row = row_with(&start, "printf alpha");
+        let row = row_with(&start, "$  make alpha");
         click_step(&mut state, (7, row), 0);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
         let scrolled = screen(&mut state);
         let top = state.top_line();
         assert_eq!(top, bravo + 1);
-        assert!(!scrolled.contains("printf alpha"), "{scrolled}");
+        assert!(!scrolled.contains("$  make alpha"), "{scrolled}");
         assert!(state.time_passed(at_ms(600)));
         let reflowed = screen(&mut state);
         assert_eq!(
@@ -3862,20 +4050,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_deferred_close_keeps_the_status_row_at_the_top() {
+    fn a_deferred_close_leaves_the_row_of_its_step_at_the_top() {
         let mut state = three_steps_with_scroll_room();
         let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:07.000"));
         screen(&mut state);
         let bravo = state.items.first_row(2).unwrap();
         state.scrolled_to = Some(bravo - 2);
         let start = screen(&mut state);
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
-            0,
-        );
+        click_step(&mut state, arrow_at(&start, "make bravo"), 0);
         let open = screen(&mut state);
-        let row = row_with(&open, "▾ $  printf bravo");
+        let row = row_with(&open, "▾ $  make bravo");
         click_step(&mut state, (7, row), 100);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(200));
         let scrolled = screen(&mut state);
@@ -3884,28 +4068,23 @@ pub(crate) mod tests {
         assert!(state.time_passed(at_ms(700)));
         let closed = screen(&mut state);
         assert!(!closed.contains("BRAVO-DETAIL"), "{closed}");
-        assert_eq!(state.top_line(), bravo + 1);
+        assert_eq!(state.top_line(), bravo);
         assert_eq!(
             closed.lines().nth(usize::from(HEADER_ROWS)),
-            scrolled.lines().nth(usize::from(HEADER_ROWS))
+            start.lines().nth(usize::from(HEADER_ROWS) + 2)
         );
     }
 
     #[test]
     fn a_deferred_close_preserves_the_divider_before_the_next_step() {
         let mut state = three_steps_with_scroll_room();
+        state.view = View::Full;
         let screen = |state: &mut State| text(&drawn(state, 80, 24, "00:07.000"));
         screen(&mut state);
         let bravo = state.items.first_row(2).unwrap();
-        state.scrolled_to = Some(bravo);
-        let start = screen(&mut state);
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&start, "printf bravo")),
-            0,
-        );
+        state.scrolled_to = Some(bravo - 1);
         let open = screen(&mut state);
-        let at = row_with(&open, "▾ $  printf bravo");
+        let at = row_with(&open, "▾ $ make bravo");
         click_step(&mut state, (7, at), 100);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, at), at_ms(200));
         let scrolled = screen(&mut state);
@@ -3919,36 +4098,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_step_can_open_from_outline_and_close_from_full_without_changing_its_neighbours() {
+    fn a_step_can_be_opened_by_itself_and_closed_by_itself_in_the_full_view() {
         let mut state = three_steps();
         let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
-        state.take_key(control('o'));
-        state.take_key(control('o'));
-        let outline = screen(&mut state);
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&outline, "printf bravo")),
-            0,
-        );
+        let steps = screen(&mut state);
+        click_step(&mut state, arrow_at(&steps, "make bravo"), 0);
         let one = screen(&mut state);
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
         assert!(
             one.contains("BRAVO-DETAIL") && !one.contains("CHARLIE-DETAIL"),
             "{one}"
         );
-        state.take_key(control('o'));
-        assert!(!screen(&mut state).contains("BRAVO-DETAIL"));
         state.take_key(control('o'));
         let full = screen(&mut state);
         assert!(
             full.contains("BRAVO-DETAIL") && full.contains("CHARLIE-DETAIL"),
             "{full}"
         );
-        click_step(
-            &mut state,
-            (DISCLOSURE_COLUMN, row_with(&full, "printf bravo")),
-            100,
-        );
+        click_step(&mut state, arrow_at(&full, "make bravo"), 100);
         let two = screen(&mut state);
         assert_eq!(state.view, View::Full);
         assert!(
@@ -3958,12 +4125,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_click_on_a_title_opens_its_part_alone_and_another_one_closes_it() {
+        let mut state = three_parts_done();
+        let screen = |state: &mut State| text(&drawn(state, 100, 38, "00:30.000"));
+        let closed = screen(&mut state);
+        let title = arrow_at(&closed, "Changed dates.py");
+        click_step(&mut state, title, 0);
+        let open = screen(&mut state);
+        assert!(open.contains("The report takes every year"), "{open}");
+        assert!(!open.contains("$ cat src/report.py"), "{open}");
+        assert_eq!(arrow_at(&open, "Changed dates.py"), title, "{open}");
+        // Once open, its first step opens too.
+        click_step(&mut state, arrow_at(&open, "± src/dates.py"), 100);
+        let both = screen(&mut state);
+        assert!(both.contains("return 366 if leap(year)"), "{both}");
+
+        click_step(&mut state, title, 200);
+        assert_eq!(screen(&mut state), closed);
+        // Its words open it as well, once no second click can follow.
+        click_step(&mut state, (10, title.1), 300);
+        assert!(state.time_passed(at_ms(900)));
+        let again = screen(&mut state);
+        assert!(again.contains("The report takes every year"), "{again}");
+    }
+
+    #[test]
     fn a_double_click_on_a_step_selects_a_word_instead_of_opening_it() {
         let mut state = helper_and_job();
         let buffer = drawn(&mut state, 80, 26, "00:07.000");
-        let row = row_with(&text(&buffer), "explore");
-        click_step(&mut state, (7, row), 0);
-        click_step(&mut state, (7, row), 100);
+        let row = row_with(&text(&buffer), "◇ explore");
+        click_step(&mut state, (12, row), 0);
+        click_step(&mut state, (12, row), 100);
         assert!(!state.time_passed(at_ms(800)));
         assert_eq!(
             state.screen_action.take(),
@@ -3973,21 +4165,59 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_outline_shows_each_step_on_one_line_with_its_result_at_the_right() {
-        let folder = Folder::new("outline");
+    fn the_steps_view_shows_each_step_on_one_row_with_its_result_at_the_right() {
+        let folder = Folder::new("steps");
         let mut state = finished_run(&folder);
         state.take_key(control('o'));
-        state.take_key(control('o'));
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
 
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
-        assert_fixture("run-outline", &buffer);
-        let drawn_text = text(&buffer);
-        assert!(
-            drawn_text.contains("⌃O show more   fn↑ fn↓ scroll   ? all keys"),
-            "{drawn_text}"
-        );
+        assert_fixture("run-steps", &buffer);
+    }
+
+    /// The run of three parts, over and with a last reply.
+    fn three_parts_done() -> State {
+        let mut state = three_parts();
+        let seq = state.lines().len() as u64;
+        for event in [
+            call_finished(
+                seq,
+                "00:24.000",
+                "report",
+                "completed",
+                "exit code 0\nDecember 31\n",
+                Some(0),
+                Some(1500),
+            ),
+            reply(seq + 1, "00:26.000", "The report counts leap days now.", 0),
+            prompt_ended(seq + 2, "00:26.000"),
+        ] {
+            state.take_event(event);
+        }
+        state
+    }
+
+    fn three_parts() -> State {
+        let mut state = State::new();
+        for event in a_run_of_three_parts() {
+            state.take_event(event);
+        }
+        state
+    }
+
+    #[test]
+    fn a_run_shows_the_titles_of_its_parts_with_what_still_matters_under_them() {
+        for (width, height) in SIZES {
+            let working = drawn(&mut three_parts(), width, height, "00:24.000");
+            assert_fixture(&format!("parts-working-{width}"), &working);
+            let done = drawn(&mut three_parts_done(), width, height, "00:30.000");
+            assert_fixture(&format!("parts-done-{width}"), &done);
+            let mut state = three_parts_done();
+            state.view = View::Steps;
+            let steps = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("parts-steps-{width}"), &steps);
+        }
     }
 
     #[test]
@@ -3999,16 +4229,81 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_full_view_says_how_to_show_less() {
+    fn the_keys_that_open_and_change_the_view_are_listed_in_every_view() {
         let folder = Folder::new("full");
         let mut state = finished_run(&folder);
-        state.take_key(control('o'));
+        for _ in 0..3 {
+            let rest = text(&drawn(&mut state, 100, 38, "00:50.000"));
+            assert!(
+                rest.contains("return send   tab open   ⌃O detail"),
+                "{rest}"
+            );
+            state.take_key(control('o'));
+        }
+    }
 
-        let drawn_text = text(&drawn(&mut state, 100, 38, "00:50.000"));
+    #[test]
+    fn a_chosen_row_is_marked_and_opens_with_its_keys_at_the_foot() {
+        for (width, height) in SIZES {
+            let mut state = three_parts();
+            drawn(&mut state, width, height, "00:24.000");
+            state.take_key(key(KeyCode::Tab));
+            let first = drawn(&mut state, width, height, "00:24.000");
+            assert_fixture(&format!("row-chosen-at-work-{width}"), &first);
+            let bar = row_with(&text(&first), "Press esc");
+            assert_eq!(first[(3, bar)].fg, DARK.rail, "the keys are not there");
 
+            let mut state = three_parts_done();
+            drawn(&mut state, width, height, "00:30.000");
+            state.take_key(key(KeyCode::Tab));
+            state.take_key(key(KeyCode::Up));
+            state.take_key(key(KeyCode::Up));
+            state.take_key(key(KeyCode::Enter));
+            let opened = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("row-chosen-open-{width}"), &opened);
+        }
+    }
+
+    #[test]
+    fn commands_that_only_looked_share_a_row_which_opens_to_each_of_them() {
+        for (width, height) in SIZES {
+            let mut state = three_parts_done();
+            state.view = View::Steps;
+            drawn(&mut state, width, height, "00:30.000");
+            state.items.turn(Heading::Reads(2), View::Steps);
+            state.items.turn(Heading::Step(2), View::Steps);
+            drawn(&mut state, width, height, "00:30.000");
+            state.scrolled_to = Some(0);
+            let opened = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("reads-open-{width}"), &opened);
+        }
+    }
+
+    #[test]
+    fn with_no_mouse_the_arrows_still_show_what_the_keys_open() {
+        let mut state = three_parts();
+        state.clicks = false;
+        let screen = drawn(&mut state, 100, 30, "00:24.000");
+        let drawn_text = text(&screen);
+        let arrows = drawn_text.lines().filter(|row| row.contains('▸'));
+        assert_eq!(arrows.count(), state.items.headings().count());
+        click_step(
+            &mut state,
+            (1, row_with(&drawn_text, "Changed dates.py")),
+            0,
+        );
+        assert_eq!(text(&drawn(&mut state, 100, 30, "00:24.000")), drawn_text);
+    }
+
+    #[test]
+    fn a_scrolled_up_window_still_lists_the_stop_key_while_halter_works() {
+        let mut state = three_parts();
+        drawn(&mut state, 100, 12, "00:24.000");
+        state.take_key(key(KeyCode::PageUp));
+        let screen = text(&drawn(&mut state, 100, 12, "00:24.000"));
         assert!(
-            drawn_text.contains("⌃O show less   fn↑ fn↓ scroll   ? all keys"),
-            "{drawn_text}"
+            screen.contains("esc esc stop   fn→ go to the newest line"),
+            "{screen}"
         );
     }
 
@@ -4131,7 +4426,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_notice_mark_is_amber_and_a_command_mark_teal() {
+    fn a_notice_and_a_message_have_an_amber_mark_and_a_command_a_teal_one() {
         let mut state = State::new();
         for event in [
             session_started(),
@@ -4143,20 +4438,28 @@ pub(crate) mod tests {
                 "model_call_stopped",
                 json!({"turn": 1, "attempt": 1, "usage": null, "cost_usd": null}),
             ),
+            line(
+                4,
+                "00:02.500",
+                "user_message",
+                json!({"prompt": 1, "text": "keep the old file name"}),
+            ),
+            turn_started(5, "00:02.600"),
         ] {
             state.take_event(event);
         }
         let buffer = drawn(&mut state, 100, 38, "00:03.000");
         let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
-        let row_of = |mark: &str| {
+        let row_of = |column: usize, mark: &str| {
             let index = rows
                 .iter()
-                .position(|row| row.chars().nth(3) == mark.chars().next())
+                .position(|row| row.chars().nth(column) == mark.chars().next())
                 .expect("the mark is drawn");
             u16::try_from(index).expect("the screen is small")
         };
-        assert_eq!(colour_at(&buffer, 3, row_of("$")).0, DARK.teal);
-        assert_eq!(colour_at(&buffer, 3, row_of("!")).0, DARK.amber);
+        assert_eq!(colour_at(&buffer, 8, row_of(8, "$")).0, DARK.teal);
+        assert_eq!(colour_at(&buffer, 3, row_of(3, "!")).0, DARK.amber);
+        assert_eq!(colour_at(&buffer, 3, row_of(3, "↳")).0, DARK.amber);
     }
 
     fn typed(state: &mut State, text: &str) {
@@ -4191,7 +4494,7 @@ pub(crate) mod tests {
 
         let row = screen
             .lines()
-            .position(|line| line.trim_start().starts_with("folded"))
+            .position(|line| line.trim_start().starts_with("steps"))
             .expect("the view's choices are listed");
         assert_eq!(
             colour_at(&buffer, 10, u16::try_from(row).unwrap()).1,
@@ -5704,7 +6007,7 @@ pub(crate) mod tests {
         let mut state = with_jobs();
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        assert!(state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000")));
+        assert!(state.look_at_jobs(&outputs.0, at("43:10.000")));
         for (name, width, height) in [
             ("jobs", 100, 30),
             ("jobs-80", 80, 24),
@@ -5795,7 +6098,7 @@ pub(crate) mod tests {
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000"));
+        state.look_at_jobs(&outputs.0, at("43:10.000"));
         for (name, width, height) in [
             ("job-output", 100, 30),
             ("job-output-80", 80, 24),
@@ -5805,7 +6108,7 @@ pub(crate) mod tests {
         }
 
         outputs.print(1, 1..120);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:11.000"));
+        state.look_at_jobs(&outputs.0, at("43:11.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:11.000"));
         assert!(shown.contains("/page/119 "), "{shown}");
 
@@ -5819,13 +6122,13 @@ pub(crate) mod tests {
             at("43:11.000"),
         );
         outputs.print(1, 1..140);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:12.000"));
+        state.look_at_jobs(&outputs.0, at("43:12.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:12.000"));
         assert!(!shown.contains("/page/119 "), "{shown}");
         assert!(shown.contains("/page/110 "), "{shown}");
 
         state.take_key(KeyEvent::from(KeyCode::End));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:13.000"));
+        state.look_at_jobs(&outputs.0, at("43:13.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:13.000"));
         assert!(shown.contains("/page/139 "), "{shown}");
 
@@ -5879,18 +6182,6 @@ pub(crate) mod tests {
         }
         state.switch_who_answers(WhenAsked::Ask);
         assert!(!last(&mut state, 100).contains("mode"));
-    }
-
-    #[test]
-    fn the_status_line_says_bypass_mode_at_every_width() {
-        let mut state = with_jobs();
-        let mut facts = facts();
-        facts.in_force.when_asked = WhenAsked::Bypass;
-        for width in SMALLEST.0..120 {
-            let shown = text(&drawn_by(&mut state, &facts, width, 24, "43:10.000"));
-            let last = shown.lines().last().unwrap_or_default();
-            assert!(last.contains("bypass mode"), "{last}");
-        }
     }
 
     #[test]
@@ -6242,7 +6533,6 @@ pub(crate) mod tests {
                 "It runs project code that Halter can't show.".to_owned(),
             ],
             files: vec![file],
-            opens: None,
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -6382,17 +6672,13 @@ pub(crate) mod tests {
 
     /// A session that waits on the question about a call to Halter's own tool `name` with `input`,
     /// asked for `finding`.
-    fn asked_about_halters_tool(
-        name: &str,
-        input: &serde_json::Value,
-        finding: &serde_json::Value,
-    ) -> State {
+    fn asked_about_halters_tool(name: &str, input: serde_json::Value, finding: &str) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
             "00:01.000",
             "",
-            &[("call_7", name, input.clone())],
+            &[("call_7", name, input)],
         ));
         state.take_event(line(
             4,
@@ -6402,7 +6688,7 @@ pub(crate) mod tests {
                 "call_id": "call_7",
                 "input_sha256": "a".repeat(64),
                 "question": {
-                    "kind": "tool_call", "name": name, "findings": [finding]
+                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
                 }
             }),
         ));
@@ -6432,8 +6718,7 @@ pub(crate) mod tests {
             ),
         ] {
             for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state =
-                    asked_about_halters_tool(name, &input, &json!({"finding": finding}));
+                let mut state = asked_about_halters_tool(name, input.clone(), finding);
                 let buffer = drawn(&mut state, width, height, "00:03.000");
                 assert_fixture(&format!("{fixture}{size}"), &buffer);
                 let first = writing_rows(&buffer)[0];
@@ -6445,128 +6730,19 @@ pub(crate) mod tests {
         }
     }
 
-    // The question says something else on a Mac, where no wall is around the install.
-    #[cfg(target_os = "linux")]
     #[test]
-    fn a_question_about_an_install_shows_everything_it_brings() {
-        let plan = [
-            "Would install 1 formula:",
-            "ripgrep 15.1.0",
-            "Would install 1 dependency for ripgrep:",
-            "pcre2 10.47",
-        ];
-        let finding = json!({"finding": "installs", "plan": plan});
-        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let input = json!({"formula": "ripgrep"});
-            let mut state = asked_about_halters_tool("brew_install", &input, &finding);
-            let buffer = drawn(&mut state, width, height, "00:03.000");
-            assert_fixture(&format!("install-question{size}"), &buffer);
-            let first = writing_rows(&buffer)[0];
-            assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
-        }
-    }
-
-    #[test]
-    fn a_question_about_a_push_shows_what_is_sent_and_what_to_look_at() {
-        for (fixture, facts, branch) in [
-            ("push-question", plain_push(), "fix-dates"),
-            ("push-question-risky", risky_push(), "main"),
-        ] {
-            let mut finding = serde_json::to_value(facts).unwrap();
-            finding["finding"] = json!("pushes");
-            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let input = json!({"branch": branch});
-                let mut state = asked_about_halters_tool("push", &input, &finding);
-                let buffer = drawn(&mut state, width, height, "00:03.000");
-                assert_fixture(&format!("{fixture}{size}"), &buffer);
-                let first = writing_rows(&buffer)[0];
-                assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
-            }
-        }
-    }
-
-    #[test]
-    fn a_question_about_a_copy_shows_both_paths_whole_and_offers_the_folder_where_it_can() {
+    fn a_question_about_a_copy_shows_both_paths_whole() {
         let input = json!({"from": "out/report.pdf", "to": "~/Desktop/quarterly report.pdf"});
-        let alone = json!({"finding": "copies_out"});
-        let opens = json!({"finding": "copies_out", "opens": "/home/user/Desktop"});
-        for (fixture, finding, offers) in [
-            ("copy-question", alone, false),
-            ("copy-question-with-folder", opens, true),
-        ] {
-            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state = asked_about_halters_tool("copy_out", &input, &finding);
-                let buffer = drawn(&mut state, width, height, "00:03.000");
-                assert_fixture(&format!("{fixture}{size}"), &buffer);
-                let screen = text(&buffer);
-                assert!(screen.contains("don't copy it"), "{screen}");
-                // The smallest window has no room for both paths, so it takes no yes.
-                let fits = width > 40;
-                let shows_the_key = screen.contains("let commands write");
-                assert_eq!(shows_the_key, offers && fits, "{screen}");
-                assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
-                assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_question_about_a_key_names_it_above_the_command_that_needs_it() {
         for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let mut state = waiting();
-            let command = "npm publish --access public";
-            let input = json!({ "command": command, "grants": ["NPM_TOKEN"] });
-            state.take_event(reply_with_calls(
-                3,
-                "00:01.000",
-                "",
-                &[("call_7", "shell", input)],
-            ));
-            state.take_event(line(
-                4,
-                "00:02.000",
-                "approval_requested",
-                json!({
-                    "call_id": "call_7",
-                    "input_sha256": "a".repeat(64),
-                    "question": {"kind": "keys", "names": ["NPM_TOKEN"]}
-                }),
-            ));
+            let mut state = asked_about_halters_tool("copy_out", input.clone(), "copies_out");
             let buffer = drawn(&mut state, width, height, "00:03.000");
-            assert_fixture(&format!("key-question{size}"), &buffer);
-            for part in ["NPM_TOKEN", "npm publish", "keep it from them"] {
-                assert!(text(&buffer).contains(part), "{part}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_folder_question_names_the_folder_and_what_commands_could_do_there() {
-        for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let mut state = waiting();
-            let command = "cp -r out /home/user/Desktop/report";
-            state.take_event(reply_with_calls(
-                3,
-                "00:01.000",
-                "",
-                &[("call_7", "shell", json!({ "command": command }))],
-            ));
-            state.take_event(line(
-                4,
-                "00:02.000",
-                "approval_requested",
-                json!({
-                    "call_id": "call_7",
-                    "input_sha256": "a".repeat(64),
-                    "question": {"kind": "folder", "folder": "/home/user/Desktop"}
-                }),
-            ));
-            let buffer = drawn(&mut state, width, height, "00:03.000");
-            assert_fixture(&format!("folder-question{size}"), &buffer);
-            assert!(text(&buffer).contains("keep it closed"));
-            let first = writing_rows(&buffer)[0];
-            let bar = (DARK.green, DARK.writing_fill);
-            assert_eq!(colour_at(&buffer, 3, first), bar);
+            assert_fixture(&format!("copy-question{size}"), &buffer);
+            let screen = text(&buffer);
+            assert!(screen.contains("don't copy it"), "{screen}");
+            // The smallest window has no room for both paths, so it takes no yes.
+            let fits = width > 40;
+            assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
+            assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
         }
     }
 
@@ -7287,7 +7463,6 @@ pub(crate) mod tests {
                 prompt: number,
                 text: format!("prompt number {number}"),
                 attached: Vec::new(),
-                pasted: Vec::new(),
             };
             let mut ended = one[8].clone();
             ended.seq = started.seq + 1;
@@ -7352,8 +7527,8 @@ pub(crate) mod tests {
     fn a_rewind_shows_as_one_line_and_with_its_whole_receipt_in_the_full_view() {
         let record = &rewound_record()[..20];
         for (view, fixture) in [
-            (View::Folded, "rewound"),
-            (View::Outline, "rewound-outline"),
+            (View::Summary, "rewound"),
+            (View::Steps, "rewound-steps"),
             (View::Full, "rewound-full"),
         ] {
             let mut state = State::new();
@@ -7372,10 +7547,7 @@ pub(crate) mod tests {
     fn a_session_opened_on_a_cut_off_command_says_so_beside_a_red_bar() {
         let command = json!({"command": "npm run build"});
         let edit = json!({"path": "src/dates.py", "old_text": "31", "new_text": "30"});
-        for (view, fixture) in [
-            (View::Folded, "cut-off"),
-            (View::Outline, "cut-off-outline"),
-        ] {
+        for (view, fixture) in [(View::Summary, "cut-off"), (View::Steps, "cut-off-steps")] {
             let mut state = State::new();
             let lines: Vec<_> = [
                 session_started(),
@@ -7592,6 +7764,7 @@ pub(crate) mod tests {
             }
         ]);
         let mut state = State::new();
+        state.view = View::Steps;
         state.has_viewer = true;
         state.take_event(session_started());
         let prompt = json!({"prompt": 1, "attached": files, "text": "see @bar.png"});
@@ -7619,7 +7792,7 @@ pub(crate) mod tests {
     /// The file of the picture that the screen asks to have opened.
     fn opened(state: &mut State) -> Option<String> {
         match state.due() {
-            Some(Action::OpenPicture(picture)) => Some(picture.file),
+            Some(Action::Open(ToOpen::Picture(picture))) => Some(picture.file),
             None => None,
             other => panic!("{other:?}"),
         }
@@ -7723,8 +7896,8 @@ pub(crate) mod tests {
             .unwrap();
         let left = MouseButton::Left;
         for ms in [0, 400] {
-            state.take_mouse(mouse(MouseEventKind::Down(left), 14, row), at_ms(ms));
-            state.take_mouse(mouse(MouseEventKind::Up(left), 14, row), at_ms(ms + 50));
+            state.take_mouse(mouse(MouseEventKind::Down(left), 12, row), at_ms(ms));
+            state.take_mouse(mouse(MouseEventKind::Up(left), 12, row), at_ms(ms + 50));
             assert!(!state.time_passed(at_ms(ms + 350)));
         }
 
@@ -7734,18 +7907,152 @@ pub(crate) mod tests {
         assert!(matches!(state.screen_action, Some(ScreenAction::Copy(_))));
     }
 
+    /// A session that looked at a picture and then showed two versions of a page.
+    fn with_a_page() -> State {
+        let mut state = with_pictures();
+        for (version, opening) in [(1, "opened"), (2, "on_key")] {
+            let input = json!({"path": "report.md"});
+            let call_id = format!("page-{version}");
+            let at = format!("00:0{}.000", version + 2);
+            let started = own_call_started(5 + 2 * version, &at, &call_id, ("show", &input));
+            state.take_event(started);
+            let end = json!({
+                "call_id": call_id, "status": "completed", "duration_ms": 300, "bytes_left_out": 0,
+                "output": "What the model was told.",
+                "page": {
+                    "page": "report-1a2b3c4d", "version": version, "title": "Three small models",
+                    "opening": opening
+                }
+            });
+            state.take_event(line(6 + 2 * version, &at, "tool_call_finished", end));
+        }
+        state
+    }
+
+    #[test]
+    fn a_page_is_a_step_with_its_title_in_every_size() {
+        for (width, height) in SIZES {
+            let buffer = drawn(&mut with_a_page(), width, height, "00:05.000");
+            assert_fixture(&format!("page-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn the_pages_of_the_project_fit_in_every_size() {
+        for (width, height) in SIZES {
+            let mut state = finished();
+            typed(&mut state, "/pages");
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+            let asked = state.screen_action.take();
+            assert_eq!(asked, Some(ScreenAction::Pages(PagesAsk::Show)));
+            state.show_pages(made_up_pages(), here(true));
+            let look = |state: &mut State, name: &str| {
+                let buffer = drawn(state, width, height, "00:50.000");
+                assert_fixture(&format!("pages-{name}-{width}"), &buffer);
+            };
+            look(&mut state, "list");
+            for (key, name) in [('v', "versions"), ('s', "save"), ('d', "delete")] {
+                state.take_key(KeyEvent::from(KeyCode::Char(key)));
+                look(&mut state, name);
+                state.take_key(KeyEvent::from(KeyCode::Esc));
+            }
+            let source = PathBuf::from("/home/maya/shop/agents.md");
+            let edited = Edited {
+                page: "agents".to_owned(),
+                source: source.clone(),
+                text: "mine".to_owned(),
+                kept: Ok(PathBuf::from(
+                    "/home/maya/.halter/pages/shop-0a1b2c3d4e5f/unsaved/agents-1a2b3c4d5e6f-1.md",
+                )),
+            };
+            state.ask_which_text(edited.clone());
+            look(&mut state, "changed");
+            let nowhere = Edited {
+                kept: Err("the disk is full".to_owned()),
+                ..edited
+            };
+            state.say_unwritten(
+                "The file can't be written: the disk is full".to_owned(),
+                nowhere,
+            );
+            look(&mut state, "unwritten");
+            state.ask_about_copy(Copy {
+                page: "agents".to_owned(),
+                version: 5,
+                place: source,
+                agreed: false,
+                replaces: true,
+            });
+            look(&mut state, "replace");
+            state.lead_to_page(WayIn {
+                address: format!("http://127.0.0.1:41873/open/{}", "0a1b2c3d".repeat(4)),
+                forward: Some("ssh -L 41873:127.0.0.1:41873 maya@203.0.113.9".to_owned()),
+            });
+            look(&mut state, "address");
+            state.show_pages(made_up_pages(), here(true));
+            state.not_opened(
+                "No browser has come for the page yet. One that is installed as a snap can't read the \
+                 file that leads it there. /pages saves a copy that it can."
+                    .to_owned(),
+            );
+            look(&mut state, "not-opened");
+            state.show_pages(PageList::default(), here(true));
+            look(&mut state, "none");
+        }
+    }
+
+    #[test]
+    fn comments_on_a_page_stand_under_what_they_are_on_in_every_size() {
+        let comments = |all: &[(Option<&str>, &str)]| {
+            let comments = all.iter().map(|(quote, words)| PageComment {
+                quote: quote.map(str::to_owned),
+                words: (*words).to_owned(),
+            });
+            PageComments {
+                title: "Three agents".to_owned(),
+                version: 1,
+                comments: comments.collect(),
+            }
+        };
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            let first = comments(&[
+                (Some("After that the gap grew"), "Say which day."),
+                (None, "Put the table before the chart, since I print this."),
+            ]);
+            state.take_event(prompt_started(1, "00:00.000", &first.prompt()));
+            state.take_event(turn_started(2, "00:00.010"));
+            let second = comments(&[(None, "Make it shorter.")]);
+            state.comments_came(&second);
+            let buffer = drawn(&mut state, width, height, "00:01.000");
+            assert_fixture(&format!("page-comments-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn control_s_opens_a_page_that_is_newer_than_the_pictures() {
+        let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let mut state = with_a_page();
+        let Some(Action::Open(ToOpen::Page(page))) = state.take_key(control_s) else {
+            panic!("the key opens a page");
+        };
+        assert_eq!((page.page.as_str(), page.version), ("report-1a2b3c4d", 2));
+        let note = "Opening the page in your browser.";
+        assert_eq!(state.note.as_deref(), Some(note));
+    }
+
     #[test]
     fn control_s_opens_the_newest_picture_and_says_when_there_is_none() {
         let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
         let mut state = with_pictures();
-        let Some(Action::OpenPicture(picture)) = state.take_key(control_s) else {
+        let Some(Action::Open(ToOpen::Picture(picture))) = state.take_key(control_s) else {
             panic!("the key opens a picture");
         };
         assert_eq!(picture.file, "outputs/page-2.png");
         let note = "Opening the picture in your viewer.";
         assert_eq!(state.note.as_deref(), Some(note));
 
-        state.picture_not_opened("The picture is at /made/up.png".to_owned());
+        state.not_opened("The picture is at /made/up.png".to_owned());
         assert_eq!(state.note, None);
         assert!(text(&drawn(&mut state, 100, 40, "00:03.000")).contains("/made/up.png"));
 
@@ -7753,7 +8060,7 @@ pub(crate) mod tests {
         assert_eq!(state.take_key(control_s), None);
         assert_eq!(
             state.note.as_deref(),
-            Some("There is no picture to open yet.")
+            Some("There is no picture and no page to open yet.")
         );
     }
 
@@ -7798,8 +8105,9 @@ pub(crate) mod tests {
 
     /// How many items are laid out for the frame after each of the `steps`, in a session with `calls`
     /// model calls.
-    fn laid_out_after_each_step(calls: u64) -> Vec<(&'static str, usize)> {
+    fn laid_out_after_each_step(calls: u64, view: View) -> Vec<(&'static str, usize)> {
         let mut state = State::new();
+        state.view = view;
         for event in session_of(calls) {
             state.take_event(event);
         }
@@ -7817,16 +8125,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_frame_of_a_long_session_lays_out_no_more_than_one_of_a_short_session() {
-        let long = laid_out_after_each_step(335);
-        // Their numbers of calls are a multiple of 40 apart, so that both end in the same way.
-        assert_eq!(long, laid_out_after_each_step(15));
-        for (what, laid_out) in long {
-            // A key that jumps brings a whole window of items into sight.
-            let most = match what {
-                "a page up" | "the end" => 12,
-                _ => 4,
-            };
-            assert!(laid_out <= most, "{laid_out} items are laid out for {what}");
+        for view in [View::Summary, View::Steps, View::Full] {
+            let long = laid_out_after_each_step(415, view);
+            // Their numbers of calls are a multiple of 200 apart, so that both end in the same way.
+            assert_eq!(long, laid_out_after_each_step(215, view), "{view:?}");
+            for (what, laid_out) in long {
+                // A key that jumps brings a whole window of items into sight.
+                let most = match what {
+                    "a page up" | "the end" => 20,
+                    _ => 4,
+                };
+                assert!(
+                    laid_out <= most,
+                    "{laid_out} items are laid out for {what}, {view:?}"
+                );
+            }
         }
     }
 }

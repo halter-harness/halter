@@ -31,7 +31,7 @@ pub(crate) struct KeyNames {
     pub(crate) pager: &'static str,
     /// Control with Y, which copies the latest reply.
     pub(crate) copy: &'static str,
-    /// Control with S, which opens the newest picture.
+    /// Control with S, which opens the newest picture or page.
     pub(crate) open_picture: &'static str,
     /// Control with V, which takes the picture on the clipboard.
     pub(crate) paste_picture: &'static str,

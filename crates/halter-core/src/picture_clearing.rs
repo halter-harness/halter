@@ -266,6 +266,7 @@ pub(crate) fn pictures_on(line: &Line) -> Vec<&SavedPicture> {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }

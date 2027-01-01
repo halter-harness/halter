@@ -8,9 +8,8 @@ use jiff::Timestamp;
 
 use crate::approval::{DecidedBy, Effect, Finding, ScriptFile, UnreadableReason};
 use crate::cut_off_commands::{CutOffCommand, cut_off_commands};
-use crate::disk_wipe::disk_wipe;
 use crate::event::Line;
-use crate::gate::{HOME_VARIABLE, Verdict, read_command_with};
+use crate::gate::{Verdict, read_command_with};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
 use crate::policy::SourcedRule;
@@ -39,16 +38,6 @@ pub(crate) const REFUSED_BY_THE_REVIEWER: &str = "Halter did not run this comman
 {finding}, and the reviewer the user chose refused it. Do not try another way to do the same \
 thing; tell the user what you wanted to do.";
 
-/// The result of a call that the reviewer's table refused. `{finding}` is filled in.
-pub(crate) const REFUSED_NOT_ASKED_FOR: &str = "Halter did not run this command. It {finding}, \
-and nothing the user wrote asks for it. Do not try another way to do the same thing. Go on \
-without it, or tell the user what you need and why.";
-
-/// The result of each call after the table refused several in a row, until the user writes again.
-pub(crate) const STOPPED_AFTER_REFUSALS: &str = "Halter did not run this call. It refused three \
-steps in a row that the user did not ask for, so nothing more runs until they write again. Stop \
-now, and tell the user what you wanted to do and why.";
-
 /// The result of a call that lists a credential the session was not granted. `{name}` is
 /// filled in.
 pub(crate) const REFUSED_UNKNOWN_GRANT: &str = "Halter did not run this command. Its call \
@@ -68,11 +57,6 @@ tell the user what you wanted to do.";
 pub(crate) const CALL_REFUSED_BY_THE_USER: &str = "Halter did not make this call. It \
 {finding}, and the user refused it. Do not try another way to do the same thing; ask the user \
 how to go on.";
-
-/// The result of a call to another tool that the reviewer's table refused. `{finding}` is filled in.
-pub(crate) const CALL_REFUSED_NOT_ASKED_FOR: &str = "Halter did not make this call. It {finding}, \
-and nothing the user wrote asks for it. Do not try another way to do the same thing. Go on \
-without it, or tell the user what you need and why.";
 
 /// The result of a call to another tool whose question was open when the prompt was stopped.
 pub(crate) const CALL_REFUSED_BY_A_STOP: &str = "Halter did not make this call: the prompt was \
@@ -112,14 +96,8 @@ do run. One that writes runs in a repository outside the project when its own wo
 absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` before it does not \
 count.";
 
-/// The result of a command that would delete the home folder or wipe a disk in the mode bypass, where
-/// nobody would be asked about it. `{words}` is filled in.
-pub(crate) const REFUSED_DISK_WIPE: &str = "Halter did not run this command: `{words}` would delete \
-the user's whole home folder or wipe a disk, and in bypass mode Halter never runs that. Do not try \
-another way to do the same thing; tell the user what you wanted to do.";
-
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 28] = [
+pub(crate) const FINDING_PHRASES: [&str; 24] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -151,10 +129,6 @@ pub(crate) const FINDING_PHRASES: [&str; 28] = [
     "would rewrite or delete history in the project's Git repository (`{words}`), which no rewind \
      brings back",
     "would copy a file out of the project",
-    "would push {branch} to {repository} on GitHub",
-    "would erase commits of {branch} in {repository} on GitHub",
-    "would install a program on the user's machine",
-    "would run a command outside the sandbox",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -174,12 +148,7 @@ pub(crate) struct CallGate {
     /// Whether an unreadable command is refused under the refuse setting in `outside` too, as for a
     /// helper of a session that asks about it.
     pub(crate) refuses_unreadable: bool,
-    /// Whether a command that needs a decision for another reason also says that it can't be read,
-    /// since the table rules on that.
-    pub(crate) tells_unreadable: bool,
     pub(crate) rules: Vec<SourcedRule>,
-    /// The folder every command starts in.
-    pub(crate) workspace: PathBuf,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
     /// The credentials granted to the session, each with its use setting.
@@ -233,8 +202,7 @@ impl CallGate {
     /// session did `earlier`.
     ///
     /// A name the session was not granted refuses the call before anything else, and then a git
-    /// command that writes where the repository has to stay as it is, and in the mode bypass one that
-    /// deletes the home folder or wipes a disk. A granted
+    /// command that writes where the repository has to stay as it is. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
     /// once the session has read outside text. An unreadable command needs a decision
     /// only where [`CallGate::asks_about_unreadable`] says so. A
@@ -247,14 +215,6 @@ impl CallGate {
             && let Some(words) = repository_write(command, workspace)
         {
             return GateStep::Refuse(REFUSED_REPOSITORY_WRITE.replace("{words}", &words));
-        }
-        if self.when_asked == WhenAsked::Bypass {
-            let home = self.environment.get(HOME_VARIABLE).map(PathBuf::from);
-            if let Some(words) = disk_wipe(command, &self.workspace, home.as_deref()) {
-                return GateStep::Refuse(
-                    REFUSED_DISK_WIPE.replace("{words}", &quoted_line(&words)),
-                );
-            }
         }
         let mut asked: Vec<Finding> = Vec::new();
         for name in listed {
@@ -283,9 +243,9 @@ impl CallGate {
         };
         let unreadable_asks = self.asks_about_unreadable();
         asked.extend(
-            findings
-                .into_iter()
-                .filter(|finding| unreadable_asks || !is_unreadable(finding)),
+            findings.into_iter().filter(|finding| {
+                unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
+            }),
         );
         if let Some(repeated) = earlier
             .cut_off
@@ -305,30 +265,6 @@ impl CallGate {
             GateStep::Ask(asked)
         }
     }
-
-    /// Adds to `findings` that `command`, whose call lists the grants in `listed`, can't be read, when
-    /// that is so and whoever decides has to know. Without another finding nobody decides, so call
-    /// this once all of them are there.
-    pub(crate) fn tell_unreadable(
-        &self,
-        command: &str,
-        listed: &[String],
-        findings: &mut Vec<Finding>,
-    ) {
-        if !self.tells_unreadable || findings.is_empty() || findings.iter().any(is_unreadable) {
-            return;
-        }
-        let environment = |name: &str| self.environment.get(name);
-        if let Verdict::Findings { findings: read } =
-            read_command_with(command, listed, &self.rules, &environment)
-        {
-            findings.extend(read.into_iter().filter(is_unreadable));
-        }
-    }
-}
-
-fn is_unreadable(finding: &Finding) -> bool {
-    matches!(finding, Finding::Unreadable { .. })
 }
 
 /// The finding that a call listing `listed` asks for a credential one of `cut_off` held. When
@@ -407,29 +343,23 @@ pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> St
         DecidedBy::Reviewer => REFUSED_BY_THE_REVIEWER,
         DecidedBy::Person
         | DecidedBy::Editor
+        | DecidedBy::Unanswered
         | DecidedBy::AllowSetting
-        | DecidedBy::BypassSetting
         | DecidedBy::ResumeFlag => REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
-}
-
-/// The result of a shell call that the table refused for `findings`, since nobody asked for it.
-pub(crate) fn refused_unasked(findings: &[Finding]) -> String {
-    refusal(REFUSED_NOT_ASKED_FOR, findings)
 }
 
 /// The result of a call to another tool that `decided_by` refused for `findings`.
 pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> String {
     let template = match decided_by {
         DecidedBy::Cancel => return CALL_REFUSED_BY_A_STOP.to_owned(),
-        DecidedBy::RefuseSetting => CALL_REFUSED_WITH_NOBODY_TO_ASK,
-        // Only the table lets a reviewer answer about one.
-        DecidedBy::Reviewer => CALL_REFUSED_NOT_ASKED_FOR,
+        // The reviewer is never asked about one.
+        DecidedBy::RefuseSetting | DecidedBy::Reviewer => CALL_REFUSED_WITH_NOBODY_TO_ASK,
         DecidedBy::Person
         | DecidedBy::Editor
+        | DecidedBy::Unanswered
         | DecidedBy::AllowSetting
-        | DecidedBy::BypassSetting
         | DecidedBy::ResumeFlag => CALL_REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
@@ -474,15 +404,7 @@ fn finding_phrase(finding: &Finding) -> String {
         }
         Finding::SearchNotChosen => return FINDING_PHRASES[20].to_owned(),
         Finding::AddressNotGiven => return FINDING_PHRASES[21].to_owned(),
-        Finding::CopiesOut { .. } => return FINDING_PHRASES[23].to_owned(),
-        Finding::Pushes(facts) => {
-            let phrase = FINDING_PHRASES[if facts.erases.is_some() { 25 } else { 24 }];
-            return phrase
-                .replace("{branch}", &facts.branch)
-                .replace("{repository}", &facts.repository);
-        }
-        Finding::Installs { .. } => return FINDING_PHRASES[26].to_owned(),
-        Finding::RunsOutside => return FINDING_PHRASES[27].to_owned(),
+        Finding::CopiesOut => return FINDING_PHRASES[23].to_owned(),
         Finding::RepeatsUnanswered { started_at } => {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
@@ -530,10 +452,7 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         | Finding::ToolAsksAfterOutsideText
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
-        | Finding::CopiesOut { .. }
-        | Finding::Pushes(_)
-        | Finding::Installs { .. }
-        | Finding::RunsOutside
+        | Finding::CopiesOut
         | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
@@ -567,16 +486,12 @@ mod tests {
 
     use super::*;
     use crate::policy::PolicyRule;
-    use crate::push::push_facts::Erased;
-    use crate::push::push_facts::tests::made_up_push;
 
     fn gate(sandbox: SandboxSetting, when_asked: WhenAsked) -> CallGate {
         CallGate {
             sandbox,
             when_asked,
             refuses_unreadable: false,
-            tells_unreadable: false,
-            workspace: PathBuf::from("/home/sam/shop"),
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),
@@ -981,32 +896,6 @@ mod tests {
     }
 
     #[test]
-    fn bypass_never_deletes_the_home_folder_and_a_refuse_rule_still_counts() {
-        let bypass = |command: &str| {
-            let mut gate = gate(SandboxSetting::Os, WhenAsked::Bypass);
-            gate.rules = vec![SourcedRule {
-                rule: PolicyRule::Refuse(vec!["npm".to_owned(), "publish".to_owned()]),
-                from: "policy.toml".into(),
-            }];
-            gate.environment =
-                GateEnvironment::new([("HOME".to_owned(), "/home/sam".to_owned())].into());
-            gate.check(command, &[], &Earlier::default())
-        };
-        let GateStep::Refuse(said) = bypass("cd .. && rm -rf ../sam") else {
-            panic!("it is refused");
-        };
-        assert!(said.contains("`rm -rf ../sam` would delete the user's whole home folder"));
-        assert!(matches!(bypass("npm publish"), GateStep::Refuse(_)));
-        assert!(matches!(bypass("terraform destroy"), GateStep::Ask(_)));
-        assert_eq!(bypass("rm -rf build"), GateStep::Run);
-        for when_asked in [WhenAsked::Ask, WhenAsked::Allow, WhenAsked::Review] {
-            let gate = gate(SandboxSetting::Os, when_asked);
-            let step = gate.check("rm -rf ~", &[], &Earlier::default());
-            assert_eq!(step, GateStep::Run, "the sandbox holds it: {when_asked:?}");
-        }
-    }
-
-    #[test]
     fn a_credential_of_the_call_hides_nothing_and_a_variable_it_may_not_be_does() {
         let mut gate = granted(&[("EX_KEY", GrantUse::Free)]);
         gate.sandbox = SandboxSetting::Outside;
@@ -1071,43 +960,6 @@ mod tests {
                 "{command} {found:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_command_with_a_credential_says_that_it_can_t_be_read_where_the_table_rules() {
-        let mut gate = granted(&[("EX_KEY", GrantUse::Ask)]);
-        gate.tells_unreadable = true;
-        let told = |gate: &CallGate, command: &str, names: &[&str]| {
-            let names = listed(names);
-            match gate.check(command, &names, &Earlier::default()) {
-                GateStep::Run => Vec::new(),
-                GateStep::Ask(mut findings) => {
-                    gate.tell_unreadable(command, &names, &mut findings);
-                    findings
-                }
-                GateStep::Refuse(text) => panic!("{text}"),
-            }
-        };
-        let key = Finding::Grant {
-            name: "EX_KEY".to_owned(),
-        };
-        let unreadable = Finding::Unreadable {
-            reason: UnreadableReason::WordNotLiteral,
-        };
-        assert_eq!(
-            told(&gate, "terraform $verb", &["EX_KEY"]),
-            [key.clone(), unreadable.clone()]
-        );
-        assert_eq!(told(&gate, "terraform $verb", &[]), []);
-        assert_eq!(told(&gate, "terraform plan", &["EX_KEY"]).len(), 1);
-        // What the session finds itself, such as a branch that would be lost, counts too.
-        let mut found = vec![teardown()];
-        gate.tell_unreadable("terraform $verb", &[], &mut found);
-        assert_eq!(found, [teardown(), unreadable.clone()]);
-        gate.tell_unreadable("terraform $verb", &[], &mut found);
-        assert_eq!(found, [teardown(), unreadable], "it is said once");
-        gate.tells_unreadable = false;
-        assert_eq!(told(&gate, "terraform $verb", &["EX_KEY"]), [key]);
     }
 
     #[test]
@@ -1184,18 +1036,7 @@ mod tests {
             effect: Effect::LocalHistoryLoss,
             words,
         }));
-        said.push(finding_phrase(&Finding::CopiesOut { opens: None }));
-        let mut facts = made_up_push();
-        said.push(finding_phrase(&Finding::Pushes(Box::new(facts.clone()))));
-        facts.erases = Some(Erased {
-            commits: 1,
-            titles: Vec::new(),
-            others: Vec::new(),
-            without_author: 0,
-        });
-        said.push(finding_phrase(&Finding::Pushes(Box::new(facts))));
-        said.push(finding_phrase(&Finding::Installs { plan: Vec::new() }));
-        said.push(finding_phrase(&Finding::RunsOutside));
+        said.push(finding_phrase(&Finding::CopiesOut));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {
@@ -1204,8 +1045,6 @@ mod tests {
                     .replace("{names}", "TOKEN")
                     .replace("{time}", "1970-01-01 01:30 UTC")
                     .replace("{words}", "w")
-                    .replace("{branch}", "fix")
-                    .replace("{repository}", "acme/shop")
             })
             .collect();
         assert_eq!(said, expected);

@@ -76,6 +76,7 @@ fn call(id: &str) -> Block {
 
 fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
     Entry::ToolCallFinished {
+        page: None,
         call_id: call_id.to_owned(),
         status,
         output: output.to_owned(),
@@ -97,7 +98,6 @@ fn prompt(number: u32, text: &str) -> Entry {
         prompt: number,
         text: text.to_owned(),
         attached: Vec::new(),
-        pasted: Vec::new(),
     }
 }
 
@@ -480,7 +480,6 @@ fn message(text: &str) -> Entry {
         prompt: 1,
         text: text.to_owned(),
         attached: Vec::new(),
-        pasted: Vec::new(),
     }
 }
 

@@ -48,7 +48,6 @@ pub(crate) fn tool_question(
         reach: reach(server),
         script_files: how_to_stop_asking(server, findings).into_iter().collect(),
         files: Vec::new(),
-        opens: None,
         command_top: 0,
         shown_at: None,
         seen_all: false,
@@ -92,10 +91,7 @@ fn why(finding: &Finding) -> String {
         | Finding::GrantAfterOutsideText { .. }
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
-        | Finding::CopiesOut { .. }
-        | Finding::Pushes(_)
-        | Finding::Installs { .. }
-        | Finding::RunsOutside => {
+        | Finding::CopiesOut => {
             let found = findings_text(std::slice::from_ref(finding));
             with_unseen_written_out(&format!("It {found}."))
         }

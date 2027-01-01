@@ -209,6 +209,16 @@ def test_failed_calls_count_their_tokens_and_cost(tmp_path: Path) -> None:
     assert record.backend_ids == frozenset({"fp-example"})
 
 
+def test_a_call_for_a_title_counts_its_tokens_and_cost(tmp_path: Path) -> None:
+    usage = {"input_tokens": 7, "cache_read_tokens": 5, "cache_write_tokens": 3, "output_tokens": 2}
+    titled = {"type": "part_titled", "usage": usage, "cost_usd": 0.5}
+    record = read_ok(write_record(tmp_path, [*record_lines("2" * 40), titled]))
+    assert record.tokens == RecordTokens(
+        uncached_input=1107, cached_input=4005, cache_write=503, output=202
+    )
+    assert record.recorded_cost_usd == 0.50145
+
+
 def test_a_session_killed_before_any_prompt_ended_has_no_end_reason(tmp_path: Path) -> None:
     record = read_ok(write_record(tmp_path, record_lines("2" * 40, end_reason=None)))
     assert record.end_reason is None

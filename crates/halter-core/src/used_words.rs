@@ -5,9 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::approval::{DecidedBy, Decision, Effect, Finding, Question, ReviewAnswer};
 use crate::event::{Entry, Line};
-use crate::judgement::WhatItDoes;
 use crate::review_reply::{around_quote, fold};
 use crate::reviewer::asking_words;
+
+/// How often the same words of the user may back a reviewer's allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordsCount {
+    /// Every time.
+    Always,
+    /// Once for an action that can't be undone, and every time for any other.
+    Once,
+}
 
 /// Whether a command stopped for `findings` does something that nothing brings back.
 fn cannot_be_undone(findings: &[Finding]) -> bool {
@@ -18,10 +26,14 @@ fn cannot_be_undone(findings: &[Finding]) -> bool {
 fn effects(findings: &[Finding]) -> Vec<Effect> {
     let effects = findings.iter().filter_map(|finding| match finding {
         Finding::Listed { effect, .. } => Some(*effect),
-        Finding::Pushes(facts) if facts.erases.is_some() => Some(Effect::RemoteHistoryRewrite),
         _ => None,
     });
     effects.collect()
+}
+
+/// Whether the user's words count once for a command stopped for `findings`.
+pub(crate) fn needs_words_of_its_own(findings: &[Finding]) -> bool {
+    cannot_be_undone(findings) || cannot_be_read(findings)
 }
 
 fn cannot_be_read(findings: &[Finding]) -> bool {
@@ -46,7 +58,6 @@ fn may_do_the_same(one: &[Finding], other: &[Finding]) -> bool {
 ///   kind of thing, such as a second forced push, it uses the whole message, since Halter can't tell
 ///   which other words of it are about the same request.
 /// - A yes of the user names no words, so it uses every message before it for commands of that kind.
-///   What only the reviewer said can't be undone is a kind of its own.
 ///
 /// A message the user sent again counts again. What was allowed on a branch that a rewind left has
 /// used its words too, since going back doesn't bring back what the command changed elsewhere.
@@ -54,35 +65,19 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
     let mut left = asked_in(lines, findings);
     let mut parts = BTreeMap::new();
     let mut question: &[Finding] = &[];
-    let mut judged_final = false;
-    let has_no_known_effect = effects(findings).is_empty();
     for (at, line) in lines.iter().enumerate() {
         match &line.entry {
-            Entry::ApprovalRequested { .. } => judged_final = false,
-            Entry::ApprovalReviewed { judgement, .. } => {
-                judged_final =
-                    judgement.is_some_and(|judged| judged.does == WhatItDoes::CannotBeUndone);
-            }
-            _ => {}
-        }
-        // Whether a yes to the last question uses the whole message up for a command such as this one.
-        let uses_all = may_do_the_same(question, findings)
-            || (judged_final && !cannot_be_undone(question) && has_no_known_effect);
-        match &line.entry {
             Entry::ApprovalRequested {
-                question: Question::Command { findings, .. } | Question::ToolCall { findings, .. },
+                question: Question::Command { findings, .. },
                 ..
             } => question = findings,
-            // A yes to one of these is none to the command before it.
-            Entry::ApprovalRequested {
-                question: Question::Keys { .. } | Question::Hosts { .. } | Question::Folder { .. },
-                ..
-            } => question = &[],
+            // A yes to anything else is none to the command before it.
+            Entry::ApprovalRequested { .. } => question = &[],
             Entry::ApprovalReviewed {
                 answer: ReviewAnswer::Allow,
                 quotes,
                 ..
-            } if cannot_be_undone(question) || judged_final || uses_all => {
+            } if cannot_be_undone(question) || may_do_the_same(question, findings) => {
                 let asked = asked_in(&lines[..at], question);
                 let could_ask: BTreeSet<u64> = asked.keys().copied().collect();
                 for (seq, words) in asked {
@@ -93,7 +88,7 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
                     let asked = parts.iter_mut().filter(|(seq, _)| could_ask.contains(seq));
                     quoted.extend(take_out(asked, quote));
                 }
-                if uses_all {
+                if may_do_the_same(question, findings) {
                     parts.extend(quoted.into_iter().map(|seq| (seq, Vec::new())));
                 }
             }
@@ -101,7 +96,7 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
                 decision: Decision::Allowed,
                 decided_by,
                 ..
-            } if *decided_by != DecidedBy::Reviewer && uses_all => {
+            } if *decided_by != DecidedBy::Reviewer && may_do_the_same(question, findings) => {
                 let before = asked_in(&lines[..at], question);
                 parts.extend(before.into_keys().map(|seq| (seq, Vec::new())));
             }
@@ -121,16 +116,18 @@ pub(crate) fn words_left(lines: &[Line], findings: &[Finding]) -> Vec<String> {
 fn asked_in(lines: &[Line], findings: &[Finding]) -> BTreeMap<u64, Vec<String>> {
     asking_words(lines, findings)
         .into_iter()
-        .map(|(seq, words)| (seq, vec![fold(&words)]))
+        .map(|(seq, words)| (seq, vec![fold(words)]))
         .collect()
 }
 
-/// Takes `quote` out of the first of the `messages` that still holds it, and returns the number of its
-/// line.
+/// Takes `quote` out of each of the `messages` that still holds it, and returns the numbers of their
+/// lines. An earlier message may only mention what a later one asks for, and nothing tells which of them
+/// the quote is from.
 fn take_out<'a>(
     messages: impl Iterator<Item = (&'a u64, &'a mut Vec<String>)>,
     quote: &str,
-) -> Option<u64> {
+) -> Vec<u64> {
+    let mut used = Vec::new();
     for (seq, parts) in messages {
         let found = parts
             .iter()
@@ -138,20 +135,17 @@ fn take_out<'a>(
             .find_map(|(at, part)| Some((at, around_quote(part, quote)?)));
         if let Some((at, (before, after))) = found {
             parts.splice(at..=at, [before, after]);
-            return Some(*seq);
+            used.push(*seq);
         }
     }
-    None
+    used
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::approval::{NoAnswerReason, UnreadableReason};
-    use crate::judgement::{AskedFor, Judgement};
     use crate::model::Usage;
-    use crate::push::push_facts::tests::made_up_push;
-    use crate::push::push_facts::{Erased, PushFacts};
 
     fn force_push() -> Vec<Finding> {
         vec![Finding::Listed {
@@ -165,7 +159,6 @@ mod tests {
             prompt: 1,
             text: text.to_owned(),
             attached: Vec::new(),
-            pasted: Vec::new(),
         }
     }
 
@@ -192,7 +185,6 @@ mod tests {
                 profile: "/home/example/.halter/reviewer.toml".to_owned(),
                 model: "example-reviewer-1".to_owned(),
                 answer,
-                judgement: None,
                 quotes: vec![quote.to_owned()],
                 usage: Usage::default(),
                 cost_usd: None,
@@ -247,64 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn a_yes_to_a_credential_uses_up_no_words_of_the_command_refused_before_it() {
-        let text = "force push feature-x";
-        let [asked, answer] = reviewed(force_push(), ReviewAnswer::Deny, text);
-        let about_the_key = Entry::ApprovalRequested {
-            call_id: "call_1".to_owned(),
-            input_sha256: "0".repeat(64),
-            question: Question::Keys {
-                names: vec!["EX_KEY".to_owned()],
-            },
-        };
-        let yes = decided(Decision::Allowed, DecidedBy::Person);
-        let lines = record([said(text), asked, answer, about_the_key, yes]);
-        assert_eq!(words_left(&lines, &force_push()), [text]);
-    }
-
-    #[test]
-    fn a_push_with_halters_tool_uses_up_the_words_for_a_forced_push_and_a_host_uses_none() {
-        let text = "force push feature-x";
-        let facts = PushFacts {
-            erases: Some(Erased {
-                commits: 1,
-                titles: Vec::new(),
-                others: Vec::new(),
-                without_author: 0,
-            }),
-            ..made_up_push()
-        };
-        let by_the_tool = vec![Finding::Pushes(Box::new(facts))];
-        let left_after = |question| {
-            let [mut asked, answer] = allowed(by_the_tool.clone(), text);
-            if let Entry::ApprovalRequested {
-                question: about, ..
-            } = &mut asked
-            {
-                *about = question;
-            }
-            let lines = record([said(text), asked, answer]);
-            [&force_push(), &by_the_tool].map(|findings| words_left(&lines, findings))
-        };
-        let push = Question::ToolCall {
-            name: "push".to_owned(),
-            server: None,
-            findings: by_the_tool.clone(),
-        };
-        assert_eq!(left_after(push), [[""; 0], [""; 0]]);
-        let hosts = Question::Hosts {
-            hosts: vec!["example.org".to_owned()],
-        };
-        assert_eq!(left_after(hosts), [[text], [text]]);
-        let erases_nothing = Question::ToolCall {
-            name: "push".to_owned(),
-            server: None,
-            findings: vec![Finding::Pushes(Box::new(made_up_push()))],
-        };
-        assert_eq!(left_after(erases_nothing), [[text], [text]]);
-    }
-
-    #[test]
     fn an_allow_uses_up_the_message_for_the_same_kind_and_the_quote_for_every_other() {
         let [asked, answer] = allowed(force_push(), "\"Force push feature-x\"");
         let text = "Force  push feature-x, so overwrite its history. Then destroy the test stack.";
@@ -354,80 +288,29 @@ mod tests {
                 hosts: vec!["example.org".to_owned()],
             },
         };
-        let yes = decided(Decision::Allowed, DecidedBy::Person);
+        let yes = Entry::ApprovalDecided {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+            decided_by: DecidedBy::Person,
+            waited_ms: 0,
+            editor: None,
+        };
         let lines = record([said(text), asked, refused, about_a_host, yes]);
         assert_eq!(words_left(&lines, &force_push()), [text]);
     }
 
     #[test]
-    fn a_yes_to_what_only_the_reviewer_calls_final_uses_up_the_words_for_such_commands() {
-        let text = "delete the pod api-1";
-        let left_after = |does| {
-            let [asked, mut review] = reviewed(vec![Finding::ToolAsks], ReviewAnswer::AsksUser, "");
-            let Entry::ApprovalReviewed { judgement, .. } = &mut review else {
-                unreachable!("the second entry is the review");
-            };
-            *judgement = Some(Judgement {
-                does,
-                asked: AskedFor::InGeneral,
-            });
-            let yes = decided(Decision::Allowed, DecidedBy::Person);
-            let lines = record([said(text), asked, review, yes, said("go on")]);
-            [&[Finding::ToolAsks][..], &force_push()].map(|findings| words_left(&lines, findings))
-        };
+    fn a_quote_uses_up_every_earlier_message_that_holds_it() {
+        let asks = "what would happen if i force push feature-x?";
+        let wants = "ok, force push feature-x now";
+        let mut entries = vec![said(asks), said("thanks"), said(wants)];
+        entries.extend(allowed(force_push(), "force push feature-x"));
+        let lines = record(entries);
+        assert_eq!(words_left(&lines, &force_push()), ["thanks"]);
         assert_eq!(
-            left_after(WhatItDoes::CannotBeUndone),
-            [vec!["go on"], vec![text, "go on"]]
+            words_left(&lines, &teardown()),
+            ["what would happen if i ", "?", "thanks", "ok, ", " now"]
         );
-        let unused = [vec![text, "go on"], vec![text, "go on"]];
-        assert_eq!(left_after(WhatItDoes::CanBePutBack), unused);
-    }
-
-    #[test]
-    fn what_the_reviewer_called_final_says_nothing_about_the_next_command() {
-        let text = "delete the pod api-1";
-        let [asked, mut review] = reviewed(vec![Finding::ToolAsks], ReviewAnswer::AsksUser, "");
-        let Entry::ApprovalReviewed { judgement, .. } = &mut review else {
-            unreachable!("the second entry is the review");
-        };
-        *judgement = Some(Judgement {
-            does: WhatItDoes::CannotBeUndone,
-            asked: AskedFor::InGeneral,
-        });
-        let no = decided(Decision::Refused, DecidedBy::Person);
-        let yes = decided(Decision::Allowed, DecidedBy::Person);
-        let lines = record([said(text), asked.clone(), review, no, asked, yes]);
-        assert_eq!(words_left(&lines, &[Finding::ToolAsks]), [text]);
-    }
-
-    #[test]
-    fn an_allow_of_what_only_the_reviewer_calls_final_uses_up_the_whole_message_for_such_commands()
-    {
-        let text = "delete the pod api-1 and look at the logs";
-        let [asked, mut review] = allowed(vec![Finding::ToolAsks], "delete the pod");
-        let Entry::ApprovalReviewed { judgement, .. } = &mut review else {
-            unreachable!("the second entry is the review");
-        };
-        *judgement = Some(Judgement {
-            does: WhatItDoes::CannotBeUndone,
-            asked: AskedFor::This,
-        });
-        let lines = record([said(text), asked, review, said("go on")]);
-        assert_eq!(words_left(&lines, &[Finding::ToolAsks]), ["go on"]);
-        assert_eq!(
-            words_left(&lines, &force_push()),
-            ["", " api-1 and look at the logs", "go on"]
-        );
-    }
-
-    #[test]
-    fn words_that_the_user_sends_again_count_again() {
-        let again = "force push feature-x";
-        let mut entries = vec![said(again), said(again)];
-        entries.extend(allowed(force_push(), again));
-        assert_eq!(words_left(&record(entries.clone()), &force_push()), [again]);
-        entries.extend(allowed(force_push(), again));
-        assert_eq!(words_left(&record(entries), &force_push()), [""; 0]);
     }
 
     #[test]

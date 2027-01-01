@@ -47,8 +47,10 @@ use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::mode_switch::ReadyReviewer;
-use crate::ui::settings::{Bell, bell_name, spacing_name};
-use crate::ui::slash_command::{SlashCommand, Then, choices};
+use crate::ui::settings::{
+    Bell, OpenPages, StepTitles, bell_name, open_pages_name, spacing_name, step_titles_name,
+};
+use crate::ui::slash_command::{STEP_TITLES, SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
@@ -114,6 +116,9 @@ const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 
 /// What Esc does to a server that is being reviewed.
 const LEAVE_IT_OFF: &str = "leave it off";
+
+/// The sheet with the choices for who writes the titles. No command has them.
+const STEP_TITLES_SHEET: &str = "step titles";
 
 /// What `e` does.
 const OPEN_THE_FILE: &str = "open policy.toml in your editor";
@@ -407,6 +412,10 @@ pub(crate) struct Appearance {
     pub(crate) view: View,
     /// Whether the bell rings.
     pub(crate) bell: Bell,
+    /// Who writes the titles of the parts of the work.
+    pub(crate) step_titles: StepTitles,
+    /// Whether a page opens in the browser by itself.
+    pub(crate) open_pages: OpenPages,
 }
 
 /// What a key asks for.
@@ -2052,6 +2061,8 @@ impl Sheet {
             Sheet::Look("/theme") => "Theme",
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look("/bell") => "Bell",
+            Sheet::Look(STEP_TITLES_SHEET) => "Step titles",
+            Sheet::Look("/open-pages") => "Open pages in the browser",
             Sheet::Look(_) => "View",
             Sheet::ApiKeys => "API keys",
             Sheet::ApiKeysProvider(name) => return format!("API keys / {name}"),
@@ -2397,7 +2408,6 @@ fn approvals_now(new: WhenAsked, here: WhenAsked) -> String {
         WhenAsked::Refuse => "Refuse the call",
         WhenAsked::Review => "Ask the reviewer model",
         WhenAsked::Allow => "Allow every call",
-        WhenAsked::Bypass => "Ask nothing (bypass mode)",
     };
     if new == here {
         return now.to_owned();
@@ -2407,7 +2417,6 @@ fn approvals_now(new: WhenAsked, here: WhenAsked) -> String {
         WhenAsked::Refuse => "refuse the call",
         WhenAsked::Review => "ask the reviewer model",
         WhenAsked::Allow => "allow every call",
-        WhenAsked::Bypass => "ask nothing",
     };
     format!("{now}. New sessions {later}.")
 }
@@ -2506,6 +2515,13 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
             "How much of each step the conversation shows.",
             "/view",
         ),
+        row(
+            "Step titles",
+            capitalized(step_titles_name(look.step_titles)),
+            "Who writes the title of each part of the work. A model on this machine or your own \
+             network is never asked for one, since it runs one call at a time.",
+            STEP_TITLES_SHEET,
+        ),
         Row {
             does: "choose whether the bell rings".to_owned(),
             ..row(
@@ -2516,12 +2532,26 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
                 "/bell",
             )
         },
+        Row {
+            does: "choose whether a new page opens by itself".to_owned(),
+            ..row(
+                "Open pages in the browser",
+                capitalized(open_pages_name(look.open_pages)),
+                "A page opens by itself the first time a session shows it. When this is off, it \
+                 waits for your key.",
+                "/open-pages",
+            )
+        },
     ]
 }
 
-/// The choices that stand after a command such as `/theme`.
+/// The choices that stand after a command such as `/theme`, or those for who writes the titles.
 fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
-    choices(&format!("{command} "), &[])
+    let choices = match command {
+        STEP_TITLES_SHEET => STEP_TITLES.to_vec(),
+        command => choices(&format!("{command} "), &[]),
+    };
+    choices
         .into_iter()
         .filter_map(|choice| {
             let Then::Run(run) = choice.then else {
@@ -2530,6 +2560,8 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
             let holds = run == SlashCommand::Theme(look.theme)
                 || run == SlashCommand::View(look.view)
                 || run == SlashCommand::Bell(look.bell)
+                || run == SlashCommand::StepTitles(look.step_titles)
+                || run == SlashCommand::OpenPages(look.open_pages)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(&choice.label),
@@ -3021,8 +3053,10 @@ pub(crate) mod tests {
     pub(crate) const LOOK: Appearance = Appearance {
         theme: ThemeName::Dark,
         spacing: None,
-        view: View::Folded,
+        view: View::Summary,
         bell: Bell::On,
+        step_titles: StepTitles::Descriptive,
+        open_pages: OpenPages::On,
     };
 
     pub(crate) fn at(milliseconds: i64) -> Timestamp {
@@ -3420,14 +3454,18 @@ pub(crate) mod tests {
             spacing: Some(Spacing::Compact),
             view: View::Full,
             bell: Bell::Off,
+            step_titles: StepTitles::FileNames,
+            open_pages: OpenPages::Off,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
         for (row, above) in [
             (0, SlashCommand::Theme(ThemeName::Auto)),
             (1, SlashCommand::Spacing(Spacing::Roomy)),
-            (2, SlashCommand::View(View::Folded)),
-            (3, SlashCommand::Bell(Bell::On)),
+            (2, SlashCommand::View(View::Steps)),
+            (3, SlashCommand::StepTitles(StepTitles::Descriptive)),
+            (4, SlashCommand::Bell(Bell::On)),
+            (5, SlashCommand::OpenPages(OpenPages::On)),
         ] {
             let mut page = SettingsPage::new(file(""), in_force());
             choose_row(&mut page, "Appearance");

@@ -19,8 +19,9 @@ use super::{
     last_snapshot, millis, sha256_of_input, unless_cancelled,
 };
 use crate::approval::{Finding, SettledBy};
+use crate::call_gate::REFUSED_SCRIPTS_UNREAD;
 use crate::clock::Clock;
-use crate::earlier_no::was_just_refused;
+use crate::earlier_no::{REFUSED_BEFORE, was_just_refused};
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
@@ -32,6 +33,7 @@ use crate::job_texts::{
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
 use crate::refused_hosts::{hosts_to_ask_about, refused_hosts_line};
+use crate::sha256::sha256_hex;
 use crate::tool::job_output::Found;
 use crate::when_asked::WhenAsked;
 
@@ -233,7 +235,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn repositories_to_close(
         &mut self,
     ) -> Result<Result<Vec<PathBuf>, String>, SessionError> {
-        self.open_recorded_folders().await?;
         let look = self.shell.look_before_a_job(&self.clock);
         let looked = unless_cancelled(
             look,
@@ -517,6 +518,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ends = Some(EndReason::Cancelled);
         }
         self.write(Entry::ToolCallFinished {
+            page: None,
             call_id,
             status,
             output: text,
@@ -551,12 +553,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let mut text = refused_hosts_line(&refused);
         let hosts = hosts_to_ask_about(&refused);
-        if !goes_on || hosts.is_empty() || !self.asks_about_what_is_closed() {
+        if !goes_on || hosts.is_empty() || !self.asks_about_hosts() {
             return Ok((Some(text), false));
         }
-        let command = self.command_of_job(job);
+        let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
         let (lines, cancelled) = self
-            .ask_about_hosts(call_id, input, &command, hosts)
+            .ask_about_hosts(call_id, sha256_hex(&input), hosts)
             .await?;
         for line in lines {
             text.push('\n');
@@ -565,26 +567,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok((Some(text), cancelled))
     }
 
-    /// The command that the job numbered `job` runs.
-    fn command_of_job(&self, job: u32) -> String {
-        let started = self.log.lines.iter().find_map(|line| match &line.entry {
-            Entry::JobStarted {
-                job: number,
-                command,
-                ..
-            } => (*number == job).then(|| command.clone()),
-            _ => None,
-        });
-        started.unwrap_or_default()
-    }
-
     /// Sees to it that no job changes a file while the question about `call_id`, the `gated` command
     /// with these `findings`, is open, so that what somebody looks at before the answer is what runs. When the
     /// setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
     ///
+    /// A switch of who answers that came by now counts for this question. A later one waits for the next:
+    /// it could send this one to the user with the jobs still running.
+    ///
     /// Under `wait` the question ends this process, so the jobs are stopped before it: they may
     /// write as they stop. They run on when the command's scripts can't be read or the user has just
-    /// refused the same call, since it is then refused without a question. A question that waits only because the reviewer gave no
+    /// refused the same call. It is then refused here, without a question, since a job may change the
+    /// scripts before another look at them. A question that waits only because the reviewer gave no
     /// answer comes before the jobs are stopped. A script that one of them then changes is no
     /// longer as shown, and the call is refused after a yes.
     pub(super) async fn hold_jobs_for_a_question(
@@ -593,22 +586,29 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         gated: &GatedCommand<'_>,
         findings: &[Finding],
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        self.write_arrived().await?;
         match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
-                let Ok(seen) = self.script_files(gated.command).await? else {
-                    return Ok(ControlFlow::Continue(()));
+                let seen = match self.script_files(gated.command).await {
+                    Ok(seen) => seen,
+                    Err(problem) => {
+                        let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
+                        self.refuse(call_id, text).await?;
+                        return Ok(ControlFlow::Break(None));
+                    }
                 };
                 let input_sha256 = sha256_of_input(gated.input);
                 let mut question = command_question(findings, seen);
                 mask_question(&mut question, &self.mask);
                 if was_just_refused(&self.log.lines, &input_sha256, &question) {
-                    return Ok(ControlFlow::Continue(()));
+                    self.refuse(call_id, REFUSED_BEFORE.to_owned()).await?;
+                    return Ok(ControlFlow::Break(None));
                 }
                 let ending = JobEnding::SessionClosed;
                 self.stop_all_jobs(ending, Some(last_snapshot())).await?;
             }
-            WhenAsked::Allow | WhenAsked::Bypass | WhenAsked::Refuse => {}
+            WhenAsked::Allow | WhenAsked::Refuse => {}
         }
         Ok(ControlFlow::Continue(()))
     }

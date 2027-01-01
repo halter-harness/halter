@@ -18,7 +18,6 @@ use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHo
 use crate::helper_run::{HelperOutcome, HelperRole};
 use crate::inspection::{DroppedFault, Fault, TaskPoint};
 use crate::job_ending::JobEnding;
-use crate::judgement::Judgement;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::message_file::MessageFile;
@@ -26,9 +25,9 @@ use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
 use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
-use crate::pasted_text::PastedPart;
 use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
+use crate::shown_page::ShownPage;
 use crate::tool_word::ToolWord;
 use crate::when_asked::WhenAsked;
 
@@ -94,8 +93,8 @@ pub struct Line {
     pub entry: Entry,
 }
 
-/// What the user changed in an open session. Each part but the opened folder holds until a later
-/// change gives it again, whatever a rewind takes back.
+/// What the user changed in an open session. Each part holds until a later change gives it again,
+/// whatever a rewind takes back.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionChange {
     /// The policy's `public_hosts` as the session goes by them now, or none when they are as
@@ -108,12 +107,6 @@ pub struct SessionChange {
     /// it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts_taken_back: Vec<String>,
-    /// The folder outside the project that the user opened to commands while they were asked about a
-    /// copy into it. It counts like a yes to a question about the folder, so a rewind takes it back.
-    // Left out of the line when absent, so the schema has no null for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "String")]
-    pub opened_folder: Option<String>,
     /// The MCP servers that the user switched on (`true`) or off (`false`), by name. The model
     /// keeps the tools of one that is off, and each call to them is refused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -202,10 +195,6 @@ pub enum Entry {
         // same bytes as before the field existed.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
-        /// The long pastes in the text, in their order. A reviewer is not shown them, and takes none of
-        /// their words for the user's own.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pasted: Vec<PastedPart>,
     },
     /// The user added a message while a prompt ran. It is written when it arrives, and the
     /// model sees it at the prompt's next model call, after the results of the calls running
@@ -219,9 +208,6 @@ pub enum Entry {
         // Left out of the line when there are none, as in `prompt_started`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<MessageFile>,
-        /// The long pastes in the text, as in `prompt_started`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pasted: Vec<PastedPart>,
     },
     /// One of Halter's guards added a message for the model. It is written before the model
     /// call that will see it, and the model sees it as a user message. It is not the user's
@@ -322,11 +308,6 @@ pub enum Entry {
         /// What the reviewer said.
         #[serde(flatten)]
         answer: ReviewAnswer,
-        /// The two answers that the ruling comes from, in the mode `allow`. None for a reviewer that
-        /// itself allows or denies, and when it gave no answer.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(with = "Judgement")]
-        judgement: Option<Judgement>,
         /// The user's words an allow quoted, as the reviewer gave them. Empty for any other
         /// answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -451,6 +432,12 @@ pub enum Entry {
         // Left out of the line when empty, so any other call writes the line as before.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pictures: Vec<SavedPicture>,
+        /// The page the call showed the user, or none when it showed none.
+        // Left out of the line when absent, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "ShownPage")]
+        // Boxed because few calls have one, and it would make every line larger.
+        page: Option<Box<ShownPage>>,
     },
     /// The user changed a setting of the open session.
     SessionChanged(Box<SessionChange>),
@@ -566,6 +553,34 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String")]
         asked_to_keep: Option<String>,
+    },
+    /// The model was asked beside the work which part of it the newest steps belong to, and what to call
+    /// that part. Only a client that wants titles to show has it asked. It is written however the call
+    /// ended, since the provider bills a failed or stopped one too. No request of the conversation holds
+    /// any of it.
+    PartTitled {
+        /// The model that was asked, by the name in its profile.
+        model: String,
+        /// The `seq` of the line that starts the newest step the model was told of.
+        through_seq: u64,
+        /// The `seq` of the line that starts the first step of a new part, or none when the steps go on
+        /// with the part before them.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u64")]
+        new_part_from: Option<u64>,
+        /// What the part is for, in a few words, or empty when there is no title. It takes the place of
+        /// an earlier title of the same part.
+        title: String,
+        /// What the model said of the part so far, which the next such call gets to read. Later steps can
+        /// make it wrong, so nothing shows it.
+        so_far: String,
+        /// The tokens the call used, or none when the server did not report them.
+        usage: Option<Usage>,
+        /// What the call cost in US dollars, or none without prices or without usage.
+        cost_usd: Option<f64>,
+        /// Why there is no title, or none when there is one.
+        failure: Option<TitleFailure>,
     },
     /// The older turns left the model's view to keep the requests inside its window. From here on,
     /// each request has the texts of this line in place of the lines up to `through_seq`. Those
@@ -820,6 +835,21 @@ pub enum NotesFailure {
     Stopped,
     /// The reply held no text, or was refused.
     NoText,
+}
+
+/// Why the model gave no title for a part of the work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum TitleFailure {
+    /// The call failed.
+    ModelError {
+        /// How.
+        failure: ModelFailure,
+    },
+    /// The call took too long, or the session was closed meanwhile.
+    Stopped,
+    /// The reply was not one that the model was asked for.
+    NotUsable,
 }
 
 /// What made a compaction due.

@@ -54,7 +54,6 @@ impl State {
     pub(super) fn paste(&mut self, pasted: &str) {
         let (at, before) = (self.cursor_byte(), self.text());
         self.writing.insert_str(pasted);
-        self.long_pastes.take(pasted);
         if !self.may_name_files(&before) {
             return;
         }
@@ -523,10 +522,7 @@ mod tests {
 
         let text = "fix @clipboard-1.png ".to_owned();
         let files = vec![picture("clipboard-1.png")];
-        assert_eq!(
-            state.due(),
-            Some(Action::SendWithFiles(text, files, Vec::new()))
-        );
+        assert_eq!(state.due(), Some(Action::SendWithFiles(text, files)));
         // The next one gets another name.
         let next = take(2, &["clipboard-1.png"]);
         assert_eq!(control(&mut state, 'v'), Some(next));

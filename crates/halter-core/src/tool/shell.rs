@@ -41,7 +41,7 @@ use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
 use crate::sandbox::bare_repository::refuse_bare_repository;
-use crate::sandbox::blocked_files::{blocked_files, stays_in_its_folder};
+use crate::sandbox::blocked_files::blocked_files_lines;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
@@ -73,6 +73,9 @@ pub(crate) use git_watch::SharedLook;
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
 // `{reason}` for why nothing was saved. They are fixed text the model sees, so the prompt
 // changelog lists them.
+
+/// What a result says in the place of the output of a command that printed nothing.
+pub(crate) const NO_OUTPUT: &str = "(no output)";
 
 /// The line for an output saved whole.
 pub(crate) const LEFT_OUT_SAVED_LINE: &str =
@@ -190,9 +193,6 @@ pub struct ShellRun {
     /// What the command added to Git repositories in the project that could start a program outside
     /// the sandbox, and whether it is gone. It is also told at the end of `output`.
     pub git: GitFindings,
-    /// The files outside the folders it may write that its errors name, so a command can put any such
-    /// file here. `output` names them too.
-    pub closed_outside: Vec<PathBuf>,
 }
 
 /// What the command of a job did, once none of its processes is left.
@@ -479,36 +479,22 @@ impl Shell {
         self
     }
 
-    /// Has the next commands keep `rules`: they write in no other folder, a result says which files
-    /// the rules closed, and the Git repositories in reach are looked at as by
-    /// [`Shell::watching_git`]. The shells that share `look` may run commands side by side, and have
-    /// the same rules. In a large workspace they look only where `watch` tells of a change, as long as
-    /// it tells of all.
-    pub(crate) fn keep_rules(&mut self, rules: &FileRules, look: &SharedLook, watch: &SharedWatch) {
-        self.writable = Some(rules.all_writable().map(Path::to_path_buf).collect());
-        self.file_rules = Some(rules.clone());
-        self.git_watch = rules.git_places().map(|places| GitWatch {
+    /// As [`Shell::watching_git`], for one of the shells that share `look`. Their commands may run
+    /// side by side, and `places` are the same for all of them. In a large workspace they look only
+    /// where `watch` tells of a change, as long as it tells of all.
+    #[must_use]
+    pub(crate) fn watching_git_together(
+        mut self,
+        places: WatchedPlaces,
+        look: SharedLook,
+        watch: SharedWatch,
+    ) -> Shell {
+        self.git_watch = Some(GitWatch {
             places,
-            look: look.clone(),
-            watch: Some(watch.clone()),
+            look,
+            watch: Some(watch),
         });
-    }
-
-    /// Has the next commands start in `bubblewrap`, with the variables they got before.
-    pub(crate) fn start_in_bubblewrap(&mut self, bubblewrap: Bubblewrap) {
-        if let Launch::Bubblewrap {
-            bubblewrap: now, ..
-        } = &mut self.launch
-        {
-            **now = bubblewrap;
-        }
-    }
-
-    /// As [`Shell::start_in_bubblewrap`], under the Seatbelt profile `seatbelt`.
-    pub(crate) fn start_in_seatbelt(&mut self, seatbelt: Seatbelt) {
-        if let Launch::Seatbelt { seatbelt: now, .. } = &mut self.launch {
-            *now = seatbelt;
-        }
+        self
     }
 
     /// Whether this shell looks at Git repositories around its commands.
@@ -729,13 +715,11 @@ impl Shell {
         {
             push_line(&mut output, &refused_hosts_line(&network.refused));
         }
-        let failed = ending != Ending::Exited(0);
-        let blocked = self.file_rules.as_ref().map_or_default(|rules| {
-            let folder = stays_in_its_folder(command).then_some(rules.workspace.as_path());
-            blocked_files(&capped.whole_lines, failed, folder, rules)
-        });
-        for line in &blocked.lines {
-            push_line(&mut output, line);
+        if let Some(rules) = &self.file_rules {
+            let failed = ending != Ending::Exited(0);
+            for line in blocked_files_lines(&capped.whole_lines, failed, rules) {
+                push_line(&mut output, &line);
+            }
         }
         if !git.is_empty() {
             push_line(&mut output, &git.for_the_model());
@@ -748,7 +732,6 @@ impl Shell {
             output_file,
             network,
             git,
-            closed_outside: blocked.outside,
         }
     }
 
@@ -1622,7 +1605,7 @@ async fn seatbelt_ending(
 }
 
 /// How bash ended, from what waiting for it returned.
-pub(crate) fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
+fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {
             (Some(code), _) => Ending::Exited(code),
@@ -1922,16 +1905,12 @@ const TIME_IS_SAID_FROM: Duration = Duration::from_secs(10);
 
 /// The text the model reads: how the command, which ran for `duration`, ended, then what it
 /// printed.
-pub(crate) fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
+fn model_text(ending: &Ending, duration: Duration, output: &str) -> String {
     let headline = Headline { ending, duration };
     if let Ending::CouldNotStart(_) = ending {
         return headline.to_string();
     }
-    let output = if output.is_empty() {
-        "(no output)"
-    } else {
-        output
-    };
+    let output = if output.is_empty() { NO_OUTPUT } else { output };
     format!("{headline}\n{output}")
 }
 

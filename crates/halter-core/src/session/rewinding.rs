@@ -275,7 +275,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 (unfinished_receipt(reason), self.workspace_after(&[]).await?)
             }
             FilesPart::Planned(files) => {
-                self.open_recorded_folders().await?;
                 let start = || self.shell.restore(&self.workspace);
                 let restored = restore(&files, start, &self.clock).await;
                 let paths = files.plan.restore.iter().map(|it| it.path.clone());
@@ -297,6 +296,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match to.kind {
             RewindKind::FilesAndConversation | RewindKind::Conversation => {
                 self.allow_recorded_hosts();
+                self.inbox.titles.prompt_left_behind();
             }
             RewindKind::Files => {}
         }

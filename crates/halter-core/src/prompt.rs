@@ -178,19 +178,17 @@ mod tests {
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
     use crate::call_gate::{
-        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_NOT_ASKED_FOR,
-        CALL_REFUSED_WITH_NOBODY_TO_ASK, FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE,
-        REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN,
-        REFUSED_NOT_ASKED_FOR, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
-        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
-        STOPPED_AFTER_REFUSALS, step_text,
+        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
+        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
+        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
+        REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
     use crate::earlier_no::REFUSED_BEFORE;
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
-    use crate::first_key_use::REFUSED_KEY;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
         CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT,
@@ -205,10 +203,6 @@ mod tests {
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
-    use crate::open_folders::{
-        ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, NOT_OPENED_LINE,
-        OPENED_FOLDER_LINE,
-    };
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -356,54 +350,32 @@ mod tests {
         ]);
         texts.extend(reply_reminders());
         texts.extend(rewind_messages());
-        texts.extend([
-            (
-                "Line naming refused hosts",
-                REFUSED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming hosts the user allowed",
-                ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming hosts the user refused before",
-                HOSTS_REFUSED_BEFORE_LINE.as_bytes().to_vec(),
-            ),
-        ]);
-        texts.extend(folder_lines());
+        texts.extend(host_lines());
         texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
         texts.extend(check_texts());
+        texts.push((
+            "Instructions for the title of a part",
+            crate::title_request::TITLE_INSTRUCTIONS.as_bytes().to_vec(),
+        ));
         texts
     }
 
-    /// The lines about a folder outside the project that a command could not write in.
-    fn folder_lines() -> [(&'static str, Vec<u8>); 5] {
+    /// The lines about the hosts that a command could or could not reach.
+    fn host_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
         [
+            ("Line naming refused hosts", REFUSED_HOSTS_LINE),
+            ("Line naming hosts the user allowed", ALLOWED_HOSTS_LINE),
             (
-                "Line naming what stays closed since nobody asked for it",
-                NOT_OPENED_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming a folder the user opened",
-                OPENED_FOLDER_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming a folder the user opened that Halter can't open",
-                COULD_NOT_OPEN_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming a folder the user kept closed before",
-                KEPT_CLOSED_FOLDER_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming a folder nobody is asked about while a job runs",
-                ASKED_WITHOUT_JOBS_LINE.as_bytes().to_vec(),
+                "Line naming hosts the user refused before",
+                HOSTS_REFUSED_BEFORE_LINE,
             ),
         ]
+        .into_iter()
+        .map(|(name, line)| (name, line.as_bytes().to_vec()))
     }
 
     /// The lines about files that the sandbox closed to a command.
@@ -635,10 +607,6 @@ mod tests {
                 CALL_REFUSED_WITH_NOBODY_TO_ASK,
             ),
             (
-                "Refusal of a tool call that the user did not ask for",
-                CALL_REFUSED_NOT_ASKED_FOR,
-            ),
-            (
                 "Refusal of a tool call by the user",
                 CALL_REFUSED_BY_THE_USER,
             ),
@@ -714,48 +682,16 @@ mod tests {
                 bytes(vec![crate::view_tool::spec()]),
             ),
             (
+                "Spec of the tool that shows a page to the user",
+                bytes(vec![crate::show_tool::spec()]),
+            ),
+            (
                 "Spec of the tool that copies a file out",
                 bytes(vec![crate::copy_out::tool_spec()]),
             ),
             (
                 "Refusal of a copy with nobody to ask",
                 crate::copy_out::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
-            ),
-            (
-                "Spec of the tool that pushes a branch",
-                bytes(vec![crate::push::push_tool::tool_spec()]),
-            ),
-            (
-                "Spec of the tool that installs a program",
-                bytes(vec![crate::brew::tool_spec()]),
-            ),
-            (
-                "Refusal of an install with nobody to ask",
-                crate::brew::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
-            ),
-            (
-                "Spec of the tool that runs a command outside",
-                bytes(vec![crate::run_outside::tool_spec()]),
-            ),
-            (
-                "Refusal of a command outside that did not fail before",
-                crate::run_outside::REFUSED_NOT_TRIED.as_bytes().to_vec(),
-            ),
-            (
-                "Refusal of a command outside that can't be read",
-                crate::run_outside::REFUSED_UNREADABLE.as_bytes().to_vec(),
-            ),
-            (
-                "Refusal of a command outside in another mode",
-                crate::run_outside::REFUSED_NOT_IN_BYPASS
-                    .as_bytes()
-                    .to_vec(),
-            ),
-            (
-                "Refusal of a push with nobody to ask",
-                crate::push::push_tool::REFUSED_NOBODY_TO_PUSH
-                    .as_bytes()
-                    .to_vec(),
             ),
             (
                 "Spec of the tool that asks an explorer",
@@ -858,18 +794,6 @@ mod tests {
                 REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
             ),
             (
-                "Refusal of a credential the user kept back",
-                REFUSED_KEY.as_bytes().to_vec(),
-            ),
-            (
-                "Refusal of what the user did not ask for",
-                REFUSED_NOT_ASKED_FOR.as_bytes().to_vec(),
-            ),
-            (
-                "Refusal after three refusals in a row",
-                STOPPED_AFTER_REFUSALS.as_bytes().to_vec(),
-            ),
-            (
                 "Refusal of a credential not granted",
                 REFUSED_UNKNOWN_GRANT.as_bytes().to_vec(),
             ),
@@ -968,7 +892,9 @@ mod tests {
                 prompt.len()
             );
         }
-        for specs in [tool_specs(SandboxSetting::Os), tool_specs_with_jobs()] {
+        let mut with_pages = tool_specs_with_jobs();
+        with_pages.push(crate::show_tool::spec());
+        for specs in [tool_specs(SandboxSetting::Os), with_pages] {
             let specs = serde_json::to_vec(&specs).unwrap();
             assert!(
                 specs.len() <= 4 * 1024,

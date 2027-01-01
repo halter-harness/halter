@@ -80,16 +80,6 @@ impl GitHubApp {
         format!("{}/apps/{}/installations/new", self.site, self.slug)
     }
 
-    /// The address of the site's page at `path`, which starts with a `/`.
-    pub(crate) fn page(&self, path: &str) -> String {
-        format!("{}{path}", self.site)
-    }
-
-    /// The address of the API's answer at `path`, which starts with a `/`.
-    pub(crate) fn api_address(&self, path: &str) -> String {
-        format!("{}{path}", self.api)
-    }
-
     /// Fails with the reason, in a whole sentence, when the user's settings refuse a host that a
     /// sign-in needs.
     pub(crate) fn check_hosts(&self, refused_hosts: &[String]) -> Result<(), String> {

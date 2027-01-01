@@ -8,6 +8,8 @@ mod notes_for_change;
 mod pictures;
 #[path = "open_session/rewinding.rs"]
 mod rewinding;
+#[path = "open_session/titling.rs"]
+mod titling;
 
 use std::fs;
 use std::future::Future;
@@ -134,6 +136,7 @@ fn build() -> BuildInfo {
 
 fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         workspace: scratch.0.join("workspace"),
         limits: limits(),
@@ -1074,6 +1077,7 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
 /// How a session is opened from its record in these tests.
 fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits: limits(),
         halter: build(),
         clock: clock(),

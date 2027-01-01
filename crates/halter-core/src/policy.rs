@@ -671,20 +671,12 @@ fn apply_user_file(
         problem,
     };
     policy.sandbox = file.sandbox;
-    let only_on_the_command_line = match file.when_asked {
-        Some(WhenAsked::Allow) => Some("allow runs every questioned call with no answer"),
-        Some(WhenAsked::Bypass) => Some("bypass asks nothing and opens what a command needs"),
-        Some(WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Review) | None => {
-            None
-        }
-    };
-    if let Some(what_it_does) = only_on_the_command_line {
+    if file.when_asked == Some(WhenAsked::Allow) {
         return Err(bad(
             "when_asked",
-            format!(
-                "{what_it_does}, so only the command line may set it; use ask, wait, refuse or \
-                 review"
-            ),
+            "allow runs every questioned call with no answer, so only the command line may set \
+             it; use ask, wait, refuse or review"
+                .to_owned(),
         ));
     }
     if file.when_asked == Some(WhenAsked::Review) && file.review.is_none() {

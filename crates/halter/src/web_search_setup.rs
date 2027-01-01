@@ -51,8 +51,7 @@ pub(crate) struct WebTools {
 /// Whether the user can be asked, while the session runs, if the web search is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskingAboutSearch {
-    /// A person at the terminal or in an editor answers questions as they come, or the mode bypass does
-    /// for them.
+    /// A person at the terminal or in an editor answers questions as they come.
     Possible,
     /// Nobody does, so a search that was not chosen stays off.
     NotPossible,
@@ -69,7 +68,6 @@ impl AskingAboutSearch {
         let asks = match when_asked {
             WhenAsked::Ask => true,
             WhenAsked::Review => fallback == Some(Fallback::Person),
-            WhenAsked::Bypass => return AskingAboutSearch::Possible,
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         };
         if asks && person.is_certain() {
@@ -306,7 +304,6 @@ mod tests {
             (WhenAsked::Wait, None, AskingAboutSearch::NotPossible),
             (WhenAsked::Refuse, None, AskingAboutSearch::NotPossible),
             (WhenAsked::Allow, None, AskingAboutSearch::NotPossible),
-            (WhenAsked::Bypass, None, AskingAboutSearch::Possible),
             (
                 WhenAsked::Review,
                 Some(Fallback::Person),
@@ -327,11 +324,7 @@ mod tests {
             assert_eq!(there, expected, "{when_asked:?}, {fallback:?}");
             let perhaps = PersonAt::PerhapsEditor("Zed".to_owned());
             let unsure = AskingAboutSearch::in_a_session(&perhaps, when_asked, fallback);
-            let by_itself = match when_asked {
-                WhenAsked::Bypass => AskingAboutSearch::Possible,
-                _ => AskingAboutSearch::NotPossible,
-            };
-            assert_eq!(unsure, by_itself);
+            assert_eq!(unsure, AskingAboutSearch::NotPossible);
         }
     }
 }

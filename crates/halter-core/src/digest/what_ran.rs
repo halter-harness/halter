@@ -14,7 +14,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::rewind::message::line_ends_written_out;
-use crate::run_outside::command_outside;
+use crate::show_tool::{SHOW, asked_for};
 use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
@@ -143,6 +143,7 @@ pub(super) fn section(
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
@@ -246,7 +247,7 @@ pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
         let name = one_line(name, most);
         format!("{name} {}", one_line(input, most))
     };
-    // Both tools with a file are Halter's own, so their names are short.
+    // The tools with a file are Halter's own, so their names are short.
     let with_file = |name: &str, file: &str| format!("{name} {}", file_name(file, most));
     match block {
         Block::Text { .. } => (String::new(), None),
@@ -256,10 +257,8 @@ pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
         Block::ToolCall { name, input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => (one_line(&command, most), None),
             Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
+            Checked::Other { .. } if name == SHOW => (with_file(name, &asked_for(input)), None),
             Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
-                if let Some(command) = command_outside(name, input) {
-                    return (with_input(name, &command), None);
-                }
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {
                     Some(Ok(file)) => (with_file(name, &file.path) + &file.part(), None),
@@ -276,6 +275,11 @@ pub(crate) fn in_workspace(lines: &[&Line], path: &str) -> String {
         Some(Entry::SessionStarted(manifest)) => manifest.workspace.as_str(),
         _ => "",
     };
+    below(workspace, path)
+}
+
+/// `path` as a snapshot of the folder `workspace` names it, where it lies there.
+pub(crate) fn below(workspace: &str, path: &str) -> String {
     let inside = path
         .strip_prefix(workspace)
         .and_then(|rest| rest.strip_prefix('/'))
@@ -412,7 +416,8 @@ fn refused(call: &PastCall<'_>) -> &'static str {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => "refused by the user",
         DecidedBy::Reviewer => "refused by the reviewer model",
         DecidedBy::Cancel => "not run, since the user stopped the prompt",
-        DecidedBy::RefuseSetting | DecidedBy::AllowSetting | DecidedBy::BypassSetting => {
+        DecidedBy::Unanswered => "not run, since the user closed the question or never saw it",
+        DecidedBy::RefuseSetting | DecidedBy::AllowSetting => {
             "refused, since nobody was there to ask"
         }
     }

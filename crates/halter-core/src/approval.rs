@@ -6,8 +6,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::event::CalledServer;
-use crate::push::push_facts::PushFacts;
-use crate::when_asked::WhenAsked;
 
 /// What a session asks about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -32,24 +30,11 @@ pub enum Question {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         runs_unshown_code: bool,
     },
-    /// Whether commands of this session may be given these credentials, before the first command that
-    /// needs them. What the command does with them is a question of its own.
-    Keys {
-        /// The credentials' variable names, each once. Never their values.
-        names: Vec<String>,
-    },
     /// Whether to allow, for the rest of the session, hosts the proxy refused while the call
     /// ran. Asked after the command ended and before its result is written.
     Hosts {
         /// The refused hosts, each named once.
         hosts: Vec<String>,
-    },
-    /// Whether to let commands write in a folder outside the project for the rest of the session,
-    /// since one named a file there that it could not write. Asked after the command ended and before
-    /// its result is written.
-    Folder {
-        /// The folder's path, which goes through no link.
-        folder: String,
     },
     /// Whether to make a call to a tool beyond the shell and the edit tool. Asked before the
     /// call starts.
@@ -75,8 +60,7 @@ impl Question {
             Question::Command { findings, .. } | Question::ToolCall { findings, .. } => {
                 need_a_certain_person(findings)
             }
-            Question::Hosts { .. } | Question::Folder { .. } => true,
-            Question::Keys { .. } => false,
+            Question::Hosts { .. } => true,
         }
     }
 }
@@ -86,12 +70,7 @@ pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
     findings.iter().any(|finding| {
         matches!(
             finding,
-            Finding::SearchNotChosen
-                | Finding::AddressNotGiven
-                | Finding::CopiesOut { .. }
-                | Finding::Pushes(_)
-                | Finding::Installs { .. }
-                | Finding::RunsOutside
+            Finding::SearchNotChosen | Finding::AddressNotGiven | Finding::CopiesOut
         )
     })
 }
@@ -162,22 +141,7 @@ pub enum Finding {
     /// The call would open a web address that neither the user nor a search gave.
     AddressNotGiven,
     /// The call would copy a file out of the project.
-    CopiesOut {
-        /// The folder that the user could open to commands instead, or none when it is never opened.
-        // Left out of the line when absent, so the schema has no null for it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(with = "String")]
-        opens: Option<String>,
-    },
-    /// The call would push a branch to GitHub.
-    Pushes(Box<PushFacts>),
-    /// The call would install a program on the user's machine with Homebrew.
-    Installs {
-        /// What it would bring, in Homebrew's words, one row each.
-        plan: Vec<String>,
-    },
-    /// The call would run a command outside the sandbox.
-    RunsOutside,
+    CopiesOut,
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {
@@ -254,8 +218,6 @@ pub enum ReviewAnswer {
     Allow,
     /// Don't run the command.
     Deny,
-    /// The user has to say, by the table that rules on the reviewer's two answers.
-    AsksUser,
     /// No answer, so the question goes to the session's fallback.
     None {
         /// Why there was no answer.
@@ -276,8 +238,7 @@ pub enum NoAnswerReason {
     /// The reply allowed with no quote, or with a quote that is not in the user's words.
     QuoteNotFound,
     /// The reply allowed something that can't be undone with words of the user that already backed
-    /// another one. A record holds it from a session whose reviewer itself allowed or denied in the
-    /// mode `allow`. Where the table rules, such words ask for the action in general.
+    /// another one.
     QuoteUsedBefore,
     /// The review was dropped before it ended: the prompt was stopped, or the person answered
     /// first.
@@ -317,25 +278,18 @@ pub enum DecidedBy {
     Person,
     /// An editor that runs Halter, for the person who uses it.
     Editor,
+    /// Nobody. The person closed the question in their editor, or the editor could not ask it.
+    Unanswered,
     /// The reviewer model. Its review line comes just before.
     Reviewer,
     /// The session's refuse setting.
     RefuseSetting,
     /// The session's allow setting.
     AllowSetting,
-    /// The mode bypass, in which nobody is asked.
-    BypassSetting,
     /// A flag given to `halter resume`.
     ResumeFlag,
     /// A cancel while the question was open, or a resume that closed its call without an answer.
     Cancel,
-}
-
-/// Whether a yes from `decided_by` to open a host or a folder counts in a session that `when_asked`
-/// answers now. What the mode bypass opened nobody said yes to, so it is closed again when the
-/// session is resumed in another mode.
-pub(crate) fn still_opens(decided_by: DecidedBy, when_asked: WhenAsked) -> bool {
-    decided_by != DecidedBy::BypassSetting || when_asked == WhenAsked::Bypass
 }
 
 // serde's `skip_serializing_if` passes the field by reference.
@@ -345,28 +299,4 @@ pub(crate) fn still_opens(decided_by: DecidedBy, when_asked: WhenAsked) -> bool 
 )]
 pub(crate) fn is_zero(count: &u64) -> bool {
     *count == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_could_send_text_anywhere_or_write_outside_needs_a_certain_person() {
-        let about = |finding| Question::ToolCall {
-            name: "made_up".to_owned(),
-            server: None,
-            findings: vec![Finding::ToolAsks, finding],
-        };
-        let copy = Finding::CopiesOut { opens: None };
-        for finding in [Finding::SearchNotChosen, Finding::AddressNotGiven, copy] {
-            assert!(
-                about(finding.clone()).needs_a_certain_person(),
-                "{finding:?}"
-            );
-        }
-        assert!(!about(Finding::ToolAsks).needs_a_certain_person());
-        let folder = "/home/sam/Desktop".to_owned();
-        assert!(Question::Folder { folder }.needs_a_certain_person());
-    }
 }

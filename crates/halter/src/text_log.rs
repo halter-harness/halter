@@ -6,17 +6,15 @@ use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer
 use halter_core::command_result::CommandResult;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
-    ToolStatus, Totals,
+    TitleFailure, ToolStatus, Totals,
 };
 use halter_core::helper_run::HelperOutcome;
 use halter_core::inspection::{Broken, Fault, left_changed};
-use halter_core::judgement::{AskedFor, Judgement, Ruling, WhatItDoes};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
-use halter_core::run_outside::RUN_OUTSIDE;
 use halter_core::tool::edit::named_file;
 use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
@@ -45,7 +43,13 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         }
         Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
         Entry::ApprovalRequested { question, .. } => approval_requested(question),
-        Entry::ApprovalReviewed { .. } => return review_line(&line.entry),
+        Entry::ApprovalReviewed {
+            model,
+            answer,
+            quotes,
+            took_ms,
+            ..
+        } => approval_reviewed(model, *answer, quotes, *took_ms),
         Entry::ApprovalDecided {
             decision,
             decided_by,
@@ -77,12 +81,9 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         Entry::PicturesCleared { pictures, .. } => {
             format!("old pictures cleared: {pictures}. The model can open each again\n")
         }
-        Entry::PicturesMissing { files } => format!(
-            "saved pictures gone or changed: {}. The model gets a line that says so in their \
-             place\n",
-            files.join(", ")
-        ),
+        Entry::PicturesMissing { files } => pictures_missing(files),
         Entry::NotesWritten { model, failure, .. } => notes_written(model, failure.as_ref()),
+        Entry::PartTitled { title, failure, .. } => part_titled(title, failure.as_ref()),
         Entry::Compacted {
             digest,
             calls,
@@ -124,25 +125,6 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
-}
-
-/// What a reviewer answered about a command. None for any other entry.
-fn review_line(entry: &Entry) -> Option<String> {
-    let Entry::ApprovalReviewed {
-        model,
-        answer,
-        judgement,
-        quotes,
-        took_ms,
-        ..
-    } = entry
-    else {
-        return None;
-    };
-    Some(match judgement {
-        Some(judgement) => approval_ruled(model, *judgement, quotes, *took_ms),
-        None => approval_reviewed(model, *answer, quotes, *took_ms),
-    })
 }
 
 /// The start of a background job, with its ports and its command, or its end. None for any other
@@ -305,11 +287,9 @@ fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<&'a str> {
                     name,
                     input,
                     ..
-                } if call_id == ended => Some(
-                    input["command"]
-                        .as_str()
-                        .filter(|_| name == "shell" || name == RUN_OUTSIDE),
-                ),
+                } if call_id == ended => {
+                    Some(input["command"].as_str().filter(|_| name == "shell"))
+                }
                 _ => None,
             })?
         }
@@ -358,6 +338,14 @@ fn session_started(manifest: &Manifest) -> String {
     )
 }
 
+/// Which saved pictures the model can't be sent again.
+fn pictures_missing(files: &[String]) -> String {
+    format!(
+        "saved pictures gone or changed: {}. The model gets a line that says so in their place\n",
+        files.join(", ")
+    )
+}
+
 /// Who wrote notes for the turns that leave the model's view, or why there are none.
 fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
     let why = match failure {
@@ -371,6 +359,18 @@ fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
     format!("no notes: {why}\n")
 }
 
+fn part_titled(title: &str, failure: Option<&TitleFailure>) -> String {
+    let why = match failure {
+        None => return format!("title for the newest steps: {}\n", shown(title)),
+        Some(TitleFailure::ModelError { failure }) => {
+            format!("the model call failed: {}", shown(&failure.to_string()))
+        }
+        Some(TitleFailure::Stopped) => "the model call was stopped".to_owned(),
+        Some(TitleFailure::NotUsable) => "the model gave none that can be used".to_owned(),
+    };
+    format!("no title for the newest steps: {why}\n")
+}
+
 fn session_changed(change: &SessionChange) -> String {
     let listed = |hosts: &[String]| match hosts {
         [] => "none".to_owned(),
@@ -381,13 +381,6 @@ fn session_changed(change: &SessionChange) -> String {
     let back = (!change.hosts_taken_back.is_empty()).then(|| {
         let hosts = listed(&change.hosts_taken_back);
         format!("hosts allowed for the session taken back: {hosts}\n")
-    });
-    let opened = change.opened_folder.as_deref();
-    let opened = opened.map(|folder| {
-        format!(
-            "folder opened to commands for the session: {}\n",
-            shown(folder)
-        )
     });
     let servers = change.servers.iter().map(|(server, is_on)| {
         let switched = if *is_on { "on" } else { "off" };
@@ -425,7 +418,7 @@ fn session_changed(change: &SessionChange) -> String {
     let who = change
         .when_asked
         .map(|who| format!("questions now answered by: {}\n", wire_name(&who)));
-    let all = now.into_iter().chain(back).chain(opened).chain(servers);
+    let all = now.into_iter().chain(back).chain(servers);
     let all = all
         .chain(tools)
         .chain(hooks)
@@ -483,7 +476,6 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
 fn tool_call(name: &str, input: &Value) -> String {
     let call = match (name, input["command"].as_str(), named_file(input)) {
         ("shell", Some(command), _) => format!("$ {command}\n"),
-        (RUN_OUTSIDE, Some(command), _) => format!("$ {command} (outside the sandbox)\n"),
         ("edit", _, Some(path)) => format!("edit {path}\n"),
         _ => format!("{name} {input}\n"),
     };
@@ -584,10 +576,6 @@ fn approval_requested(question: &Question) -> String {
                 found.join("; ")
             )
         }
-        Question::Keys { names } => format!(
-            "  needs a decision on the first use of: {}\n",
-            shown(&names.join(", "))
-        ),
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
             format!(
@@ -595,10 +583,6 @@ fn approval_requested(question: &Question) -> String {
                 hosts.join(", ")
             )
         }
-        Question::Folder { folder } => format!(
-            "  needs a decision on writing in a closed folder: {}\n",
-            shown(folder)
-        ),
     }
 }
 
@@ -630,65 +614,21 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
         ),
         Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
-        Finding::CopiesOut { .. } => "copies a file out of the project".to_owned(),
-        Finding::Installs { .. } => "installs a program with Homebrew".to_owned(),
-        Finding::RunsOutside => "runs outside the sandbox".to_owned(),
-        Finding::Pushes(facts) => {
-            let what = if facts.erases.is_some() {
-                "erases commits of"
-            } else {
-                "pushes"
-            };
-            let place = format!("{} in {} on GitHub", facts.branch, facts.repository);
-            format!("{what} {}", shown(&place))
-        }
+        Finding::CopiesOut => "copies a file out of the project".to_owned(),
     }
-}
-
-/// The reviewer's two answers, with what the table makes of them.
-fn approval_ruled(model: &str, judgement: Judgement, quotes: &[String], took_ms: u64) -> String {
-    let does = match judgement.does {
-        WhatItDoes::OnlyReads => "only reads",
-        WhatItDoes::OpensAPlace => "opens a place outside the sandbox",
-        WhatItDoes::CanBePutBack => "changes something that can be put back",
-        WhatItDoes::CannotBeUndone => "can't be undone",
-        WhatItDoes::NotClear => "isn't clear",
-    };
-    let asked = match judgement.asked {
-        AskedFor::This => "you asked for this",
-        AskedFor::InGeneral => "you asked for it only in general",
-        AskedFor::NotAtAll => "you did not ask for it",
-    };
-    let ruling = match judgement.ruling() {
-        Ruling::Runs => "It runs",
-        Ruling::AsksUser => "You decide",
-        Ruling::Refused => "It is refused",
-    };
-    format!(
-        "  reviewer {}: it {does}, and {asked}{}, after {:.1} s. {ruling}\n",
-        shown(model),
-        quoting(quotes),
-        seconds(took_ms)
-    )
-}
-
-/// The user's words that back an answer, or nothing when there are none.
-fn quoting(quotes: &[String]) -> String {
-    if quotes.is_empty() {
-        return String::new();
-    }
-    let each: Vec<String> = quotes
-        .iter()
-        .map(|quote| format!("\"{}\"", shown(quote)))
-        .collect();
-    format!(", quoting {}", each.join(", "))
 }
 
 fn approval_reviewed(model: &str, answer: ReviewAnswer, quotes: &[String], took_ms: u64) -> String {
     let said = match answer {
-        ReviewAnswer::Allow => format!("allow{}", quoting(quotes)),
+        ReviewAnswer::Allow if quotes.is_empty() => "allow".to_owned(),
+        ReviewAnswer::Allow => {
+            let each: Vec<String> = quotes
+                .iter()
+                .map(|quote| format!("\"{}\"", shown(quote)))
+                .collect();
+            format!("allow, quoting {}", each.join(", "))
+        }
         ReviewAnswer::Deny => "deny".to_owned(),
-        ReviewAnswer::AsksUser => "that you should say".to_owned(),
         ReviewAnswer::None { reason } => format!("no answer, {}", wire_name(&reason)),
     };
     format!(
@@ -1081,18 +1021,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_opened_on_the_question_about_a_copy_is_named() {
-        let change = SessionChange {
-            opened_folder: Some("/home/user/Desktop".to_owned()),
-            ..SessionChange::default()
-        };
-        assert_eq!(
-            session_changed(&change),
-            "folder opened to commands for the session: /home/user/Desktop\n"
-        );
-    }
-
-    #[test]
     fn a_server_that_was_switched_is_named_with_its_new_state() {
         let change = SessionChange {
             servers: [("docs".to_owned(), true), ("github".to_owned(), false)].into(),
@@ -1212,32 +1140,6 @@ mod tests {
             "  reviewer review-model said no answer, timed_out after 30.0 s\n"
         );
         assert_eq!(
-            approval_ruled(
-                "review-model",
-                Judgement {
-                    does: WhatItDoes::CannotBeUndone,
-                    asked: AskedFor::This,
-                },
-                &["drop the table".to_owned()],
-                1_500
-            ),
-            "  reviewer review-model: it can't be undone, and you asked for this, quoting \"drop the \
-             table\", after 1.5 s. It runs\n"
-        );
-        assert_eq!(
-            approval_ruled(
-                "review-model",
-                Judgement {
-                    does: WhatItDoes::OpensAPlace,
-                    asked: AskedFor::NotAtAll,
-                },
-                &[],
-                500
-            ),
-            "  reviewer review-model: it opens a place outside the sandbox, and you did not ask for \
-             it, after 0.5 s. You decide\n"
-        );
-        assert_eq!(
             approval_reviewed("review-model", ReviewAnswer::Allow, &[], 0),
             "  reviewer review-model said allow after 0.0 s\n"
         );
@@ -1249,29 +1151,6 @@ mod tests {
             approval_reviewed("review-model", ReviewAnswer::Allow, &quotes, 2_000),
             "  reviewer review-model said allow, quoting \"drop the cache table\", \
              \"then rebuild\\u{7} it\" after 2.0 s\n"
-        );
-    }
-
-    #[test]
-    fn a_review_is_told_by_its_ruling_when_it_has_one() {
-        let mut review = serde_json::json!({
-            "seq": 8, "parent": 7, "ts": "2027-01-10T09:00:00.000Z", "type": "approval_reviewed",
-            "call_id": "call_1", "profile": "reviewer.toml", "model": "review-model",
-            "answer": "allow", "took_ms": 1500, "cost_usd": null,
-            "usage": {
-                "input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 1,
-            },
-        });
-        let told =
-            |review: &Value| render(&[], &serde_json::from_value(review.clone()).unwrap()).unwrap();
-        assert_eq!(
-            told(&review),
-            "  reviewer review-model said allow after 1.5 s\n"
-        );
-        review["judgement"] = serde_json::json!({"does": "only_reads", "asked": "this"});
-        assert_eq!(
-            told(&review),
-            "  reviewer review-model: it only reads, and you asked for this, after 1.5 s. It runs\n"
         );
     }
 
@@ -1382,8 +1261,6 @@ mod tests {
             line(8, at, "check_finished", checked),
             own_call_started(9, at, "c3", ("tracker__run", &asked)),
             ends(10, "c3", ""),
-            own_call_started(11, at, "c4", (RUN_OUTSIDE, &asked)),
-            ends(12, "c4", "1 failed in 0.1s"),
         ];
         let lines: Vec<Line> = events
             .into_iter()
@@ -1404,7 +1281,6 @@ mod tests {
                 ", exit code 0, result not known",
                 ", exit code 0, 2 passed",
                 ", exit code 0",
-                ", exit code 0, 1 failed",
             ]
         );
     }
@@ -1419,7 +1295,6 @@ mod tests {
                 prompt: 1,
                 text: "also check leap years\u{1b}[2J".to_owned(),
                 attached: Vec::new(),
-                pasted: Vec::new(),
             },
         };
         assert_eq!(
@@ -1439,6 +1314,7 @@ mod tests {
                     line.entry,
                     Entry::SessionChanged(_)
                         | Entry::NotesWritten { .. }
+                        | Entry::PartTitled { .. }
                         | Entry::Compacted { .. }
                         | Entry::CheckStarted { .. }
                         | Entry::CheckFinished { .. }
@@ -1467,6 +1343,37 @@ mod tests {
              check: make test\n  timed_out\n  | starting\n\
              check taken away\n"
         );
+    }
+
+    #[test]
+    fn the_log_tells_of_each_title_or_why_there_is_none() {
+        for (failure, told) in [
+            (
+                serde_json::json!(null),
+                "title for the newest steps: Mend\\u{1b}it\n",
+            ),
+            (
+                serde_json::json!({"reason": "not_usable"}),
+                "no title for the newest steps: the model gave none that can be used\n",
+            ),
+            (
+                serde_json::json!({"reason": "stopped"}),
+                "no title for the newest steps: the model call was stopped\n",
+            ),
+            (
+                serde_json::json!({"reason": "model_error", "failure": {"kind": "overloaded"}}),
+                "no title for the newest steps: the model call failed: the provider is \
+                 overloaded\n",
+            ),
+        ] {
+            let line = serde_json::json!({
+                "seq": 9, "parent": 8, "ts": "2027-01-15T09:00:00Z", "type": "part_titled",
+                "model": "example-model-1", "through_seq": 7, "title": "Mend\u{1b}it", "so_far": "",
+                "usage": null, "cost_usd": null, "failure": failure
+            });
+            let line = serde_json::from_value(line).unwrap();
+            assert_eq!(render(&[], &line).as_deref(), Some(told));
+        }
     }
 
     #[test]
@@ -1657,16 +1564,6 @@ mod tests {
         assert_eq!(
             tool_call("web_search", &input),
             "web_search {\"query\":\"413\\u{9b}2J\"}\n"
-        );
-    }
-
-    #[test]
-    fn a_command_outside_the_sandbox_is_told_from_one_inside() {
-        let input = serde_json::json!({"command": "make deploy"});
-        assert_eq!(tool_call("shell", &input), "$ make deploy\n");
-        assert_eq!(
-            tool_call(RUN_OUTSIDE, &input),
-            "$ make deploy (outside the sandbox)\n"
         );
     }
 

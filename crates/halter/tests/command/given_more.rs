@@ -100,13 +100,14 @@ fn what_is_turned_on_in_an_open_session_is_there_from_its_next_prompt() {
     let requests = server.requests();
     assert_eq!(
         offered(&requests[0].body),
-        ["shell", "edit", "job", "view", "copy_out"]
+        ["shell", "edit", "job", "view", "show", "copy_out"]
     );
     let now = [
         "shell",
         "edit",
         "job",
         "view",
+        "show",
         "copy_out",
         "web_search",
         "web_fetch",
@@ -180,6 +181,7 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
         "edit",
         "job",
         "view",
+        "show",
         "copy_out",
         "propose_note",
         "web_search",
@@ -226,7 +228,7 @@ fn goes_on_without_more_under(now: &str) {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(
         offered(&server.requests()[0].body),
-        ["shell", "edit", "job", "view", "copy_out"]
+        ["shell", "edit", "job", "view", "show", "copy_out"]
     );
     let changed = |entry: &Entry| {
         matches!(

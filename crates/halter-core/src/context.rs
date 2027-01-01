@@ -450,6 +450,7 @@ impl Messages<'_> {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
@@ -728,14 +729,16 @@ pub(crate) fn last_words(path: &[&Line]) -> String {
         Entry::AssistantMessage { blocks, .. } => Some(blocks),
         _ => None,
     });
-    let texts = blocks
-        .into_iter()
-        .flatten()
-        .filter_map(|block| match block {
-            Block::Text { text } => Some(text.as_str()),
-            Block::ToolCall { .. } | Block::MalformedToolCall { .. } => None,
-        });
-    texts.collect::<Vec<_>>().join("\n")
+    blocks.map_or_else(String::new, |blocks| texts(blocks).join("\n"))
+}
+
+/// The texts of a reply, in their order.
+pub(crate) fn texts(blocks: &[Block]) -> Vec<&str> {
+    let texts = blocks.iter().filter_map(|block| match block {
+        Block::Text { text } => Some(text.as_str()),
+        Block::ToolCall { .. } | Block::MalformedToolCall { .. } => None,
+    });
+    texts.collect()
 }
 
 /// The id of a block that asks for a tool and the tool's name, including one whose input is not

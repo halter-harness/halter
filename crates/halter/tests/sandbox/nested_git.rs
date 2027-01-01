@@ -595,7 +595,7 @@ impl RunTool for Runs {
 }
 
 /// `setup` with the tool `files__write` of a server that may write the workspace and runs `command`.
-pub(crate) fn with_a_server(
+fn with_a_server(
     scratch: &Scratch,
     setup: SessionSetup<ManualClock>,
     command: String,

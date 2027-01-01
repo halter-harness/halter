@@ -366,38 +366,6 @@ async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
 }
 
 #[tokio::test]
-async fn in_bypass_an_address_nobody_gave_and_a_search_nobody_chose_run_whoever_is_there() {
-    let nobody = StandIn::answering([]);
-    for person in [
-        PersonAt::Terminal,
-        PersonAt::PerhapsEditor("Example Editor".to_owned()),
-    ] {
-        for (tools, asked) in [
-            (
-                web_tools as fn(&Arc<StandIn>) -> Vec<AddedTool>,
-                fetch("call_1", "https://linked.example/"),
-            ),
-            (not_chosen, search("call_1")),
-        ] {
-            let scratch = Scratch::new();
-            let waiting = record_waiting_on(&scratch, tools(&nobody), asked).await;
-            std::fs::write(scratch.record(), &waiting).unwrap();
-            let runner = StandIn::answering([text("The page")]);
-            let setup = ResumeSetup {
-                when_asked: WhenAsked::Bypass,
-                person: person.clone(),
-                ..scratch.resume_setup(tools(&runner))
-            };
-            let handle = reopen(scratch.stopped(), setup, model(Vec::new()), None).unwrap();
-            carry_on_with(handle, Decision::Refused).await;
-            let steps = steps(scratch.stopped().lines());
-            assert_eq!(steps[..2], ["asked", "Allowed by BypassSetting"]);
-            assert_eq!(steps[steps.len() - 2..], ["started", "Completed"]);
-        }
-    }
-}
-
-#[tokio::test]
 async fn an_editor_that_may_say_yes_by_itself_cannot_answer_a_question_that_was_left_for_a_person()
 {
     let nobody = StandIn::answering([]);

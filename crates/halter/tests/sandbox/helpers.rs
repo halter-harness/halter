@@ -54,7 +54,7 @@ fn runs(id: &str, command: &str) -> Reply {
     calls(id, "shell", json!({"command": command}))
 }
 
-pub(crate) fn asks(id: &str) -> Reply {
+fn asks(id: &str) -> Reply {
     calls(id, "explore", json!({"question": "What is here?"}))
 }
 
@@ -70,7 +70,7 @@ fn with_helper(setup: SessionSetup<ManualClock>, script: Vec<Reply>) -> SessionS
 }
 
 /// The same with a helper of this `role`.
-pub(crate) fn with_role(
+fn with_role(
     role: HelperRole,
     setup: SessionSetup<ManualClock>,
     script: Vec<Reply>,
@@ -107,9 +107,9 @@ async fn run(setup: SessionSetup<ManualClock>, script: Vec<Reply>, hosts: usize)
     session.finish().await.expect("the session ends cleanly");
 }
 
-pub(crate) struct CallResult {
+struct CallResult {
     status: ToolStatus,
-    pub(crate) output: String,
+    output: String,
     network: NetworkUse,
 }
 
@@ -138,7 +138,7 @@ fn results(lines: Vec<Line>) -> Vec<CallResult> {
 }
 
 /// The results of the calls that the session's first helper made.
-pub(crate) fn helper_results(scratch: &Scratch) -> Vec<CallResult> {
+fn helper_results(scratch: &Scratch) -> Vec<CallResult> {
     let folder = scratch.sessions().join(SESSION).join("helpers");
     results(read_lines(&folder, "1").expect("the helper has a record"))
 }
@@ -205,6 +205,39 @@ async fn an_explorer_can_change_nothing_in_the_workspace() {
         assert!(output.ends_with("as it wasmade\n"), "{output}");
         assert!(!work.join("new.txt").exists());
         assert!(work.join("notes.txt").is_file());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_helper_has_no_folder_for_pages_and_its_session_has_one() {
+    while_it_goes_on(async {
+        for role in [HelperRole::Explorer, HelperRole::Inspector] {
+            let scratch = Scratch::new();
+            let folder = scratch.0.join("halter/pages/work/files");
+            let write = |name: &str| {
+                let file = folder.join(name);
+                format!(
+                    "echo \"[$HALTER_PAGES]\"; echo x 2>&1 > '{}'",
+                    file.display()
+                )
+            };
+            let setup = with_role(
+                role,
+                scratch.setup(Policy::default()),
+                vec![runs("h1", &write("helper.md")), done()],
+            );
+
+            let script = vec![runs("call_1", &write("own.md")), asks("call_2"), done()];
+            run(setup, script, 0).await;
+
+            let own = &results(scratch.lines())[0].output;
+            assert!(own.contains(&format!("[{}]", folder.display())), "{own}");
+            let helper = &helper_results(&scratch)[0].output;
+            assert!(helper.contains("[]\n"), "{role:?}: {helper}");
+            assert!(folder.join("own.md").is_file());
+            assert!(!folder.join("helper.md").exists(), "{role:?}");
+        }
     })
     .await;
 }

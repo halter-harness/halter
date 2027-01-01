@@ -3,7 +3,7 @@
 //! Halter makes the copy itself, so commands get no way to write the folder. The bytes are read where
 //! the session's commands run, so a link leads no further than it would for a command.
 
-use std::fmt::Debug;
+use std::fmt::{Debug, Write as _};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use crate::added_tool::{
     AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
+use crate::approval::{Decision, Question};
 use crate::clock::Clock;
+use crate::event::{Entry, Line};
+use crate::resume::ResumeDecision;
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::outside_folder::UserFolders;
 use crate::sandbox::session_sandbox::SessionSandbox;
@@ -122,16 +125,10 @@ pub(crate) struct CopyPlaces {
 }
 
 impl CopyPlaces {
-    /// Fails as [`CopyPlaces::target`] does when no copy can be made at `to`, and otherwise returns
-    /// its folder when the user could open that one to commands instead. It looks away from the
-    /// thread that the session runs on, since the disk may be slow or gone.
-    pub(crate) async fn look(self, to: String) -> Result<Option<String>, String> {
-        let look = move || {
-            let path = self.target(&to)?;
-            let folder = self.folders.to_open_for(&path, &self.rules);
-            Ok(folder.map(|folder| folder.to_string_lossy().into_owned()))
-        };
-        tokio::task::spawn_blocking(look)
+    /// As [`CopyPlaces::target`], away from the thread that the session runs on, since the disk may
+    /// be slow or gone.
+    pub(crate) async fn look(self, to: String) -> Result<PathBuf, String> {
+        tokio::task::spawn_blocking(move || self.target(&to))
             .await
             .unwrap_or_else(|error| Err(format!("Looking at the folder failed: {error}.")))
     }
@@ -178,6 +175,9 @@ impl CopyPlaces {
                  nothing there."
             ));
         }
+        // A command could put a link in the place of a folder between two looks at it, so nothing on
+        // the way as it is named may be in their reach either.
+        let in_reach = self.rules.place_commands_reach(folder).is_some();
         let real = folder
             .canonicalize()
             .map_err(|error| format!("Its folder {} can't be used: {error}.", folder.display()))?;
@@ -191,7 +191,8 @@ impl CopyPlaces {
             return Err(never(folder, &why));
         }
         // The user says yes to the folder they read, so that has to be the one the copy goes to.
-        if real != folder {
+        // A Mac takes one name in several spellings, so the names alone can't show that.
+        if in_reach || goes_through_a_link(folder) {
             return Err(format!(
                 "The folder {} is really {}. Name that one, so that the user sees where the copy goes.",
                 folder.display(),
@@ -207,6 +208,11 @@ impl CopyPlaces {
         }
         Ok(target)
     }
+}
+
+/// Whether `folder`, or a folder on the way to it, is a link.
+fn goes_through_a_link(folder: &Path) -> bool {
+    folder.ancestors().any(Path::is_symlink)
 }
 
 /// Why nothing is copied into `folder`.
@@ -280,7 +286,7 @@ impl<C: Clock> FileCopier<C> {
             // The folder may have changed while the question was open.
             let target = places.target(&place)?;
             write_new(&target, &bytes)
-                .map(|()| target)
+                .map(|left| (target, left))
                 .map_err(|why| format!("{place} was not written: {why}."))
         });
         let written = tokio::select! {
@@ -293,8 +299,8 @@ impl<C: Clock> FileCopier<C> {
             },
         };
         match written {
-            Ok(Ok(target)) => CallEnding::Answered {
-                text: format!("Copied {from} to {} ({size} bytes).", target.display()),
+            Ok(Ok((target, left))) => CallEnding::Answered {
+                text: done(&from, &target, size, left.as_deref()),
                 is_error: false,
             },
             Ok(Err(why)) => not_sent(why),
@@ -310,19 +316,30 @@ pub(crate) fn unread(from: &str, problem: &str) -> String {
     format!("{from} can't be copied: {problem}.")
 }
 
+/// What the model reads of a copy that was made, with the part of it that was `left` beside it.
+fn done(from: &str, target: &Path, size: usize, left: Option<&Path>) -> String {
+    let mut text = format!("Copied {from} to {} ({size} bytes).", target.display());
+    if let Some(part) = left {
+        let _ = write!(
+            text,
+            " A second copy is left at {}, which could not be removed.",
+            part.display()
+        );
+    }
+    text
+}
+
+/// How many parts of copies to one place can lie there, each left by a Halter that was killed.
+const MOST_PARTS: u32 = 100;
+
 /// Writes `bytes` to a new file at `target`. Fails with the reason when there is anything at `target`,
 /// a link too, and leaves nothing new there then. The bytes are written to a file beside it first, so
-/// a copy that was cut off never looks like a finished one. On a disk that can't give a file a second
-/// name, as many USB disks can't, one cut off at the very end can leave an empty file at `target`.
-fn write_new(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let name = sha256_hex(target.as_os_str().as_encoded_bytes());
-    let part = target.with_file_name(format!(".halter-copy-{}", &name[..16]));
-    // One that a killed Halter left behind.
-    match fs::remove_file(&part) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.to_string()),
-        Ok(()) | Err(_) => {}
-    }
-    write_part(&part, bytes)
+/// a copy that was cut off never looks like a finished one. Returns that file when the copy was made
+/// and it could not be removed. On a disk that can't give a file a second name, as many USB disks
+/// can't, a copy cut off at the very end can leave an empty file at `target`.
+fn write_new(target: &Path, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
+    let (part, file) = new_part(target).map_err(|error| error.to_string())?;
+    write_part(file, bytes)
         .and_then(|()| put_in_place(&part, target))
         .map_err(|error| match fs::remove_file(&part) {
             Err(left) if left.kind() != ErrorKind::NotFound => {
@@ -332,13 +349,30 @@ fn write_new(target: &Path, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
-/// Writes `bytes` to the new file `part` and waits until the disk has them.
-fn write_part(part: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(RIGHTS)
-        .open(part)?;
+/// A new, empty file beside `target`. One that is there already is never taken or removed, since a copy
+/// that Halter stopped waiting for may still be writing it.
+fn new_part(target: &Path) -> io::Result<(PathBuf, File)> {
+    let name = sha256_hex(target.as_os_str().as_encoded_bytes());
+    let mut tries = (0..MOST_PARTS).map(|number| {
+        let part = target.with_file_name(format!(".halter-copy-{}-{number}", &name[..16]));
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(RIGHTS)
+            .open(&part)?;
+        Ok((part, file))
+    });
+    let is_taken = |made: &io::Result<_>| {
+        made.as_ref()
+            .is_err_and(|error| error.kind() == ErrorKind::AlreadyExists)
+    };
+    tries
+        .find(|made| !is_taken(made))
+        .unwrap_or_else(|| Err(ErrorKind::AlreadyExists.into()))
+}
+
+/// Writes `bytes` to the new `file` and waits until the disk has them.
+fn write_part(mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all().or_else(|error| {
         if says_no_flush_exists(&error) {
@@ -362,13 +396,15 @@ fn says_no_flush_exists(error: &io::Error) -> bool {
     number.is_some_and(|number| no_flush.contains(&number))
 }
 
-/// Gives the finished file `part` the name `target`, which nothing may have.
-fn put_in_place(part: &Path, target: &Path) -> io::Result<()> {
+/// Gives the finished file `part` the name `target`, which nothing may have. Returns `part` when the file
+/// kept that name too.
+fn put_in_place(part: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
     // A second name is only given where nothing is, and the file is whole from its first moment there.
     match fs::hard_link(part, target) {
-        Ok(()) => fs::remove_file(part),
+        // The copy is made, whatever becomes of its other name.
+        Ok(()) => Ok(fs::remove_file(part).err().map(|_| part.to_path_buf())),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(error),
-        Err(_) => rename_to_new(part, target),
+        Err(_) => rename_to_new(part, target).map(|()| None),
     }
 }
 
@@ -382,9 +418,46 @@ fn rename_to_new(part: &Path, target: &Path) -> io::Result<()> {
     })
 }
 
+/// Whether a copy that the session's record `lines` holds still waits to be made after the user's yes:
+/// with `decision`, given as the stopped session goes on, or with one from before it stopped. The
+/// session needs the tool then, even when nobody can be asked any more.
+pub fn allows_an_open_copy(lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
+    let waits_allowed = |id: &str, after: &[Line]| {
+        let mut said = decision
+            .filter(|given| given.call_id == id)
+            .map(|given| given.decision);
+        for line in after {
+            match &line.entry {
+                Entry::ApprovalDecided {
+                    call_id, decision, ..
+                } if call_id == id => said = Some(*decision),
+                Entry::ToolCallStarted { call_id, .. }
+                | Entry::ToolCallFinished { call_id, .. }
+                    if call_id == id =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        said == Some(Decision::Allowed)
+    };
+    (1..).zip(lines).any(|(next, line)| match &line.entry {
+        Entry::ApprovalRequested {
+            call_id,
+            question: Question::ToolCall { name, .. },
+            ..
+        } => name == COPY_OUT && waits_allowed(call_id, &lines[next..]),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approval::DecidedBy;
+    use crate::event::ToolStatus;
+    use crate::session::finished;
 
     #[test]
     fn a_disk_with_no_flush_is_told_from_one_that_failed() {
@@ -396,21 +469,72 @@ mod tests {
     }
 
     #[test]
-    fn a_part_that_a_killed_copy_left_is_replaced_and_none_stays() {
+    fn a_folder_that_a_command_could_swap_for_a_link_gets_no_copy() {
+        use crate::sandbox::file_rules::WorkspaceAccess;
+        use std::os::unix::fs::symlink;
+        let scratch = std::env::temp_dir().join(format!("halter-copy-swap-{}", std::process::id()));
+        for folder in ["work", "other/tests", "Desktop"] {
+            fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let home = scratch.canonicalize().unwrap();
+        symlink(home.join("other"), home.join("work/out")).unwrap();
+        let rules = FileRules {
+            workspace: home.join("work"),
+            workspace_access: WorkspaceAccess::Writable,
+            temp: PathBuf::from("/no-such/temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+            pages: None,
+        };
+        let folders = UserFolders::new(&home, None);
+        let places = CopyPlaces { rules, folders };
+        assert_eq!(
+            places.target("~/Desktop/a.py"),
+            Ok(home.join("Desktop/a.py"))
+        );
+        for reached in ["~/work/out/a.py", "~/work/out/tests/a.py"] {
+            let why = places.target(reached).unwrap_err();
+            assert!(why.contains(" is really "), "{why}");
+        }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    fn part_of(target: &Path, number: u32) -> PathBuf {
+        let name = &sha256_hex(target.as_os_str().as_encoded_bytes())[..16];
+        target.with_file_name(format!(".halter-copy-{name}-{number}"))
+    }
+
+    #[test]
+    fn a_part_that_another_copy_may_still_write_is_left_alone() {
         let folder = std::env::temp_dir().join(format!("halter-copy-part-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let target = folder.join("report.pdf");
-        let part =
-            ".halter-copy-".to_owned() + &sha256_hex(target.as_os_str().as_encoded_bytes())[..16];
-        fs::write(folder.join(part), "half of it and much more").unwrap();
+        fs::write(part_of(&target, 0), "half of it").unwrap();
 
-        write_new(&target, b"whole").unwrap();
+        assert_eq!(write_new(&target, b"whole"), Ok(None));
         let again = write_new(&target, b"another");
 
         assert!(again.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"whole");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(fs::read(part_of(&target, 0)).unwrap(), b"half of it");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_made_copy_names_the_second_one_that_stayed() {
+        let target = Path::new("/home/sam/Desktop/report.pdf");
+        let alone = done("report.pdf", target, 5, None);
+        assert_eq!(
+            alone,
+            "Copied report.pdf to /home/sam/Desktop/report.pdf (5 bytes)."
+        );
+        let part = Path::new("/home/sam/Desktop/.part");
+        let text = done("report.pdf", target, 5, Some(part));
+        assert!(text.starts_with(&alone), "{text}");
+        assert!(text.contains("left at /home/sam/Desktop/.part"), "{text}");
     }
 
     #[test]
@@ -440,12 +564,79 @@ mod tests {
         // The folder is gone.
         let why = write_new(&target, b"whole").unwrap_err();
         assert!(!why.contains("a part of it"), "{why}");
-        // Something that is no file has the part's name.
-        let part =
-            ".halter-copy-".to_owned() + &sha256_hex(target.as_os_str().as_encoded_bytes())[..16];
-        fs::create_dir_all(folder.join(part)).unwrap();
+        // Every name that a part can have is taken.
+        fs::create_dir_all(&folder).unwrap();
+        for number in 0..MOST_PARTS {
+            fs::write(part_of(&target, number), "").unwrap();
+        }
         let why = write_new(&target, b"whole").unwrap_err();
         assert!(!why.contains("a part of it"), "{why}");
+        assert!(!target.exists());
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_waits_from_the_yes_until_it_begins_or_ends() {
+        let asked = |name: &str| Entry::ApprovalRequested {
+            call_id: "call_1".to_owned(),
+            input_sha256: "a".repeat(64),
+            question: Question::ToolCall {
+                name: name.to_owned(),
+                server: None,
+                findings: Vec::new(),
+            },
+        };
+        let said = |call_id: &str, decision| Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by: DecidedBy::Person,
+            waited_ms: 5,
+            editor: None,
+        };
+        let begun = || {
+            let entry = json!({
+                "type": "tool_call_started",
+                "call_id": "call_1",
+                "name": COPY_OUT,
+                "input": {},
+                "before_sha256": null,
+                "after_sha256": null
+            });
+            serde_json::from_value::<Entry>(entry).unwrap()
+        };
+        let waits = |entries: Vec<Entry>, given: Option<(&str, Decision)>| {
+            let lines: Vec<Line> = (0..)
+                .zip(entries)
+                .map(|(seq, entry): (u64, _)| Line {
+                    seq,
+                    parent: seq.checked_sub(1),
+                    ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+                    entry,
+                })
+                .collect();
+            let given = given.map(|(call_id, decision)| ResumeDecision {
+                call_id: call_id.to_owned(),
+                decision,
+            });
+            allows_an_open_copy(&lines, given.as_ref())
+        };
+        let (yes, no) = (Decision::Allowed, Decision::Refused);
+        let copy = || asked(COPY_OUT);
+
+        assert!(waits(vec![copy()], Some(("call_1", yes))));
+        assert!(waits(vec![copy(), said("call_1", yes)], None));
+        // An earlier call of another reply can have had the same id.
+        let again = vec![copy(), said("call_1", yes), begun(), copy()];
+        assert!(waits(again, Some(("call_1", yes))));
+
+        assert!(!waits(vec![copy()], None));
+        assert!(!waits(vec![copy()], Some(("call_1", no))));
+        assert!(!waits(vec![copy()], Some(("call_2", yes))));
+        assert!(!waits(vec![copy(), said("call_1", no)], None));
+        assert!(!waits(vec![copy(), said("call_2", yes)], None));
+        assert!(!waits(vec![copy(), said("call_1", yes), begun()], None));
+        let ended = finished("call_1".to_owned(), ToolStatus::Failed, String::new());
+        assert!(!waits(vec![copy(), said("call_1", yes), ended], None));
+        assert!(!waits(vec![asked("other"), said("call_1", yes)], None));
     }
 }

@@ -7,7 +7,6 @@ use crate::context::{id_and_name, is_complete};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::extensions::{HookEnding, HookTime};
 use crate::model::Block;
-use crate::run_outside::RUN_OUTSIDE;
 
 /// A tool call that has its result.
 #[derive(Debug, Clone, Copy)]
@@ -43,9 +42,9 @@ pub enum RefusedBy {
 }
 
 impl PastCall<'_> {
-    /// Whether it asked for a shell command, in the sandbox or outside it.
+    /// Whether it asked for a shell command.
     pub(crate) fn is_command(&self) -> bool {
-        id_and_name(self.block).is_some_and(|(_, name)| name == "shell" || name == RUN_OUTSIDE)
+        id_and_name(self.block).is_some_and(|(_, name)| name == "shell")
     }
 
     /// Whether the call may have changed a file of the workspace, for all that its lines say.

@@ -97,6 +97,7 @@ fn setup(
     max_seconds: u64,
 ) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         workspace: scratch.0.join("workspace"),
         limits: Limits {
@@ -390,7 +391,7 @@ async fn a_call_the_person_refuses_never_starts_and_the_prompt_goes_on() {
 }
 
 #[tokio::test]
-async fn the_refuse_and_allow_settings_and_bypass_answer_without_waiting() {
+async fn the_refuse_and_allow_settings_answer_without_waiting() {
     for (when_asked, decided, finished) in [
         (
             WhenAsked::Refuse,
@@ -400,11 +401,6 @@ async fn the_refuse_and_allow_settings_and_bypass_answer_without_waiting() {
         (
             WhenAsked::Allow,
             "Allowed by AllowSetting",
-            "finished Completed",
-        ),
-        (
-            WhenAsked::Bypass,
-            "Allowed by BypassSetting",
             "finished Completed",
         ),
     ] {
@@ -417,7 +413,7 @@ async fn the_refuse_and_allow_settings_and_bypass_answer_without_waiting() {
         let (end, entries) = running.end().await;
         assert_eq!(end, EndReason::Completed);
         let mut expected = vec!["asked", decided];
-        if when_asked != WhenAsked::Refuse {
+        if when_asked == WhenAsked::Allow {
             expected.push("started");
         }
         expected.push(finished);
@@ -649,6 +645,7 @@ fn resume_setup(
     decision: Option<ResumeDecision>,
 ) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits: Limits {
             max_turns: 20,
             max_seconds: 600,

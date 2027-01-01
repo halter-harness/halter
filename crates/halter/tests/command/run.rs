@@ -348,7 +348,6 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
             environment: EnvironmentNames {
                 passed: [
                     "GIT_TERMINAL_PROMPT",
-                    "HALTER_BREW",
                     "HALTER_MODEL_PORTS",
                     "HALTER_OUTPUTS",
                     "HOME",

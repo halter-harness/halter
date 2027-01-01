@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use halter_core::clock::SystemClock;
+use halter_core::helper::SharedModel;
 use halter_core::key_store::KeyStore;
 use halter_core::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
 };
 use halter_core::person_at::PersonAt;
-use halter_core::profile::ModelSettings;
+use halter_core::profile::{ModelSettings, Profile};
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::server_url::is_close_by;
 use halter_models::{AnthropicModel, LlamaModel, OpenaiCompatibleModel, OpenaiResponsesModel};
 
 use crate::exit::Outcome;
@@ -40,8 +42,8 @@ impl<'a> ForSession<'a> {
     }
 }
 
-/// One of the model adapters, picked by the profile's provider.
-#[derive(Debug)]
+/// One of the model adapters, picked by the profile's provider. A clone shares the connections.
+#[derive(Debug, Clone)]
 pub(crate) enum Adapter {
     Anthropic(AnthropicModel),
     OpenaiCompatible(OpenaiCompatibleModel),
@@ -141,6 +143,18 @@ impl Adapter {
         }
     }
 
+    /// The client that writes titles beside the work of a session with this `profile`, or none for a
+    /// model that can't: one that runs on this machine or close by takes one call at a time and would
+    /// have to read the conversation again after each, and one with no key or file takes none.
+    pub(crate) fn for_titles(&self, profile: &Profile) -> Option<SharedModel> {
+        match self {
+            Adapter::Local(_) | Adapter::Missing(_) => None,
+            Adapter::Anthropic(_) | Adapter::OpenaiCompatible(_) | Adapter::OpenaiResponses(_) => {
+                (!is_served_close_by(profile)).then(|| SharedModel::new(self.clone()))
+            }
+        }
+    }
+
     /// Why no call can be made, when none can.
     pub(crate) fn missing(&self) -> Option<&HeldPrompts> {
         match self {
@@ -179,6 +193,15 @@ impl Adapter {
     }
 }
 
+/// Whether the model of `profile` runs on this machine or close by, as far as it says: its server is
+/// there and has no price. One with a price passes the calls on to a model elsewhere.
+fn is_served_close_by(profile: &Profile) -> bool {
+    let server = profile.model.base_url.as_deref();
+    let prices = profile.price_usd_per_million_tokens.as_ref();
+    server.is_some_and(is_close_by)
+        && prices.is_none_or(|prices| prices.input == 0.0 && prices.output == 0.0)
+}
+
 impl ModelClient for Adapter {
     async fn call(
         &self,
@@ -206,9 +229,10 @@ impl ModelClient for Adapter {
 mod tests {
     use halter_core::model_list::{LocalFile, LocalModel};
     use halter_core::policy::OnlyLocal;
-    use halter_core::profile::Profile;
-    use halter_core::reviewer::{Fallback, ReviewForm};
+    use halter_core::profile::Prices;
+    use halter_core::reviewer::Fallback;
     use halter_core::sandbox::session_sandbox::SandboxProgram;
+    use halter_core::used_words::WordsCount;
     use halter_models::{LlamaSetup, ProgramArchive, ProgramSource};
 
     use crate::model_choices::new_profile;
@@ -253,7 +277,7 @@ mod tests {
             profile: new_profile(),
             fallback: Fallback::Person,
             send_files: false,
-            form: ReviewForm::AllowOrDeny,
+            words_count: WordsCount::Always,
         }
     }
 
@@ -271,6 +295,35 @@ mod tests {
             panic!("both are run by Halter");
         };
         assert!(Arc::ptr_eq(&own, &its));
+    }
+
+    #[test]
+    fn a_model_that_runs_here_or_close_by_writes_no_titles() {
+        let price = |output| Prices {
+            input: 0.0,
+            output,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            long_prompts: Vec::new(),
+            peak_hours: Vec::new(),
+        };
+        let here = Some("http://localhost:11434/v1");
+        for (url, prices, writes) in [
+            (here, None, false),
+            (here, Some(price(0.0)), false),
+            (Some("http://192.168.1.20:11434/v1"), None, false),
+            // It passes the calls on to a model that someone pays for.
+            (here, Some(price(2.0)), true),
+            (Some("https://example.com/v1"), None, true),
+            (None, None, true),
+        ] {
+            let mut profile = new_profile();
+            profile.model.base_url = url.map(str::to_owned);
+            profile.price_usd_per_million_tokens = prices;
+            let titles = server().for_titles(&profile);
+            assert_eq!(titles.is_some(), writes, "{url:?}");
+            assert!(running("a").for_titles(&profile).is_none(), "{url:?}");
+        }
     }
 
     #[test]

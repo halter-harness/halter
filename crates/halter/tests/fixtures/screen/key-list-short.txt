@@ -8,7 +8,7 @@
       ⌃T             open the conversation in your pager
       return         read the digest, if nothing is typed
       ⌃Y             copy the latest reply
-      ⌃S             open the newest picture
+      ⌃S             open the newest picture or page
       drag           select and copy text
       ⧉              click it to copy the text beside it
       ⌃L             redraw the screen

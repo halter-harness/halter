@@ -1,4 +1,4 @@
-# GitHub issues, pull requests and pushes
+# GitHub issues and pull requests
 
 Halter can give the model GitHub's own MCP server, which reads issues and pull requests, comments, creates issues and opens pull requests. You sign in once with a short code. There is no token to make and nothing else to install.
 
@@ -13,34 +13,6 @@ Issues and pull requests are read without a question. Each comment, new issue an
 
 What GitHub returns goes to your model, and the arguments of each call go to GitHub. GitHub decides which repositories the account and the app reach, so a project can reach more than its own repository.
 
-## Pushes
-
-With GitHub on in a project, the model can also push a branch. A yes comes from you or, with `--mode allow`, from the reviewer when you asked for the push. A run with nobody to ask doesn't have the tool.
-
-Halter's app needs one more permission for this, **Contents: Read and write**. GitHub asks you to accept it once the app wants it: open `https://github.com/settings/installations`, choose the app and accept. Until then a push fails and says so, and issues and pull requests work as before.
-
-The question names the repository, the branch and the new commits. After a yes, later pushes to the same repository in this session go through without a question. These ask each time:
-
-- a push to the project's main branch, or to one named `main` or `master`
-- a forced push that takes commits off a branch, with their titles and who else wrote them
-- one that changes a file GitHub Actions or another CI service runs
-- one that may hold a key or a password, or a file too large to search for one
-
-With `--mode allow`, all of these stay yours to answer, except a forced push that takes off only your own commits, and so does a push to another repository than `origin`'s. The reviewer's yes covers one push.
-
-A no holds for that branch until you write again. While GitHub is switched off in a session, nothing is pushed.
-
-Halter does not trust the project's own `.git` here, since commands can write in it. In the sandbox and without a network, it copies the new commits to a clean repository, where Git works out the id of each file again from its bytes. What you are shown comes from that copy, and Halter sends those same bytes. So `git replace` can't hide a commit, and a hook or a setting in the project starts nothing. Halter sends them itself, so no Git process and no command ever gets your sign-in. GitHub takes the push only while the branch is where Halter saw it.
-
-What it does not do:
-
-- It runs no `pre-push` hook.
-- It sends no Git LFS contents, and says so when a commit has such files.
-- It pushes no tags and deletes no branch.
-- It pushes nothing from a clone that lacks older commits which GitHub may need. Run `git fetch --unshallow` first.
-- It pushes to `github.com` alone, and at most 100 MB at once.
-- It knows the common forms of keys, not every password. Read what you push.
-
 ## The sign-in
 
 - It is stored where your API keys are: the Keychain on macOS, a file that only you can read on Linux. No command of a session can read it.
@@ -54,7 +26,7 @@ A `policy.toml` with GitHub in it has a line `github_connection`, which only thi
 
 ## An app of your own
 
-Halter signs in through its own GitHub App, [Halter Harness](https://github.com/apps/halter-harness). To use another, register a GitHub App with read and write access to issues, pull requests and contents, and turn on the device flow and expiring user tokens. Then build Halter with the app's public client ID and the name in the app's address. Neither is a secret, and a build needs both.
+Halter signs in through its own GitHub App, [Halter Harness](https://github.com/apps/halter-harness). To use another, register a GitHub App with read and write access to issues and pull requests, and turn on the device flow and expiring user tokens. Then build Halter with the app's public client ID and the name in the app's address. Neither is a secret, and a build needs both.
 
 ```sh
 HALTER_GITHUB_CLIENT_ID=<client ID> HALTER_GITHUB_APP_SLUG=<name> cargo build --release

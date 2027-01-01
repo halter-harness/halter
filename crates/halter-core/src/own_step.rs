@@ -2,13 +2,9 @@
 //! hosts for the session, a copy out of the project, a push or an install.
 
 use serde::Deserialize;
-use serde_json::Value;
 
-use crate::approval::{Finding, Question};
-use crate::brew::BrewInput;
-use crate::copy_out::CopyInput;
+use crate::approval::Finding;
 use crate::judgement::{WhatItDoes, at_least};
-use crate::push::push_facts::PushFacts;
 
 /// A step of Halter's own that needs an answer. Its names and paths come from the agent or from
 /// what a command tried.
@@ -52,63 +48,6 @@ pub enum OwnStep {
 }
 
 impl OwnStep {
-    /// The step that `question` is about, for a call with `input`, when a reviewer may answer it. None
-    /// for a question about a command, and for one that only the user answers.
-    #[must_use]
-    pub fn behind(question: &Question, input: &Value) -> Option<OwnStep> {
-        match question {
-            Question::Hosts { hosts } => Some(OwnStep::OpenHosts {
-                hosts: hosts.clone(),
-            }),
-            Question::Folder { folder } => Some(OwnStep::OpenFolder {
-                folder: folder.clone(),
-            }),
-            Question::ToolCall { findings, .. } => match &findings[..] {
-                [finding] => OwnStep::of_a_call(finding, input),
-                _ => None,
-            },
-            Question::Command { .. } | Question::Keys { .. } => None,
-        }
-    }
-
-    /// The step that a call with `input`, stopped for `finding`, asks Halter for.
-    fn of_a_call(finding: &Finding, input: &Value) -> Option<OwnStep> {
-        match finding {
-            Finding::CopiesOut { .. } => {
-                let CopyInput { from, to } = CopyInput::read(input).ok()?;
-                Some(OwnStep::CopyOut { from, to })
-            }
-            Finding::Installs { .. } => {
-                let BrewInput { formula } = BrewInput::read(input).ok()?;
-                Some(OwnStep::Install { formula })
-            }
-            Finding::Pushes(facts) if !facts.only_the_user_answers() => Some(OwnStep::push(facts)),
-            Finding::Pushes(_)
-            | Finding::Grant { .. }
-            | Finding::AskRule { .. }
-            | Finding::Listed { .. }
-            | Finding::Unreadable { .. }
-            | Finding::RepeatsCutOff { .. }
-            | Finding::SharesCutOffGrant { .. }
-            | Finding::ToolAsks
-            | Finding::ToolAsksAfterOutsideText
-            | Finding::GrantAfterOutsideText { .. }
-            | Finding::SearchNotChosen
-            | Finding::AddressNotGiven
-            | Finding::RunsOutside
-            | Finding::RepeatsUnanswered { .. } => None,
-        }
-    }
-
-    fn push(facts: &PushFacts) -> OwnStep {
-        OwnStep::Push {
-            branch: facts.branch.clone(),
-            repository: facts.repository.clone(),
-            commits: facts.commits,
-            erases: facts.erases.as_ref().map(|erased| erased.commits),
-        }
-    }
-
     /// Whether a command asked for it by being kept from something.
     pub(crate) fn comes_from_a_command(&self) -> bool {
         match self {
@@ -185,10 +124,7 @@ fn plural(count: u32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-    use crate::push::push_facts::tests::made_up_push;
 
     fn push(commits: u32, erases: Option<u32>) -> OwnStep {
         OwnStep::Push {
@@ -225,41 +161,6 @@ mod tests {
         for (step, text) in words {
             assert_eq!(step.in_words(), text);
         }
-    }
-
-    #[test]
-    fn a_question_that_only_the_user_answers_has_no_step_for_a_reviewer() {
-        let about = |findings| Question::ToolCall {
-            name: "example".to_owned(),
-            server: None,
-            findings,
-        };
-        let copy = Finding::CopiesOut { opens: None };
-        let input = json!({"from": "a.txt", "to": "~/a.txt"});
-        let step = OwnStep::CopyOut {
-            from: "a.txt".to_owned(),
-            to: "~/a.txt".to_owned(),
-        };
-        assert_eq!(
-            OwnStep::behind(&about(vec![copy.clone()]), &input),
-            Some(step)
-        );
-        let to_main = PushFacts {
-            is_main_branch: true,
-            ..made_up_push()
-        };
-        for findings in [
-            vec![Finding::Pushes(Box::new(to_main))],
-            vec![Finding::ToolAsks],
-            vec![copy, Finding::ToolAsks],
-        ] {
-            let question = about(findings);
-            assert_eq!(OwnStep::behind(&question, &input), None, "{question:?}");
-        }
-        let key = Question::Keys {
-            names: vec!["EX_KEY".to_owned()],
-        };
-        assert_eq!(OwnStep::behind(&key, &input), None);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Finds the script files a shell command runs, by the words it is written with, so that a
 //! question about the command can show them and an answer can be tied to their bytes.
 
-use crate::command_walk::walk_command;
+use crate::command_walk::{Call, walk_command};
+use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
 
 /// The shells whose first file argument is a script they run.
@@ -139,6 +140,33 @@ struct InterpreterOptions {
     moves: &'static [&'static str],
 }
 
+/// Whether `call` starts a shell or an interpreter with code of several lines that stands in the command
+/// itself: as the value of an option such as `-c`, or as its input where no word names a file or a module.
+pub(crate) fn runs_lines_of_the_command(call: &Call) -> bool {
+    let Some((Some(program), arguments)) = call.words.split_first() else {
+        return false;
+    };
+    let program = program_name(program);
+    let Some(options) = interpreter_options(program) else {
+        return false;
+    };
+    match first_file(arguments, &options) {
+        Files::Code => arguments.iter().flatten().any(|word| word.contains('\n')),
+        Files::Unshown => {
+            matches!(call.input, CallInput::Text(_))
+                && !(is_python(program) && may_name_a_module(arguments))
+        }
+        Files::Named(_) | Files::Moved => false,
+    }
+}
+
+/// Whether one of the options that Python's `arguments` begin with can be `-m`.
+fn may_name_a_module(arguments: &[Word]) -> bool {
+    let words = arguments.iter().map(|word| word.as_deref().unwrap_or(""));
+    let mut options = words.take_while(|word| word.starts_with('-'));
+    options.any(|option| !option.starts_with("--") && option.contains('m'))
+}
+
 /// The options of `program` when it is a shell or an interpreter that runs a file it is given.
 fn interpreter_options(program: &str) -> Option<InterpreterOptions> {
     let options = if SHELLS.contains(&program) {
@@ -220,13 +248,24 @@ pub(crate) fn before_the_script<'words>(
                     code = 1;
                     false
                 }
-                Packed::GivesCode | Packed::TakesNext | Packed::Moves => true,
+                Packed::TakesNext => true,
+                Packed::GivesCode | Packed::Moves => is_apart(letters, &options),
                 Packed::RunsUnshown | Packed::Done => false,
             }
         };
         at += if value_may_follow { 2 } else { 1 };
     }
     Some(&arguments[..(at + code).min(arguments.len())])
+}
+
+/// Whether the first of `letters` that gives code or a folder is the last one, so that the code or the
+/// folder is the next word.
+fn is_apart(letters: &str, options: &InterpreterOptions) -> bool {
+    let takes_one = |letter: char| {
+        let mut all = options.gives_code.iter().chain(options.moves);
+        all.any(|option| option.len() == 2 && option.ends_with(letter))
+    };
+    letters.find(takes_one) == letters.char_indices().last().map(|(at, _)| at)
 }
 
 /// What an interpreter's `arguments` name: the first file after its options, and the word

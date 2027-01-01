@@ -71,15 +71,19 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Reading",
             keys: vec![
-                (keys.view.to_owned(), "show more or less of each step"),
-                ("▸".to_owned(), "click to open or close just that step"),
+                (keys.view.to_owned(), "show more or less of the work"),
+                ("tab".to_owned(), "choose a row, to open or copy it"),
+                ("▸".to_owned(), "click to open that row"),
                 (keys.wheel.to_owned(), "scroll"),
                 (keys.page.to_owned(), "scroll by a page"),
                 (keys.newest.to_owned(), "go to the newest line"),
                 (keys.pager.to_owned(), "open the conversation in your pager"),
                 (keys.send.to_owned(), "read the digest, if nothing is typed"),
                 (keys.copy.to_owned(), "copy the latest reply"),
-                (keys.open_picture.to_owned(), "open the newest picture"),
+                (
+                    keys.open_picture.to_owned(),
+                    "open the newest picture or page",
+                ),
                 ("drag".to_owned(), "select and copy text"),
                 ("⧉".to_owned(), "click it to copy the text beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),

@@ -6,7 +6,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 use halter_core::approval::{Decision, Finding, Question};
 use halter_core::copy_out::{COPY_OUT, copy_tool};
-use halter_core::event::{Entry, Line, SessionChange, ToolStatus};
+use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
 use halter_core::policy::Policy;
 use halter_core::scripted_model::ScriptedModel;
@@ -44,19 +44,6 @@ async fn run(
     calls: Vec<(&str, Value)>,
     mut answer: impl FnMut(&Question) -> Decision,
 ) -> Vec<(ToolStatus, String)> {
-    run_opening(scratch, when_asked, calls, |question| {
-        (None, answer(question))
-    })
-    .await
-}
-
-/// As [`run`], where an answer can also open a folder to commands, as the key for it does.
-async fn run_opening(
-    scratch: &Scratch,
-    when_asked: WhenAsked,
-    calls: Vec<(&str, Value)>,
-    mut answer: impl FnMut(&Question) -> (Option<String>, Decision),
-) -> Vec<(ToolStatus, String)> {
     let mut setup = SessionSetup {
         when_asked,
         ..scratch.setup(Policy::default())
@@ -82,18 +69,13 @@ async fn run_opening(
             call_id, question, ..
         } = entry
         {
-            let (opened_folder, decision) = answer(&question);
-            let opens = opened_folder.is_some().then(|| {
-                Command::Change(SessionChange {
-                    opened_folder,
-                    ..SessionChange::default()
-                })
-            });
-            let decide = Command::Decide { call_id, decision };
-            for command in opens.into_iter().chain([decide]) {
-                let sent = session.commands.send(command).await;
-                sent.expect("the session goes on");
-            }
+            let decision = answer(&question);
+            let command = Command::Decide { call_id, decision };
+            session
+                .commands
+                .send(command)
+                .await
+                .expect("the session goes on");
         }
     }
     end_of(session).await.expect("the session ends cleanly");
@@ -111,7 +93,7 @@ fn copy(to: &str) -> (&'static str, Value) {
 }
 
 fn is_about_a_copy(question: &Question) -> bool {
-    matches!(question, Question::ToolCall { findings, .. } if matches!(**findings, [Finding::CopiesOut { .. }]))
+    matches!(question, Question::ToolCall { findings, .. } if *findings == [Finding::CopiesOut])
 }
 
 #[tokio::test]
@@ -142,44 +124,6 @@ async fn a_yes_copies_one_file_and_leaves_the_folder_closed() {
     assert!(results[1].1.contains("copy_out"), "{}", results[1].1);
     assert!(!desktop.join("more").exists());
     assert_eq!(results[2].0, ToolStatus::Completed);
-}
-
-#[tokio::test]
-async fn a_yes_that_opens_the_folder_makes_the_copy_and_lets_commands_write_there() {
-    let scratch = with_a_report();
-    let desktop = scratch.0.join("home/Desktop");
-    let write = |path: &str| {
-        let path = scratch.0.join("home").join(path);
-        (
-            "shell",
-            json!({"command": format!("echo more > {}", path.display())}),
-        )
-    };
-    let calls = vec![
-        copy("~/Desktop/report.sh"),
-        // The folder is open by now, so commands can make this copy themselves.
-        copy("~/Desktop/second.sh"),
-        write("Desktop/more"),
-        write("other"),
-    ];
-    let mut offered = Vec::new();
-    let results = run_opening(&scratch, WhenAsked::Ask, calls, |question| {
-        let Question::ToolCall { findings, .. } = question else {
-            panic!("{question:?}");
-        };
-        let [Finding::CopiesOut { opens }] = &**findings else {
-            panic!("{findings:?}");
-        };
-        offered.push(opens.clone());
-        (opens.clone(), Decision::Allowed)
-    })
-    .await;
-
-    assert_eq!(offered, [Some(desktop.display().to_string())]);
-    assert!(results[1].1.contains("themselves"), "{}", results[1].1);
-    assert_eq!(results[0].0, ToolStatus::Completed);
-    assert_eq!(fs::read_to_string(desktop.join("more")).unwrap(), "more\n");
-    assert!(!scratch.0.join("home/other").exists());
 }
 
 #[tokio::test]

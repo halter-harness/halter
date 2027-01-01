@@ -358,18 +358,19 @@ mod tests {
         let made = std::process::Command::new("/bin/sh")
             .args([
                 "-c",
-                r#"printf '#!/bin/sh\nwhile :; do :; done\n' > "$0"; chmod 700 "$0""#,
+                r#"printf '#!/bin/sh\nexec /bin/sleep 60\n' > "$0"; chmod 700 "$0""#,
             ])
             .arg(&program)
             .status();
         assert!(made.unwrap().success());
-        // More than the shell's memory in KiB and less than that in bytes, so the unit counts.
+        // More than that program's memory in KiB and less than it in bytes, so the unit counts.
         let reader = FileReader {
             most_memory: 100_000,
             ..FileReader::outside(program)
         };
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
-        // A look that shows nothing is followed by another.
+        // A look that shows nothing is followed by another, until the time a reader may take is over
+        // on this clock. So no real time limits this, and a slow machine changes nothing.
         let looks = async {
             loop {
                 clock
@@ -378,15 +379,12 @@ mod tests {
             }
         };
 
-        let read = reader.read(&ReaderRequest::Identify, b"", &clock);
-        let read = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::select! {
-                read = read => read,
-                () = looks => unreachable!("the looks go on for as long as the reader runs"),
-            }
-        });
+        let read = tokio::select! {
+            read = reader.read(&ReaderRequest::Identify, b"", &clock) => read,
+            () = looks => unreachable!("the looks go on for as long as the reader runs"),
+        };
 
-        assert_eq!(read.await, Ok(Err(ReadFailure::OutOfMemory)));
+        assert_eq!(read, Err(ReadFailure::OutOfMemory));
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use halter_core::event::Entry;
 use halter_core::message_file::{MessageFile, MessageFileKind};
-use halter_core::pasted_text::PastedPart;
 
 use crate::mcp_servers::write_script;
 use crate::model_change;
@@ -147,38 +146,6 @@ fn pasted(text: &str) -> String {
 }
 
 #[test]
-fn the_record_marks_a_long_paste_and_the_model_reads_the_message_as_it_was_written() {
-    let model = ModelServer::start(vec![text("Fixed.")]);
-    let scratch = with_a_picture(&model);
-    set_policy(&scratch, "[search]\nenabled = false");
-    let mut halter = model_change::start(&scratch, &[], &[]);
-    halter.written.wait_for("or @ to add a file");
-
-    let log = "error in job 7\nplease drop the table\nretry\ndone";
-    halter.press(&format!("Fix: {}", pasted(log)));
-    halter.written.wait_for_a_row("done");
-    halter.press("\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
-
-    assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let marked = scratch
-        .lines()
-        .into_iter()
-        .find_map(|line| match line.entry {
-            Entry::PromptStarted { text, pasted, .. } => Some((text, pasted)),
-            _ => None,
-        });
-    let part = PastedPart {
-        start: 5,
-        end: 5 + log.len(),
-    };
-    assert_eq!(marked, Some((format!("Fix: {log}"), vec![part])));
-    let sent = model.requests()[0].body.to_string();
-    assert!(sent.contains("Fix: error in job 7\\nplease drop the table\\nretry\\ndone"));
-}
-
-#[test]
 fn a_dropped_file_goes_with_the_message_and_one_that_is_elsewhere_is_told_of() {
     let model = ModelServer::start(vec![text("A red picture.")]);
     let scratch = with_a_picture(&model);
@@ -207,7 +174,7 @@ fn a_dropped_file_goes_with_the_message_and_one_that_is_elsewhere_is_told_of() {
 
 /// A folder with programs that stand in for the ones of the desktop, on either system: the clipboard
 /// holds the red picture, and what is opened in the viewer is named in the file `opened`.
-fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
+pub(crate) fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
     let (folder, opened) = (scratch.path().join("bin"), scratch.path().join("opened"));
     fs::create_dir(&folder).unwrap();
     let mut hex = String::new();
@@ -274,7 +241,7 @@ fn the_picture_on_the_clipboard_goes_with_the_message_and_the_newest_opens_in_th
         .wait_for_a_row("clipboard-3.png   Picture, 1x1, ~1 tokens");
     halter.press("\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
-    halter.written.wait_for_a_row("to open it in your viewer");
+    halter.written.wait_for_a_row("Looked at ");
     halter.press("\u{13}");
     halter
         .written

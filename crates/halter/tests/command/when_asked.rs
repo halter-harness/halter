@@ -81,6 +81,38 @@ fn the_new_names_and_the_old_flag_give_the_same_answers() {
 }
 
 #[test]
+fn a_command_that_can_t_be_read_gets_the_no_that_the_new_flag_promises() {
+    for (flags, answers, status) in [
+        (
+            &["--mode", "ask", "--nobody-there", "refuse"][..],
+            vec![DecidedBy::RefuseSetting],
+            ToolStatus::RefusedByBoundary,
+        ),
+        (
+            &["--mode", "allow", "--nobody-there", "refuse"],
+            vec![DecidedBy::RefuseSetting],
+            ToolStatus::RefusedByBoundary,
+        ),
+        (
+            &["--when-asked", "refuse"],
+            Vec::new(),
+            ToolStatus::Completed,
+        ),
+    ] {
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &json!({"command": "eval \"$EXAMPLE\""})),
+            text("Done."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+        let flags = [&["--sandbox", "outside"], flags].concat();
+        let run = output(scratch.run(TASK, &flags));
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        assert_eq!(deciders(&scratch), answers, "{flags:?}");
+        assert_eq!(statuses(&scratch.lines()), [status], "{flags:?}");
+    }
+}
+
+#[test]
 fn the_mode_allow_without_a_reviewer_says_so_and_keeps_the_question() {
     let (said, answers, setting) = run_with(&["--mode", "allow"]);
     assert!(
@@ -88,35 +120,6 @@ fn the_mode_allow_without_a_reviewer_says_so_and_keeps_the_question() {
         "{said}"
     );
     assert_eq!((answers, setting), (Vec::new(), Some(WhenAsked::Wait)));
-}
-
-#[test]
-fn bypass_asks_nothing_says_so_and_has_no_question_to_refuse() {
-    let (said, answers, setting) = run_with(&["--mode", "bypass"]);
-    assert!(
-        said.contains("--mode bypass: Halter asks nothing"),
-        "{said}"
-    );
-    assert_eq!(answers, [DecidedBy::BypassSetting]);
-    assert_eq!(setting, Some(WhenAsked::Bypass));
-
-    let scratch = Scratch::new("http://127.0.0.1:9");
-    let run = output(scratch.run(TASK, &["--mode", "bypass", "--nobody-there", "refuse"]));
-    assert_ne!(run.status.code(), Some(0));
-    let said = last_error_line(&run);
-    assert!(said.contains("has no question to refuse"), "{said}");
-}
-
-#[test]
-fn a_policy_file_can_not_turn_bypass_on() {
-    let scratch = Scratch::new("http://127.0.0.1:9");
-    let policy = scratch.path().join("home/.halter/policy.toml");
-    fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    fs::write(&policy, "when_asked = \"bypass\"\n").unwrap();
-    let run = output(scratch.run(TASK, &[]));
-    assert_ne!(run.status.code(), Some(0));
-    let said = String::from_utf8_lossy(&run.stderr);
-    assert!(said.contains("only the command line may set it"), "{said}");
 }
 
 #[test]
@@ -375,33 +378,12 @@ fn name_a_reviewer(scratch: &Scratch) {
     fs::write(&policy, text).unwrap();
 }
 
-#[test]
-fn the_mode_allow_goes_by_the_reviewers_two_answers() {
-    let server = ModelServer::start(vec![
-        tool_call("call_1", "shell", &json!({"command": "terraform destroy"})),
-        text("does: can't be undone\nasked: no"),
-        text("Done."),
-    ]);
-    let scratch = Scratch::new(&server.base_url);
-    name_a_reviewer(&scratch);
-
-    let run = output(scratch.run(TASK, &["--mode", "allow"]));
-
-    assert_eq!(run.status.code(), Some(0), "{run:?}");
-    assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
-    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
-}
-
 const SHIFT_TAB: &str = "\u{1b}[Z";
 
 #[test]
 fn shift_and_tab_let_the_reviewer_answer_and_the_record_notes_each_switch() {
     let destroy = |call: &str| tool_call(call, "shell", &json!({"command": "terraform destroy"}));
-    let server = ModelServer::start(vec![
-        destroy("call_1"),
-        text("does: can't be undone\nasked: no"),
-        text("Done."),
-    ]);
+    let server = ModelServer::start(vec![destroy("call_1"), text("deny"), text("Done.")]);
     let scratch = Scratch::new(&server.base_url);
     name_a_reviewer(&scratch);
     let mut halter = OnTerminal::start(&scratch);
