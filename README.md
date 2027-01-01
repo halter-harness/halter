@@ -373,11 +373,11 @@ A session with `--sandbox outside` gets the tool only when your policy file says
 
 Ask for a report, a document or a chart, and Halter shows it as a page in your browser. The model writes a Markdown file and calls its tool `show`. A `chart` block draws lines or bars from a CSV file, and a `table` block shows its rows, so the model doesn't copy the numbers. Pictures beside the file are put into the page.
 
-A page opens by itself the first time a session shows it. After a change it has a new version, and `ctrl+s` opens that one. Over SSH, where no browser can open, `ctrl+s` says where the page is.
+A page opens by itself the first time a session shows it. A change shows up in the open page, which stays where you had scrolled to. When you have closed the page, `ctrl+s` opens it again. Over SSH, where no browser can open, `ctrl+s` says where the page is.
 
-The browser gets one file with everything in it. Nothing in it runs, it loads nothing from the internet, and HTML in the document shows as text. An address you click opens as usual. Halter keeps the last 20 versions of each page and at most 200 MB for a project, in `~/.halter/pages`. The model's own files for new pages are there too, so a later session can go on with them.
+The browser gets the page from Halter itself, at an address on your own machine that works while the session is open. A browser gets in only with a one-time code from Halter, so another website can't read it. The page loads nothing from the internet, HTML in the document shows as text, and the only script is Halter's own, which looks for a new version. An address you click opens as usual. Halter keeps the last 20 versions of each page and at most 200 MB for a project, in `~/.halter/pages`. The model's own files for new pages are there too, so a later session can go on with them.
 
-Only a session in the terminal UI with the `os` sandbox has the tool. A browser that is installed as a snap can't read files in hidden folders such as `~/.halter`, so there you open a copy of the file yourself.
+Only a session in the terminal UI with the `os` sandbox has the tool. A browser that is installed as a snap can't read files in hidden folders such as `~/.halter`, where Halter puts the file that leads the browser to the page. No page opens there, and `ctrl+s` says that no browser came.
 
 ## The boundary
 

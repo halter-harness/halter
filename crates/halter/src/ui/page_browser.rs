@@ -4,19 +4,40 @@ use std::collections::HashSet;
 use std::env::consts::OS;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::page_store::{PageLimits, PageStore, project_of};
+use halter_core::page_store::{NotKept, PageLimits, PageStore, project_of};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::shown_page::{OpeningPage, PageOpener, PageOpening, ShownPage};
+use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::ui::desktop_opener::{DesktopOpener, open_with};
+use crate::ui::page_server::PageServer;
 
 /// How long a call waits for word that the browser didn't start. Some systems give none until the
 /// user closes it.
 const WAIT_FOR_A_FAILURE: Duration = Duration::from_secs(3);
+
+/// How long a browser may take to come for a page before the user is told that none did.
+const WAIT_FOR_THE_BROWSER: Duration = Duration::from_secs(10);
+
+/// What the user is told when no browser came. Halter hears nothing of why.
+const NOBODY_CAME: &str = "No browser has come for the page yet. One that is installed as a snap can't \
+                           read the file that leads it there.";
+
+/// What became of a page that Halter told the browser to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Brought {
+    Opened,
+    /// Its command failed.
+    NotStarted,
+    /// Its command gave no failure, and yet no browser came.
+    NobodyCame,
+}
 
 /// Opens the pages of one session's project.
 #[derive(Debug)]
@@ -24,6 +45,8 @@ pub(crate) struct PageBrowser<C = SystemClock> {
     store: PageStore,
     opener: DesktopOpener,
     clock: C,
+    /// Serves the pages from the first one on, or none when it couldn't start.
+    server: OnceCell<Option<PageServer<C>>>,
     /// The pages that this session brought before the user by itself.
     brought: Mutex<HashSet<String>>,
 }
@@ -37,36 +60,103 @@ impl PageBrowser {
             store: PageStore::new(project, PageLimits::DEFAULT),
             opener: DesktopOpener::for_this_machine(OS, |name| std::env::var(name).ok()),
             clock: SystemClock,
+            server: OnceCell::new(),
             brought: Mutex::default(),
         })
     }
 }
 
-impl<C: Clock> PageBrowser<C> {
+impl<C: Clock + Clone + 'static> PageBrowser<C> {
     /// Where it finds the pages.
     pub(crate) fn store(&self) -> PageStore {
         self.store.clone()
     }
 
-    /// Opens `shown` in the browser, on the user's word. Returns what they are told when it does not
-    /// open.
+    /// Opens the newest version of the page that `shown` names in the browser, on the user's word.
+    /// Returns what they are told when it does not open.
     pub(crate) async fn open_shown(&self, shown: &ShownPage) -> Result<(), String> {
         let ShownPage { page, version, .. } = shown;
-        let Some(place) = self.file_of(page, *version).await? else {
+        let command = self.opener.0;
+        let brought = match command {
+            Some(command) => self.bring(command, page, *version).await,
+            None => Ok(Brought::NotStarted),
+        };
+        match brought.map_err(|error| cannot_make(&error))? {
+            Brought::Opened => return Ok(()),
+            Brought::NobodyCame => return Err(NOBODY_CAME.to_owned()),
+            Brought::NotStarted => {}
+        }
+        let place = self.whole_page(page, *version).await;
+        let Some(place) = place.map_err(|error| cannot_make(&error))? else {
             return Err(format!(
                 "Halter no longer has version {version} of this page, since newer ones took its \
                  room."
             ));
         };
-        let is_at = format!("The page is at {}", place.display());
-        let Some(command) = self.opener.0 else {
-            return Err(format!("Halter can't open a browser here. {is_at}"));
+        let why = command.map_or_else(
+            || "Halter can't open a browser here.".to_owned(),
+            |command| format!("{command} didn't open the page."),
+        );
+        Err(format!("{why} The page is at {}", place.display()))
+    }
+
+    /// Opens `page` with `command`, at the server or else as a file with all of `version`.
+    async fn bring(&self, command: &str, page: &str, version: u32) -> Result<Brought, NotKept> {
+        let server = self.server().await;
+        let place = match server {
+            Some(server) => server.file_to_reach(page).await?,
+            None => self.whole_page(page, version).await?,
         };
-        if self.starts(command, &place).await {
-            Ok(())
-        } else {
-            Err(format!("{command} didn't open the page. {is_at}"))
+        let Some(place) = place else {
+            return Ok(Brought::NotStarted);
+        };
+        let Some(server) = server else {
+            let starts = self.starts(command, &place).await;
+            return Ok(if starts {
+                Brought::Opened
+            } else {
+                Brought::NotStarted
+            });
+        };
+        let brought = self.comes_to(server, page, command, &place).await;
+        if brought != Brought::Opened {
+            server.expect_nobody(page);
         }
+        Ok(brought)
+    }
+
+    /// Whether the browser that `command` opens `place` with comes to `server` for `page`.
+    async fn comes_to(
+        &self,
+        server: &PageServer<C>,
+        page: &str,
+        command: &str,
+        place: &Path,
+    ) -> Brought {
+        let mut came = pin!(server.they_came(page));
+        tokio::select! {
+            biased;
+            () = &mut came => return Brought::Opened,
+            starts = self.starts(command, place) => if !starts {
+                return Brought::NotStarted;
+            },
+        }
+        tokio::select! {
+            biased;
+            () = came => Brought::Opened,
+            () = self.clock.sleep(WAIT_FOR_THE_BROWSER) => Brought::NobodyCame,
+        }
+    }
+
+    /// The server of the pages, which the first call starts.
+    async fn server(&self) -> Option<&PageServer<C>> {
+        let start = || async {
+            let new_secret = || Uuid::new_v4().simple().to_string();
+            let server = PageServer::start(self.store(), self.clock.clone(), new_secret).await;
+            // Without one the browser gets the page as a file, which shows all of it.
+            server.ok()
+        };
+        self.server.get_or_init(start).await.as_ref()
     }
 
     /// Whether this session brings `page` before the user for the first time, which it then has.
@@ -75,9 +165,9 @@ impl<C: Clock> PageBrowser<C> {
         brought.insert(page.to_owned())
     }
 
-    async fn file_of(&self, page: &str, version: u32) -> Result<Option<PathBuf>, String> {
-        let made = self.store.file_to_open(page, version, &self.clock).await;
-        made.map_err(|error| format!("Halter can't make the file for the browser: {error}"))
+    /// The file with all of `version` of `page` in it.
+    async fn whole_page(&self, page: &str, version: u32) -> Result<Option<PathBuf>, NotKept> {
+        self.store.file_to_open(page, version, &self.clock).await
     }
 
     /// Whether `command` opened `place`, or has said nothing to the contrary for a while.
@@ -90,23 +180,32 @@ impl<C: Clock> PageBrowser<C> {
     }
 }
 
-impl<C: Clock + Debug> PageOpener for PageBrowser<C> {
-    /// Opens a page the first time that the session shows it. The user has it by then, so later
-    /// versions wait for their key.
+impl<C: Clock + Clone + Debug + 'static> PageOpener for PageBrowser<C> {
+    /// Opens a page the first time that the session shows it. A tab that has the page open shows each
+    /// later version by itself. Once the user has closed it, a new version waits for their key.
     fn open<'a>(&'a self, page: &'a str, version: u32) -> OpeningPage<'a> {
         Box::pin(async move {
             let Some(command) = self.opener.0 else {
                 return PageOpening::NoBrowser;
             };
-            if !self.is_first_time(page) {
+            let is_first_time = self.is_first_time(page);
+            let server = self.server().await;
+            if server.is_some_and(|server| server.has_open(page)) {
+                return PageOpening::Changed;
+            }
+            if !is_first_time {
                 return PageOpening::OnKey;
             }
-            match self.file_of(page, version).await {
-                Ok(Some(place)) if self.starts(command, &place).await => PageOpening::Opened,
-                Ok(_) | Err(_) => PageOpening::Failed,
+            match self.bring(command, page, version).await {
+                Ok(Brought::Opened) => PageOpening::Opened,
+                Ok(Brought::NotStarted | Brought::NobodyCame) | Err(_) => PageOpening::Failed,
             }
         })
     }
+}
+
+fn cannot_make(error: &NotKept) -> String {
+    format!("Halter can't make the file for the browser: {error}")
 }
 
 #[cfg(test)]
@@ -116,6 +215,8 @@ mod tests {
 
     use halter_core::clock::ManualClock;
     use halter_core::page_store::NewVersion;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     use super::*;
 
@@ -164,6 +265,7 @@ mod tests {
                 store: PageStore::new(&self.folder.join("shop"), PageLimits::DEFAULT),
                 opener: DesktopOpener(command),
                 clock: self.clock.clone(),
+                server: OnceCell::new(),
                 brought: Mutex::default(),
             }
         }
@@ -190,24 +292,82 @@ mod tests {
         }
     }
 
+    /// Goes where the file that the script noted in `seen` leads, as a browser does.
+    async fn follow(desk: &Desk, seen: &Path) {
+        let html = loop {
+            let html = fs::read_to_string(seen).unwrap_or_default();
+            if html.ends_with("</html>\n") {
+                break html;
+            }
+            tokio::task::yield_now().await;
+        };
+        let (_, address) = html.split_once("0;url=http://").expect("it leads there");
+        let (host, path) = address.split_once('/').expect("it has a path");
+        let (path, _) = path.split_once('"').expect("it ends");
+        let mut stream = TcpStream::connect(host).await.expect("the server listens");
+        let asks =
+            format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Dest: document\r\n\r\n");
+        stream.write_all(asks.as_bytes()).await.expect("it reads");
+        let mut got = [0; 12];
+        stream.read_exact(&mut got).await.expect("it answers");
+        assert_eq!(&got, b"HTTP/1.1 200", "{}", desk.page);
+        fs::remove_file(seen).expect("the script wrote it");
+    }
+
     #[tokio::test]
     async fn a_page_opens_by_itself_once_and_then_on_the_users_word() {
         let desk = Desk::new("once").await;
         let seen = desk.folder.join("seen");
-        let browser = desk.browser(&format!("cat \"$1\" >> '{}'", seen.display()));
+        let browser = desk.browser(&format!("cat \"$1\" > '{}'", seen.display()));
+
+        let (opening, ()) = tokio::join!(browser.open(&desk.page, 1), follow(&desk, &seen));
+        assert_eq!(opening, PageOpening::Opened);
+        // The tab is loading the page, and shows the newest version by itself.
+        assert_eq!(browser.open(&desk.page, 2).await, PageOpening::Changed);
+        // The user closed it.
+        desk.clock.advance(Duration::from_mins(1));
+        assert_eq!(browser.open(&desk.page, 2).await, PageOpening::OnKey);
+        assert!(!seen.exists());
+
+        let shown = desk.shown(1);
+        let (told, ()) = tokio::join!(browser.open_shown(&shown), follow(&desk, &seen));
+        told.unwrap();
+        assert_eq!(browser.open(&desk.page, 2).await, PageOpening::Changed);
+        let mut gone = desk.shown(1);
+        gone.page = "gone".to_owned();
+        assert_eq!(
+            browser.open_shown(&gone).await.unwrap_err(),
+            "Halter no longer has version 1 of this page, since newer ones took its room."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_never_comes_for_the_page_has_not_opened_it() {
+        let desk = Desk::new("nobody").await;
+        let browser = desk.browser("exit 0");
+        let nobody_comes = desk.clock.advance_through_sleep(WAIT_FOR_THE_BROWSER);
+        let (opening, ()) = tokio::join!(browser.open(&desk.page, 1), nobody_comes);
+        assert_eq!(opening, PageOpening::Failed);
+        assert_eq!(browser.open(&desk.page, 2).await, PageOpening::OnKey);
+        let nobody_comes = desk.clock.advance_through_sleep(WAIT_FOR_THE_BROWSER);
+        let shown = desk.shown(2);
+        let (told, ()) = tokio::join!(browser.open_shown(&shown), nobody_comes);
+        assert_eq!(told.unwrap_err(), NOBODY_CAME);
+    }
+
+    #[tokio::test]
+    async fn a_browser_gets_the_whole_page_where_there_is_no_server() {
+        let desk = Desk::new("no-server").await;
+        let seen = desk.folder.join("seen");
+        let mut browser = desk.browser(&format!("cat \"$1\" >> '{}'", seen.display()));
+        browser.server = OnceCell::new_with(Some(None));
 
         assert_eq!(browser.open(&desk.page, 1).await, PageOpening::Opened);
         assert!(desk.wrote("seen").contains("<p>one</p>"));
         assert_eq!(browser.open(&desk.page, 2).await, PageOpening::OnKey);
         assert!(!desk.wrote("seen").contains("<p>two</p>"));
-
         browser.open_shown(&desk.shown(2)).await.unwrap();
         assert!(desk.wrote("seen").contains("<p>two</p>"));
-        let told = browser.open_shown(&desk.shown(9)).await.unwrap_err();
-        assert_eq!(
-            told,
-            "Halter no longer has version 9 of this page, since newer ones took its room."
-        );
     }
 
     #[tokio::test]
@@ -216,16 +376,19 @@ mod tests {
         let place = desk.folder.join(format!("shop/open/{}.html", desk.page));
         let browser = desk.browser("exit 3");
         assert_eq!(browser.open(&desk.page, 1).await, PageOpening::Failed);
+        assert_eq!(browser.open(&desk.page, 2).await, PageOpening::OnKey);
         let told = browser.open_shown(&desk.shown(1)).await.unwrap_err();
         let end = format!(
             "/browser didn't open the page. The page is at {}",
             place.display()
         );
         assert!(told.ends_with(&end), "{told}");
+        // It needs no Halter, so it can be opened in any way.
+        assert!(fs::read_to_string(&place).unwrap().contains("<p>one</p>"));
 
         let nowhere = desk.browser_of(None);
         assert_eq!(nowhere.open(&desk.page, 1).await, PageOpening::NoBrowser);
-        let told = nowhere.open_shown(&desk.shown(1)).await.unwrap_err();
+        let told = nowhere.open_shown(&desk.shown(2)).await.unwrap_err();
         assert_eq!(
             told,
             format!(
@@ -233,25 +396,44 @@ mod tests {
                 place.display()
             )
         );
+        assert!(fs::read_to_string(&place).unwrap().contains("<p>two</p>"));
+
+        let open = desk.folder.join("shop/open");
+        fs::remove_dir_all(&open).unwrap();
+        fs::write(&open, "a file where the folder has to be").unwrap();
+        let told = browser.open_shown(&desk.shown(2)).await.unwrap_err();
+        let start = "Halter can't make the file for the browser: ";
+        assert!(
+            told.starts_with(start) && told.len() > start.len(),
+            "{told}"
+        );
     }
 
     #[tokio::test]
-    async fn a_browser_that_stays_open_holds_nothing_up() {
+    async fn a_command_that_goes_on_holds_nothing_up_once_the_browser_came() {
         let desk = Desk::new("stays").await;
-        let started = desk.folder.join("started");
+        let (seen, started) = (desk.folder.join("seen"), desk.folder.join("started"));
         // It ends when the file goes, which also happens when a check here fails, and with this
         // program when something kills that.
         let browser = desk.browser(&format!(
-            ": > '{0}'\nwhile [ -e '{0}' ] && kill -0 $PPID; do :; done",
-            started.display()
+            ": > '{0}'\ncat \"$1\" > '{1}'\nwhile [ -e '{0}' ] && kill -0 $PPID; do :; done",
+            started.display(),
+            seen.display()
         ));
+        let (opening, ()) = tokio::join!(browser.open(&desk.page, 1), follow(&desk, &seen));
+        assert_eq!(opening, PageOpening::Opened);
+
+        // One that says nothing gets some more time to come.
+        fs::remove_file(&started).unwrap();
         let time_passes = async {
             while !started.exists() {
                 tokio::task::yield_now().await;
             }
-            desk.clock.advance(WAIT_FOR_A_FAILURE);
+            desk.clock.advance_through_sleep(WAIT_FOR_A_FAILURE).await;
+            follow(&desk, &seen).await;
         };
-        let (opening, ()) = tokio::join!(browser.open(&desk.page, 1), time_passes);
-        assert_eq!(opening, PageOpening::Opened);
+        let shown = desk.shown(2);
+        let (told, ()) = tokio::join!(browser.open_shown(&shown), time_passes);
+        told.unwrap();
     }
 }

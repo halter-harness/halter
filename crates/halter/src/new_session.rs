@@ -2,6 +2,7 @@
 //! `halter acp`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
@@ -45,6 +46,7 @@ use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::show_setup::show_for_a_new_session;
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
+use crate::ui::page_browser::PageBrowser;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhoAnswers, about_who_answers, refuses_unreadable};
@@ -63,6 +65,8 @@ pub(crate) struct ReadyToStart {
     pub(crate) profile_file: PathBuf,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
+    /// What opens its pages, when it can show some.
+    pub(crate) pages: Option<Arc<PageBrowser>>,
 }
 
 /// Gets a new session in `workspace` ready, or says why it can't start.
@@ -161,10 +165,9 @@ fn ready_as(
     notices.extend(in_sandbox.map_or_else(Vec::new, |sandbox| grant_warning(sandbox.grants())));
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
-    notices.extend(no_checkpoints);
     let (extensions, about_extensions) =
         extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, session_id);
-    notices.extend(about_extensions);
+    notices.extend(no_checkpoints.into_iter().chain(about_extensions));
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
         refuses_unreadable: refuses_unreadable(when_asked),
@@ -198,6 +201,7 @@ fn ready_as(
         notices,
         profile_file,
         credentials,
+        pages: added.pages,
     })
 }
 
@@ -213,6 +217,8 @@ pub(crate) struct Added {
     pub(crate) hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
     pub(crate) notices: Vec<String>,
+    /// What opens the pages that the session shows, when it can show some.
+    pages: Option<Arc<PageBrowser>>,
 }
 
 impl Added {
@@ -254,7 +260,7 @@ pub(crate) fn added_tools(
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
-    let show = show_for_a_new_session(sandbox, workspace, &session_folder);
+    let (show, pages) = show_for_a_new_session(sandbox, workspace, &session_folder).unzip();
     let tools = view
         .chain(show)
         .chain(copy)
@@ -267,6 +273,7 @@ pub(crate) fn added_tools(
         tools: tools.collect(),
         hooks,
         notices: [servers.notices, web.notices].concat(),
+        pages,
     })
 }
 

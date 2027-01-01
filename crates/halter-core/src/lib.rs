@@ -19,6 +19,7 @@ pub mod checkpoint_store;
 pub mod checkpoints;
 pub mod clearing;
 pub mod clock;
+pub mod command_label;
 pub mod command_result;
 mod command_walk;
 pub mod compacted_line;

@@ -35,7 +35,7 @@
    ┃  also handle leap years
    ┃
 
-   ⌃O show more   fn↑ fn↓ scroll   ? all keys                            cache 92%   cost $0.0023
+   return send   tab open   ⌃O detail   ? all keys   / commands          cache 92%   cost $0.0023
 --- fills
 
 

@@ -56,6 +56,7 @@ mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
 pub(crate) mod page_browser;
+mod page_server;
 mod pager;
 mod part_answers;
 mod part_title;
@@ -182,6 +183,7 @@ use crate::ui::first_start::{FirstStart, Machine};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::mode_switch::ReadyReviewer;
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::page_browser::PageBrowser;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
 use crate::ui::settings::StepTitles;
@@ -224,8 +226,15 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         .build()
         .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
     let resume = args.resume.take();
-    let again =
-        |session_id: &str| ready_again(&args, session_id, &args.session.grant, &BTreeSet::new());
+    let again = |session_id: &str| {
+        ready_again(
+            &args,
+            session_id,
+            &args.session.grant,
+            &BTreeSet::new(),
+            None,
+        )
+    };
     let (opening, taken) = match resume {
         None => {
             let first = match pick_first_model(&args, &runtime)? {
@@ -371,6 +380,9 @@ struct Shown {
     inspector: Result<Helper, String>,
     /// The client that can write titles for the parts of the work, or none when its model can't.
     title_model: Option<SharedModel>,
+    /// What opens its pages, when it can show some. It goes on when the session is opened again, so
+    /// the pages in the browser do too.
+    page_browser: Option<Arc<PageBrowser>>,
 }
 
 impl Shown {
@@ -821,12 +833,14 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
 
 /// Gets the earlier session `session_id` ready to open again, with its record so far. Its
 /// commands may use the credentials named in `granted`, each of which it began with.
-/// It is given `additions`, which it runs without so far.
+/// It is given `additions`, which it runs without so far. `page_browser` is the one it had until now,
+/// when this Halter has just closed it.
 fn ready_again(
     args: &OpenArgs,
     session_id: &str,
     granted: &[String],
     additions: &BTreeSet<Addition>,
+    page_browser: Option<Arc<PageBrowser>>,
 ) -> Result<Opening, Outcome> {
     let sessions_folder =
         sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
@@ -841,10 +855,12 @@ fn ready_again(
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
             caps: &args.session.caps,
+            page_browser,
         },
     )?;
     let start_notices = ready.start_notices();
     let offered = ready.offered_skills();
+    let in_force = in_force_again(args, &ready, &offered);
     let ReadyToResume {
         stopped,
         setup,
@@ -854,27 +870,11 @@ fn ready_again(
         flag: _,
         extension_notices: _,
         credentials,
+        pages,
     } = ready;
     let manifest = stopped.manifest();
     let workspace = Path::new(&manifest.workspace);
     let folder = sessions_folder.join(session_id);
-    let mut in_force = in_force(
-        args,
-        workspace,
-        recorded_sandbox(manifest),
-        &setup.checkpoints,
-        &setup.policy,
-        setup.when_asked,
-        &setup.added_tools,
-    );
-    in_force.hooks = session_hooks(&setup.hooks);
-    in_force.reviewer_to_ask = reviewer_to_ask(&reviewer, &manifest.profile);
-    in_force.missing = model.missing().cloned();
-    in_force.skills = skills_given(manifest, &offered);
-    let first = manifest.extensions.iter().flat_map(|first| &first.servers);
-    in_force.first_servers = first.map(|server| server.name.clone()).collect();
-    let told_of = manifest.tools.iter().map(|tool| tool.name.clone());
-    in_force.told_of = told_of.collect();
     let facts = facts(
         &manifest.profile,
         "The session's own.".to_owned(),
@@ -893,6 +893,7 @@ fn ready_again(
         workspace,
         &folder,
         &setup.checkpoints,
+        pages.clone(),
     )?;
     let session = ForSession::of(session_id, recorded_sandbox(manifest));
     let inspector = inspector_of(&setup.policy, &manifest.profile, &model, &session);
@@ -912,6 +913,7 @@ fn ready_again(
             model: settings,
             inspector,
             title_model,
+            page_browser: pages,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -953,6 +955,29 @@ fn facts(
         in_force,
         time_zone: jiff::tz::TimeZone::system(),
     }
+}
+
+/// The settings that the session goes by which is `ready` to open again, with the skills `offered`.
+fn in_force_again(args: &OpenArgs, ready: &ReadyToResume, offered: &[OfferedSkill]) -> InForce {
+    let (manifest, setup) = (ready.stopped.manifest(), &ready.setup);
+    let mut in_force = in_force(
+        args,
+        Path::new(&manifest.workspace),
+        recorded_sandbox(manifest),
+        &setup.checkpoints,
+        &setup.policy,
+        setup.when_asked,
+        &setup.added_tools,
+    );
+    in_force.hooks = session_hooks(&setup.hooks);
+    in_force.reviewer_to_ask = reviewer_to_ask(&ready.reviewer, &manifest.profile);
+    in_force.missing = ready.model.missing().cloned();
+    in_force.skills = skills_given(manifest, offered);
+    let first = manifest.extensions.iter().flat_map(|first| &first.servers);
+    in_force.first_servers = first.map(|server| server.name.clone()).collect();
+    let told_of = manifest.tools.iter().map(|tool| tool.name.clone());
+    in_force.told_of = told_of.collect();
+    in_force
 }
 
 /// The settings a session goes by that is set up with these, for a Halter started with `args`.
@@ -1082,6 +1107,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         notices,
         profile_file,
         credentials,
+        pages,
     } = ready_to_start(
         &args.session,
         workspace,
@@ -1135,6 +1161,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
         &setup.checkpoints,
+        pages.clone(),
     )?;
     let session = ForSession::of(&setup.session_id, setup.sandbox);
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
@@ -1151,6 +1178,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             model: settings,
             inspector,
             title_model,
+            page_browser: pages,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1193,7 +1221,7 @@ fn earlier_in_place_of(
             )));
         }
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let mut opening = ready_again(&args, &session_id, &granted, &BTreeSet::new())?;
+        let mut opening = ready_again(&args, &session_id, &granted, &BTreeSet::new(), None)?;
         let mut notices: Vec<_> = freer_than(limits, &opening.shown)
             .map(str::to_owned)
             .collect();
@@ -1462,6 +1490,7 @@ async fn started_again(
     let session_id = shown.facts.session_id.clone();
     let model_from = shown.facts.model_from.clone();
     let before = shown.model.clone();
+    let page_browser = shown.page_browser.clone();
     let turns_the_advisor_on =
         matches!(&anew, Anew::WithMore(additions) if additions.contains(&Addition::Advisor));
     let ready = tokio::task::spawn_blocking(move || {
@@ -1482,7 +1511,7 @@ async fn started_again(
                 (BTreeSet::new(), model_from, Vec::new())
             }
         };
-        let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
+        let mut opening = ready_again(&args, &session_id, &granted, &additions, page_browser)?;
         if let Some(mut other) = changed_model {
             let place = ProfilePlace::of(&args.session);
             if opening.begins.held.is_none() {

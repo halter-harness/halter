@@ -1,11 +1,14 @@
 //! Tests of the folder where commands write the files of pages.
 
 use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::model_change::{OTHER_KEY, keep_the_conversation, save_another_model, start};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::named_files::desktop;
 use crate::scratch::{Scratch, last_error_line, output};
@@ -80,8 +83,123 @@ fn a_session_at_the_terminal_writes_pages_that_the_next_one_can_change() {
     assert_eq!(tools(2), tools(0));
 }
 
+/// The port and the path that the file at `place` sends a browser to.
+fn address_in(place: &Path) -> (u16, String) {
+    let html = fs::read_to_string(place).expect("the browser can read it");
+    let (_, address) = html
+        .split_once("url=http://127.0.0.1:")
+        .expect("an address");
+    let (address, _) = address.split_once('"').expect("it ends");
+    let (port, path) = address.split_once('/').expect("it has a path");
+    (port.parse().expect("a number"), format!("/{path}"))
+}
+
+/// What the server on `port` sends a browser that goes to `path` with `cookie`.
+fn visit(port: u16, path: &str, cookie: &str) -> io::Result<String> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Dest: document\r\n\
+         Cookie: {cookie}\r\nConnection: close\r\n\r\n"
+    )?;
+    io::read_to_string(stream)
+}
+
+/// A page that a browser has open.
+struct OpenPage {
+    port: u16,
+    path: String,
+    cookie: String,
+}
+
+impl OpenPage {
+    /// What the browser gets there.
+    fn read(&self) -> io::Result<String> {
+        visit(self.port, &self.path, &self.cookie)
+    }
+}
+
+/// The page that a browser gets to by the file at `place`.
+fn followed(place: &Path) -> OpenPage {
+    let (port, way_in) = address_in(place);
+    let welcome = visit(port, &way_in, "").expect("the server is there");
+    let between = |start: &str, end: &str| {
+        let (_, rest) = welcome.split_once(start).expect("it is let in");
+        rest.split_once(end).expect("it ends").0.to_owned()
+    };
+    OpenPage {
+        port,
+        path: format!("/page/{}", between("/page/", "\"")),
+        cookie: between("set-cookie: ", ";"),
+    }
+}
+
+/// Halter at the terminal of a user with a desktop. A file it opens is named in the given file.
+fn on_a_desktop(scratch: &Scratch, more_env: &[(&str, &str)]) -> (OnTerminal, PathBuf) {
+    let (programs, opened) = desktop(scratch);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{path}", programs.display());
+    let desktop = [
+        ("PATH", path.as_str()),
+        ("SSH_CONNECTION", ""),
+        ("DISPLAY", ":0"),
+    ];
+    let env = [&desktop, more_env].concat();
+    let halter = start(scratch, &["--sandbox", "os", "--no-checkpoints"], &env);
+    (halter, opened)
+}
+
+/// Waits until Halter opens a file in the browser, which comes to the page. Returns where the file is
+/// too.
+fn browser_comes(halter: &mut OnTerminal, opened: &Path) -> (PathBuf, OpenPage) {
+    halter
+        .written
+        .wait_until("the file for the browser", || opened.exists());
+    let place = PathBuf::from(fs::read_to_string(opened).unwrap());
+    fs::remove_file(opened).unwrap();
+    // Only the user can read it.
+    let mode = fs::metadata(&place).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let page = followed(&place);
+    assert!(!place.exists());
+    (place, page)
+}
+
 #[test]
 fn a_document_opens_in_the_browser_and_again_on_a_key() {
+    let write = "printf '# Three agents\\n\\nWords\\n' > \"$HALTER_PAGES/report.md\"";
+    let show = json!({"path": "$HALTER_PAGES/report.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": write})),
+        tool_call("call_2", "show", &show),
+        text("It is there."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let (mut halter, opened) = on_a_desktop(&scratch, &[]);
+    halter.press("write a report\r");
+    let (place, page) = browser_comes(&mut halter, &opened);
+    halter.written.wait_for_a_row("Opened in your browser.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let shown = page.read().unwrap();
+    assert!(shown.contains("<title>Three agents</title>"), "{shown}");
+    assert!(shown.contains("<p>Words</p>"), "{shown}");
+    let stranger = visit(page.port, &page.path, "").unwrap();
+    assert!(stranger.starts_with("HTTP/1.1 404"), "{stranger}");
+
+    halter.press("\u{13}");
+    let (again, _) = browser_comes(&mut halter, &opened);
+    assert_eq!(again, place);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let closed = page.read().unwrap_err();
+    assert_eq!(closed.kind(), ErrorKind::ConnectionRefused);
+    let told = result(&server, 2);
+    let start = "Three agents: document, version 1. It is open in the user's browser.";
+    assert_eq!(told, start);
+}
+
+#[test]
+fn an_open_page_goes_on_when_the_session_opens_again_on_another_model() {
     let write = "printf '# Three agents\\n\\nWords\\n' > \"$HALTER_PAGES/report.md\"";
     let show = json!({"path": "$HALTER_PAGES/report.md"});
     let server = ModelServer::start(vec![
@@ -92,50 +210,21 @@ fn a_document_opens_in_the_browser_and_again_on_a_key() {
         text("It is there again."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);
-    let (programs, opened) = desktop(&scratch);
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:{path}", programs.display());
-    let profile = scratch.path().join("profile.toml");
-    let args = ["--sandbox", "os", "--no-checkpoints", "--profile"];
-    let args: Vec<&str> = args.into_iter().chain(profile.to_str()).collect();
-    let env = [
-        ("PATH", path.as_str()),
-        ("SSH_CONNECTION", ""),
-        ("DISPLAY", ":0"),
-    ];
-    let mut halter = OnTerminal::start_with_env(&scratch, &args, &env);
-    halter.written.wait_for("Type what you want done");
+    let (mut halter, opened) = on_a_desktop(&scratch, &[OTHER_KEY]);
     halter.press("write a report\r");
-    halter.written.wait_for_a_row("Opened in your browser.");
+    let (_, page) = browser_comes(&mut halter, &opened);
     wait_for_the_prompts_end(&mut halter, &scratch);
 
-    // Only the user can read the file, and it holds the page.
-    let place = PathBuf::from(fs::read_to_string(&opened).unwrap());
-    let mode = fs::metadata(&place).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let page = fs::read_to_string(&place).unwrap();
-    assert!(page.contains("<title>Three agents</title>"), "{page}");
-    assert!(page.contains("<p>Words</p>"), "{page}");
-    fs::remove_file(&opened).unwrap();
-
-    // The second version waits for the key.
+    save_another_model(&scratch, true);
+    halter.press("/model example-model-2\r");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("once more\r");
-    halter.written.wait_for_a_row("opens it in your browser.");
-    wait_for_the_prompts_end(&mut halter, &scratch);
-    assert!(!opened.exists());
-    halter.press("\u{13}");
-    halter
-        .written
-        .wait_until("the page in the browser", || opened.exists());
+    halter.written.wait_for("It is there again.");
+    let shown = page.read().unwrap();
+    assert!(shown.contains("data-version=\"2\""), "{shown}");
+    assert!(!opened.exists(), "it opened a second tab");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert_eq!(
-        fs::read_to_string(&opened).unwrap(),
-        place.to_str().unwrap()
-    );
-    let told = result(&server, 2);
-    let start = "Three agents: document, version 1. It is open in the user's browser.";
-    assert_eq!(told, start);
 }
 
 #[test]

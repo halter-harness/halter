@@ -377,8 +377,9 @@ fn told_of(page: &ShownPage, left_out: &[String]) -> String {
     let ShownPage { title, version, .. } = page;
     let opening = match page.opening {
         PageOpening::Opened => "It is open in the user's browser.",
+        PageOpening::Changed => "The page is open in the user's browser and shows it now.",
         PageOpening::OnKey => "The user opens it with ctrl+s.",
-        PageOpening::Failed => "The browser didn't start. The user can try again with ctrl+s.",
+        PageOpening::Failed => "The browser didn't open it. The user can try again with ctrl+s.",
         PageOpening::NoBrowser => "It didn't open, since the user has no browser here.",
     };
     let mut lines = vec![format!("{title}: document, version {version}. {opening}")];

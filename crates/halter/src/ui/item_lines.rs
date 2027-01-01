@@ -27,7 +27,7 @@ use crate::ui::step_lines::{
     not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row, rewound_lines,
     sent_rows,
 };
-use crate::ui::step_row::{command_row, edit_row, not_run_row};
+use crate::ui::step_row::{asked_in_full, asked_words, command_row, edit_row, not_run_row};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -351,15 +351,40 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
             Some((text, "the prompt", below))
         }
         Item::Reply { text } => Some((text, "the reply", 0)),
-        Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
-            Some((command, "the command", 0))
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command, what, 0))
         }
-        Item::Command { mark, command, .. } if *mark == marks::CHECK => {
-            Some((command.strip_prefix(CHECK_START)?, "the check", 0))
-        }
-        Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }
         | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    }
+}
+
+/// What a step with this `mark` ran, without what Halter put before it, and what that is.
+fn exact_command<'a>(mark: &str, command: &'a str) -> Option<(&'a str, &'static str)> {
+    match mark {
+        marks::COMMAND => Some((command, "the command")),
+        marks::CHECK => Some((command.strip_prefix(CHECK_START)?, "the check")),
+        _ => Some((command, "the call")),
+    }
+}
+
+/// The exact text that the key for it copies from a step, with what that is: the command, the input of
+/// another call, or the path of an edit. Other items have none.
+pub(crate) fn copied_from(item: &Item) -> Option<(String, &'static str)> {
+    match item {
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command.to_owned(), what))
+        }
+        Item::Edit { path, .. } => Some((path.clone(), "the path")),
+        Item::NotRun { name, input, .. } => Some((asked_words(name, input), "the call")),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
         | Item::Notice { .. }
         | Item::Rewound { .. }
         | Item::Message { .. }
@@ -392,10 +417,9 @@ fn item_lines(
             let place = (shape.detail, layout.page_key);
             page_lines(page, (command, output), place, width, theme)
         }
-        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => match shape.detail {
-            Detail::Closed => closed_step(item, shape, unended, width, theme),
-            Detail::Open => open_step(item, unended, width, theme),
-        },
+        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => {
+            step_lines(item, shape, unended, width, theme)
+        }
         Item::Notice { text } => notice_lines(text, width, theme),
         Item::Rewound {
             place,
@@ -419,12 +443,92 @@ fn item_lines(
     }
 }
 
-/// The row of a step that is closed, with what stays in sight below it: the newest output of a command
-/// that runs, unless the whole part is closed, and why it failed when that is not settled.
-fn closed_step(
+/// The row of a step in this `shape`, with what it did where it is open, and with what stays in sight where
+/// it is closed.
+fn step_lines(
     item: &Item,
     shape: &Shape<'_>,
     unended: Unended,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let row = match item {
+        Item::Command {
+            mark,
+            label,
+            started,
+            end,
+            ..
+        } => {
+            let called = (*mark, label.as_str());
+            let end = end.as_ref();
+            command_row(called, *started, end, unended, shape.failure, width, theme)
+        }
+        Item::Edit {
+            path, diff, end, ..
+        } => edit_row(path, diff.as_ref(), end.as_ref(), unended, width, theme),
+        Item::NotRun {
+            name,
+            input,
+            status,
+            ..
+        } => not_run_row((name, input), *status, width, theme),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => return Vec::new(),
+    };
+    let below = match shape.detail {
+        Detail::Open => below_an_open_step(item, &row, width, theme),
+        Detail::Closed => below_a_closed_step(item, shape, width, theme),
+    };
+    let mut lines = vec![row];
+    lines.extend(below);
+    lines
+}
+
+/// What stays in sight below the row of a step that is closed: the newest output of a command that runs,
+/// unless the whole part is closed, and why it failed when that is not settled.
+fn below_a_closed_step(
+    item: &Item,
+    shape: &Shape<'_>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let stands = shape.failure.is_some_and(|failure| !failure.is_settled());
+    let why = match item {
+        Item::Command { live, end, .. } if end.is_none() && shape.shows_live => {
+            return live_rows(live, LIVE_ROWS, width, theme);
+        }
+        // The output of a job is not that of the step.
+        Item::Command {
+            mark,
+            end: Some(end),
+            ..
+        } if end.result.is_some() && stands => failure_reason(command_output(&end.output, mark)),
+        Item::Edit { end: Some(end), .. } if end.status == ToolStatus::RefusedByBoundary => {
+            Some(end.output.lines().next().unwrap_or_default())
+        }
+        Item::NotRun { reason, .. } => Some(reason.lines().next().unwrap_or_default()),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Command { .. }
+        | Item::Edit { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    };
+    let why = why.map(|why| reason_row(why, width, theme));
+    why.into_iter().collect()
+}
+
+/// What stands below the `row` of a step that is open.
+fn below_an_open_step(
+    item: &Item,
+    row: &Line<'_>,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -432,91 +536,22 @@ fn closed_step(
         Item::Command {
             mark,
             command,
-            started,
             live,
             end,
             ..
         } => {
-            let called = (*mark, command.as_str());
-            let (end, failure) = (end.as_ref(), shape.failure);
-            let mut lines = vec![command_row(
-                called, *started, end, unended, failure, width, theme,
-            )];
-            match end {
-                None if shape.shows_live => {
-                    lines.extend(live_rows(live, LIVE_ROWS, width, theme));
-                }
-                // The output of a job is not that of the step.
-                Some(end) if end.result.is_some() && failure.is_some() => {
-                    let reason = failure_reason(command_output(&end.output, mark));
-                    lines.extend(reason.map(|reason| reason_row(reason, width, theme)));
-                }
-                None | Some(_) => {}
-            }
-            lines
+            let run = Run { mark, live };
+            command_lines(row, command, &run, end.as_ref(), width, theme)
         }
         Item::Edit {
             path, diff, end, ..
-        } => {
-            let refusal = end
-                .as_ref()
-                .filter(|end| end.status == ToolStatus::RefusedByBoundary);
-            let (diff, end) = (diff.as_ref(), end.as_ref());
-            let mut lines = vec![edit_row(path, diff, end, unended, width, theme)];
-            lines.extend(refusal.map(|end| first_reason(&end.output, width, theme)));
-            lines
-        }
-        Item::NotRun {
-            name,
-            input,
-            reason,
-            status,
-        } => vec![
-            not_run_row((name, input), *status, width, theme),
-            first_reason(reason, width, theme),
-        ],
-        Item::Prompt { .. }
-        | Item::Reply { .. }
-        | Item::Notice { .. }
-        | Item::Rewound { .. }
-        | Item::Message { .. }
-        | Item::End { .. } => Vec::new(),
-    }
-}
-
-/// The first line of why a call was refused.
-fn first_reason(why: &str, width: usize, theme: &Theme) -> Line<'static> {
-    reason_row(why.lines().next().unwrap_or_default(), width, theme)
-}
-
-/// The lines of a step that is open.
-fn open_step(item: &Item, unended: Unended, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    match item {
-        Item::Command {
-            mark,
-            command,
-            started,
-            live,
-            end,
-            ..
-        } => {
-            let run = Run {
-                mark,
-                started: *started,
-                live,
-                unended,
-            };
-            command_lines(command, &run, end.as_ref(), width, theme)
-        }
-        Item::Edit {
-            path, diff, end, ..
-        } => edit_lines(path, diff.as_ref(), end.as_ref(), unended, width, theme),
+        } => edit_lines(row, path, diff.as_ref(), end.as_ref(), width, theme),
         Item::NotRun {
             name,
             input,
             reason,
             ..
-        } => not_run_lines(name, input, reason, width, theme),
+        } => not_run_lines(row, &asked_in_full(name, input), reason, width, theme),
         Item::Prompt { .. }
         | Item::Reply { .. }
         | Item::Notice { .. }
@@ -968,6 +1003,25 @@ pub(crate) mod tests {
             let rows = item_rows(&reply, 0, &shape, false, Unended::CutOff, &look);
             assert_eq!(rows.copies[0].column, column, "{width} columns");
         }
+    }
+
+    #[test]
+    fn an_open_call_that_never_ran_shows_all_that_it_asked_for() {
+        let below = |input: &str| {
+            let item = Item::NotRun {
+                name: "shell".to_owned(),
+                input: input.to_owned(),
+                status: ToolStatus::Rejected,
+                reason: "timeout_seconds must be from 1 to 3600".to_owned(),
+            };
+            let row = Line::from("   ! make");
+            let lines = below_an_open_step(&item, &row, 80, &DARK);
+            lines.iter().map(Line::to_string).collect::<String>()
+        };
+        let asked = below(r#"{"command":"make","timeout_seconds":9000}"#);
+        assert!(asked.contains(r#""timeout_seconds":9000"#), "{asked}");
+        let asked = below(r#"{"command":"make"}"#);
+        assert!(!asked.contains("make"), "the row above says it: {asked}");
     }
 
     #[test]

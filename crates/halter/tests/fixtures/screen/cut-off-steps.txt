@@ -35,7 +35,7 @@
    ┃  r        rewind to an earlier prompt
    ┃
 
-   ⌃O show more   fn↑ fn↓ scroll   ? all keys      context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+   fn↑ fn↓ scroll   ? all keys                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

@@ -8,32 +8,32 @@
 
       return         send your prompt              ⌃O             show more or less of the
       ⌃J             start a new line                             work
-      ⇧return        start a new line, if your     ▸              click to open or close just
-                     terminal supports it                         that step
-      ↑ ↓            recall an earlier prompt      trackpad       scroll
-      ⌃G             write in your editor          fn↑ fn↓        scroll by a page
-      /              list the commands             fn→            go to the newest line
-      @              add a file, such as a         ⌃T             open the conversation in
-                     picture or a PDF                             your pager
-      ⌃V             add the picture on the        return         read the digest, if nothing
-                     clipboard                                    is typed
-      tab            complete a command or a       ⌃Y             copy the latest reply
-                     file's name                   ⌃S             open the newest picture or
-      ⇧tab           switch between ask and                       page
-                     allow mode                    drag           select and copy text
-      esc esc        rewind, if nothing is typed   ⧉              click it to copy the text
+      ⇧return        start a new line, if your     tab            choose a row, to open or
+                     terminal supports it                         copy it
+      ↑ ↓            recall an earlier prompt      ▸              click to open that row
+      ⌃G             write in your editor          trackpad       scroll
+      /              list the commands             fn↑ fn↓        scroll by a page
+      @              add a file, such as a         fn→            go to the newest line
+                     picture or a PDF              ⌃T             open the conversation in
+      ⌃V             add the picture on the                       your pager
+                     clipboard                     return         read the digest, if nothing
+      tab            complete a command or a                      is typed
+                     file's name                   ⌃Y             copy the latest reply
+      ⇧tab           switch between ask and        ⌃S             open the newest picture or
+                     allow mode                                   page
+      esc esc        rewind, if nothing is typed   drag           select and copy text
+                                                   ⧉              click it to copy the text
                                                                   beside it
-                                                   ⌃L             redraw the screen
-      While Halter works                           ?              show this list
-
+      While Halter works                           ⌃L             redraw the screen
+                                                   ?              show this list
       return         add a message
-      esc esc        stop the run                  Leaving
-      ⌃C             stop the run with one press
+      esc esc        stop the run
+      ⌃C             stop the run with one press   Leaving
+
                                                    ⌃D             quit, if nothing is typed
                                                    ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
-
 
    esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills

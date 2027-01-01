@@ -107,8 +107,8 @@ pub(crate) struct ShownPart {
     pub(crate) steps: usize,
     /// The items that stay in sight when it is closed.
     pub(crate) in_sight: BTreeSet<usize>,
-    /// The items among them whose command failed, with nothing since that settles that.
-    pub(crate) not_passed: BTreeMap<usize, ShownFailure>,
+    /// The items whose command failed.
+    pub(crate) failures: BTreeMap<usize, ShownFailure>,
 }
 
 /// How a part stands.
@@ -141,13 +141,34 @@ pub(crate) struct ShownTests {
     pub(crate) passed_later: bool,
 }
 
-/// A failure that stays in sight.
+/// What is known of a command that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShownFailure {
-    /// How many runs of the command have failed in a row.
-    pub(crate) times: usize,
-    /// How the command of a background job went, which its step does not hold.
+    /// How it went. That of a background job is not in the step which started it.
     pub(crate) result: Option<CommandResult>,
+    /// What came of it.
+    pub(crate) now: FailureNow,
+}
+
+/// What came of a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureNow {
+    /// Nothing since has settled it, and the command has failed so many times in a row.
+    Stands { times: usize },
+    /// The same command passed later.
+    PassedLater,
+    /// Another command since then shows that it is mended.
+    Settled,
+}
+
+impl ShownFailure {
+    /// Whether something since then shows that what failed works.
+    pub(crate) fn is_settled(&self) -> bool {
+        match self.now {
+            FailureNow::Stands { .. } => false,
+            FailureNow::PassedLater | FailureNow::Settled => true,
+        }
+    }
 }
 
 impl RunParts {
@@ -408,23 +429,12 @@ impl Part {
     ) -> ShownPart {
         let own = places.iter().map(|&place| &items[place]);
         let changes = self.changes(steps, own.clone());
-        let not_passed: BTreeMap<_, _> = self
-            .facts
-            .not_passed
-            .iter()
-            .filter(|failure| !failure.fails_again)
-            .filter_map(|failure| {
-                let at = failure.step - self.steps.start;
-                let place = places.get(at)?;
-                let shown = ShownFailure {
-                    times: failure.times,
-                    result: steps[at].result,
-                };
-                Some((*place, shown))
-            })
-            .collect();
-        let stays =
-            |place: &usize| not_passed.contains_key(place) || stays_in_sight(&items[*place]);
+        let failures = self.failures(steps, places);
+        let stands = |place: &usize| {
+            let failure = failures.get(place);
+            failure.is_some_and(|failure| !failure.is_settled())
+        };
+        let stays = |place: &usize| stands(place) || stays_in_sight(&items[*place]);
         let halters_own = || {
             title_words(&Done {
                 changed: changes.files.iter().map(|file| file.path.clone()).collect(),
@@ -452,9 +462,34 @@ impl Part {
             }),
             steps: steps.len(),
             in_sight: range.clone().filter(stays).collect(),
-            not_passed,
+            failures,
             items: range,
         }
+    }
+
+    /// The commands among its `steps` that failed, by the `places` of their items. One that failed
+    /// again later is left out, since the later one tells how it stands.
+    fn failures(&self, steps: &[Step], places: &[usize]) -> BTreeMap<usize, ShownFailure> {
+        let stand = self.facts.not_passed.iter();
+        let stand = stand.filter(|failure| !failure.fails_again);
+        let stand = stand.map(|failure| {
+            let times = failure.times;
+            (failure.step, FailureNow::Stands { times })
+        });
+        let settled = self.facts.settled.iter().map(|failure| {
+            let now = if failure.passed_later {
+                FailureNow::PassedLater
+            } else {
+                FailureNow::Settled
+            };
+            (failure.step, now)
+        });
+        let of_the_part = |(step, now): (usize, FailureNow)| {
+            let at = step - self.steps.start;
+            let result = steps.get(at)?.result;
+            Some((*places.get(at)?, ShownFailure { result, now }))
+        };
+        stand.chain(settled).filter_map(of_the_part).collect()
     }
 
     /// What is known of the files that the part with its `steps` and their `items` changed.
@@ -498,7 +533,7 @@ impl Part {
         let has_changed = !changes.files.is_empty() || changes.more > 0 || changes.may_be_more;
         let last = last_command(steps).filter(|_| has_changed);
         let command = |at: usize| ResultCommand {
-            command: all[at].command.clone().unwrap_or_default(),
+            command: steps.label_of(&all[at]).unwrap_or_default(),
             result: all[at].result,
         };
         let not_passed = self.facts.not_passed.iter();
@@ -613,6 +648,8 @@ fn most_changed_first(files: &[ChangedFile]) -> Vec<ResultFile> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use halter_core::rewind::part_changes::ChangedLines;
     use ratatui::text::Line as Row;
     use serde_json::json;
@@ -622,7 +659,7 @@ mod tests {
     use crate::ui::layout::{Layout, Spacing, View};
     use crate::ui::sample::{
         call_finished, command_started, edit_started, line, own_call_started, prompt_ended,
-        prompt_started, reply, session_started, turn_started,
+        prompt_started, reply, session_started, session_started_in, turn_started,
     };
     use crate::ui::state::{Action, State};
     use crate::ui::theme::DARK;
@@ -671,10 +708,15 @@ mod tests {
 
     /// The rows of the conversation below the prompt, without the empty ones and the space in them.
     fn rows(state: &State) -> Vec<String> {
+        rows_in(View::Summary, state)
+    }
+
+    /// The same rows in this `view`.
+    fn rows_in(view: View, state: &State) -> Vec<String> {
         let look = ItemLook {
             width: 100,
             layout: Layout {
-                view: View::Summary,
+                view,
                 spacing: Spacing::Compact,
                 picture_hint: None,
                 page_key: None,
@@ -809,7 +851,7 @@ mod tests {
             run(&mut state, "cargo build", error, 101, None);
         }
         let standing = [
-            "│ $ cargo build ✗ failed 3 times after 0.4s",
+            "│ $ cargo build ✗ exit code 101, failed 3 times 0.4s",
             "│ error: no such function",
         ];
         assert_eq!(
@@ -825,6 +867,33 @@ mod tests {
             "{:?}",
             rows(&state)
         );
+    }
+
+    #[test]
+    fn a_command_is_named_by_what_it_runs_and_its_failure_by_what_came_of_it() {
+        let mut state = State::new();
+        state.take_event(session_started_in(Path::new("/work/dates")));
+        state.take_event(prompt_started(1, "00:00.000", "mend the dates"));
+        let in_the_project = |command: &str| format!("cd /work/dates && {command}");
+        run(&mut state, &in_the_project("make docs"), "", 2, None);
+        run(&mut state, &in_the_project("cargo build"), "", 101, None);
+        run(&mut state, "cargo build 2>&1 | cat", "", 0, None);
+        run(&mut state, "cargo build", "", 0, None);
+        run(&mut state, &in_the_project("ruff check"), "", 1, None);
+        end(&mut state);
+
+        let shown = rows_in(View::Steps, &state);
+        let has = |row: &str| shown.iter().any(|shown| shown == row);
+        for row in [
+            "✗ Ran make docs and 2 more changes not known 5 steps",
+            "│ $ cargo build ✗ exit code 101, passed later 0.4s",
+            "│ $ cargo build result not known 0.4s",
+            "│ $ cargo build 0.4s",
+            "│ $ ruff check ✗ exit code 1 0.4s",
+            "│ Not passed make docs ✗ exit code 2",
+        ] {
+            assert!(has(row), "{row}: {shown:#?}");
+        }
     }
 
     #[test]
@@ -872,7 +941,7 @@ mod tests {
             [
                 "◐ Ran python3 make.py and 1 more changes not known 31 passed 2 steps",
                 "● The dates are right now.",
-                "◈ check make test ✗ failed after 2.0s",
+                "◈ check make test ✗ exit code 2 2.0s",
                 "│ one test failed",
             ]
         );
@@ -888,7 +957,7 @@ mod tests {
                 "▪ Ran python3 make.py and 2 more changes not known 31 passed 3 steps",
                 "▪ Read notes.txt 1 step",
                 "● Now they are.",
-                "◈ check make test ✓ finished in 2.0s",
+                "◈ check make test 2.0s",
             ]
         );
     }
@@ -900,10 +969,7 @@ mod tests {
         check(&mut state, 0, "");
         assert_eq!(
             rows(&state)[..2],
-            [
-                "● Nothing is to be done.",
-                "◈ check make test ✓ finished in 2.0s",
-            ]
+            ["● Nothing is to be done.", "◈ check make test 2.0s",]
         );
     }
 
@@ -1128,7 +1194,7 @@ mod tests {
             [
                 "Changed b.py +9 −2",
                 "a.py +1 −0",
-                "Last command make docs ✗ failed with exit code 2",
+                "Last command make docs ✗ exit code 2",
             ]
         );
     }
@@ -1207,7 +1273,7 @@ mod tests {
         end(&mut state);
         assert_eq!(
             end_rows(&state)[2..],
-            ["Not passed cargo build ✗ failed with exit code 101"]
+            ["Not passed cargo build ✗ exit code 101"]
         );
 
         let mut state = at_work();

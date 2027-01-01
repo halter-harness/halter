@@ -9,7 +9,7 @@
    ╰─ Done. It took 26s and cost
       $0.0041.
    ┃    Type what you want done next
-   ⌃O show more          cost $0.0164
+   return send           cost $0.0164
 --- fills
 
 
