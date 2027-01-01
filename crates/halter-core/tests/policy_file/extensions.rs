@@ -39,7 +39,7 @@ fn the_two_hooks(guard: String) -> Vec<HookSettings> {
         },
         HookSettings {
             when: HookTime::AfterCall,
-            tools: words(&["edit"]),
+            tools: words(&["edit", "show"]),
             command: words(&["/opt/hooks/format.sh"]),
             read: vec![PathBuf::from("/opt/formatter")],
             time_limit: Duration::from_secs(10),
@@ -115,7 +115,7 @@ timeout_s = 3600
 path = "~/code/shop"
 mcp = ["issue-tracker_2", "github"]
 skills_off = ["pdf"]
-hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"], read = ["/opt/formatter"], enabled = false }]
+hooks = [{ when = "after_call", tools = ["edit", "show"], command = ["/opt/hooks/format.sh"], read = ["/opt/formatter"], enabled = false }]
 "#,
     );
     let home = |path: &str| scratch.home().join(path).to_str().unwrap().to_owned();

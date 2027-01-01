@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use halter_pages::page_file;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +25,11 @@ use crate::sha256::sha256_hex;
 /// The variable that tells commands where they write the files of pages.
 pub const PAGES_VARIABLE: &str = "HALTER_PAGES";
 
-/// The most letters of a title that a list shows.
-const LONGEST_TITLE: usize = 200;
+/// The folder with the files that browsers open.
+const TO_OPEN: &str = "open";
+
+/// The most letters of a title that the store keeps.
+pub(crate) const LONGEST_TITLE: usize = 200;
 
 /// The most letters of a file's name in the name of its page.
 const LONGEST_NAME: usize = 40;
@@ -166,6 +170,11 @@ impl fmt::Debug for PageStore {
     }
 }
 
+/// The project's folder for pages that has `files` as its [`files_folder`].
+pub fn project_of(files: &Path) -> &Path {
+    files.parent().unwrap_or(files)
+}
+
 /// The folder in `project`, a project's folder for pages, that commands write in.
 pub fn files_folder(project: &Path) -> PathBuf {
     project.join("files")
@@ -201,8 +210,7 @@ impl PageStore {
     /// cleared up by the next call.
     pub async fn keep(&self, page: NewVersion, clock: &impl Clock) -> Result<KeptAs, NotKept> {
         make_private_folder(&self.folder)?;
-        let lock = FileLock::take(&self.folder.join("lock"), LONGEST_WAIT, clock).await?;
-        let lock = lock.ok_or(NotKept::Busy)?;
+        let lock = self.lock(clock).await?;
         let store = self.clone();
         let now = clock.now();
         let written = tokio::task::spawn_blocking(move || {
@@ -212,6 +220,12 @@ impl PageStore {
             kept
         });
         written.await.map_err(io::Error::other)?
+    }
+
+    /// The turn of this Halter among those in the project.
+    async fn lock(&self, clock: &impl Clock) -> Result<FileLock, NotKept> {
+        let lock = FileLock::take(&self.folder.join("lock"), LONGEST_WAIT, clock).await?;
+        lock.ok_or(NotKept::Busy)
     }
 
     /// The pages of the project. A version that another Halter removes meanwhile may be left out.
@@ -236,6 +250,49 @@ impl PageStore {
         }
         let path = self.file(page, version, "html");
         found(fs::read_to_string(&path)).map_err(|error| about(&path, &error))
+    }
+
+    /// Writes `version` of `page` as one file that a browser can open, in place of the one there was
+    /// for this page, and returns where it is. None when that version is not there or was removed.
+    ///
+    /// Only the user can read the file. It goes when the page has no version left. Two Halters in one
+    /// project take turns, and `clock` measures the wait.
+    pub async fn file_to_open(
+        &self,
+        page: &str,
+        version: u32,
+        clock: &impl Clock,
+    ) -> Result<Option<PathBuf>, NotKept> {
+        if !self.folder.exists() {
+            return Ok(None);
+        }
+        let lock = self.lock(clock).await?;
+        let (store, page) = (self.clone(), page.to_owned());
+        let written = tokio::task::spawn_blocking(move || {
+            let written = store.write_file_to_open(&page, version);
+            // Held up to here, also when nobody waits for the answer any more.
+            drop(lock);
+            written
+        });
+        Ok(written.await.map_err(io::Error::other)??)
+    }
+
+    fn write_file_to_open(&self, page: &str, version: u32) -> io::Result<Option<PathBuf>> {
+        let Some(content) = self.content(page, version)? else {
+            return Ok(None);
+        };
+        let note = self.note(page, version)?.and_then(Result::ok);
+        let title = note.map_or_else(|| page.to_owned(), |(note, _)| note.title);
+        make_private_folder(&self.folder.join(TO_OPEN))?;
+        let path = self.to_open(page);
+        let beside = path.with_added_extension(UNFINISHED);
+        replace_private_file(&path, &beside, page_file(&title, &content).as_bytes())?;
+        Ok(Some(path))
+    }
+
+    /// The file of `page` for a browser.
+    fn to_open(&self, page: &str) -> PathBuf {
+        self.folder.join(TO_OPEN).join(format!("{page}.html"))
     }
 
     fn kept(&self) -> PathBuf {
@@ -340,6 +397,9 @@ impl PageStore {
         }
         if self.numbers(page)?.last() != Some(&version) {
             remove_file(&self.file(page, version, "json"))?;
+        }
+        if self.whole_versions(page, &self.numbers(page)?)?.is_empty() {
+            remove_file(&self.to_open(page))?;
         }
         Ok(())
     }

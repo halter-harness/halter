@@ -1,0 +1,338 @@
+//! The tool that shows the user a document as a page, with the real sandbox: what the page holds, what
+//! the model and the record are told of it, and that a path leads no further than it would for a
+//! command.
+
+use std::fs;
+use std::future::pending;
+use std::os::unix::fs::symlink;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use halter_core::added_tool::{AddedTool, CallEnding, OwnTool, ToolRunner};
+use halter_core::clock::ManualClock;
+use halter_core::event::{Entry, ToolStatus};
+use halter_core::model::{Block, StopReason};
+use halter_core::page_store::{PageLimits, PageStore, project_of};
+use halter_core::policy::Policy;
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{SessionSetup, start};
+use halter_core::show_tool::{SHOW, asked_for, show_tool};
+use halter_core::shown_page::{OpeningPage, PageOpener, PageOpening, ShownPage};
+use serde_json::{Value, json};
+
+use crate::host_question::{SESSION, Scratch, clock, done, reply};
+use crate::reader::RED_PIXEL;
+use crate::support::while_it_goes_on;
+
+/// A stand-in for the browser, which says of each page what was set and remembers it.
+#[derive(Debug)]
+struct Browser {
+    says: PageOpening,
+    opened: Mutex<Vec<(String, u32)>>,
+}
+
+impl PageOpener for Browser {
+    fn open<'a>(&'a self, page: &'a str, version: u32) -> OpeningPage<'a> {
+        let mut opened = self.opened.lock().expect("no test panics with it");
+        opened.push((page.to_owned(), version));
+        Box::pin(async { self.says })
+    }
+}
+
+/// A scratch folder whose project has pages.
+struct Pages {
+    scratch: Scratch,
+    store: PageStore,
+    browser: Arc<Browser>,
+}
+
+impl Pages {
+    fn new(says: PageOpening) -> Pages {
+        let scratch = Scratch::new();
+        let files = scratch.0.join("halter/pages/work/files");
+        fs::create_dir_all(&files).expect("Halter's home is writable");
+        Pages {
+            store: PageStore::new(project_of(&files), PageLimits::DEFAULT),
+            browser: Arc::new(Browser {
+                says,
+                opened: Mutex::default(),
+            }),
+            scratch,
+        }
+    }
+
+    fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+        let path = self.scratch.0.join(path);
+        fs::create_dir_all(path.parent().expect("it is in a folder")).expect("it can be made");
+        fs::write(path, contents).expect("it can be written");
+    }
+
+    fn tool(&self, setup: &SessionSetup<ManualClock>) -> AddedTool {
+        let sandbox = setup.os_sandbox.as_ref().expect("there is a sandbox");
+        let session_folder = self.scratch.sessions().join(SESSION);
+        show_tool(
+            sandbox,
+            &setup.workspace,
+            &session_folder,
+            self.store.clone(),
+            self.browser.clone(),
+            clock(),
+        )
+        .expect("the sandbox has a folder for pages")
+    }
+
+    /// Runs a session whose model shows each of `paths`, and gives how each call ended.
+    async fn show(&self, paths: &[&str]) -> Vec<(ToolStatus, String, Option<ShownPage>)> {
+        let mut setup = self.scratch.setup(Policy::default());
+        let tool = self.tool(&setup);
+        setup.added_tools.push(tool);
+        let calls = paths.iter().enumerate().map(|(at, path)| {
+            let call = Block::ToolCall {
+                id: format!("call_{at}"),
+                name: SHOW.to_owned(),
+                input: json!({"path": path}),
+            };
+            reply(StopReason::ToolUse, vec![call])
+        });
+        let model = ScriptedModel::new(calls.chain([done()]).collect());
+        let mut handle = start(setup, "show".to_owned(), model, None).expect("it starts");
+        while_it_goes_on(async {
+            while handle.events.recv().await.is_some() {}
+            handle.finish().await.expect("the prompt ends well");
+        })
+        .await;
+        let lines = self.scratch.lines().into_iter();
+        let results = lines.filter_map(|line| match line.entry {
+            Entry::ToolCallFinished {
+                status,
+                output,
+                page,
+                outside_text,
+                ..
+            } => {
+                assert!(!outside_text);
+                Some((status, output, page.map(|page| *page)))
+            }
+            _ => None,
+        });
+        results.collect()
+    }
+
+    /// Shows the one file at `path`, which can't be shown, and gives what the model is told.
+    async fn refused(&self, path: &str) -> String {
+        let (status, told, page) = self.show(&[path]).await.remove(0);
+        fs::remove_dir_all(self.scratch.sessions().join(SESSION)).expect("it is there");
+        assert_eq!((status, page), (ToolStatus::Failed, None), "{told}");
+        assert_eq!(self.store.pages().expect("they can be read").pages, []);
+        assert_eq!(*self.browser.opened.lock().expect("no panic"), []);
+        told
+    }
+}
+
+const REPORT: &str = "# Runs\n\n![A dot](red.png)\n\n```table\ndata: ../runs.csv\n```\n";
+
+#[tokio::test]
+async fn a_document_becomes_a_page_with_what_its_files_hold() {
+    let pages = Pages::new(PageOpening::Opened);
+    pages.write("halter/pages/work/files/a/report.md", REPORT);
+    pages.write("halter/pages/work/files/a/red.png", RED_PIXEL);
+    pages.write(
+        "halter/pages/work/files/runs.csv",
+        "agent,solved\nHalter,80\n",
+    );
+    pages.write("work/plan.md", "Just words.");
+    let shown = pages
+        .show(&[
+            "$HALTER_PAGES/a/report.md",
+            "${HALTER_PAGES}/b/../a/report.md",
+            "docs/../plan.md",
+        ])
+        .await;
+
+    let (status, told, page) = &shown[0];
+    assert_eq!(*status, ToolStatus::Completed);
+    let first = page.clone().unwrap();
+    assert_eq!(
+        told,
+        "Runs: document, version 1. It is open in the user's browser."
+    );
+    assert_eq!((first.version, first.title.as_str()), (1, "Runs"));
+    assert_eq!(first.opening, PageOpening::Opened);
+    let content = pages.store.content(&first.page, 1).unwrap().unwrap();
+    assert!(
+        content.contains("<td class=\"number\">80</td>"),
+        "{content}"
+    );
+    assert!(
+        content.contains("src=\"data:image/png;base64,"),
+        "{content}"
+    );
+
+    // Another way to write the path leads to the same page.
+    let second = shown[1].2.clone().unwrap();
+    assert_eq!((&second.page, second.version), (&first.page, 2));
+    let plan = shown[2].2.clone().unwrap();
+    assert_eq!((plan.version, plan.title.as_str()), (1, "plan"));
+    let kept = pages.store.pages().unwrap().pages;
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter()
+            .any(|page| page.source.ends_with("/work/plan.md"))
+    );
+    assert_eq!(
+        *pages.browser.opened.lock().unwrap(),
+        [(first.page.clone(), 1), (first.page, 2), (plan.page, 1)]
+    );
+}
+
+#[tokio::test]
+async fn the_model_is_told_whether_the_page_opened_and_what_it_leaves_out() {
+    for (says, told) in [
+        (PageOpening::OnKey, "The user opens it with ctrl+s."),
+        (
+            PageOpening::Failed,
+            "The browser didn't start. The user can try again with ctrl+s.",
+        ),
+        (
+            PageOpening::NoBrowser,
+            "It didn't open, since the user has no browser here.",
+        ),
+    ] {
+        let pages = Pages::new(says);
+        let rows = "1\n".repeat(300);
+        pages.write("work/long.md", format!("```table\n\nn\n{rows}```\n"));
+        let (_, output, page) = pages.show(&["long.md"]).await.remove(0);
+        assert_eq!(page.unwrap().opening, says);
+        assert_eq!(
+            output,
+            format!(
+                "long: document, version 1. {told}\n\
+                 The table in line 1 shows the first 200 of its 300 rows."
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_a_command_could_not_read_is_on_no_page() {
+    let pages = Pages::new(PageOpening::Opened);
+    pages.write("home/.ssh/key.md", "made-up key");
+    pages.write("home/.ssh/key.csv", "a\nmade-up key\n");
+    let work = pages.scratch.0.join("work");
+    for (hidden, link) in [("key.md", "notes.md"), ("key.csv", "runs.csv")] {
+        let hidden = pages.scratch.0.join("home/.ssh").join(hidden);
+        symlink(hidden, work.join(link)).unwrap();
+    }
+    pages.write("work/report.md", "```table\ndata: runs.csv\n```\n");
+    let told = pages.refused("notes.md").await;
+    assert!(told.starts_with("notes.md was not shown: "), "{told}");
+    let told = pages.refused("report.md").await;
+    let start = "report.md was not shown: runs.csv, which it names: ";
+    assert!(told.starts_with(start), "{told}");
+}
+
+#[tokio::test]
+async fn the_files_of_a_page_have_a_limit_together() {
+    let pages = Pages::new(PageOpening::Opened);
+    for name in 0..9 {
+        pages.write(&format!("work/{name}.png"), "");
+        let path = pages.scratch.0.join(format!("work/{name}.png"));
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        // Takes no room on the disk.
+        file.set_len(9 * 1024 * 1024).unwrap();
+    }
+    let markdown = (0..9).map(|name| format!("![]({name}.png)\n"));
+    pages.write("work/report.md", markdown.collect::<String>());
+    assert_eq!(
+        pages.refused("report.md").await,
+        "report.md was not shown: the files it names have more than 80 MB together."
+    );
+}
+
+#[tokio::test]
+async fn a_document_with_a_mistake_is_not_shown_and_the_model_is_told_why() {
+    let pages = Pages::new(PageOpening::Opened);
+    pages.write("work/app.html", "<p>");
+    pages.write("work/bytes.md", b"\xff");
+    pages.write("work/large.md", "x".repeat(2 * 1024 * 1024 + 1));
+    pages.write("work/chart.md", "```chart\ntype: pie\ndata: a.csv\n```\n");
+    pages.write("work/a.csv", "a\n1\n");
+    pages.write("work/no-picture.md", "![A dot](gone.png)");
+    let many = |count: usize| {
+        let pictures = (0..count).map(|at| format!("![]({at}.png)\n"));
+        pictures.collect::<String>()
+    };
+    pages.write("work/many.md", many(101));
+    pages.write("work/fewer.md", many(100));
+    for (path, why) in [
+        ("app.html", "it is no Markdown file, whose name ends in .md"),
+        ("gone.md", "there is no such file"),
+        ("bytes.md", "it is not UTF-8 text"),
+        ("large.md", "it has more than 2 MB"),
+        (
+            "chart.md",
+            "the chart in line 1: the type is \"pie\", and it has to be line or bar",
+        ),
+        (
+            "no-picture.md",
+            "gone.png, which it names: there is no such file",
+        ),
+        ("many.md", "it names 101 files, and a page has room for 100"),
+        ("fewer.md", "0.png, which it names: there is no such file"),
+    ] {
+        let told = pages.refused(path).await;
+        assert_eq!(told, format!("{path} was not shown: {why}."));
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_is_stopped_or_takes_too_long_keeps_nothing() {
+    let pages = Pages::new(PageOpening::Opened);
+    pages.write("work/plan.md", "Words");
+    let setup = pages.scratch.setup(Policy::default());
+    let ToolRunner::Tool(runner) = pages.tool(&setup).runner else {
+        panic!("the tool is no helper");
+    };
+    let input = json!({"path": "plan.md"});
+    let limit = Duration::from_secs(5);
+    let stopped = runner.run(SHOW, &input, limit, Box::pin(async {})).await;
+    let why = "The user stopped this call, so nothing was shown.".to_owned();
+    assert_eq!(stopped.ending, CallEnding::NotSent { why });
+    let slow = runner
+        .run(SHOW, &input, Duration::ZERO, Box::pin(pending()))
+        .await;
+    let CallEnding::Answered { text, is_error } = slow.ending else {
+        panic!("a slow call fails");
+    };
+    assert_eq!(
+        (text.as_str(), is_error),
+        ("Nothing was shown: this took more than 0 seconds.", true)
+    );
+    assert_eq!(pages.store.pages().unwrap().pages, []);
+}
+
+#[tokio::test]
+async fn an_input_that_does_not_fit_is_refused() {
+    let pages = Pages::new(PageOpening::Opened);
+    let setup = pages.scratch.setup(Policy::default());
+    let tool = pages.tool(&setup);
+    assert_eq!(tool.own, Some(OwnTool::Show));
+    let ToolRunner::Tool(runner) = tool.runner else {
+        panic!("the tool is no helper");
+    };
+    for input in [json!({}), json!({"path": "a.md", "open": true})] {
+        let limit = Duration::from_secs(5);
+        let answer = runner.run(SHOW, &input, limit, Box::pin(pending())).await;
+        let CallEnding::Answered { text, is_error } = answer.ending else {
+            panic!("a wrong input fails");
+        };
+        assert!(is_error);
+        assert!(
+            text.starts_with("the input does not fit the show tool: "),
+            "{text}"
+        );
+        assert_eq!(asked_for(&input), input.to_string());
+    }
+    let input: Value = json!({"path": "a.md"});
+    assert_eq!(asked_for(&input), "a.md");
+}

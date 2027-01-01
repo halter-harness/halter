@@ -19,10 +19,13 @@ use crate::ui::item_shape::{Gap, Shape};
 use crate::ui::layout::{Detail, Heading, Layout, Spacing};
 use crate::ui::part_title::title_row;
 use crate::ui::reply_text::reply_rows;
-use crate::ui::state::{Activity, CHECK_START, Item, SentFile, newest_picture, seconds_between};
+use crate::ui::state::{
+    Activity, CHECK_START, Item, SentFile, StepEnd, newest_picture, seconds_between,
+};
 use crate::ui::step_lines::{
     Run, Unended, command_lines, command_output, edit_lines, live_rows, message_lines,
-    not_run_lines, notice_lines, picture_hint_rows, reason_row, rewound_lines, sent_rows,
+    not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row, rewound_lines,
+    sent_rows,
 };
 use crate::ui::step_row::{command_row, edit_row, not_run_row};
 use crate::ui::theme::{Theme, marks};
@@ -127,7 +130,7 @@ pub(crate) fn item_rows(
     item: &Item,
     index: usize,
     shape: &Shape<'_>,
-    has_newest_picture: bool,
+    is_newest_to_open: bool,
     unended: Unended,
     look: &ItemLook,
 ) -> ItemRows {
@@ -154,7 +157,7 @@ pub(crate) fn item_rows(
         rows.above = gap.len();
     }
     rows.lines.extend(gap);
-    let own = own_rows(item, index, shape, has_newest_picture, unended, look);
+    let own = own_rows(item, index, shape, is_newest_to_open, unended, look);
     rows.add(if shape.is_inset {
         own.set_in(&look.theme)
     } else {
@@ -234,7 +237,7 @@ fn own_rows(
     item: &Item,
     index: usize,
     shape: &Shape<'_>,
-    has_newest_picture: bool,
+    is_newest_to_open: bool,
     unended: Unended,
     look: &ItemLook,
 ) -> ItemRows {
@@ -263,9 +266,15 @@ fn own_rows(
         (lines, code_blocks) = reply(text, width, theme);
         copies.extend(code_blocks);
     } else {
-        lines = item_lines(item, shape, unended, width, layout.spacing, theme);
-        if let (Some(hint), Item::Command { .. }) = (layout.picture_hint, item)
-            && has_newest_picture
+        let layout = Layout {
+            picture_hint: layout.picture_hint.filter(|_| is_newest_to_open),
+            page_key: layout.page_key.filter(|_| is_newest_to_open),
+            ..layout
+        };
+        lines = item_lines(item, shape, unended, width, layout, theme);
+        if let Some(hint) = layout.picture_hint
+            && matches!(item, Item::Command { .. })
+            && newest_picture(item).is_some()
         {
             lines.extend(picture_hint_rows(hint, width, theme));
         }
@@ -364,12 +373,25 @@ fn item_lines(
     shape: &Shape<'_>,
     unended: Unended,
     width: usize,
-    spacing: Spacing,
+    layout: Layout,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     match item {
-        Item::Prompt { text, files } => band(text, files, width, spacing, theme),
+        Item::Prompt { text, files } => band(text, files, width, layout.spacing, theme),
         Item::Reply { text } => reply(text, width, theme).0,
+        Item::Command {
+            command,
+            end:
+                Some(StepEnd {
+                    page: Some(page),
+                    output,
+                    ..
+                }),
+            ..
+        } => {
+            let place = (shape.detail, layout.page_key);
+            page_lines(page, (command, output), place, width, theme)
+        }
         Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => match shape.detail {
             Detail::Closed => closed_step(item, shape, unended, width, theme),
             Detail::Open => open_step(item, unended, width, theme),
@@ -389,7 +411,7 @@ fn item_lines(
             let mut lines = Vec::new();
             if let Some(result) = shape.result {
                 lines.extend(end_block(result, width, theme));
-                lines.extend((spacing == Spacing::Roomy).then(|| rail_row(theme)));
+                lines.extend((layout.spacing == Spacing::Roomy).then(|| rail_row(theme)));
             }
             lines.extend(end_rows(end, totals, *seconds, width, theme));
             lines
@@ -870,6 +892,7 @@ pub(crate) mod tests {
                 view: View::default(),
                 spacing: Spacing::Compact,
                 picture_hint: None,
+                page_key: None,
             },
             theme: DARK,
         };
@@ -938,6 +961,7 @@ pub(crate) mod tests {
                     view: View::Summary,
                     spacing: Spacing::Compact,
                     picture_hint: None,
+                    page_key: None,
                 },
                 theme: DARK,
             };

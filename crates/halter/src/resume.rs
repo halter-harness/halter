@@ -53,6 +53,7 @@ use crate::reviewer_choice::{
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
 use crate::session_hooks::hooks_for_a_session;
+use crate::show_setup::show_for_a_resume;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
@@ -368,7 +369,12 @@ fn own_tools(
         Ok(advisor) => (advisor, None),
         Err(why) => (None, Some(why)),
     };
-    let tools = view.into_iter().chain(proposals).chain(explorer);
+    let show = show_for_a_resume(sandbox, manifest, &folder, person);
+    let tools = view
+        .into_iter()
+        .chain(show)
+        .chain(proposals)
+        .chain(explorer);
     Ok(OwnTools {
         tools: tools.chain(advisor).collect(),
         notices: no_advisor.into_iter().collect(),

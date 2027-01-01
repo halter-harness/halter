@@ -10,6 +10,7 @@ use crate::event::{Entry, Line, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_result::job_output;
 use crate::looked_at::{LookedAt, looked_at};
+use crate::page_store::PAGES_VARIABLE;
 use crate::tool_call::{Checked, check};
 use crate::work_check::{WorkCheck, WorkChecks, work_checks};
 use crate::wrapper_command::program_name;
@@ -39,6 +40,8 @@ pub struct Step {
     pub(crate) work_was_away: bool,
     /// Whether it was stopped part way, so that nobody knows how far it came.
     pub(crate) was_cut_off: bool,
+    /// Whether its command or the path of its edit names the folder for pages.
+    names_the_pages: bool,
 }
 
 /// What a step does for the work.
@@ -342,10 +345,12 @@ fn called(seq: u64, name: &str, input: &serde_json::Value, workspace: &str) -> S
     match check(name, input) {
         Checked::Shell { command, .. } => Step {
             looked_at: looked_at(bare_command(&command, workspace)),
+            names_the_pages: command.contains(PAGES_VARIABLE),
             command: Some(command.clone()),
             ..Step::new(seq, kind_of(bare_command(&command, workspace)))
         },
         Checked::Edit { edit, .. } => Step {
+            names_the_pages: edit.path.contains(PAGES_VARIABLE),
             edited: Some(edit.path),
             ..Step::new(seq, StepKind::Edits)
         },
@@ -417,6 +422,7 @@ impl Step {
             around: Around::NotNeeded,
             work_was_away: false,
             was_cut_off: false,
+            names_the_pages: false,
         }
     }
 
@@ -448,6 +454,20 @@ impl Step {
             }
             (StepKind::Checks(_) | StepKind::AboutAJob, _) => false,
         }
+    }
+
+    /// Whether it wrote a page or what goes into one, and nothing in the project as far as anyone can tell.
+    pub(crate) fn only_made_a_page(&self) -> bool {
+        let changed_the_project = match &self.around {
+            Around::Both(around) => around.before != around.after,
+            Around::Missing | Around::NotNeeded | Around::Before(_) => false,
+        };
+        self.names_the_pages
+            && match self.kind {
+                StepKind::Edits => true,
+                StepKind::Works => !changed_the_project,
+                StepKind::Checks(_) | StepKind::AboutAJob => false,
+            }
     }
 
     /// Whether it is a search that found nothing, which ends with the exit code of a failure.

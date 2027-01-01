@@ -672,6 +672,10 @@ mod tests {
                 bytes(vec![crate::view_tool::spec()]),
             ),
             (
+                "Spec of the tool that shows a page to the user",
+                bytes(vec![crate::show_tool::spec()]),
+            ),
+            (
                 "Spec of the tool that asks an explorer",
                 bytes(vec![crate::explorer::spec()]),
             ),
@@ -866,7 +870,9 @@ mod tests {
                 prompt.len()
             );
         }
-        for specs in [tool_specs(SandboxSetting::Os), tool_specs_with_jobs()] {
+        let mut with_pages = tool_specs_with_jobs();
+        with_pages.push(crate::show_tool::spec());
+        for specs in [tool_specs(SandboxSetting::Os), with_pages] {
             let specs = serde_json::to_vec(&specs).unwrap();
             assert!(
                 specs.len() <= 4 * 1024,

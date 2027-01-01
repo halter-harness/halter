@@ -13,6 +13,7 @@ mod more_tools;
 mod note_proposals;
 #[path = "../fixtures/on_a_thread.rs"]
 mod on_a_thread;
+mod shown_pages;
 mod switched_hooks;
 mod tool_questions;
 mod viewed_files;
@@ -584,6 +585,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
     assert_eq!(
         lines[at + 1].entry,
         Entry::ToolCallFinished {
+            page: None,
             call_id: "call_1".to_owned(),
             status: ToolStatus::Completed,
             output: "Uploader retries forever on 413".to_owned(),

@@ -1330,6 +1330,7 @@ mod tests {
 
     fn result(call_id: &str) -> Entry {
         Entry::ToolCallFinished {
+            page: None,
             call_id: call_id.to_owned(),
             status: ToolStatus::Completed,
             output: "src".to_owned(),

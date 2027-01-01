@@ -515,6 +515,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ends = Some(EndReason::Cancelled);
         }
         self.write(Entry::ToolCallFinished {
+            page: None,
             call_id,
             status,
             output: text,

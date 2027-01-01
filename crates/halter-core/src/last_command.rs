@@ -16,12 +16,13 @@ pub enum LastCommand {
 ///
 /// One that only looks at something does not count, nor one that ran while `git stash` had the work. A
 /// command that changed a file is a change itself, unless it tests, builds or lints, which leaves files of
-/// its own behind. Where a snapshot is missing it counts as a command, and as a change when it was cut
+/// its own behind. Neither counts what only made a page, which says nothing of the work. Where a snapshot is missing it counts as a command, and as a change when it was cut
 /// off.
 #[must_use]
 pub fn last_command(steps: &Steps) -> Option<LastCommand> {
     let newest_first = steps.all().iter().enumerate().rev();
-    let mut newest_first = newest_first.filter(|(_, step)| !steps.only_moved_the_work(step));
+    let is_work = |step: &Step| !steps.only_moved_the_work(step) && !step.only_made_a_page();
+    let mut newest_first = newest_first.filter(|(_, step)| is_work(step));
     newest_first.find_map(|(at, step)| {
         if step.changed_a_file() {
             Some(LastCommand::NoneAfterTheChange)

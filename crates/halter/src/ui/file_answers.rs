@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use halter_core::clock::SystemClock;
 use halter_core::picked_file::{FilePicker, NotPicked, PickedFile};
-use halter_core::picture::SavedPicture;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::{FileKeeper, KeptMessage};
 use halter_core::session_checkpoints::CheckpointSetup;
@@ -20,13 +19,16 @@ use tokio::task::JoinSet;
 use crate::exit::Outcome;
 use crate::file_picker::file_picker;
 use crate::ui::clipboard_picture::{Clipboard, NoPicture, OnClipboard};
+use crate::ui::desktop_opener::DesktopOpener;
 use crate::ui::driver::News;
 use crate::ui::dropped_files::name_of;
 use crate::ui::file_list::{folder_files, path_of, project_files};
 use crate::ui::named_files::{Answer, NamedFile, meant_by};
+use crate::ui::page_browser::PageBrowser;
 use crate::ui::part_answers::PartAnswers;
 use crate::ui::picture_viewer::PictureViewer;
 use crate::ui::state::{Action, Taken};
+use crate::ui::to_open::ToOpen;
 
 /// Finds and reads the files of one session off the screen's thread.
 #[derive(Debug, Clone)]
@@ -38,6 +40,7 @@ pub(crate) struct FileAnswers {
     clipboard: Clipboard,
     viewer: PictureViewer,
     parts: PartAnswers,
+    pages: Option<Arc<PageBrowser>>,
 }
 
 impl FileAnswers {
@@ -58,7 +61,10 @@ impl FileAnswers {
             session_folder: std::path::absolute(session_folder)
                 .unwrap_or_else(|_| session_folder.to_path_buf()),
             clipboard: Clipboard::for_this_machine(OS, |name| std::env::var(name).ok()),
-            viewer: PictureViewer::for_this_machine(OS, |name| std::env::var(name).ok()),
+            viewer: PictureViewer(DesktopOpener::for_this_machine(OS, |name| {
+                std::env::var(name).ok()
+            })),
+            pages: sandbox.and_then(PageBrowser::of_the_session).map(Arc::new),
             parts: PartAnswers::new(checkpoints, sandbox),
         })
     }
@@ -154,13 +160,20 @@ impl FileAnswers {
         Ok(Taken::Picture(Box::new(picture)))
     }
 
-    /// Starts to open `picture` in the user's viewer, in `tasks`, which end with what the screen is
-    /// told, if anything.
-    fn open_picture(&self, picture: SavedPicture, tasks: &mut JoinSet<News>) {
+    /// Starts to open `it` outside the terminal, in `tasks`, which end with what the screen is told,
+    /// if anything.
+    fn open(&self, it: ToOpen, tasks: &mut JoinSet<News>) {
         let files = self.clone();
         tasks.spawn(async move {
-            let opened = files.viewer.open(&files.session_folder, &picture).await;
-            News::PictureOpened(opened)
+            News::Opened(match it {
+                ToOpen::Picture(picture) => {
+                    files.viewer.open(&files.session_folder, &picture).await
+                }
+                ToOpen::Page(page) => match &files.pages {
+                    Some(pages) => pages.open_shown(&page).await,
+                    None => Err("This session has no folder for pages.".to_owned()),
+                },
+            })
         });
     }
 
@@ -238,9 +251,7 @@ impl MessageFiles {
             Some(Action::TakePicture { arrival, taken }) => {
                 self.answers.take_picture(arrival, taken, &mut self.looking);
             }
-            Some(Action::OpenPicture(picture)) => {
-                self.answers.open_picture(picture, &mut self.looking);
-            }
+            Some(Action::Open(it)) => self.answers.open(it, &mut self.looking),
             Some(Action::ReadPart(of)) => self.answers.parts.read(of, &mut self.looking),
             Some(Action::SendWithFiles(text, picked)) => {
                 let keeper = keeper.clone();

@@ -174,7 +174,7 @@ fn a_dropped_file_goes_with_the_message_and_one_that_is_elsewhere_is_told_of() {
 
 /// A folder with programs that stand in for the ones of the desktop, on either system: the clipboard
 /// holds the red picture, and what is opened in the viewer is named in the file `opened`.
-fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
+pub(crate) fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
     let (folder, opened) = (scratch.path().join("bin"), scratch.path().join("opened"));
     fs::create_dir(&folder).unwrap();
     let mut hex = String::new();
