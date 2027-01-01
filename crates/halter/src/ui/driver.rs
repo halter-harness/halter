@@ -102,7 +102,7 @@ use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
 use crate::ui::page_server::SentComments;
-use crate::ui::run_parts::FilesOfPart;
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::api_keys::{KeyUse, KeyUser};
@@ -116,6 +116,7 @@ use crate::ui::settings_page::{
 use crate::ui::state::{
     Action, Activity, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
 };
+use crate::ui::step_files::StepFiles;
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings, with_home_as_tilde};
 use crate::web_search_setup::search_problem;
@@ -208,6 +209,13 @@ pub(crate) enum News {
         /// What it changed, or none when nobody can tell.
         read: Result<Option<PartChanges>, CheckpointFailure>,
     },
+    /// Which files a command changed was read.
+    StepRead {
+        /// Its step.
+        of: FilesOfStep,
+        /// What it changed, or none when nobody can tell or that is no file.
+        read: Result<Option<StepFiles>, CheckpointFailure>,
+    },
     /// The session was asked to end from outside the screen, as by a signal.
     SessionEnds,
     /// The user sent comments from a page in their browser.
@@ -268,6 +276,7 @@ pub(crate) fn run_screen(
                         News::Opened(Ok(())) => {}
                         News::Opened(Err(why)) => state.not_opened(why),
                         News::PartRead { of, read } => state.part_read(&of, &read),
+                        News::StepRead { of, read } => state.step_read(&of, read),
                         News::Comments(sent) => {
                             if state.is_held() {
                                 // A local model's server may have started since.

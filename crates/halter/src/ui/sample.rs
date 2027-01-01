@@ -1,8 +1,11 @@
 //! Made-up record lines and events for the UI's tests.
 
+use crate::ui::step_files::StepFiles;
 use halter_core::event::Line;
 use halter_core::job_ending::JobEnding;
 use halter_core::profile::Profile;
+use halter_core::rewind::differences::{FileContents, FileDifference, HeldFile};
+use halter_core::rewind::part_changes::{ChangedFile, ChangedLines, PartDifferences};
 use halter_core::session::Event;
 use serde_json::{Value, json};
 
@@ -518,4 +521,34 @@ pub(crate) fn job_exit(exit_code: i32) -> JobEnding {
         exit_code: Some(exit_code),
         signal: None,
     }
+}
+
+/// What a command changed that made each of `files` from the first text to the second one. A file that
+/// was not there before has none.
+pub(crate) fn changed_files(files: &[(&str, Option<&str>, Option<&str>)]) -> StepFiles {
+    let held = |text: &str| HeldFile::File {
+        mode: 0o644,
+        contents: FileContents::Text(text.to_owned()),
+    };
+    let mut read = PartDifferences::default();
+    for (path, then, now) in files {
+        let count = |text: Option<&str>, other: Option<&str>| {
+            let other: Vec<&str> = other.unwrap_or_default().lines().collect();
+            let lines = text.unwrap_or_default().lines();
+            lines.filter(|line| !other.contains(line)).count()
+        };
+        read.changes.files.push(ChangedFile {
+            path: (*path).to_owned(),
+            lines: Some(ChangedLines {
+                added: count(*now, *then),
+                removed: count(*then, *now),
+            }),
+        });
+        read.held.push(FileDifference {
+            path: (*path).to_owned(),
+            now: now.map(held),
+            then: then.map(held),
+        });
+    }
+    StepFiles::of(read).expect("at least one file changed")
 }

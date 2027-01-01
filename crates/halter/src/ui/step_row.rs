@@ -10,7 +10,7 @@ use crate::command_words::{fewest_words, result_words};
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{INSET, MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::part_title::{WIDE_FROM, line_counts};
-use crate::ui::run_parts::{FailureNow, ShownFailure};
+use crate::ui::run_parts::{FailureNow, FilesOfCommand, ShownFailure};
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, outcome, took};
 use crate::ui::theme::{Theme, marks};
@@ -31,18 +31,26 @@ const MANY_FAILURES: usize = 3;
 /// How wide the time of a step gets, so that the times stand under each other.
 pub(crate) const TIME_WIDTH: usize = 5;
 
-/// A command's row: its label and how it ended, or how long it has run. `failure` is what is known of it
-/// when it failed.
+/// What is known of a command besides what its own step says.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct KnownOfCommand<'a> {
+    /// What came of it since, when it failed.
+    pub(crate) failure: Option<&'a ShownFailure>,
+    /// The files that it changed, if it changed any.
+    pub(crate) changed: Option<&'a FilesOfCommand>,
+}
+
+/// A command's row: its label, the files that it changed and how it ended, or how long it has run.
 pub(crate) fn command_row(
     (mark, label): (&'static str, &str),
     started: Timestamp,
     end: Option<&StepEnd>,
     unended: Unended,
-    failure: Option<&ShownFailure>,
+    known: KnownOfCommand<'_>,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let result = match (end, unended) {
+    let mut result = match (end, unended) {
         (None, Unended::Running(now)) => vec![
             Span::styled("running", Style::new().fg(theme.teal)),
             Span::styled(
@@ -51,10 +59,25 @@ pub(crate) fn command_row(
             ),
         ],
         (None, Unended::CutOff) => vec![cut_off(theme)],
-        (Some(end), _) => command_result((mark, label), end, failure, width, theme),
+        (Some(end), _) => command_result((mark, label), end, known.failure, width, theme),
     };
     let words = Span::styled(first_line(label), Style::new().fg(theme.text));
+    if let (Some(FilesOfCommand::Read(changed)), Some(_)) = (known.changed, end) {
+        let room = changed_room(&words.content, &result, width);
+        let mut says = changed.words(theme).into_iter();
+        if let Some(mut says) = says.find(|says| spans_width(says) <= room) {
+            says.push(Span::raw(" ".repeat(GAP)));
+            result.splice(0..0, says);
+        }
+    }
     step_row((mark, theme.teal), &words, result, width)
+}
+
+/// The columns for the files that a command changed, between its `words` and its `result`. The words
+/// keep half of the row if they are that long.
+fn changed_room(words: &str, result: &[Span], width: usize) -> usize {
+    let least = width.saturating_sub(TEXT_START + MARGIN) / 2;
+    result_room(words, least, width).saturating_sub(spans_width(result) + GAP)
 }
 
 /// How a command ended, what its failure came to since and how long it ran, each in words of its own, so
@@ -277,10 +300,13 @@ pub(crate) fn step_row(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use halter_core::command_result::CommandResult;
     use halter_core::event::ToolStatus;
 
     use super::*;
+    use crate::ui::sample::changed_files;
     use crate::ui::theme::DARK;
 
     fn at(time: &str) -> Timestamp {
@@ -311,7 +337,7 @@ mod tests {
             at("00"),
             Some(&ended(Some(1), ToolStatus::Completed)),
             Unended::Running(at("05")),
-            None,
+            KnownOfCommand::default(),
             60,
             &DARK,
         )
@@ -330,7 +356,7 @@ mod tests {
             at("00"),
             None,
             Unended::Running(at("07")),
-            None,
+            KnownOfCommand::default(),
             60,
             &DARK,
         )
@@ -348,7 +374,7 @@ mod tests {
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
             Unended::Running(at("05")),
-            None,
+            KnownOfCommand::default(),
             60,
             &DARK,
         )
@@ -377,7 +403,7 @@ mod tests {
             at("00"),
             Some(&end),
             Unended::Running(at("40")),
-            None,
+            KnownOfCommand::default(),
             60,
             &DARK,
         )
@@ -422,6 +448,52 @@ mod tests {
     }
 
     #[test]
+    fn a_command_names_the_files_it_changed_where_there_is_room() {
+        let files = changed_files(&[("tests/test_dates.py", Some("a\n"), Some("a\nb\n"))]);
+        let files = FilesOfCommand::Read(Arc::new(files));
+        let passed = ended(Some(0), ToolStatus::Completed);
+        let failed = ended(Some(1), ToolStatus::Completed);
+        let script = "python3 script, 9 lines";
+        let long = "sed -i s/a/b/ tests/test_dates.py && python3 -m pytest -q tests/test_dates.py";
+        for (command, end, width, shown) in [
+            (
+                script,
+                &passed,
+                90,
+                "  changed tests/test_dates.py +1 −0   0.8s",
+            ),
+            (
+                script,
+                &passed,
+                74,
+                "  changed tests/test_dates.py +1 −0   0.8s",
+            ),
+            (script, &passed, 73, "  changed test_dates.py +1 −0   0.8s"),
+            (script, &passed, 50, "lines      +1 −0   0.8s"),
+            (script, &passed, 37, "…  +1 −0   0.8s"),
+            (script, &passed, 30, "…   0.8s"),
+            (
+                script,
+                &failed,
+                90,
+                "  changed tests/test_dates.py +1 −0  ✗ exit code 1   0.8s",
+            ),
+            (long, &passed, 90, "…  changed test_dates.py +1 −0   0.8s"),
+        ] {
+            let known = KnownOfCommand {
+                failure: None,
+                changed: Some(&files),
+            };
+            let called = (marks::COMMAND, command);
+            let over = Unended::CutOff;
+            let line = command_row(called, at("00"), Some(end), over, known, width, &DARK);
+            let line = line.to_string();
+            assert!(line.ends_with(shown), "{width}: {line}");
+            assert_eq!(line.chars().count(), width - MARGIN, "{line}");
+        }
+    }
+
+    #[test]
     fn a_narrow_window_keeps_the_start_of_the_command_and_of_its_result() {
         let many = ShownFailure {
             result: None,
@@ -444,7 +516,10 @@ mod tests {
                 at("00"),
                 Some(end),
                 Unended::Running(at("05")),
-                failure,
+                KnownOfCommand {
+                    failure,
+                    ..KnownOfCommand::default()
+                },
                 40,
                 &DARK,
             );
@@ -457,7 +532,11 @@ mod tests {
     fn said(command: &str, end: &StepEnd, failure: Option<&ShownFailure>) -> (String, bool) {
         let called = (marks::COMMAND, command);
         let over = Unended::CutOff;
-        let row = command_row(called, at("00"), Some(end), over, failure, 100, &DARK);
+        let known = KnownOfCommand {
+            failure,
+            ..KnownOfCommand::default()
+        };
+        let row = command_row(called, at("00"), Some(end), over, known, 100, &DARK);
         let words = row.spans[5..].iter().map(|span| span.content.as_ref());
         let is_red = row.spans[5].style.fg == Some(DARK.red);
         (words.collect(), is_red)
@@ -537,7 +616,7 @@ mod tests {
             at("00"),
             Some(&end),
             Unended::Running(at("05")),
-            None,
+            KnownOfCommand::default(),
             100,
             &DARK,
         )

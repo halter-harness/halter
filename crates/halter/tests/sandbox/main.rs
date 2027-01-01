@@ -4,6 +4,7 @@
 
 mod attacks;
 mod both;
+mod changed_text;
 mod copy_out;
 mod cut_off_rewind;
 mod edits;

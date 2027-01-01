@@ -79,7 +79,7 @@ fn asked_lines(row: &Line<'_>, asked: &str, width: usize, theme: &Theme) -> Vec<
 }
 
 /// Adds `more` to `lines`, with an empty row between them.
-fn add_below(lines: &mut Vec<Line<'static>>, more: Vec<Line<'static>>, theme: &Theme) {
+pub(crate) fn add_below(lines: &mut Vec<Line<'static>>, more: Vec<Line<'static>>, theme: &Theme) {
     if !lines.is_empty() && !more.is_empty() {
         lines.push(rail_row(theme));
     }
@@ -393,7 +393,12 @@ pub(crate) fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
 }
 
 /// The lines of `text` beside the rail, with the long ones broken to fit.
-fn detail_lines(text: &str, colour: Color, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn detail_lines(
+    text: &str,
+    colour: Color,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let text = plain(text);
     text.lines()
         .flat_map(|line| pieces(line, text_width(width)))
@@ -739,7 +744,7 @@ mod tests {
     use halter_core::event::ToolStatus;
 
     use super::*;
-    use crate::ui::step_row::{command_row, edit_row, not_run_row};
+    use crate::ui::step_row::{KnownOfCommand, command_row, edit_row, not_run_row};
     use crate::ui::theme::DARK;
 
     /// The row of the step `label` that has ended with `end`, or else still runs, and what stands below it
@@ -753,7 +758,15 @@ mod tests {
     ) -> Vec<String> {
         let at = Timestamp::UNIX_EPOCH;
         let now = Unended::Running(at);
-        let row = command_row((mark, label), at, end, now, None, width, &DARK);
+        let row = command_row(
+            (mark, label),
+            at,
+            end,
+            now,
+            KnownOfCommand::default(),
+            width,
+            &DARK,
+        );
         let below = command_lines(&row, command, &Run { mark, live }, end, width, &DARK);
         let rows = [row].into_iter().chain(below);
         rows.map(|row| row.to_string()).collect()
@@ -1186,7 +1199,15 @@ mod tests {
         let called = (marks::TOOL, "Wait for job 17");
         let at = Timestamp::UNIX_EPOCH;
 
-        let row = command_row(called, at, Some(&end), Unended::CutOff, None, 40, &DARK);
+        let row = command_row(
+            called,
+            at,
+            Some(&end),
+            Unended::CutOff,
+            KnownOfCommand::default(),
+            40,
+            &DARK,
+        );
 
         let tells =
             |span: &Span| span.style.fg == Some(DARK.red) && span.content.contains("SIGKILL");
@@ -1252,7 +1273,15 @@ mod tests {
         end.result = Some(result);
         end.passed = result.verdict == CommandVerdict::Passed;
         let (at, called) = (Timestamp::UNIX_EPOCH, (marks::COMMAND, command));
-        let row = command_row(called, at, Some(&end), Unended::CutOff, None, 120, &DARK);
+        let row = command_row(
+            called,
+            at,
+            Some(&end),
+            Unended::CutOff,
+            KnownOfCommand::default(),
+            120,
+            &DARK,
+        );
         let words = row.spans[5..].iter().map(|span| span.content.as_ref());
         (words.collect(), row.spans[5].style.fg.unwrap())
     }

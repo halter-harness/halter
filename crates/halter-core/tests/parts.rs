@@ -9,7 +9,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::event::Line;
 use halter_core::last_command::{LastCommand, last_command};
-use halter_core::parts::{NotPassed, PartFacts, part_facts, parts_by_checks};
+use halter_core::parts::{NotPassed, PartFacts, changed_by_command, part_facts, parts_by_checks};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges, part_changes};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::steps::{Step, Steps};
@@ -1036,6 +1036,23 @@ fn what_changed_is_not_known_once_a_snapshot_is_missing() {
     assert_eq!(changes_without_a_store(&[whole()]), None);
     let same = around(passes("pytest"), "1", "1");
     assert_eq!(changes_without_a_store(&[same]), None);
+}
+
+#[test]
+fn only_a_command_that_changed_something_has_files_to_tell_of() {
+    let done = [
+        around(passes("./fix.sh"), "s1", "s2"),
+        around(passes("make"), "s2", "s2"),
+        around(edit("dates.py"), "s2", "s3"),
+        passes("./fix.sh"),
+        around(fails("./fix.sh"), "s3", "s4"),
+    ];
+    let steps = steps(&done);
+    let all = 0..steps.all().len();
+    let changed: Vec<_> = all
+        .filter(|at| changed_by_command(&steps, *at).is_some())
+        .collect();
+    assert_eq!(changed, [0, 4]);
 }
 
 #[test]
