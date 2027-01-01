@@ -983,6 +983,77 @@
       ]
     },
     {
+      "description": "The model was asked beside the work which part of it the newest steps belong to, and what to call\nthat part. Only a client that wants titles to show has it asked. It is written however the call\nended, since the provider bills a failed or stopped one too. No request of the conversation holds\nany of it.",
+      "type": "object",
+      "properties": {
+        "cost_usd": {
+          "description": "What the call cost in US dollars, or none without prices or without usage.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "failure": {
+          "description": "Why there is no title, or none when there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "description": "The model that was asked, by the name in its profile.",
+          "type": "string"
+        },
+        "new_part_from": {
+          "description": "The `seq` of the line that starts the first step of a new part, or none when the steps go on\nwith the part before them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "so_far": {
+          "description": "What the model said of the part so far, which the next such call gets to read. Later steps can\nmake it wrong, so nothing shows it.",
+          "type": "string"
+        },
+        "through_seq": {
+          "description": "The `seq` of the line that starts the newest step the model was told of.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "title": {
+          "description": "What the part is for, in a few words, or empty when there is no title. It takes the place of\nan earlier title of the same part.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "part_titled"
+        },
+        "usage": {
+          "description": "The tokens the call used, or none when the server did not report them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "model",
+        "through_seq",
+        "title",
+        "so_far"
+      ]
+    },
+    {
       "description": "The older turns left the model's view to keep the requests inside its window. From here on,\neach request has the texts of this line in place of the lines up to `through_seq`. Those\nstay in the record.",
       "type": "object",
       "properties": {
@@ -6058,6 +6129,55 @@
     "TimeOfDay": {
       "description": "A time of the day to the minute, written as `HH:MM`, from `00:00` to `24:00`.",
       "type": "string"
+    },
+    "TitleFailure": {
+      "description": "Why the model gave no title for a part of the work.",
+      "oneOf": [
+        {
+          "description": "The call failed.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "How.",
+              "$ref": "#/$defs/ModelFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "model_error"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
+        },
+        {
+          "description": "The call took too long, or the session was closed meanwhile.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "stopped"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The reply was not one that the model was asked for.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_usable"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
     },
     "ToolSpec": {
       "description": "A tool as the model sees it: its name, what it does and the input it takes.",

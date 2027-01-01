@@ -358,6 +358,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
@@ -430,6 +431,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }

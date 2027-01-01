@@ -46,8 +46,8 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
-use crate::ui::settings::{Bell, bell_name, spacing_name};
-use crate::ui::slash_command::{SlashCommand, Then, choices};
+use crate::ui::settings::{Bell, StepTitles, bell_name, spacing_name, step_titles_name};
+use crate::ui::slash_command::{STEP_TITLES, SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
@@ -113,6 +113,9 @@ const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 
 /// What Esc does to a server that is being reviewed.
 const LEAVE_IT_OFF: &str = "leave it off";
+
+/// The sheet with the choices for who writes the titles. No command has them.
+const STEP_TITLES_SHEET: &str = "step titles";
 
 /// What `e` does.
 const OPEN_THE_FILE: &str = "open policy.toml in your editor";
@@ -398,6 +401,8 @@ pub(crate) struct Appearance {
     pub(crate) view: View,
     /// Whether the bell rings.
     pub(crate) bell: Bell,
+    /// Who writes the titles of the parts of the work.
+    pub(crate) step_titles: StepTitles,
 }
 
 /// What a key asks for.
@@ -2043,6 +2048,7 @@ impl Sheet {
             Sheet::Look("/theme") => "Theme",
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look("/bell") => "Bell",
+            Sheet::Look(STEP_TITLES_SHEET) => "Step titles",
             Sheet::Look(_) => "View",
             Sheet::ApiKeys => "API keys",
             Sheet::ApiKeysProvider(name) => return format!("API keys / {name}"),
@@ -2495,6 +2501,13 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
             "How much of each step the conversation shows.",
             "/view",
         ),
+        row(
+            "Step titles",
+            capitalized(step_titles_name(look.step_titles)),
+            "Who writes the title of each part of the work. A model on this machine or your own \
+             network is never asked for one, since it runs one call at a time.",
+            STEP_TITLES_SHEET,
+        ),
         Row {
             does: "choose whether the bell rings".to_owned(),
             ..row(
@@ -2508,9 +2521,13 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
     ]
 }
 
-/// The choices that stand after a command such as `/theme`.
+/// The choices that stand after a command such as `/theme`, or those for who writes the titles.
 fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
-    choices(&format!("{command} "), &[])
+    let choices = match command {
+        STEP_TITLES_SHEET => STEP_TITLES.to_vec(),
+        command => choices(&format!("{command} "), &[]),
+    };
+    choices
         .into_iter()
         .filter_map(|choice| {
             let Then::Run(run) = choice.then else {
@@ -2519,6 +2536,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
             let holds = run == SlashCommand::Theme(look.theme)
                 || run == SlashCommand::View(look.view)
                 || run == SlashCommand::Bell(look.bell)
+                || run == SlashCommand::StepTitles(look.step_titles)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(&choice.label),
@@ -3012,6 +3030,7 @@ pub(crate) mod tests {
         spacing: None,
         view: View::Summary,
         bell: Bell::On,
+        step_titles: StepTitles::Descriptive,
     };
 
     pub(crate) fn at(milliseconds: i64) -> Timestamp {
@@ -3409,6 +3428,7 @@ pub(crate) mod tests {
             spacing: Some(Spacing::Compact),
             view: View::Full,
             bell: Bell::Off,
+            step_titles: StepTitles::FileNames,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
@@ -3416,7 +3436,8 @@ pub(crate) mod tests {
             (0, SlashCommand::Theme(ThemeName::Auto)),
             (1, SlashCommand::Spacing(Spacing::Roomy)),
             (2, SlashCommand::View(View::Steps)),
-            (3, SlashCommand::Bell(Bell::On)),
+            (3, SlashCommand::StepTitles(StepTitles::Descriptive)),
+            (4, SlashCommand::Bell(Bell::On)),
         ] {
             let mut page = SettingsPage::new(file(""), in_force());
             choose_row(&mut page, "Appearance");

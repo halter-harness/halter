@@ -782,6 +782,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::PicturesCleared { .. }
                     | Entry::PicturesMissing { .. }
                     | Entry::NotesWritten { .. }
+                    | Entry::PartTitled { .. }
                     | Entry::Compacted { .. }
                     | Entry::CheckStarted { .. }
                     | Entry::CheckFinished { .. }
@@ -984,6 +985,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }

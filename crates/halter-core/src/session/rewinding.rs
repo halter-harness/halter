@@ -296,6 +296,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match to.kind {
             RewindKind::FilesAndConversation | RewindKind::Conversation => {
                 self.allow_recorded_hosts();
+                self.inbox.titles.prompt_left_behind();
             }
             RewindKind::Files => {}
         }

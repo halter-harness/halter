@@ -359,6 +359,7 @@ impl EventUpdates {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }

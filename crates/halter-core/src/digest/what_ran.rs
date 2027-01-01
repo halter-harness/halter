@@ -143,6 +143,7 @@ pub(super) fn section(
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}

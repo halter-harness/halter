@@ -15,7 +15,7 @@ use crate::hooks;
 use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up, write_script};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
-use crate::scratch::{Scratch, finish, last_error_line, output, statuses};
+use crate::scratch::{Scratch, TITLES_BY_HALTER, finish, last_error_line, output, statuses};
 use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
@@ -1064,13 +1064,13 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     // differ from one machine to the next. The setting is saved before the screen redraws, so
     // the redraw that follows is the moment to look for the file.
     let ui_toml = scratch.path().join("home/.halter/ui.toml");
-    halter
-        .written
-        .wait_until("ui.toml to be saved", || ui_toml.exists());
+    let is_saved = || {
+        let kept = std::fs::read_to_string(&ui_toml);
+        kept.is_ok_and(|kept| kept == format!("{TITLES_BY_HALTER}view = \"steps\"\n"))
+    };
+    halter.written.wait_until("ui.toml to be saved", is_saved);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let kept = std::fs::read_to_string(&ui_toml).unwrap();
-    assert_eq!(kept, "view = \"steps\"\n");
 
     let mut again = OnTerminal::start(&scratch);
     again.written.wait_for_row(STATUS_ROW, "show more");
@@ -1099,6 +1099,39 @@ fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
     let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
     again.written.wait_for_a_row("Changed made.txt");
     again.written.wait_for_a_row("+2 −0");
+    let (ended, written) = again.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn the_model_writes_the_title_of_a_part_in_a_request_of_its_own() {
+    let touches = json!({"command": "touch made.txt"});
+    let title = r#"{"new_part_from": 1, "title": "Start the list", "line": "It is empty."}"#;
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &touches),
+        text("The file is there."),
+        text(title),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let ui_toml = scratch.path().join("home/.halter/ui.toml");
+    std::fs::remove_file(&ui_toml).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("make a file\r");
+    halter.written.wait_for_a_row("Start the list");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    let requests = server.finish();
+    let asked = &requests[2].body;
+    assert_eq!(asked["reasoning_effort"], "low", "{asked}");
+    assert_eq!(asked["messages"].as_array().map(Vec::len), Some(2));
+    let told = asked["messages"][1]["content"].as_str().unwrap();
+    assert!(told.ends_with("1. $ touch made.txt"), "{told}");
+
+    // The session opened again shows the title from its record and asks for none.
+    let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    again.written.wait_for_a_row("Start the list");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

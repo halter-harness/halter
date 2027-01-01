@@ -38,8 +38,8 @@ pub fn session_totals(lines: &[Line]) -> Totals {
 }
 
 /// What the latest prompt and the whole session have used, from every reply, every failed or
-/// stopped attempt, every review, every call for notes and every helper in `lines`. Only the
-/// conversation's own replies count as turns.
+/// stopped attempt, every review, every call for notes or a title and every helper in `lines`. Only
+/// the conversation's own replies count as turns.
 ///
 /// `lines` are the whole record: a branch that a rewind left was paid for too. Each call counts at
 /// the cost its line names, which is the price of the model that answered it.
@@ -156,10 +156,15 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         Entry::AssistantMessage {
             usage, cost_usd, ..
         } => (true, true, usage.as_ref(), cost_usd),
+        // A title without token counts is left out of the cost like a failed call. An unknown cost ends
+        // the work under a cost cap, and a title is no reason for that.
         Entry::ModelCallFailed {
             usage, cost_usd, ..
         }
         | Entry::ModelCallStopped {
+            usage, cost_usd, ..
+        }
+        | Entry::PartTitled {
             usage, cost_usd, ..
         } => (false, false, usage.as_ref(), cost_usd),
         Entry::NotesWritten {
@@ -422,6 +427,22 @@ mod tests {
             });
             assert_eq!(cost.usd(true).is_some(), is_known, "{failure:?}");
         }
+    }
+
+    #[test]
+    fn a_title_with_no_token_counts_leaves_the_cost_known() {
+        let mut cost = RunningCost::default();
+        cost.take_in(&Entry::PartTitled {
+            model: "example-model-1".to_owned(),
+            through_seq: 9,
+            new_part_from: None,
+            title: "Mend the dates".to_owned(),
+            so_far: String::new(),
+            usage: None,
+            cost_usd: None,
+            failure: None,
+        });
+        assert_eq!(cost.usd(true), Some(0.0));
     }
 
     #[test]

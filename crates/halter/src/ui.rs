@@ -109,7 +109,7 @@ use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
 use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
-use halter_core::helper::Helper;
+use halter_core::helper::{Helper, SharedModel};
 use halter_core::hook::Hook;
 use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
@@ -180,6 +180,7 @@ use crate::ui::glyphs::Glyphs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
+use crate::ui::settings::StepTitles;
 use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, InspectorModel, State};
 use crate::ui::terminal::Mouse;
@@ -364,6 +365,8 @@ struct Shown {
     model: ModelSettings,
     /// What inspects its work when the user asks, or why nothing can.
     inspector: Result<Helper, String>,
+    /// The client that can write titles for the parts of the work, or none when its model can't.
+    title_model: Option<SharedModel>,
 }
 
 impl Shown {
@@ -848,9 +851,11 @@ fn ready_again(
         credentials,
     } = ready;
     let manifest = stopped.manifest();
+    let workspace = Path::new(&manifest.workspace);
+    let folder = sessions_folder.join(session_id);
     let mut in_force = in_force(
         args,
-        Path::new(&manifest.workspace),
+        workspace,
         recorded_sandbox(manifest),
         &setup.checkpoints,
         &setup.policy,
@@ -868,24 +873,20 @@ fn ready_again(
     let facts = facts(
         &manifest.profile,
         "The session's own.".to_owned(),
-        Path::new(&manifest.workspace),
+        workspace,
         session_id,
         args.session.session_dir.as_deref(),
         in_force,
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
-    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let notes = ProjectNotes::new(workspace, granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
-    let skills = SkillsHere::of_session(
-        setup.os_sandbox.as_ref(),
-        Path::new(&manifest.workspace),
-        &sessions_folder.join(session_id),
-    );
+    let skills = SkillsHere::of_session(setup.os_sandbox.as_ref(), workspace, &folder);
     let files = FileAnswers::new(
         setup.os_sandbox.as_ref(),
-        Path::new(&manifest.workspace),
-        &sessions_folder.join(session_id),
+        workspace,
+        &folder,
         &setup.checkpoints,
     )?;
     let session = ForSession::of(session_id, recorded_sandbox(manifest));
@@ -893,6 +894,7 @@ fn ready_again(
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
+    let title_model = model.for_titles(&manifest.profile);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -904,6 +906,7 @@ fn ready_again(
             began_with: Vec::new(),
             model: settings,
             inspector,
+            title_model,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1098,6 +1101,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let session = ForSession::of(&setup.session_id, setup.sandbox);
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
+    let title_model = model.for_titles(&setup.profile);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -1108,6 +1112,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             began_with: Vec::new(),
             model: settings,
             inspector,
+            title_model,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1883,6 +1888,7 @@ async fn run_both(
         files,
     } = session;
     drawn.state.has_viewer = files.has_viewer();
+    ask_for_titles(&handle, drawn.state.step_titles, &shown).await;
     let mut files = MessageFiles::new(files);
     let mut branch = shown.branch_watch();
     let OnScreen {
@@ -1952,10 +1958,8 @@ async fn run_both(
     drop((news, awake));
     let finished = handle.finish().await.map_err(Outcome::from);
     // Until the screen's thread has ended, the session's outcome is all that is known.
-    let session_outcome = match &finished {
-        Ok(()) => Outcome::Shown("session closed".to_owned()),
-        Err(outcome) => outcome.clone(),
-    };
+    let closed_well = || Outcome::Shown("session closed".to_owned());
+    let session_outcome = finished.as_ref().err().cloned().unwrap_or_else(closed_well);
     // The session has closed, so no signal from here changes its outcome: it only asks not to
     // wait on the terminal.
     let screen = tokio::select! {
@@ -2061,6 +2065,7 @@ fn in_place_of(
             | Action::StopJob(_)
             | Action::Compact(_)
             | Action::WriteNotesFor(_)
+            | Action::TitleParts(_)
             | Action::Inspect
             | Action::Quit,
         )
@@ -2182,16 +2187,33 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
 
 /// What the screen's `action` asks of the session that is `shown`, or none for what is done here.
 fn asked_of_the_session(action: Option<Action>, shown: &Shown) -> Option<Command> {
-    if !matches!(action, Some(Action::Inspect)) {
-        return session_command(action);
+    match action {
+        Some(Action::TitleParts(titles)) => Some(titles_from(titles, shown)),
+        // The screen says why there is no inspector, and asks for none then.
+        Some(Action::Inspect) => {
+            let inspector = shown.inspector.as_ref().ok()?;
+            Some(Command::Inspect(Box::new(inspector.clone())))
+        }
+        action => session_command(action),
     }
-    // The screen says why there is no inspector, and asks for none then.
-    let inspector = shown.inspector.as_ref().ok()?;
-    Some(Command::Inspect(Box::new(inspector.clone())))
+}
+
+/// Has the titles in the session that begins written as `titles` says.
+async fn ask_for_titles(handle: &OpenSessionHandle, titles: StepTitles, shown: &Shown) {
+    // The send fails only once the session has ended, and then its events close.
+    let _ = handle.commands.send(titles_from(titles, shown)).await;
+}
+
+/// What has the titles in the session that is `shown` written as `titles` says.
+fn titles_from(titles: StepTitles, shown: &Shown) -> Command {
+    Command::TitleParts(match titles {
+        StepTitles::Descriptive => shown.title_model.clone(),
+        StepTitles::FileNames => None,
+    })
 }
 
 /// What `action` asks of the session, or none for what is done here, which concerns the files of a
-/// message, and for an inspection, which needs the inspector. A screen that has gone ends the
+/// message, and for an inspection and for titles, which need a model. A screen that has gone ends the
 /// session as a quit does.
 fn session_command(action: Option<Action>) -> Option<Command> {
     let Some(action) = action else {
@@ -2218,6 +2240,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
         Action::Inspect
+        | Action::TitleParts(_)
         | Action::SendWithFiles(..)
         | Action::ReadFile(_)
         | Action::ListFiles(_)

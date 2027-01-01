@@ -7,7 +7,7 @@ use halter_core::notes::NoteText;
 
 use crate::skill_commands::SkillCommand;
 use crate::ui::layout::{Spacing, View};
-use crate::ui::settings::Bell;
+use crate::ui::settings::{Bell, StepTitles};
 use crate::ui::theme::ThemeName;
 
 /// A command the writing area runs instead of sending.
@@ -25,6 +25,8 @@ pub(crate) enum SlashCommand {
     Theme(ThemeName),
     /// Lets the terminal's bell ring, or keeps it quiet.
     Bell(Bell),
+    /// Has the titles of the parts of the work written this way.
+    StepTitles(StepTitles),
     /// Shows the report on the session.
     Report,
     /// Has an inspector try the work, or shows the faults that it showed last.
@@ -262,6 +264,23 @@ static BELLS: [Choice; 2] = [
         label: Cow::Borrowed("off"),
         about: Cow::Borrowed("the bell never rings"),
         then: Then::Run(SlashCommand::Bell(Bell::Off)),
+    },
+];
+
+/// The choices for who writes the titles, which only the settings page offers. What the calls add was
+/// measured on twenty sessions of `DeepSeek` Flash and Qwen4.
+pub(crate) static STEP_TITLES: [Choice; 2] = [
+    Choice {
+        label: Cow::Borrowed("descriptive"),
+        about: Cow::Borrowed(
+            "the session's model says what each part is for, for about 5% more cost",
+        ),
+        then: Then::Run(SlashCommand::StepTitles(StepTitles::Descriptive)),
+    },
+    Choice {
+        label: Cow::Borrowed("file names"),
+        about: Cow::Borrowed("Halter names the files and commands, at no cost"),
+        then: Then::Run(SlashCommand::StepTitles(StepTitles::FileNames)),
     },
 ];
 

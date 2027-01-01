@@ -21,6 +21,8 @@ pub(crate) enum Setting {
     Theme(ThemeName),
     /// The bell from /bell.
     Bell(Bell),
+    /// Who writes the titles, from the settings page.
+    StepTitles(StepTitles),
 }
 
 /// Whether the terminal's bell rings when Halter waits for the user or a long prompt ends.
@@ -31,6 +33,16 @@ pub(crate) enum Bell {
     On,
     /// It never rings.
     Off,
+}
+
+/// Who writes the titles of the parts of the work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StepTitles {
+    /// The session's model, in small calls beside the work.
+    #[default]
+    Descriptive,
+    /// Halter, by the files and commands of the steps.
+    FileNames,
 }
 
 /// The settings kept from earlier sessions. One that is missing is left to the screen.
@@ -44,6 +56,8 @@ pub(crate) struct Settings {
     pub(crate) theme: Option<ThemeName>,
     /// Whether the bell rings.
     pub(crate) bell: Option<Bell>,
+    /// Who writes the titles.
+    pub(crate) step_titles: Option<StepTitles>,
 }
 
 /// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
@@ -73,6 +87,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
+    let step_titles = known("step_titles", &STEP_TITLES_NAMES).map(|index| STEP_TITLES[index]);
     let problem = (!problems.is_empty())
         .then(|| format!("{} is not used: {}", path.display(), problems.join("; ")));
     (
@@ -81,6 +96,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
             spacing,
             theme,
             bell,
+            step_titles,
         },
         problem,
     )
@@ -99,6 +115,7 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
         Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
         Setting::Theme(theme) => ("theme", theme.name()),
         Setting::Bell(bell) => ("bell", bell_name(bell)),
+        Setting::StepTitles(titles) => ("step_titles", step_titles_name(titles)),
     };
     table.insert(key.to_owned(), Value::String(name.to_owned()));
     write_whole(path, &table.to_string())
@@ -122,6 +139,9 @@ const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
 const BELLS: [Bell; 2] = [Bell::On, Bell::Off];
 const BELL_NAMES: [&str; 2] = ["on", "off"];
 
+const STEP_TITLES: [StepTitles; 2] = [StepTitles::Descriptive, StepTitles::FileNames];
+const STEP_TITLES_NAMES: [&str; 2] = ["descriptive", "file names"];
+
 fn older_view(table: &Table) -> Option<View> {
     let name = table.get("view")?.as_str()?;
     let mut older = OLDER_VIEW_NAMES.iter();
@@ -134,6 +154,13 @@ pub(crate) fn bell_name(bell: Bell) -> &'static str {
     match bell {
         Bell::On => BELL_NAMES[0],
         Bell::Off => BELL_NAMES[1],
+    }
+}
+
+pub(crate) fn step_titles_name(titles: StepTitles) -> &'static str {
+    match titles {
+        StepTitles::Descriptive => STEP_TITLES_NAMES[0],
+        StepTitles::FileNames => STEP_TITLES_NAMES[1],
     }
 }
 
@@ -216,6 +243,7 @@ mod tests {
         remember(&path, Setting::View(View::Full)).unwrap();
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
         remember(&path, Setting::Bell(Bell::Off)).unwrap();
+        remember(&path, Setting::StepTitles(StepTitles::FileNames)).unwrap();
 
         assert_eq!(
             read(&path),
@@ -225,6 +253,7 @@ mod tests {
                     spacing: Some(Spacing::Compact),
                     theme: Some(ThemeName::Light),
                     bell: Some(Bell::Off),
+                    step_titles: Some(StepTitles::FileNames),
                 },
                 None
             )
@@ -276,6 +305,7 @@ mod tests {
                 spacing: Some(Spacing::Compact),
                 theme: None,
                 bell: None,
+                step_titles: None,
             }
         );
         let problem = problem.unwrap();

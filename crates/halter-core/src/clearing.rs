@@ -148,6 +148,7 @@ pub(crate) fn retry_promised(path: &[&Line]) -> bool {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
