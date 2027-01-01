@@ -85,6 +85,18 @@ pub(crate) enum WhenItFails {
     CanGoUnseen,
 }
 
+/// What the programs are that read from a pipe of a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PipeReaders {
+    /// It has no pipe.
+    #[default]
+    None,
+    /// Each one reads all it is given and only passes it on, as `tail` does.
+    PassOn,
+    /// One does something else, as `grep` and `head` do.
+    DoMore,
+}
+
 /// Everything the walk found in a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Walk {
@@ -102,6 +114,8 @@ pub(crate) struct Walk {
     /// Whether a part of it can be left out though all that ran worked, as after `||` and in a loop or a
     /// condition.
     pub(crate) can_leave_parts_out: bool,
+    /// What reads from its pipes, also in the scripts and substitutions in it.
+    pub(crate) pipe_readers: PipeReaders,
     /// Whether `pipefail` is set where the walk is.
     pipefail: bool,
 }
@@ -114,25 +128,28 @@ const WALK_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// Walks a whole command, on a thread of its own with a stack large enough for any command the
 /// bounds let through. A panic in the parser ends the walk with the command unread.
 pub(crate) fn walk_command(command: &str) -> Walk {
-    let unread = || Walk {
+    let walked = on_a_large_stack(|| {
+        let mut walk = Walk::default();
+        walk.walk_text(command, 0);
+        walk.share_what_functions_get(0);
+        walk.walk_what_git_starts();
+        walk
+    });
+    walked.unwrap_or_else(|| Walk {
         unreadable: vec![UnreadableReason::DoesNotParse],
         ..Walk::default()
-    };
+    })
+}
+
+/// Runs `read` on a thread of its own with a stack large enough for what [`parse`] gives. Returns
+/// none when it panicked or no thread could start.
+pub(crate) fn on_a_large_stack<T: Send>(read: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|scope| {
-        let walker = std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name("command-walk".to_owned())
             .stack_size(WALK_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let mut walk = Walk::default();
-                walk.walk_text(command, 0);
-                walk.share_what_functions_get(0);
-                walk.walk_what_git_starts();
-                walk
-            });
-        match walker {
-            Ok(walker) => walker.join().unwrap_or_else(|_| unread()),
-            Err(_) => unread(),
-        }
+            .spawn_scoped(scope, read);
+        reader.ok()?.join().ok()
     })
 }
 
@@ -388,6 +405,13 @@ impl Walk {
                         call.when_it_fails = WhenItFails::CanGoUnseen;
                     }
                 }
+            }
+            if after + 1 < parts.len() {
+                self.pipe_readers = if cuts_the_end || self.pipe_readers == PipeReaders::DoMore {
+                    PipeReaders::DoMore
+                } else {
+                    PipeReaders::PassOn
+                };
             }
             end_is_cut |= cuts_the_end;
             end_of_part = *start;
@@ -828,7 +852,7 @@ fn assignment_name(assignment: &Assignment) -> String {
 }
 
 /// Parses one piece of command text, after the checks that keep the parser's stack bounded.
-fn parse(text: &str) -> Result<Program, UnreadableReason> {
+pub(crate) fn parse(text: &str) -> Result<Program, UnreadableReason> {
     if text.len() > LONGEST_COMMAND {
         return Err(UnreadableReason::TooLong);
     }

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::bare_command::bare_command;
+use crate::check_command::as_run;
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::command_label::command_label;
 use crate::command_result::{CommandResult, CommandVerdict, only_found_nothing};
@@ -98,8 +99,8 @@ pub struct Steps {
     open: HashMap<String, usize>,
     /// The background jobs of this prompt, by their numbers.
     jobs: BTreeMap<u32, Job>,
-    /// The place of the run of the user's check that has not ended.
-    open_check: Option<usize>,
+    /// The place of the run of the user's check that has not ended, and whether it has `pipefail`.
+    open_check: Option<(usize, bool)>,
     /// Whether `git stash` has put the work away and not brought it back.
     work_is_away: bool,
 }
@@ -235,9 +236,10 @@ impl Steps {
             }
             Entry::CheckStarted {
                 command,
+                pipefail,
                 workspace_before,
             } => {
-                self.open_check = Some(self.done.len());
+                self.open_check = Some((self.done.len(), *pipefail));
                 let checks = work_checks(bare_command(command, &self.workspace));
                 self.done.push(Step {
                     command: Some(command.clone()),
@@ -253,16 +255,16 @@ impl Steps {
                 workspace_after,
                 ..
             } => {
-                if let Some(at) = self.open_check.take() {
+                if let Some((at, pipefail)) = self.open_check.take() {
                     let step = &mut self.done[at];
                     step.ended = Some(line.seq);
                     step.around.end(workspace_after.as_deref());
-                    step.check_ended(*status, *exit_code, output);
+                    step.check_ended(*status, *exit_code, output, pipefail);
                 }
             }
             // Halter died while the check ran, and nothing else ends that run.
             Entry::SessionResumed { .. } => {
-                if let Some(at) = self.open_check.take() {
+                if let Some((at, _)) = self.open_check.take() {
                     self.done[at].ended = Some(line.seq);
                     self.done[at].around.end(None);
                 }
@@ -542,19 +544,26 @@ impl Step {
 
     /// Notes how the step's command went, if it has one.
     fn command_ended(&mut self, status: ToolStatus, exit_code: Option<i32>, output: &str) {
-        self.check_ended(status, exit_code, output);
+        self.check_ended(status, exit_code, output, false);
         self.result_of_a_search(output);
     }
 
     /// Notes how the user's check went. A search in it that finds nothing fails it, as the user
-    /// asked for what it looks for.
-    fn check_ended(&mut self, status: ToolStatus, exit_code: Option<i32>, output: &str) {
+    /// asked for what it looks for. `pipefail` says whether its command ran with that.
+    fn check_ended(
+        &mut self,
+        status: ToolStatus,
+        exit_code: Option<i32>,
+        output: &str,
+        pipefail: bool,
+    ) {
         let Some(command) = &self.command else {
             return;
         };
         self.outcome = match status {
             ToolStatus::Completed => {
-                let result = |exit_code| CommandResult::new(command, exit_code, output);
+                let ran = as_run(command, pipefail);
+                let result = |exit_code| CommandResult::new(&ran, exit_code, output);
                 self.result = exit_code.map(result);
                 // Without an exit code a signal ended it.
                 self.result.map_or(Outcome::Failed, proven)

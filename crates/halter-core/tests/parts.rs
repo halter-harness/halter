@@ -919,6 +919,17 @@ fn a_run_of_the_users_check_is_a_step_that_checks_the_work() {
 }
 
 #[test]
+fn a_run_of_the_users_check_with_pipefail_proves_what_a_pipe_would_hide() {
+    for pipefail in [true, false] {
+        let mut later = check_run("make lint | tail -5", 0);
+        later[0]["pipefail"] = json!(pipefail);
+        let done = [check_run("make lint | tail -5", 2), edit("a.py"), later];
+        let left = if pipefail { vec![] } else { vec![0] };
+        assert_eq!(not_passed(&done), left, "{pipefail}");
+    }
+}
+
+#[test]
 fn reading_line_by_line_gives_the_same_steps() {
     let done = [
         around(edit("a.py"), "1", "2"),

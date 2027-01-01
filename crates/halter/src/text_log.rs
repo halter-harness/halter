@@ -1,8 +1,10 @@
 //! The plain log a person reads along with: one or a few lines of text for each recorded line.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
+use halter_core::check_command::as_run;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
@@ -74,7 +76,12 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
             output,
             exit_code,
             ..
-        } => ended(*status, *exit_code, output, ended_command(lines, line)),
+        } => ended(
+            *status,
+            *exit_code,
+            output,
+            ended_command(lines, line).as_deref(),
+        ),
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
@@ -277,7 +284,7 @@ fn set_in(text: &str) -> String {
 }
 
 /// The command whose end `line` tells, or none when it tells of something else.
-fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<&'a str> {
+fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<Cow<'a, str>> {
     let mut before = lines.iter().rev();
     match &line.entry {
         Entry::ToolCallFinished { call_id: ended, .. } => {
@@ -288,13 +295,16 @@ fn ended_command<'a>(lines: &'a [Line], line: &Line) -> Option<&'a str> {
                     input,
                     ..
                 } if call_id == ended => {
-                    Some(input["command"].as_str().filter(|_| name == "shell"))
+                    let command = input["command"].as_str().filter(|_| name == "shell");
+                    Some(command.map(Cow::Borrowed))
                 }
                 _ => None,
             })?
         }
         Entry::CheckFinished { .. } => before.find_map(|line| match &line.entry {
-            Entry::CheckStarted { command, .. } => Some(command.as_str()),
+            Entry::CheckStarted {
+                command, pipefail, ..
+            } => Some(as_run(command, *pipefail)),
             _ => None,
         }),
         _ => None,
@@ -1249,6 +1259,12 @@ mod tests {
             "status": "completed", "output": "2 passed in 0.1s", "exit_code": 0, "duration_ms": 5,
             "bytes_left_out": 0,
         });
+        let packed =
+            |pipefail| serde_json::json!({"command": "tar -x | tail", "pipefail": pipefail});
+        let silent = serde_json::json!({
+            "status": "completed", "output": "", "exit_code": 0, "duration_ms": 5,
+            "bytes_left_out": 0,
+        });
         let events = [
             command_started(1, at, "c1", "make"),
             ends(2, "c1", ""),
@@ -1260,6 +1276,10 @@ mod tests {
             line(8, at, "check_finished", checked),
             own_call_started(9, at, "c3", ("tracker__run", &asked)),
             ends(10, "c3", ""),
+            line(11, at, "check_started", packed(false)),
+            line(12, at, "check_finished", silent.clone()),
+            line(13, at, "check_started", packed(true)),
+            line(14, at, "check_finished", silent),
         ];
         let lines: Vec<Line> = events
             .into_iter()
@@ -1279,6 +1299,8 @@ mod tests {
                 ", exit code 0, 1 failed",
                 ", exit code 0, result not known",
                 ", exit code 0, 2 passed",
+                ", exit code 0",
+                ", exit code 0, result not known",
                 ", exit code 0",
             ]
         );

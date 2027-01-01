@@ -833,11 +833,19 @@ fn a_check_that_never_passes_or_cannot_start_ends_with_status_1() {
 }
 
 #[test]
-fn a_check_with_no_command_in_it_is_refused_before_anything_starts() {
-    let scratch = Scratch::new("http://localhost:9/v1");
-    let run = output(scratch.run(TASK, &["--check", "  "]));
-    assert_eq!(run.status.code(), Some(2));
-    let said = String::from_utf8(run.stderr).unwrap();
-    assert!(said.contains("it names no command"), "{said}");
-    assert!(!scratch.sessions().exists());
+fn a_check_that_tells_nothing_is_refused_before_anything_starts() {
+    for (check, why) in [
+        ("  ", "it names no command"),
+        (
+            "make test | head",
+            "it can never fail, since `head` exits with 0 whatever happens. Give `make test` instead",
+        ),
+    ] {
+        let scratch = Scratch::new("http://localhost:9/v1");
+        let run = output(scratch.run(TASK, &["--check", check]));
+        assert_eq!(run.status.code(), Some(2));
+        let said = String::from_utf8(run.stderr).unwrap();
+        assert!(said.contains(why), "{said}");
+        assert!(!scratch.sessions().exists());
+    }
 }

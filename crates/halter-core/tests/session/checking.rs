@@ -81,6 +81,15 @@ fn check_ends(lines: &[Line]) -> Vec<(ToolStatus, Option<i32>)> {
     lines.iter().filter_map(ended).collect()
 }
 
+/// Whether each run of the check had `pipefail`.
+fn pipefail_of_checks(lines: &[Line]) -> Vec<bool> {
+    let pipefail = |line: &Line| match line.entry {
+        Entry::CheckStarted { pipefail, .. } => Some(pipefail),
+        _ => None,
+    };
+    lines.iter().filter_map(pipefail).collect()
+}
+
 /// What the guards told the model.
 fn told(lines: &[Line]) -> Vec<(Guard, &str)> {
     let told = |line| match line {
@@ -299,6 +308,54 @@ async fn no_work_starts_on_a_check_that_cannot_start() {
     let not_found = (ToolStatus::Completed, Some(127));
     assert_eq!(check_ends(&ended.lines), [not_found]);
     assert_eq!(model.requests(), []);
+}
+
+/// Exits with what is in the file `code`, as a check whose output goes into a pipe.
+fn exits_with_the_code(readers: &str) -> String {
+    format!("(echo looked; exit \"$(cat code)\") | {readers}")
+}
+
+#[tokio::test]
+async fn a_failure_that_only_tail_tee_or_cat_read_goes_back_to_the_model() {
+    for readers in ["tail -1", "cat", "tee log | tail -1"] {
+        let check = exits_with_the_code(readers);
+        let scratch = Scratch::new();
+        std::fs::write(scratch.workspace().join("code"), "3").unwrap();
+        let model = ScriptedModel::new(vec![
+            done("Done."),
+            runs("call_1", "echo 0 > code"),
+            done("Fixed."),
+        ]);
+        let ended = start_checked(&scratch, &check, &clock(), &model)
+            .end()
+            .await;
+
+        assert_eq!(ended.end, EndReason::Completed, "{readers}");
+        let exit_3 = (ToolStatus::Completed, Some(3));
+        assert_eq!(check_ends(&ended.lines), [exit_3, exit_3, PASSED]);
+        let (guard, text) = told(&ended.lines)[1];
+        assert_eq!(guard, Guard::Check);
+        assert!(
+            text.contains(&format!("`{check}`")) && text.ends_with("exit code 3\nlooked\n"),
+            "{text}"
+        );
+        assert_eq!(pipefail_of_checks(&ended.lines), [true; 3]);
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_may_be_the_one_that_checks_decides_by_its_own_exit_code() {
+    for (readers, end) in [
+        ("grep -q looked", PASSED),
+        ("grep -q missed", EXIT_1),
+        ("head -1", PASSED),
+    ] {
+        let check = format!("(echo looked; exit 3) | {readers}");
+        let (ended, _, _scratch) = run_checked(&check, vec![done("Done."); 4]).await;
+
+        assert_eq!(check_ends(&ended.lines)[0], end, "{readers}");
+        assert!(!pipefail_of_checks(&ended.lines)[0], "{readers}");
+    }
 }
 
 #[tokio::test]
