@@ -282,7 +282,7 @@ mod tests {
         };
         let opened = |file: &str| {
             let folders = UserFolders::new(&home, None, &[home.join(file)]);
-            let names = vec!["builds", "builds/halter", "links", "Desktop"];
+            let names = ["builds", "builds/halter", "links", "Desktop"];
             let all = names.iter().map(|name| home.join(name)).collect();
             let opened = folders.that_can_open(all, &rules);
             let below = opened
@@ -340,7 +340,7 @@ mod tests {
         let programs = home.join("bin");
         let folders = UserFolders::new(&home, programs.to_str(), &[]);
         let opened = || {
-            let names = vec!["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
+            let names = ["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
             let all = names.iter().map(|name| home.join(name)).collect();
             let opened = folders.that_can_open(all, &rules);
             let below = opened
