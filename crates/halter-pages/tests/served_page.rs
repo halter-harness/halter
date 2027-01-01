@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use halter_pages::{document, served_page, way_in};
+use halter_pages::{document, served_app, served_page, way_in};
 use sha2::{Digest, Sha256};
 
 /// A browser runs a script only when its policy has the digest of the script's exact bytes.
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 fn the_policy_lets_the_script_of_the_page_run_and_no_other() {
     for page in [
         served_page("report", 1, "Report", "<p>Tea</p>\n"),
+        served_app("budget", 1, "Budget"),
         way_in("made-up secret", "/page/report"),
     ] {
         let (_, script) = page.html.split_once("<script>").unwrap();

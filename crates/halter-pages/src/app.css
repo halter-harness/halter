@@ -1,0 +1,33 @@
+:where(:root) {
+  color-scheme: light;
+  --ground: light-dark(#fff, #191919);
+  --ink: light-dark(#191919, #efefef);
+  --soft: light-dark(#666, #a3a3a3);
+  --line: light-dark(#d9d9d5, #3a3a3a);
+  --accent: light-dark(#1f6fc9, #6cb0f5);
+}
+:where(*) { box-sizing: border-box; }
+:where(body) {
+  margin: 0 auto;
+  max-width: 60rem;
+  padding: 2rem 1.5rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: 16px/1.5 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+:where(h1, h2, h3) { line-height: 1.25; margin: 1.5em 0 .5em; }
+:where(h1:first-child) { margin-top: 0; }
+:where(button, input, select, textarea) { font: inherit; accent-color: var(--accent); }
+:where(button, select, textarea, input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"])) {
+  padding: .4rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--ground);
+  color: var(--ink);
+}
+:where(button) { cursor: pointer; }
+:where(table) { border-collapse: collapse; }
+:where(th, td) { padding: .45rem .7rem; border-bottom: 1px solid var(--line); text-align: left; }
+:where(th) { color: var(--soft); font-weight: 600; }
+:where(code, pre, output) { font-family: ui-monospace, Menlo, Consolas, monospace; }
+:where(img, svg, canvas) { max-width: 100%; }

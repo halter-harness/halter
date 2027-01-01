@@ -327,6 +327,7 @@ mod tests {
             passed: status == ToolStatus::Completed && exit_code == Some(0),
             picture: None,
             page: None,
+            outside_source: None,
         }
     }
 
@@ -396,6 +397,7 @@ mod tests {
             bytes_left_out: 0,
             picture: None,
             page: None,
+            outside_source: None,
         };
 
         let line = command_row(
@@ -609,6 +611,7 @@ mod tests {
             ),
             picture: None,
             page: None,
+            outside_source: None,
         };
 
         let line = command_row(

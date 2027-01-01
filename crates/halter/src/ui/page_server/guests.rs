@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
+use crate::ui::page_server::Destination;
+
 /// How long an address that opens a page works.
 const CODE_LIFE: Duration = Duration::from_secs(60);
 
@@ -57,7 +59,7 @@ impl fmt::Debug for Guests {
 
 /// What a one-time code leads to.
 struct Invitation {
-    page: String,
+    to: Destination,
     ends: Duration,
     /// Whether a browser is on its way with it, as far as Halter knows.
     is_expected: bool,
@@ -126,12 +128,12 @@ impl Guests {
         &self.tab_secret
     }
 
-    /// A code that lets one browser in, once, to `page`.
-    pub(super) fn invite(&mut self, page: &str, now: Duration) -> String {
+    /// A code that lets one browser in, once, to where `to` is.
+    pub(super) fn invite(&mut self, to: &Destination, now: Duration) -> String {
         self.codes.retain(|_, invitation| invitation.ends > now);
         let code = (self.new_secret)();
         let invitation = Invitation {
-            page: page.to_owned(),
+            to: to.clone(),
             ends: now + CODE_LIFE,
             is_expected: true,
         };
@@ -139,27 +141,27 @@ impl Guests {
         code
     }
 
-    /// The page that `code` leads to, which it does only once. A tab now loads it.
-    pub(super) fn let_in(&mut self, code: &str, now: Duration) -> Option<String> {
-        let Invitation { page, ends, .. } = self.codes.remove(code)?;
+    /// Where `code` leads, which it does only once. A tab now loads the page there.
+    pub(super) fn let_in(&mut self, code: &str, now: Duration) -> Option<Destination> {
+        let Invitation { to, ends, .. } = self.codes.remove(code)?;
         if ends <= now {
             return None;
         }
-        self.told(&page, code, 0, TabState::Loading, now);
-        Some(page)
+        self.told(&to.page, code, 0, TabState::Loading, now);
+        Some(to)
     }
 
     /// Notes that no browser may come to `page` for now. One that comes late is let in all the same.
     pub(super) fn expect_nobody(&mut self, page: &str) {
         for invitation in self.codes.values_mut() {
-            invitation.is_expected &= invitation.page != page;
+            invitation.is_expected &= invitation.to.page != page;
         }
     }
 
     /// Whether a browser is on its way to `page`.
     pub(super) fn expects_one(&self, page: &str, now: Duration) -> bool {
         let mut codes = self.codes.values();
-        codes.any(|code| code.is_expected && code.page == page && code.ends > now)
+        codes.any(|code| code.is_expected && code.to.page == page && code.ends > now)
     }
 
     /// Notes what `tab` says of itself and `page`, unless it has said something since. `said` counts
@@ -208,7 +210,7 @@ mod tests {
     #[test]
     fn no_secret_is_in_the_debug_output() {
         let mut guests = Guests::new(|| "made-up-secret".to_owned());
-        guests.invite("report", Duration::ZERO);
+        guests.invite(&Destination::document("report"), Duration::ZERO);
 
         let printed = format!("{guests:?}");
 

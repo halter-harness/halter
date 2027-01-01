@@ -314,7 +314,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use halter_core::command_result::CommandResult;
-    use halter_core::shown_page::{PageOpening, ShownPage};
+    use halter_core::shown_page::{PageKind, PageOpening, ShownPage};
 
     use super::*;
     use crate::ui::state::StepEnd;
@@ -546,6 +546,7 @@ mod tests {
                     passed: false,
                     picture: None,
                     page,
+                    outside_source: None,
                 });
             }
             item
@@ -554,6 +555,7 @@ mod tests {
             page: "report-1a2b3c4d".to_owned(),
             version: 1,
             title: "December report".to_owned(),
+            kind: PageKind::Document,
             opening: PageOpening::Opened,
         };
         let shown = show(ToolStatus::Completed, Some(page));
@@ -579,6 +581,7 @@ mod tests {
                 passed: false,
                 picture: None,
                 page: None,
+                outside_source: None,
             }),
         };
         for (status, title) in [

@@ -2,9 +2,10 @@
 //!
 //! A project has a folder of its own, with `files`, where commands write the files that pages are
 //! made from, and `kept`, which only Halter writes. A page has a folder in there with three files for
-//! each version: `3.md` with the Markdown, `3.html` with what it became, and `3.json` with what a
-//! list says about it. The last is written last, and a version without it doesn't count.
+//! each version: `3.md` with the text of its file, `3.html` with what it became, and `3.json` with what
+//! a list says about it. The last is written last, and a version without it doesn't count.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_pages::{file_that_leads_to, page_file};
+use halter_pages::{app_file, file_that_leads_to, page_file};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,7 @@ use crate::disk_room::{filled, free_space};
 use crate::file_lock::FileLock;
 use crate::private_file::{make_private_folder, replace_private_file};
 use crate::sha256::sha256_hex;
+use crate::shown_page::PageKind;
 
 /// The variable that tells commands where they write the files of pages.
 pub const PAGES_VARIABLE: &str = "HALTER_PAGES";
@@ -80,8 +82,10 @@ pub struct NewVersion {
     pub source: PathBuf,
     /// Its title.
     pub title: String,
-    /// The Markdown in that file.
-    pub markdown: String,
+    /// What the page is.
+    pub kind: PageKind,
+    /// The text of that file.
+    pub text: String,
     /// What it became.
     pub content: String,
 }
@@ -113,6 +117,8 @@ pub struct KeptPage {
     pub source: String,
     /// The title of its newest version.
     pub title: String,
+    /// What it is.
+    pub kind: PageKind,
     /// When its newest version was shown.
     pub shown_at: Timestamp,
     /// The versions that are still there, from the oldest to the newest. There are none when the
@@ -152,6 +158,9 @@ pub enum NotKept {
 struct VersionNote {
     source: String,
     title: String,
+    /// A note without it is that of a document.
+    #[serde(default)]
+    kind: PageKind,
     /// A time as in `2026-12-06T10:00:00Z`.
     shown_at: String,
 }
@@ -256,9 +265,9 @@ impl PageStore {
         found(fs::read_to_string(&path)).map_err(|error| about(&path, &error))
     }
 
-    /// The Markdown that `version` of `page` was made from, or none when it is not there or was
+    /// The text of the file that `version` of `page` was made from, or none when it is not there or was
     /// removed.
-    pub fn markdown(&self, page: &str, version: u32) -> io::Result<Option<String>> {
+    pub fn text(&self, page: &str, version: u32) -> io::Result<Option<String>> {
         if !is_page_name(page) || !self.numbers(page)?.contains(&version) {
             return Ok(None);
         }
@@ -272,7 +281,11 @@ impl PageStore {
         let Some(content) = self.content(page, version)? else {
             return Ok(None);
         };
-        Ok(Some(page_file(&self.title(page, version)?, &content)))
+        let title = self.title(page, version)?;
+        Ok(Some(match self.kind(page, version)? {
+            PageKind::Document => page_file(&title, &content),
+            PageKind::App => app_file(&title, &content),
+        }))
     }
 
     /// Removes `page` with all its versions. The file that it was made from stays. A page that isn't
@@ -325,14 +338,19 @@ impl PageStore {
         self.folder.join(DELETED).join(page)
     }
 
-    /// Writes `text`, which the user wrote for `page`, to a new file of its own that only they can
-    /// read, and returns where it is. A failure leaves no part of it.
-    pub fn put_aside(&self, page: &str, text: &str) -> io::Result<PathBuf> {
+    /// Writes `text`, which the user wrote for `page` from the file at `source`, to a new file of its own
+    /// that only they can read, and returns where it is. The end of its name is that of `source`. A
+    /// failure leaves no part of it.
+    pub fn put_aside(&self, page: &str, source: &Path, text: &str) -> io::Result<PathBuf> {
         let folder = self.folder.join("unsaved");
         make_private_folder(&folder)?;
         let name = if is_page_name(page) { page } else { "page" };
+        let ending = source.extension().and_then(OsStr::to_str);
+        let ending = ending
+            .filter(|ending| is_page_name(ending))
+            .unwrap_or("txt");
         for number in 1..=u32::MAX {
-            let path = folder.join(format!("{name}-{number}.md"));
+            let path = folder.join(format!("{name}-{number}.{ending}"));
             let mut made = OpenOptions::new();
             match made.write(true).create_new(true).mode(0o600).open(&path) {
                 Ok(mut file) => {
@@ -446,6 +464,11 @@ impl PageStore {
         Ok(None)
     }
 
+    /// Whether `version` of `page` is still there.
+    pub fn has(&self, page: &str, version: u32) -> io::Result<bool> {
+        Ok(is_page_name(page) && self.size(page, version)?.is_some())
+    }
+
     /// The title of `version` of `page`, or the page's name when its note can't be read.
     pub fn title(&self, page: &str, version: u32) -> io::Result<String> {
         if !is_page_name(page) {
@@ -453,6 +476,20 @@ impl PageStore {
         }
         let note = self.note(page, version)?.and_then(Result::ok);
         Ok(note.map_or_else(|| page.to_owned(), |(note, _)| note.title))
+    }
+
+    /// What `version` of `page` is. Fails when its note can't be read, since the script of an app must
+    /// never pass for a document's text.
+    pub fn kind(&self, page: &str, version: u32) -> io::Result<PageKind> {
+        let note = if is_page_name(page) {
+            self.note(page, version)?
+        } else {
+            None
+        };
+        let gone = || "the page has no such version".to_owned();
+        let read = note.unwrap_or_else(|| Err(gone()));
+        let (note, _) = read.map_err(io::Error::other)?;
+        Ok(note.kind)
     }
 
     fn write_for_a_browser(&self, path: PathBuf, html: &str) -> io::Result<PathBuf> {
@@ -487,7 +524,7 @@ impl PageStore {
         let name = page_name(&page.source);
         let last = self.numbers(&name)?.last().copied();
         let version = last.unwrap_or(0).max(self.last_deleted(&name)?) + 1;
-        let bytes = page.markdown.len() as u64 + page.content.len() as u64;
+        let bytes = page.text.len() as u64 + page.content.len() as u64;
         if let Some(free) = (self.free_space)(&self.folder)
             && (bytes > free || filled(free, free.saturating_sub(bytes)).is_some())
         {
@@ -517,12 +554,13 @@ impl PageStore {
         let note = VersionNote {
             source: page.source.to_string_lossy().into_owned(),
             title: page.title.chars().take(LONGEST_TITLE).collect(),
+            kind: page.kind,
             shown_at: now.to_string(),
         };
         let note = serde_json::to_vec(&note).map_err(io::Error::other)?;
         // The version counts from the moment that its note is there.
         for (ending, bytes) in [
-            ("md", page.markdown.as_bytes()),
+            ("md", page.text.as_bytes()),
             ("html", page.content.as_bytes()),
             ("json", &note),
         ] {
@@ -649,6 +687,7 @@ impl PageStore {
             name,
             source: note.source,
             title: note.title,
+            kind: note.kind,
             shown_at,
             versions: shown,
             removed: newest.saturating_sub(kept),

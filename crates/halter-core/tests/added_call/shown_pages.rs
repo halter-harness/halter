@@ -2,7 +2,7 @@
 
 use halter_core::added_tool::CallEnding;
 use halter_core::event::Entry;
-use halter_core::shown_page::{PageOpening, ShownPage};
+use halter_core::shown_page::{PageKind, PageOpening, ShownPage};
 
 use crate::{Scratch, StandIn, TOKEN, answer, issue, issue_tool, results, run};
 
@@ -12,6 +12,7 @@ async fn a_credential_in_a_pages_title_is_masked_in_the_record() {
         page: "report-1a2b3c4d5e6f".to_owned(),
         version: 2,
         title: format!("Why {TOKEN} failed"),
+        kind: PageKind::App,
         opening: PageOpening::OnKey,
     };
     let runner = StandIn::answering([answer(CallEnding::Shown {
