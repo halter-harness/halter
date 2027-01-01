@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   │             [ ] Refuse a …  open
+   │             [ ] Add the n…  open
+   │             [x] Raise t…  before
+   │  Not passed python3 -…  ✗ 1 fai…
+   │  Last run   mypy src    finished
+   ╰─ Done. It took 26s and cost
+      $0.0041.
+   ┃    Type what you want done next
+   return send           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::changed_files::ToSnapshot;
+use crate::checkpoint_store::contents_at::ContentsAtPaths;
 use crate::checkpoint_store::difference::{Difference, SnapshotPair};
 use crate::checkpoint_store::serve_job::{
     CopyProgress, JobLine, SNAPSHOT_MODE, StoreJob, StorePaths,
@@ -357,6 +358,21 @@ impl StoreJobs {
     ) -> Result<Vec<String>, CheckpointFailure> {
         let job = StoreJob::Files {
             snapshot: snapshot.to_owned(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
+    /// The id of what each of `snapshots` holds at each of `paths`, none where it holds no file, and none
+    /// for a snapshot that the store no longer has. It ends within [`READ_LIMIT`].
+    pub(crate) async fn contents_at(
+        &self,
+        snapshots: &[String],
+        paths: &[WorkspacePath],
+        clock: &impl Clock,
+    ) -> Result<Vec<Option<ContentsAtPaths>>, CheckpointFailure> {
+        let job = StoreJob::ContentsAt {
+            snapshots: snapshots.to_vec(),
+            paths: paths.to_vec(),
         };
         self.read_answer(&job, clock).await
     }

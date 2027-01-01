@@ -64,6 +64,7 @@ use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::reviewer::reviewer_retired;
+use halter_core::rewind::checkbox_file::CheckboxFile;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::part_changes::PartChanges;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
@@ -140,7 +141,7 @@ use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::run_parts::{FilesOfPart, FilesOfStep, RunParts};
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep, ListOfPrompt, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Bell, OpenPages, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
@@ -389,6 +390,8 @@ pub(crate) enum Action {
     ReadPart(FilesOfPart),
     /// Read which files the command of a step changed.
     ReadStep(FilesOfStep),
+    /// Read what became of the checkboxes in a file that a prompt names.
+    ReadList(ListOfPrompt),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -1389,6 +1392,16 @@ impl State {
     ) {
         self.run_parts.step_read(of, read);
         self.keep_the_top_row();
+        self.arrange_parts();
+    }
+
+    /// Takes in what became of the checkboxes of a prompt, or none when nobody can tell or it has none.
+    pub(crate) fn list_read(
+        &mut self,
+        of: &ListOfPrompt,
+        read: Result<Option<CheckboxFile>, CheckpointFailure>,
+    ) {
+        self.run_parts.list_read(of, read);
         self.arrange_parts();
     }
 
@@ -4043,6 +4056,9 @@ impl State {
         }
         if let Some(files) = self.run_parts.files_to_read() {
             return Some(Action::ReadPart(files));
+        }
+        if let Some(list) = self.run_parts.list_to_read() {
+            return Some(Action::ReadList(list));
         }
         let near = self.rows_near_the_window();
         let shows = |seq| {

@@ -194,11 +194,15 @@ pub const SDK_VARIABLE: &str = "SDKROOT";
 impl SessionSandbox {
     /// The value a command in this sandbox gets for `name`, when it gets one that is text.
     pub(crate) fn passed_value(&self, name: &str) -> Option<String> {
-        self.environment
-            .passed
-            .iter()
-            .find(|(passed, _)| passed == name)
-            .and_then(|(_, value)| value.to_str().map(str::to_owned))
+        let value = self.passed_as_it_is(name)?;
+        value.to_str().map(str::to_owned)
+    }
+
+    /// The value of the variable `name` in the environment of commands, which may not be text.
+    fn passed_as_it_is(&self, name: &str) -> Option<&OsStr> {
+        let mut passed = self.environment.passed.iter();
+        let (_, value) = passed.find(|(passed, _)| passed == name)?;
+        Some(value)
     }
 
     /// The sandbox `program` builds for a session in `paths`, under the user's `policy`, when
@@ -727,11 +731,7 @@ impl SessionSandbox {
     }
 
     fn user_folders(&self) -> UserFolders {
-        UserFolders::new(
-            &self.home,
-            self.passed_value("PATH").as_deref(),
-            &self.relied_on,
-        )
+        UserFolders::new(&self.home, self.passed_as_it_is("PATH"), &self.relied_on)
     }
 
     /// The folders to ask the user about after a command could not write `files`, each once and without
@@ -1285,6 +1285,32 @@ mod tests {
             skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         }
+    }
+
+    #[test]
+    fn a_folder_of_programs_is_not_offered_when_another_in_the_path_is_not_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let home = std::env::temp_dir().join(format!("halter-path-bytes-{}", std::process::id()));
+        for folder in ["tools/bin", "Desktop"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let home = home.canonicalize().unwrap();
+        let mut path = home.join("tools/bin").into_os_string();
+        path.push(OsString::from_vec(b":/no-such/caf\xe9/bin".to_vec()));
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let (policy, access) = (Policy::default(), WorkspaceAccess::Writable);
+        let current = [(OsString::from("PATH"), path)];
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], current, access).unwrap();
+        let files = ["tools/bin/git", "Desktop/note"].map(|file| home.join(file));
+        let offered = sandbox.folders_to_open(&files);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(offered, [home.join("Desktop")]);
     }
 
     #[test]

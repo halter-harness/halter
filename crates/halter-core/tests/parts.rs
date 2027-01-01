@@ -1,8 +1,11 @@
 //! Tests for the parts of the work on a prompt and what the record says of each.
 
+#[path = "parts/ticks.rs"]
+mod ticks;
 #[path = "parts/titles.rs"]
 mod titles;
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use halter_core::checkpoints::CheckpointsOff;
@@ -1165,7 +1168,8 @@ fn the_last_command_is_the_newest_one_that_ran_with_every_change_made() {
             Some(LastCommand::Ran(1)),
         ),
     ] {
-        assert_eq!(last_command(&steps(&done)), last, "{done:?}");
+        let found = last_command(&steps(&done), &BTreeSet::new());
+        assert_eq!(found, last, "{done:?}");
     }
 }
 
@@ -1197,7 +1201,11 @@ fn what_only_makes_a_page_is_neither_a_change_nor_the_last_command() {
             Some(LastCommand::Ran(1)),
         ),
     ] {
-        assert_eq!(last_command(&steps(&done)), last, "{done:?}");
+        assert_eq!(
+            last_command(&steps(&done), &BTreeSet::new()),
+            last,
+            "{done:?}"
+        );
     }
 }
 
@@ -1206,14 +1214,17 @@ fn an_edit_while_the_work_is_put_away_is_a_change_and_moving_the_work_is_none() 
     let stash = || around(passes("git stash"), "1", "0");
     let pop = || around(passes("git stash pop"), "0", "1");
     let moved = [passes("pytest"), stash(), pop()];
-    assert_eq!(last_command(&steps(&moved)), Some(LastCommand::Ran(0)));
+    assert_eq!(
+        last_command(&steps(&moved), &BTreeSet::new()),
+        Some(LastCommand::Ran(0))
+    );
     let tested_without = [passes("pytest"), stash(), passes("pytest -x"), pop()];
-    let last = last_command(&steps(&tested_without));
+    let last = last_command(&steps(&tested_without), &BTreeSet::new());
     assert_eq!(last, Some(LastCommand::Ran(0)), "the work was away");
     let builds = || around(passes("python3 make.py"), "0", "2");
     for change in [edit("b.py"), builds()] {
         let done = [passes("pytest"), stash(), change, pop()];
-        let last = last_command(&steps(&done));
+        let last = last_command(&steps(&done), &BTreeSet::new());
         assert_eq!(last, Some(LastCommand::NoneAfterTheChange), "{done:?}");
     }
 }
@@ -1244,7 +1255,11 @@ fn a_change_that_was_cut_off_counts_unless_the_snapshots_show_that_nothing_chang
         } else {
             LastCommand::Ran(1)
         };
-        assert_eq!(last_command(&steps(&done)), Some(last), "{done:?}");
+        assert_eq!(
+            last_command(&steps(&done), &BTreeSet::new()),
+            Some(last),
+            "{done:?}"
+        );
     }
 }
 
@@ -1253,5 +1268,6 @@ fn an_edit_that_failed_is_no_change() {
     let mut failed_edit = edit("a.py");
     failed_edit[1]["status"] = json!("failed");
     let done = [passes("pytest"), failed_edit];
-    assert_eq!(last_command(&steps(&done)), Some(LastCommand::Ran(0)));
+    let found = last_command(&steps(&done), &BTreeSet::new());
+    assert_eq!(found, Some(LastCommand::Ran(0)));
 }

@@ -44,6 +44,8 @@ pub struct Step {
     pub(crate) was_cut_off: bool,
     /// Whether its command or the path of its edit names the folder for pages.
     names_the_pages: bool,
+    /// The line with the end of its command when that ran in the background.
+    pub(crate) job_ended: Option<u64>,
 }
 
 /// What a step does for the work.
@@ -184,7 +186,7 @@ impl Steps {
         }
         match &line.entry {
             Entry::PromptStarted { .. } => self.is_over = true,
-            Entry::JobEnded { job, ending, .. } => self.job_ended(*job, ending, so_far),
+            Entry::JobEnded { job, ending, .. } => self.job_ended(*job, ending, line.seq, so_far),
             _ if self.is_over => {}
             Entry::ToolCallStarted {
                 call_id,
@@ -307,12 +309,14 @@ impl Steps {
         step.work_was_away |= puts_work_away(command, &self.workspace);
     }
 
-    /// Notes how the job with the number `job` ended, when a step of this prompt started it.
-    fn job_ended(&mut self, job: u32, ending: &JobEnding, so_far: &[&Line]) {
+    /// Notes how the job with the number `job` ended in the line `seq`, when a step of this prompt
+    /// started it.
+    fn job_ended(&mut self, job: u32, ending: &JobEnding, seq: u64, so_far: &[&Line]) {
         let Some(ended) = self.jobs.get_mut(&job) else {
             return;
         };
         let step = &mut self.done[ended.step];
+        step.job_ended = Some(seq);
         if let JobEnding::Exited {
             exit_code: Some(exit_code),
             ..
@@ -444,6 +448,7 @@ impl Step {
             work_was_away: false,
             was_cut_off: false,
             names_the_pages: false,
+            job_ended: None,
         }
     }
 
@@ -549,6 +554,12 @@ impl Step {
     pub(crate) fn is_test_run(&self) -> bool {
         self.checks().iter().any(|check| check.is_test_program)
             || self.result.is_some_and(|result| result.tests.is_some())
+    }
+
+    /// Whether how its command went was known before the line `seq`.
+    pub(crate) fn has_ended_before(&self, seq: u64) -> bool {
+        let has_ended = self.result.is_some() || self.outcome == Outcome::Failed;
+        has_ended && self.job_ended.or(self.ended).is_some_and(|end| end < seq)
     }
 
     /// Whether it proves that tests passed.
