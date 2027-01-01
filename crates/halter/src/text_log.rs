@@ -76,12 +76,7 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
             output,
             exit_code,
             ..
-        } => ended(
-            *status,
-            *exit_code,
-            output,
-            ended_command(lines, line).as_deref(),
-        ),
+        } => ended(*status, *exit_code, output, ended_command(lines, line)),
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
@@ -316,10 +311,10 @@ fn ended(
     status: ToolStatus,
     exit_code: Option<i32>,
     output: &str,
-    command: Option<&str>,
+    command: Option<Cow<'_, str>>,
 ) -> String {
     let code = exit_code.map_or_else(String::new, |code| {
-        let result = command.map(|command| CommandResult::new(command, code, output));
+        let result = command.map(|command| CommandResult::new(&command, code, output));
         let besides = result.map_or_else(String::new, |result| beside_exit_code(&result));
         format!(", exit code {code}{besides}")
     });
