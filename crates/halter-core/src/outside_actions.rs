@@ -10,8 +10,10 @@ use crate::extensions::OfferedServer;
 use crate::job_ending::JobEnding;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
+use crate::page_store::PAGES_VARIABLE;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
 use crate::sandbox_setting::SandboxSetting;
+use crate::show_tool::SHOW;
 use crate::tool_call::{Checked, check};
 use crate::tool_findings::never_sent;
 use crate::tool_word::ToolWord;
@@ -30,7 +32,8 @@ pub(crate) struct OutsideReach {
     pub(crate) actions: Vec<OutsideAction>,
     /// The calls to MCP servers that may have changed something, in the record's order.
     pub(crate) outside_calls: Vec<OutsideCall>,
-    /// The folders outside the workspace that the commands could write to, sorted.
+    /// The folders outside the workspace that the commands could write to, sorted. The project's folder
+    /// for pages is one of them only when a call named it, since nothing gets there by chance.
     pub(crate) folders: Vec<String>,
     /// Those of `folders` that are Halter's own: the session's temporary folder, which goes when
     /// the session is closed, and the project's cache.
@@ -90,6 +93,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     continue;
                 }
                 reach.calls += 1;
+                add_pages(&mut reach, boundary, session, (name, input));
                 if let Checked::Shell {
                     command, grants, ..
                 } = check(name, input)
@@ -464,6 +468,23 @@ fn add_command(
     add_reach(reach, boundary, workspace, session);
 }
 
+/// Adds the project's folder for pages when the call `name` with this `input` names it.
+fn add_pages(
+    reach: &mut OutsideReach,
+    boundary: Option<&Boundary>,
+    session: &str,
+    (name, input): (&str, &serde_json::Value),
+) {
+    let pages = boundary.and_then(|boundary| boundary.pages_folder(session));
+    let Some(pages) = pages.filter(|pages| !reach.folders.contains(pages)) else {
+        return;
+    };
+    let input = input.to_string();
+    if name == SHOW || input.contains(PAGES_VARIABLE) || input.contains(pages.as_str()) {
+        reach.folders.push(pages.clone());
+    }
+}
+
 /// Adds the folders outside the workspace that commands of the session with the id `session`
 /// could write to, and whether Halter's proxy counted the hosts they reached.
 fn add_reach(
@@ -475,9 +496,11 @@ fn add_reach(
     reach.network_known &= goes_through_the_proxy(boundary);
     let writable = boundary.map_or(&[][..], |boundary| &boundary.writable);
     let halter_home = boundary.and_then(|boundary| boundary.halter_home(session));
+    let pages = boundary.and_then(|boundary| boundary.pages_folder(session));
     for folder in writable {
         let path = Path::new(folder);
-        if path.starts_with(workspace) || reach.folders.contains(folder) {
+        let is_known = path.starts_with(workspace) || reach.folders.contains(folder);
+        if is_known || pages == Some(folder) {
             continue;
         }
         reach.folders.push(folder.clone());
@@ -633,6 +656,33 @@ mod tests {
         ];
         assert_eq!(reach.own_folders, own);
         assert_eq!(reach.folders, [own[1], own[0], "/var/cache"]);
+    }
+
+    #[test]
+    fn the_folder_for_pages_counts_once_a_call_names_it() {
+        let pages = "/home/someone/.halter/pages/project/files";
+        let folders = |name: &str, input: Value| {
+            let mut call = started("c1", &input);
+            call["name"] = json!(name);
+            let mut lines = record(vec![call, finished("c1", "completed", &[])]);
+            let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+                panic!("line 0 starts the session");
+            };
+            let boundary = manifest.boundary.as_mut().unwrap();
+            boundary.writable.push(pages.to_owned());
+            let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+            assert!(!reach.own_folders.contains(&pages.to_owned()));
+            reach.folders.contains(&pages.to_owned())
+        };
+        let edit = |path: String| json!({"path": path, "old_text": "", "new_text": "a"});
+        assert!(folders("show", json!({"path": "report.md"})));
+        assert!(folders(
+            "shell",
+            json!({"command": "ls > \"$HALTER_PAGES/a.md\""})
+        ));
+        assert!(folders("edit", edit(format!("{pages}/a.md"))));
+        assert!(!folders("shell", json!({"command": "ls"})));
+        assert!(!folders("edit", edit("a.md".to_owned())));
     }
 
     /// A line 0 or a resume's servers: GitHub's tools with the user's word on each.

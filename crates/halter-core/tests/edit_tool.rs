@@ -584,3 +584,15 @@ fn a_step_by_step_edit_writes_nothing_when_only_the_after_hash_differs() {
     assert!(matches!(reply, EditReply::Refused { .. }), "{reply:?}");
     assert_eq!(scratch.read("src/dates.py"), DATES);
 }
+
+#[test]
+fn a_path_that_starts_with_a_variable_makes_no_folder_of_that_name() {
+    let scratch = Scratch::new();
+    for path in ["$HALTER_PAGES/a.md", "${HALTER_OUTPUTS}/a.md"] {
+        let error = plan(&scratch, &input(path, "", "words")).unwrap_err();
+        let start = format!("{path} starts with a variable, which this tool doesn't know.");
+        assert!(error.starts_with(&start), "{error}");
+    }
+    // Any other name with a dollar is a name.
+    assert!(plan(&scratch, &input("$notes/a.md", "", "words")).is_ok());
+}

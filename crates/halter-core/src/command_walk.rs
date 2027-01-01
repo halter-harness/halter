@@ -1,6 +1,9 @@
 //! Parses a shell command and finds every program it starts: in pipes and lists, subshells,
 //! substitutions, loop and condition bodies, behind wrappers, and in scripts written for a shell.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use brush_parser::ast::{
     AndOrList, Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand,
     CompoundList, CompoundListItem, ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget,
@@ -9,6 +12,9 @@ use brush_parser::ast::{
 use brush_parser::{Parser, ParserOptions, Token};
 
 use crate::approval::UnreadableReason;
+use crate::git_settings::{
+    StartedByGit, is_read_by_git, started_by_arguments, started_by_variables,
+};
 use crate::project_runner::started_program;
 use crate::shell_invocation::{CallInput, ShellScript, shell_script};
 use crate::shell_word::{read_expanding_text, read_word};
@@ -29,6 +35,16 @@ const MOST_OPENING_TOKENS: usize = 200;
 /// it in its last lines.
 const PROGRAMS_THAT_KEEP_THE_END: [&str; 3] = ["cat", "tail", "tee"];
 
+/// The bash commands that set the variables they are given, also as in `export "NAME=value"`.
+const SET_VARIABLES: [&str; 5] = ["declare", "export", "local", "readonly", "typeset"];
+
+/// The most variables one git can be given by what starts it. Each git is read with all of them.
+const MOST_VARIABLES_OF_A_GIT: usize = 1_000;
+
+/// The most texts walked because Git starts them. One text counts again for a git with other variables,
+/// and a text can set a variable for a git of its own. A real command has one or two.
+const MOST_TEXTS_OF_GIT: usize = 64;
+
 /// One simple command: the program it really starts, after the wrappers in front of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Call {
@@ -42,6 +58,9 @@ pub(crate) struct Call {
     pub(crate) wildcard_starts: Vec<String>,
     /// Variables set for it alone, as in `PGHOST=db psql`.
     pub(crate) assignments: Vec<(String, Word)>,
+    /// Variables set for the programs that start it, outermost first, as for `psql` in
+    /// `PGHOST=db bash -c psql`. What runs before it may have set them anew.
+    pub(crate) passed_on: Vec<Arc<Vec<(String, Word)>>>,
     /// Where its standard input comes from.
     pub(crate) input: CallInput,
     /// Whether a pipe drops its exit code, as it does before its last part without `pipefail`.
@@ -71,10 +90,18 @@ pub(crate) enum WhenItFails {
 pub(crate) struct Walk {
     /// The programs it starts, in the order they appear.
     pub(crate) calls: Vec<Call>,
-    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`.
+    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`, or for a function of
+    /// its own, whose programs may stand anywhere.
     pub(crate) set_variables: Vec<(String, Word)>,
+    /// Whether it sets a variable whose name bash builds at run time, as in `export "$NAME=value"`.
+    sets_a_built_name: bool,
+    /// The functions it writes.
+    functions: Vec<String>,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
+    /// Whether a part of it can be left out though all that ran worked, as after `||` and in a loop or a
+    /// condition.
+    pub(crate) can_leave_parts_out: bool,
     /// Whether `pipefail` is set where the walk is.
     pipefail: bool,
 }
@@ -98,6 +125,8 @@ pub(crate) fn walk_command(command: &str) -> Walk {
             .spawn_scoped(scope, || {
                 let mut walk = Walk::default();
                 walk.walk_text(command, 0);
+                walk.share_what_functions_get(0);
+                walk.walk_what_git_starts();
                 walk
             });
         match walker {
@@ -111,6 +140,116 @@ impl Walk {
     fn mark(&mut self, reason: UnreadableReason) {
         if !self.unreadable.contains(&reason) {
             self.unreadable.push(reason);
+        }
+    }
+
+    /// Counts the variables set for a call of a function, among the calls from the one at `first` on, as
+    /// set for the whole command. It comes after the walk of a text, since a function may call one that is
+    /// written later.
+    fn share_what_functions_get(&mut self, first: usize) {
+        let functions: BTreeSet<&str> = self.functions.iter().map(String::as_str).collect();
+        let mut shared = BTreeSet::new();
+        for call in &self.calls[first..] {
+            let name = call.words.first().and_then(Option::as_deref);
+            if name.is_some_and(|name| functions.contains(name)) {
+                // Many calls can have been passed the same variables.
+                let new = call
+                    .passed_on
+                    .iter()
+                    .filter(|set| shared.insert(Arc::as_ptr(set)));
+                let variables = new.flat_map(|set| set.iter()).chain(&call.assignments);
+                self.set_variables.extend(variables.cloned());
+            }
+        }
+    }
+
+    /// Notes that the calls from the one at `first` on get the variables of the program that starts them.
+    fn pass_on(&mut self, first: usize, variables: &[Arc<Vec<(String, Word)>>]) {
+        for call in &mut self.calls[first..] {
+            call.passed_on.splice(0..0, variables.iter().cloned());
+        }
+    }
+
+    /// Puts the calls from the one at `first` on before the one at `to`.
+    fn move_calls(&mut self, first: usize, to: usize) {
+        let moved = self.calls.split_off(first);
+        for call in &mut self.calls {
+            if let WhenItFails::AnotherRuns(next) = &mut call.when_it_fails
+                && *next >= to
+            {
+                *next += moved.len();
+            }
+        }
+        self.calls.splice(to..to, moved);
+    }
+
+    /// Walks the programs that settings and variables have Git start. It comes last, since a
+    /// function's git also gets a variable that is set after the function was written. Each text is
+    /// walked once with the same variables, so one that starts another git with itself comes to an end.
+    fn walk_what_git_starts(&mut self) {
+        let for_git = |variables: &[(String, Word)]| -> Vec<(String, Word)> {
+            let mut kept = variables.to_vec();
+            kept.retain(|(name, _)| is_read_by_git(name));
+            kept
+        };
+        let mut walked = BTreeSet::new();
+        let mut shared = Vec::new();
+        let mut read_shared = None;
+        // The programs in shared variables are read once for each set of variables a git is given.
+        let mut read_shared_for = BTreeSet::new();
+        let mut at = 0;
+        while let Some(call) = self.calls.get(at) {
+            at += 1;
+            let Some((Some(program), arguments)) = call.words.split_first() else {
+                continue;
+            };
+            if program_name(program) != "git" {
+                continue;
+            }
+            let count = call.passed_on.iter().map(|set| set.len()).sum::<usize>();
+            if count + call.assignments.len() > MOST_VARIABLES_OF_A_GIT {
+                self.mark(UnreadableReason::RunsBuiltText);
+                continue;
+            }
+            let mut started = started_by_arguments(arguments);
+            if self.sets_a_built_name {
+                // It may be one that names a program for Git.
+                started.push(StartedByGit::Hidden);
+            }
+            let mut passed_on = call.passed_on.clone();
+            if !call.assignments.is_empty() {
+                passed_on.push(Arc::new(call.assignments.clone()));
+            }
+            // The text of a setting can set more variables.
+            let own: Vec<(String, Word)> = passed_on.iter().flat_map(|set| for_git(set)).collect();
+            if read_shared != Some(self.set_variables.len()) {
+                read_shared = Some(self.set_variables.len());
+                shared = for_git(&self.set_variables);
+                read_shared_for.clear();
+            }
+            let set_for_it: BTreeSet<(String, Word)> = passed_on
+                .iter()
+                .flat_map(|set| set.iter().cloned())
+                .collect();
+            if read_shared_for.insert(set_for_it.clone()) {
+                started.extend(started_by_variables(&[shared.as_slice(), &own].concat()));
+            }
+            for started in started {
+                match started {
+                    StartedByGit::Hidden => self.mark(UnreadableReason::RunsBuiltText),
+                    StartedByGit::Text(text) => {
+                        if walked.len() == MOST_TEXTS_OF_GIT {
+                            self.mark(UnreadableReason::RunsBuiltText);
+                        } else if walked.insert((text.clone(), set_for_it.clone())) {
+                            let first = self.calls.len();
+                            self.walk_text_apart(&text, 1);
+                            self.share_what_functions_get(first);
+                            self.pass_on(first, &passed_on);
+                            self.move_calls(first, at);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -195,6 +334,7 @@ impl Walk {
         let mut surely_pipefail = None;
         for (operator, pipeline) in list {
             if matches!(operator, PipelineOperator::Or) {
+                self.can_leave_parts_out = true;
                 let next = self.calls.len();
                 for call in &mut self.calls[after_the_last_or..] {
                     if call.when_it_fails == WhenItFails::CommandFails {
@@ -272,6 +412,7 @@ impl Walk {
                     self.walk_redirect(redirect, &mut input, level);
                 }
                 let (first, pipefail) = (self.calls.len(), self.pipefail);
+                self.functions.push(function.fname.value.clone());
                 self.walk_compound(&function.body.0, &input, level);
                 self.can_go_unseen(first);
                 for call in &mut self.calls[first..] {
@@ -284,6 +425,10 @@ impl Walk {
 
     fn walk_compound(&mut self, compound: &CompoundCommand, input: &CallInput, level: usize) {
         let pipefail = self.pipefail;
+        self.can_leave_parts_out |= !matches!(
+            compound,
+            CompoundCommand::BraceGroup(_) | CompoundCommand::Subshell(_)
+        );
         match compound {
             CompoundCommand::Arithmetic(arithmetic) => {
                 self.walk_expanding_text(&arithmetic.expr.value, level);
@@ -379,11 +524,14 @@ impl Walk {
             return;
         };
         let mut words = vec![self.read(&name.value, level)];
+        let mut plain_words = Vec::new();
         let mut wildcard_starts = Vec::new();
         for item in simple.suffix.iter().flat_map(|suffix| &suffix.0) {
             match item {
                 CommandPrefixOrSuffixItem::Word(word) => {
-                    words.push(self.read(&word.value, level));
+                    let read = self.read(&word.value, level);
+                    plain_words.push((word.value.as_str(), read.clone()));
+                    words.push(read);
                     wildcard_starts.extend(wildcard_start(&word.value));
                 }
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
@@ -394,6 +542,11 @@ impl Walk {
                     words.push(self.read(&word.value, level));
                 }
                 other => self.walk_item(other, &mut input, level),
+            }
+        }
+        if sets_variables(&words) {
+            for (raw, read) in plain_words {
+                self.set_from_word(raw, read.as_deref());
             }
         }
         let first = self.calls.len();
@@ -407,6 +560,23 @@ impl Walk {
                 _ => None,
             }),
         );
+    }
+
+    /// Sets the variable in a word such as `"NAME=value"`, whose quotes keep the parser from taking it
+    /// for an assignment.
+    fn set_from_word(&mut self, raw: &str, read: Option<&str>) {
+        let unquoted = raw.replace(['"', '\'', '\\'], "");
+        let (name, value) = match read.unwrap_or(&unquoted).split_once('=') {
+            // `NAME+=more` adds to a value that is not known here.
+            Some((name, _)) if name.ends_with('+') => (name.trim_end_matches('+'), None),
+            Some((name, value)) => (name, read.is_some().then(|| value.to_owned())),
+            None => ("", None),
+        };
+        if is_variable_name(name) {
+            self.set_variables.push((name.to_owned(), value));
+        } else if read.is_none() {
+            self.sets_a_built_name = true;
+        }
     }
 
     fn add_call(
@@ -442,6 +612,7 @@ impl Walk {
         if matches!(program, Some("eval" | "source" | ".")) {
             self.mark(UnreadableReason::RunsBuiltText);
         }
+        let first = self.calls.len();
         if program == Some("eval") {
             let written: Option<Vec<&str>> = words[1..].iter().map(Option::as_deref).collect();
             if let Some(written) = written {
@@ -464,11 +635,15 @@ impl Walk {
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
             Some(ShellScript::None) | None => {}
         }
+        if self.calls.len() > first && !assignments.is_empty() {
+            self.pass_on(first, &[Arc::new(assignments.clone())]);
+        }
         self.calls.push(Call {
             words,
             wrapped: found.wrapped,
             wildcard_starts,
             assignments,
+            passed_on: Vec::new(),
             input,
             exit_code_is_dropped: false,
             may_hide_its_failure: false,
@@ -558,7 +733,11 @@ impl Walk {
 
     fn read_assignment(&mut self, assignment: &Assignment, level: usize) -> Word {
         match &assignment.value {
-            AssignmentValue::Scalar(word) => self.read(&word.value, level),
+            AssignmentValue::Scalar(word) => {
+                let value = self.read(&word.value, level);
+                // `NAME+=more` adds to a value that is not known here.
+                value.filter(|_| !assignment.append)
+            }
             AssignmentValue::Array(elements) => {
                 for (key, value) in elements {
                     if let Some(key) = key {
@@ -625,6 +804,22 @@ fn wildcard_start(raw: &str) -> Option<String> {
     read_word(raw.strip_suffix('*')?).ok()?.text
 }
 
+/// Whether these words run a bash command that sets variables, also behind `builtin` and `command`.
+fn sets_variables(words: &[Word]) -> bool {
+    let command = words.iter().map(Option::as_deref).find(|word| {
+        word.is_none_or(|word| !["builtin", "command"].contains(&word) && !word.starts_with('-'))
+    });
+    matches!(command, Some(Some(name)) if SET_VARIABLES.contains(&name))
+}
+
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .chars()
+            .all(|letter| letter == '_' || letter.is_ascii_alphanumeric())
+}
+
 fn assignment_name(assignment: &Assignment) -> String {
     match &assignment.name {
         brush_parser::ast::AssignmentName::VariableName(name)
@@ -682,6 +877,23 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn what_runs_after_a_failure_is_known_where_git_starts_programs_in_between() {
+        let walk = walk_command("git -c core.pager=p log && a || c");
+        let programs = |calls: &[Call]| -> Vec<Word> {
+            calls.iter().map(|call| call.words[0].clone()).collect()
+        };
+        assert_eq!(
+            programs(&walk.calls),
+            ["git", "p", "a", "c"].map(|name| Some(name.to_owned()))
+        );
+        assert_eq!(walk.calls[0].when_it_fails, WhenItFails::AnotherRuns(3));
+        assert_eq!(walk.calls[2].when_it_fails, WhenItFails::AnotherRuns(3));
+        // One that ran before has not moved.
+        let walk = walk_command("a || git -c core.pager=p log");
+        assert_eq!(walk.calls[0].when_it_fails, WhenItFails::AnotherRuns(1));
     }
 
     #[test]

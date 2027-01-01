@@ -76,6 +76,7 @@ fn call(id: &str) -> Block {
 
 fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
     Entry::ToolCallFinished {
+        page: None,
         call_id: call_id.to_owned(),
         status,
         output: output.to_owned(),

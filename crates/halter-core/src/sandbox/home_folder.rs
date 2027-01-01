@@ -124,6 +124,7 @@ mod tests {
         /// Rules that hide `hidden` in this folder and let commands write its folder `work`.
         fn hiding(&self, hidden: &[&str]) -> FileRules {
             FileRules {
+                pages: None,
                 workspace: self.0.join("work"),
                 workspace_access: WorkspaceAccess::Writable,
                 temp: self.0.join(".halter/temp"),

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use halter_core::advisor::ASK_ADVISOR;
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::explorer::EXPLORE;
@@ -39,6 +40,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::request_estimate::conversation_tokens;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::part_changes::PartChanges;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -90,13 +92,16 @@ use crate::ui::file_differences::difference_lines;
 use crate::ui::file_list::ListedFile;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
-use crate::ui::item_lines::{conversation_lines, dollars, token_count};
+use crate::ui::item_lines::{ItemLook, dollars, token_count};
 use crate::ui::item_lines::{cost_of, plain};
+use crate::ui::items::Items;
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::mode_switch::{switch_mode, who_answers_now};
 use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
+use crate::ui::run_parts::FilesOfPart;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::api_keys::{KeyUse, KeyUser};
@@ -108,7 +113,7 @@ use crate::ui::settings_page::{
     words_for_the_search,
 };
 use crate::ui::state::{
-    Action, Activity, Focus, Item, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+    Action, Activity, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
 };
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings, with_home_as_tilde};
@@ -194,7 +199,14 @@ pub(crate) enum News {
         taken: Result<Taken, String>,
     },
     /// A picture was opened in the user's viewer, or the user is told this.
-    PictureOpened(Result<(), String>),
+    Opened(Result<(), String>),
+    /// Which files a part of the work changed was read.
+    PartRead {
+        /// The part.
+        of: FilesOfPart,
+        /// What it changed, or none when nobody can tell.
+        read: Result<Option<PartChanges>, CheckpointFailure>,
+    },
     /// The project is on this branch now, or on none.
     BranchSwitched(Option<String>),
 }
@@ -248,8 +260,9 @@ pub(crate) fn run_screen(
                         News::PictureTaken { arrival, taken } => {
                             state.picture_taken(arrival, taken);
                         }
-                        News::PictureOpened(Ok(())) => {}
-                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
+                        News::Opened(Ok(())) => {}
+                        News::Opened(Err(why)) => state.not_opened(why),
+                        News::PartRead { of, read } => state.part_read(&of, &read),
                         News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;
@@ -406,6 +419,10 @@ fn do_screen_action(
         ScreenAction::Settings(ask) => {
             settings_action(screen, state, facts, handover, clock, actions, ask)?;
         }
+        ScreenAction::SwitchMode => {
+            let in_force = in_force_now(state, facts, handover);
+            ask_the_session(actions, switch_mode(state, &in_force));
+        }
         ScreenAction::Sessions => {
             if let Some(session_id) = pick_session(screen, state, facts, handover, clock)? {
                 ask_the_session(actions, state.open_session(session_id));
@@ -455,18 +472,23 @@ fn settings_action(
 /// pager is for reading all of it, so it is in the full view.
 fn whole_conversation(
     state: &State,
-    items: &[Item],
+    items: &Items,
     activity: Activity,
     now: Timestamp,
     width: usize,
 ) -> String {
     let theme = state.colours();
-    let everything = Layout {
-        view: View::Full,
-        spacing: Spacing::Roomy,
-        picture_hint: None,
+    let everything = ItemLook {
+        width,
+        layout: Layout {
+            view: View::Full,
+            spacing: Spacing::Roomy,
+            picture_hint: None,
+            page_key: None,
+        },
+        theme,
     };
-    let lines = conversation_lines(items, activity, now, width, everything, &theme);
+    let lines = items.whole_lines(activity, now, &everything);
     state.glyphs.text(ansi_text(&lines, &theme))
 }
 
@@ -908,7 +930,10 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = settings.change_here(&shown, &change, in_force.reviewer.as_ref(), clock);
+            // The one that the session began with answers again whenever it is opened anew.
+            let began_with = facts.in_force.answering_reviewer();
+            let reviewer = in_force.answering_reviewer().or(began_with);
+            let answer = settings.change_here(&shown, &change, reviewer, clock);
             (said, changed, policy) =
                 after_a_change(&change, answer, state, facts, handover).into_parts();
             in_force = in_force_now(state, facts, handover);
@@ -2085,6 +2110,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
         in_force.skills.retain(|skill| skill.skill.name != *name);
         in_force.skills.push(switched.clone());
     }
+    in_force.when_asked = who_answers_now(state, &in_force);
     in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {

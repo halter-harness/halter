@@ -710,6 +710,7 @@ mod tests {
 
     fn rules() -> FileRules {
         FileRules {
+            pages: None,
             workspace: PathBuf::from("/nonexistent/work"),
             workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/nonexistent/temp"),

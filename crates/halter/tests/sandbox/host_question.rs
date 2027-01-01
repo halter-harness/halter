@@ -37,6 +37,7 @@ use halter_core::session::{
 };
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
+use halter_core::used_words::WordsCount;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::sync::mpsc::Receiver;
@@ -94,10 +95,12 @@ impl Scratch {
         let halter_home = self.0.join("halter");
         let temp = halter_home.join("temp").join(SESSION);
         let cache = halter_home.join("cache/work");
-        for folder in [&temp, &cache] {
+        let pages = halter_home.join("pages/work/files");
+        for folder in [&temp, &cache, &pages] {
             fs::create_dir_all(folder).expect("Halter's home is writable");
         }
         let paths = SessionPaths {
+            pages: Some(pages),
             workspace: self.0.join("work"),
             temp,
             cache,
@@ -121,6 +124,7 @@ impl Scratch {
 
     pub(crate) fn setup(&self, policy: Policy) -> SessionSetup<ManualClock> {
         SessionSetup {
+            refuses_unreadable: false,
             profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
             workspace: self.0.join("work"),
             limits: limits(),
@@ -321,25 +325,18 @@ fn decisions(lines: &[Line]) -> Vec<(Decision, DecidedBy)> {
 }
 
 /// Runs a session at the terminal whose `calls` ask for `localhost:port` one after the other,
-/// answers each question about them with `answer`, and closes the session. An allowed host is
-/// asked about once, and a refused one again for every call.
+/// answers the one question about it with `answer`, and closes the session.
 async fn fetch_answering(scratch: &Scratch, port: u16, calls: &[&str], answer: Decision) {
     let fetches = calls.iter().map(|id| fetch(id, port));
     let model = ScriptedModel::new(fetches.chain([done()]).collect());
     let mut session =
         open(scratch.setup(Policy::default()), model, None).expect("the session opens");
     send(&session, Command::Message("fetch the page".to_owned())).await;
-    let asked_about = match answer {
-        Decision::Allowed => &calls[..1],
-        Decision::Refused => calls,
-    };
-    for &call in asked_about {
-        let (call_id, hosts) = next_host_question(&mut session.events).await;
-        assert_eq!(call_id, call);
-        assert_eq!(hosts, [format!("localhost:{port}")]);
-        let decision = answer;
-        send(&session, Command::Decide { call_id, decision }).await;
-    }
+    let (call_id, hosts) = next_host_question(&mut session.events).await;
+    assert_eq!(call_id, calls[0]);
+    assert_eq!(hosts, [format!("localhost:{port}")]);
+    let decision = answer;
+    send(&session, Command::Decide { call_id, decision }).await;
     assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
     send(&session, Command::Close).await;
     session.finish().await.expect("the session ends cleanly");
@@ -406,7 +403,8 @@ async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_com
         let model = ScriptedModel::new(script.collect());
         let mut session = open(setup, model, None).expect("the session opens");
 
-        for asked in [true, false, true] {
+        // The no to the first question still counts once the host is off the list again.
+        for asked in [true, false, false] {
             send(&session, Command::Message("fetch the page".to_owned())).await;
             if asked {
                 let (call_id, _) = next_host_question(&mut session.events).await;
@@ -600,24 +598,24 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
 }
 
 #[tokio::test]
-async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
+async fn a_host_the_person_refused_is_not_asked_about_again() {
     while_it_goes_on(async {
         let scratch = Scratch::new();
 
         fetch_answering(&scratch, port(), &["call_1", "call_2"], Decision::Refused).await;
 
         let lines = scratch.lines();
-        for (output, refused) in results(&lines) {
+        let results = results(&lines);
+        for (output, refused) in &results {
             assert!(!output.contains("The user then allowed"), "{output}");
-            assert_eq!(refused, Some(HostRefusal::NotAllowed));
+            assert_eq!(*refused, Some(HostRefusal::NotAllowed));
         }
+        let says_why = |(output, _): &(String, _)| output.contains("The user already said no to");
         assert_eq!(
-            decisions(&lines),
-            [
-                (Decision::Refused, DecidedBy::Person),
-                (Decision::Refused, DecidedBy::Person)
-            ]
+            results.iter().map(says_why).collect::<Vec<_>>(),
+            [false, true]
         );
+        assert_eq!(decisions(&lines), [(Decision::Refused, DecidedBy::Person)]);
     })
     .await;
 }
@@ -773,6 +771,7 @@ pub(crate) fn resume_setup(
     when_asked: WhenAsked,
 ) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits: limits(),
         halter: build(),
         clock: clock(),
@@ -987,6 +986,7 @@ pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, 
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         fallback: Fallback::Person,
         send_files: true,
+        words_count: WordsCount::Always,
     };
     (reviewer, reviewer_model)
 }
@@ -1017,6 +1017,43 @@ fn reviewed(
 pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
     let (call_id, _) = next_host_question(&mut session.events).await;
     send(session, Command::Decide { call_id, decision }).await;
+}
+
+#[tokio::test]
+async fn a_reviewer_is_told_the_public_hosts_in_a_session_that_opens_again() {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let policy = Policy {
+            rules: vec![SourcedRule {
+                rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+                from: scratch.0.join("halter/policy.toml"),
+            }],
+            public_hosts: vec!["uploads.example".to_owned()],
+            ..Policy::default()
+        };
+        let first = open(
+            scratch.setup(policy.clone()),
+            ScriptedModel::new(vec![]),
+            None,
+        );
+        let first = first.expect("the session opens");
+        send(&first, Command::Close).await;
+        first.finish().await.expect("the session ends cleanly");
+
+        let (reviewer, reviewer_model) = allowing_reviewer(&scratch);
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+        let setup = resume_setup(&scratch, policy, WhenAsked::Review);
+        let model = ScriptedModel::new(vec![gated("call_1"), done()]);
+        let mut session = reopen(stopped, setup, model, Some(reviewer)).expect("it opens again");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(asked.contains("uploads.example"), "{asked}");
+    })
+    .await;
 }
 
 #[tokio::test]

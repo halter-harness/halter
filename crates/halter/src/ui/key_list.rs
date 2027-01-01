@@ -45,6 +45,10 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 ),
                 ("tab".to_owned(), "complete a command or a file's name"),
                 (
+                    keys.switch_mode.to_owned(),
+                    "switch between ask and allow mode",
+                ),
+                (
                     format!("{} {}", keys.escape, keys.escape),
                     "rewind, if nothing is typed",
                 ),
@@ -67,7 +71,7 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Reading",
             keys: vec![
-                (keys.view.to_owned(), "show more or less of each step"),
+                (keys.view.to_owned(), "show more or less of the work"),
                 ("▸".to_owned(), "click to open or close just that step"),
                 (keys.wheel.to_owned(), "scroll"),
                 (keys.page.to_owned(), "scroll by a page"),
@@ -75,7 +79,10 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.pager.to_owned(), "open the conversation in your pager"),
                 (keys.send.to_owned(), "read the digest, if nothing is typed"),
                 (keys.copy.to_owned(), "copy the latest reply"),
-                (keys.open_picture.to_owned(), "open the newest picture"),
+                (
+                    keys.open_picture.to_owned(),
+                    "open the newest picture or page",
+                ),
                 ("drag".to_owned(), "select and copy text"),
                 ("⧉".to_owned(), "click it to copy the text beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),

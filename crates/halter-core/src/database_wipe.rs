@@ -145,6 +145,11 @@ const MONGOSH_RECONNECT_MARKS: &[&str] = &[
     "process",
 ];
 
+/// The options of the database client `program` that take a value.
+pub(crate) fn client_options(program: &str) -> ValueOptions {
+    database_client(program).options
+}
+
 fn database_client(program: &str) -> DatabaseClient {
     match program {
         "psql" | "dropdb" => DatabaseClient {

@@ -37,6 +37,10 @@ pub(crate) const RUN_TEST: &str = "python3 tests/test_dates.py";
 /// The made-up key the profile's variable holds.
 pub(crate) const KEY: &str = "example-key-not-real";
 
+/// What the user's settings for the screen hold. A title that the model writes takes a request of its
+/// own, so only tests about these titles ask for them.
+pub(crate) const TITLES_BY_HALTER: &str = "step_titles = \"file names\"\n";
+
 pub(crate) struct Scratch(PathBuf);
 
 /// The start of each scratch folder's name.
@@ -67,7 +71,6 @@ impl Scratch {
     pub(crate) fn new(base_url: &str) -> Scratch {
         let scratch = Scratch::with_checkpoints(base_url);
         let policy = scratch.path().join("home/.halter/policy.toml");
-        fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
         fs::write(policy, "[checkpoints]\nenabled = false\n").unwrap();
         scratch
     }
@@ -81,7 +84,8 @@ impl Scratch {
     fn filled(path: &Path, base_url: &str) -> Scratch {
         fs::create_dir_all(path.join("workspace/src")).unwrap();
         fs::create_dir_all(path.join("workspace/tests")).unwrap();
-        fs::create_dir_all(path.join("home")).unwrap();
+        fs::create_dir_all(path.join("home/.halter")).unwrap();
+        fs::write(path.join("home/.halter/ui.toml"), TITLES_BY_HALTER).unwrap();
         fs::write(path.join("workspace/src/dates.py"), DATES).unwrap();
         fs::write(path.join("workspace/tests/test_dates.py"), TEST_DATES).unwrap();
         let profile = format!(

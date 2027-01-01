@@ -50,6 +50,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             outside_text: true,
             addresses: Vec::new(),
             pictures: told.picture.into_iter().collect(),
+            page: None,
         }
     }
 }
@@ -110,6 +111,7 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }

@@ -53,7 +53,7 @@ pub enum WorkspaceAccess {
     #[default]
     Writable,
     /// Nothing in the workspace can be changed. Commands can still write the session's
-    /// temporary folder and the project's cache folder.
+    /// temporary folder, the project's cache folder and its folder for pages.
     ReadOnly,
 }
 
@@ -77,6 +77,8 @@ pub struct SessionPaths {
     pub temp: PathBuf,
     /// The folder Halter keeps for the project's package caches.
     pub cache: PathBuf,
+    /// The folder where commands write the files of pages, when the session shows any.
+    pub pages: Option<PathBuf>,
     /// The user's home folder.
     pub home: PathBuf,
     /// Halter's home folder, which holds the policy, the profile and the sessions.
@@ -258,6 +260,8 @@ pub struct FileRules {
     pub temp: PathBuf,
     /// Other writable folders, such as the project's cache folder and the policy's extras.
     pub writable: Vec<PathBuf>,
+    /// The project's folder for the files of pages, when the session shows any. Writable.
+    pub pages: Option<PathBuf>,
     /// Folders a command may read inside a hidden folder, such as the session's saved
     /// outputs inside Halter's home.
     pub readable: Vec<PathBuf>,
@@ -326,6 +330,7 @@ impl FileRules {
             [&paths.workspace, &paths.temp]
                 .into_iter()
                 .chain(&writable)
+                .chain(&paths.pages)
                 .any(|writable| folder.starts_with(writable))
         };
         for path in hidden.iter().chain(&policy.hidden) {
@@ -346,6 +351,7 @@ impl FileRules {
             workspace_access,
             temp: paths.temp.clone(),
             writable,
+            pages: paths.pages.clone(),
             readable: std::iter::once(paths.outputs.clone())
                 .chain(paths.skills.clone())
                 .chain(readable_programs(&paths.home))
@@ -521,11 +527,12 @@ impl FileRules {
             .into_iter()
             .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
+            .chain(self.pages.as_deref())
     }
 
     /// Where a command could change the settings and hooks of Git repositories that the user works
     /// in, or none when the workspace is read-only and there is no other such folder. The temporary
-    /// and the cache folder are the session's own.
+    /// folder, the cache and the folder for pages are Halter's own.
     pub(crate) fn git_places(&self) -> Option<WatchedPlaces> {
         // The cache is the first.
         let of_the_policy = self.writable.iter().skip(1);
@@ -589,6 +596,7 @@ impl FileRules {
             // it when the workspace lies below the real one.
             temp: store.join(STORE_TEMPORARY_FOLDER),
             writable: vec![store.to_owned()],
+            pages: None,
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: self.hidden.clone(),
@@ -733,6 +741,7 @@ fn resolved_paths(given: &SessionPaths) -> SessionPaths {
         workspace: resolved(&given.workspace),
         temp: resolved(&given.temp),
         cache: resolved(&given.cache),
+        pages: given.pages.as_deref().map(resolved),
         home: resolved(&given.home),
         halter_home: resolved(&given.halter_home),
         sessions: resolved(&given.sessions),
@@ -798,6 +807,7 @@ mod tests {
             workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/tmp/session"),
             writable: Vec::new(),
+            pages: None,
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
@@ -809,6 +819,7 @@ mod tests {
             workspace: PathBuf::from("/work/shop"),
             temp: PathBuf::from("/no-such-home/someone/.halter/temp/s1"),
             cache: PathBuf::from("/no-such-home/someone/.halter/cache/shop"),
+            pages: None,
             home: PathBuf::from("/no-such-home/someone"),
             halter_home: PathBuf::from("/no-such-home/someone/.halter"),
             sessions: PathBuf::from("/no-such-home/someone/.halter/sessions"),
@@ -993,6 +1004,32 @@ mod tests {
         assert_eq!(searched(&both, WorkspaceAccess::ReadOnly), outside);
         assert_eq!(searched(&[], WorkspaceAccess::Writable), Some(Vec::new()));
         assert_eq!(searched(&[], WorkspaceAccess::ReadOnly), None);
+    }
+
+    #[test]
+    fn the_folder_for_pages_is_writable_and_nothing_beside_it() {
+        let home = Path::new("/no-such-home/someone/.halter");
+        let paths = SessionPaths {
+            pages: Some(home.join("pages/shop/files")),
+            ..session_paths()
+        };
+        for access in [WorkspaceAccess::Writable, WorkspaceAccess::ReadOnly] {
+            let rules = FileRules::for_session(&paths, &PolicyPaths::default(), access).unwrap();
+            assert!(rules.is_open_for_writing(&home.join("pages/shop/files/a.md")));
+            assert!(!rules.hides(&home.join("pages/shop/files/a.md")));
+            assert!(rules.hides(&home.join("pages/shop/kept")));
+            // Nobody works with Git in there.
+            let searched = rules.git_places().map(|places| places.also_searched);
+            assert_eq!(searched.unwrap_or_default(), Vec::<PathBuf>::new());
+        }
+        let inside = SessionPaths {
+            profile: home.join("pages/shop/files/profile.toml"),
+            ..paths
+        };
+        let refused =
+            FileRules::for_session(&inside, &PolicyPaths::default(), WorkspaceAccess::Writable);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.starts_with("the profile"), "{refused}");
     }
 
     #[test]
@@ -1611,6 +1648,7 @@ mod tests {
         let link = scratch.join("halter");
         std::os::unix::fs::symlink(workspace.join("target/halter"), &link).unwrap();
         let rules = FileRules {
+            pages: None,
             workspace: workspace.canonicalize().unwrap(),
             workspace_access: WorkspaceAccess::Writable,
             temp: scratch.join("temp"),
@@ -1648,6 +1686,7 @@ mod tests {
         let link = scratch.join("halter");
         std::os::unix::fs::symlink(workspace.join("current/halter"), &link).unwrap();
         let rules = FileRules {
+            pages: None,
             workspace: workspace.canonicalize().unwrap(),
             workspace_access: WorkspaceAccess::Writable,
             temp: scratch.join("temp"),

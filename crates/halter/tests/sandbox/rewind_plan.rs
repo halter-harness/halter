@@ -63,6 +63,7 @@ pub(crate) fn begin(record: &mut Record, second: i64, before: &str) {
 
 pub(crate) fn end(record: &mut Record, second: i64, after: &str) {
     let finished = Entry::ToolCallFinished {
+        page: None,
         call_id: "call".to_owned(),
         status: ToolStatus::Completed,
         output: String::new(),

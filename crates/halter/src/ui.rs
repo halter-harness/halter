@@ -14,12 +14,15 @@ mod code_colours;
 mod columns;
 mod credential_question;
 mod cut_off_bar;
+mod desktop_opener;
 pub(crate) mod download_words;
 mod driver;
 mod dropped_files;
 mod edit_diff;
 mod editor;
+mod end_block;
 mod exit_print;
+mod failure_reason;
 mod file_answers;
 pub(crate) mod file_differences;
 mod file_list;
@@ -32,6 +35,7 @@ mod helpers_page;
 mod inline_text;
 mod inspection_page;
 pub(crate) mod item_lines;
+mod item_shape;
 mod items;
 mod job_output;
 mod job_words;
@@ -42,6 +46,7 @@ mod key_names;
 mod layout;
 mod listed_helpers;
 mod listed_jobs;
+mod mode_switch;
 mod model_facts;
 pub(crate) mod model_page;
 mod model_wait;
@@ -49,8 +54,10 @@ mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
-mod outline_lines;
+pub(crate) mod page_browser;
 mod pager;
+mod part_answers;
+mod part_title;
 mod picture_viewer;
 mod reply_table;
 mod reply_text;
@@ -58,6 +65,7 @@ mod report_page;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
+mod run_parts;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -73,8 +81,10 @@ mod small_file;
 mod state;
 mod status_page;
 pub(crate) mod step_lines;
+mod step_row;
 mod terminal;
 pub(crate) mod theme;
+mod to_open;
 mod tool_question;
 mod web_question;
 mod wrapped_runs;
@@ -100,7 +110,7 @@ use halter_core::credential_files::{self, MOST_ENTRIES_SEARCHED};
 use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
-use halter_core::helper::Helper;
+use halter_core::helper::{Helper, SharedModel};
 use halter_core::hook::Hook;
 use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
@@ -155,6 +165,7 @@ use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
+use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::sandbox_setting;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
@@ -168,14 +179,16 @@ use crate::ui::driver::News;
 use crate::ui::file_answers::{FileAnswers, FileWork, MessageFiles};
 use crate::ui::first_start::{FirstStart, Machine};
 use crate::ui::glyphs::Glyphs;
+use crate::ui::mode_switch::ReadyReviewer;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::{LeavesTo, Picker};
+use crate::ui::settings::StepTitles;
 use crate::ui::settings_page::{InForce, WaitForModel};
 use crate::ui::state::{Action, Activity, InspectorModel, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{allow_warning, warn_of_allow};
+use crate::when_asked_choice::{WhoAnswers, allow_warning, warn_of_allow};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -355,6 +368,8 @@ struct Shown {
     model: ModelSettings,
     /// What inspects its work when the user asks, or why nothing can.
     inspector: Result<Helper, String>,
+    /// The client that can write titles for the parts of the work, or none when its model can't.
+    title_model: Option<SharedModel>,
 }
 
 impl Shown {
@@ -820,7 +835,7 @@ fn ready_again(
             session_id,
             granted,
             additions,
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             person: PersonAt::Terminal,
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
@@ -835,13 +850,16 @@ fn ready_again(
         model,
         reviewer,
         no_checkpoints: _,
+        flag: _,
         extension_notices: _,
         credentials,
     } = ready;
     let manifest = stopped.manifest();
+    let workspace = Path::new(&manifest.workspace);
+    let folder = sessions_folder.join(session_id);
     let mut in_force = in_force(
         args,
-        Path::new(&manifest.workspace),
+        workspace,
         recorded_sandbox(manifest),
         &setup.checkpoints,
         &setup.policy,
@@ -849,7 +867,7 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
-    in_force.reviewer = settings_of(reviewer.as_ref());
+    in_force.reviewer_to_ask = reviewer_to_ask(&reviewer, &manifest.profile);
     in_force.missing = model.missing().cloned();
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
@@ -859,33 +877,31 @@ fn ready_again(
     let facts = facts(
         &manifest.profile,
         "The session's own.".to_owned(),
-        Path::new(&manifest.workspace),
+        workspace,
         session_id,
         args.session.session_dir.as_deref(),
         in_force,
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
-    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let notes = ProjectNotes::new(workspace, granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
-    let skills = SkillsHere::of_session(
-        setup.os_sandbox.as_ref(),
-        Path::new(&manifest.workspace),
-        &sessions_folder.join(session_id),
-    );
+    let skills = SkillsHere::of_session(setup.os_sandbox.as_ref(), workspace, &folder);
     let files = FileAnswers::new(
         setup.os_sandbox.as_ref(),
-        Path::new(&manifest.workspace),
-        &sessions_folder.join(session_id),
+        workspace,
+        &folder,
+        &setup.checkpoints,
     )?;
     let session = ForSession::of(session_id, recorded_sandbox(manifest));
     let inspector = inspector_of(&setup.policy, &manifest.profile, &model, &session);
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
+    let title_model = model.for_titles(&manifest.profile);
     let read_only = is_read_only(manifest);
     Ok(Opening {
-        start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+        start: Box::new(move || reopen(stopped, setup, model, reviewer.ok())),
         shown: Shown {
             facts,
             session_dir: args.session.session_dir.clone(),
@@ -894,6 +910,7 @@ fn ready_again(
             began_with: Vec::new(),
             model: settings,
             inspector,
+            title_model,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -968,8 +985,8 @@ fn in_force(
         tools: words_on(tools),
         sandbox,
         when_asked,
-        when_asked_is_a_flag: args.when_asked.is_some(),
-        reviewer: None,
+        when_asked_flag: args.who_answers.given().map(WhoAnswers::flag),
+        reviewer_to_ask: Err(String::new()),
         missing: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
@@ -1017,9 +1034,42 @@ fn skills_given(manifest: &Manifest, offered: &[OfferedSkill]) -> Vec<SessionSki
         .collect()
 }
 
-/// The model of the reviewer that a session has.
-fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
-    reviewer.map(|reviewer| reviewer.profile.model.clone())
+/// Who answers once a session that the user switched to `who` has opened again, where it had the reviewer
+/// in `before` and has the one in `now`, and what they should know of it. Without a reviewer it is the
+/// user, whatever the flags say, since a flag may let every command run.
+fn who_goes_on_answering(
+    who: WhenAsked,
+    before: &Result<ReadyReviewer, String>,
+    now: &Result<ReadyReviewer, String>,
+) -> (WhenAsked, Vec<String>) {
+    match now {
+        Err(why) if who == WhenAsked::Review => (
+            WhenAsked::Ask,
+            vec![format!("Ask mode. You answer every question, since {why}.")],
+        ),
+        Err(_) => (who, Vec::new()),
+        // Also in ask mode, since a switch back to allow mode says nothing more.
+        Ok(now) => {
+            let said = before.as_ref().map_or(&[][..], |before| &before.warnings);
+            let new = now
+                .warnings
+                .iter()
+                .filter(|warning| !said.contains(warning));
+            (who, new.cloned().collect())
+        }
+    }
+}
+
+/// The `reviewer` that a session of `profile` can ask, or why it has none.
+fn reviewer_to_ask(
+    reviewer: &Result<Reviewer<Adapter>, String>,
+    profile: &Profile,
+) -> Result<ReadyReviewer, String> {
+    let reviewer = reviewer.as_ref().map_err(String::clone)?;
+    Ok(ReadyReviewer {
+        model: reviewer.profile.model.clone(),
+        warnings: reviewer_warnings(Some(reviewer), &profile.model.id),
+    })
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -1034,7 +1084,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     } = ready_to_start(
         &args.session,
         workspace,
-        args.when_asked,
+        args.who_answers.given(),
         PersonAt::Terminal,
     )?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1056,7 +1106,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .map(|skill| SessionSkill { skill, is_on: true })
                 .collect(),
             hooks: session_hooks(&setup.hooks),
-            reviewer: settings_of(reviewer.as_ref()),
+            reviewer_to_ask: reviewer_to_ask(&reviewer, &setup.profile),
             missing: model.missing().cloned(),
             ..in_force(
                 args,
@@ -1083,12 +1133,14 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         setup.os_sandbox.as_ref(),
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
+        &setup.checkpoints,
     )?;
     let session = ForSession::of(&setup.session_id, setup.sandbox);
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
     let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
+    let title_model = model.for_titles(&setup.profile);
     Ok(Opening {
-        start: Box::new(move || open_session(setup, model, reviewer)),
+        start: Box::new(move || open_session(setup, model, reviewer.ok())),
         shown: Shown {
             facts,
             session_dir,
@@ -1097,6 +1149,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             began_with: Vec::new(),
             model: settings,
             inspector,
+            title_model,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1163,7 +1216,7 @@ fn more_for(
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let flag = args.when_asked;
+        let flag = args.who_answers.given();
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithMore(additions)))
     })
@@ -1183,7 +1236,7 @@ fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, 
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let (nothing, flag) = (BTreeSet::new(), args.when_asked);
+        let (nothing, flag) = (BTreeSet::new(), args.who_answers.given());
         additions::check(&nothing, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithItsKey))
     })
@@ -1204,7 +1257,7 @@ fn another_model_for(
         let manifest = first_line(&sessions_folder, &session_id)?;
         let opens_with = OpensWith {
             granted: &granted_in_both(&args.session.grant, &manifest),
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         };
         let to = &picked.profile;
@@ -1462,6 +1515,13 @@ async fn started_again(
     // One that the user turned off before they picked another advisor was about the old one.
     if turns_the_advisor_on {
         switched.tools.remove(ASK_ADVISOR);
+    }
+    if let Some(who) = switched.when_asked {
+        let before = &shown.facts.in_force.reviewer_to_ask;
+        let now = &opening.shown.facts.in_force.reviewer_to_ask;
+        let (who, said) = who_goes_on_answering(who, before, now);
+        switched.when_asked = Some(who);
+        opening.begins.in_place_of.extend(said);
     }
     opening.shown.began_with.clone_from(&shown.began_with);
     if last_prompt(&lines).is_some() {
@@ -1872,6 +1932,7 @@ async fn run_both(
         files,
     } = session;
     drawn.state.has_viewer = files.has_viewer();
+    ask_for_titles(&handle, drawn.state.step_titles, &shown).await;
     let mut files = MessageFiles::new(files);
     let mut branch = shown.branch_watch();
     let OnScreen {
@@ -1941,10 +2002,8 @@ async fn run_both(
     drop((news, awake));
     let finished = handle.finish().await.map_err(Outcome::from);
     // Until the screen's thread has ended, the session's outcome is all that is known.
-    let session_outcome = match &finished {
-        Ok(()) => Outcome::Shown("session closed".to_owned()),
-        Err(outcome) => outcome.clone(),
-    };
+    let closed_well = || Outcome::Shown("session closed".to_owned());
+    let session_outcome = finished.as_ref().err().cloned().unwrap_or_else(closed_well);
     // The session has closed, so no signal from here changes its outcome: it only asks not to
     // wait on the terminal.
     let screen = tokio::select! {
@@ -2037,7 +2096,8 @@ fn in_place_of(
             | Action::ListFiles(_)
             | Action::FindDropped { .. }
             | Action::TakePicture { .. }
-            | Action::OpenPicture(_)
+            | Action::Open(_)
+            | Action::ReadPart(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -2049,6 +2109,7 @@ fn in_place_of(
             | Action::StopJob(_)
             | Action::Compact(_)
             | Action::WriteNotesFor(_)
+            | Action::TitleParts(_)
             | Action::Inspect
             | Action::Quit,
         )
@@ -2074,7 +2135,7 @@ async fn leave(
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
     {
-        opening.give_up().await;
+        Box::pin(opening.give_up()).await;
     }
     printed
 }
@@ -2170,16 +2231,33 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
 
 /// What the screen's `action` asks of the session that is `shown`, or none for what is done here.
 fn asked_of_the_session(action: Option<Action>, shown: &Shown) -> Option<Command> {
-    if !matches!(action, Some(Action::Inspect)) {
-        return session_command(action);
+    match action {
+        Some(Action::TitleParts(titles)) => Some(titles_from(titles, shown)),
+        // The screen says why there is no inspector, and asks for none then.
+        Some(Action::Inspect) => {
+            let inspector = shown.inspector.as_ref().ok()?;
+            Some(Command::Inspect(Box::new(inspector.clone())))
+        }
+        action => session_command(action),
     }
-    // The screen says why there is no inspector, and asks for none then.
-    let inspector = shown.inspector.as_ref().ok()?;
-    Some(Command::Inspect(Box::new(inspector.clone())))
+}
+
+/// Has the titles in the session that begins written as `titles` says.
+async fn ask_for_titles(handle: &OpenSessionHandle, titles: StepTitles, shown: &Shown) {
+    // The send fails only once the session has ended, and then its events close.
+    let _ = handle.commands.send(titles_from(titles, shown)).await;
+}
+
+/// What has the titles in the session that is `shown` written as `titles` says.
+fn titles_from(titles: StepTitles, shown: &Shown) -> Command {
+    Command::TitleParts(match titles {
+        StepTitles::Descriptive => shown.title_model.clone(),
+        StepTitles::FileNames => None,
+    })
 }
 
 /// What `action` asks of the session, or none for what is done here, which concerns the files of a
-/// message, and for an inspection, which needs the inspector. A screen that has gone ends the
+/// message, and for an inspection and for titles, which need a model. A screen that has gone ends the
 /// session as a quit does.
 fn session_command(action: Option<Action>) -> Option<Command> {
     let Some(action) = action else {
@@ -2206,12 +2284,14 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
         Action::Inspect
+        | Action::TitleParts(_)
         | Action::SendWithFiles(..)
         | Action::ReadFile(_)
         | Action::ListFiles(_)
         | Action::FindDropped { .. }
         | Action::TakePicture { .. }
-        | Action::OpenPicture(_) => return None,
+        | Action::Open(_)
+        | Action::ReadPart(_) => return None,
     })
 }
 
@@ -2231,6 +2311,51 @@ mod tests {
                 keys.try_send(action).unwrap();
             }
             assert_eq!(quits_still(&mut actions), quits);
+        }
+    }
+
+    #[test]
+    fn a_session_opened_again_tells_what_is_new_about_its_reviewer_or_that_it_is_gone() {
+        let ready = |warnings: &[&str]| {
+            Ok(ReadyReviewer {
+                model: crate::model_choices::new_profile().model,
+                warnings: warnings.iter().map(|&said| said.to_owned()).collect(),
+            })
+        };
+        let gone = || Err("its profile is gone".to_owned());
+        for (was, before, now, who, said) in [
+            (
+                WhenAsked::Review,
+                ready(&["files"]),
+                ready(&["same", "files"]),
+                WhenAsked::Review,
+                vec!["same"],
+            ),
+            (
+                WhenAsked::Ask,
+                ready(&["files"]),
+                ready(&["same", "files"]),
+                WhenAsked::Ask,
+                vec!["same"],
+            ),
+            (
+                WhenAsked::Review,
+                gone(),
+                ready(&["files"]),
+                WhenAsked::Review,
+                vec!["files"],
+            ),
+            (
+                WhenAsked::Review,
+                ready(&[]),
+                gone(),
+                WhenAsked::Ask,
+                vec!["Ask mode. You answer every question, since its profile is gone."],
+            ),
+            (WhenAsked::Ask, ready(&[]), gone(), WhenAsked::Ask, vec![]),
+        ] {
+            let said: Vec<String> = said.into_iter().map(str::to_owned).collect();
+            assert_eq!(who_goes_on_answering(was, &before, &now), (who, said));
         }
     }
 

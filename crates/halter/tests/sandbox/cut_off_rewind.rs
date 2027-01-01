@@ -96,6 +96,7 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
         fs::create_dir_all(folder).expect("the scratch folder is writable");
     }
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp,
         cache,
@@ -121,6 +122,7 @@ async fn rewound(
     kind: RewindKind,
 ) -> Receipt {
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         limits: Limits {
             max_turns: 0,
             max_seconds: 0,

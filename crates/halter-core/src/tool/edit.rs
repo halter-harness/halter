@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::page_store::PAGES_VARIABLE;
 use crate::sha256::sha256_hex;
+use crate::tool::output_file::OUTPUTS_VARIABLE;
 
 /// What the model asks the edit tool to do.
 ///
@@ -47,6 +49,15 @@ pub enum EditError {
     /// The path is empty, or does not end in a file name.
     #[error("{path:?} does not name a file")]
     NotAFileName {
+        /// The path as the model gave it.
+        path: String,
+    },
+    /// The path starts with a variable that only a command and some other tools know.
+    #[error(
+        "{path} starts with a variable, which this tool doesn't know. Write the file with a command, \
+         or give the whole path"
+    )]
+    AVariable {
         /// The path as the model gave it.
         path: String,
     },
@@ -174,6 +185,13 @@ pub fn plan_edit(
         Some(Component::Normal(_))
     ) {
         return Err(EditError::NotAFileName { path: shown });
+    }
+    let variables = [PAGES_VARIABLE, OUTPUTS_VARIABLE];
+    if variables
+        .iter()
+        .any(|name| starts_with_variable(&shown, name))
+    {
+        return Err(EditError::AVariable { path: shown });
     }
     let given = workspace.join(&shown);
     let target = match fs::canonicalize(&given) {
@@ -365,6 +383,13 @@ fn write_content(file: &mut File, plan: &EditPlan) -> io::Result<()> {
     }
     file.write_all(plan.content.as_bytes())?;
     file.sync_all()
+}
+
+/// Whether `path` starts with the variable `name`, as a shell writes it.
+fn starts_with_variable(path: &str, name: &str) -> bool {
+    [format!("${name}/"), format!("${{{name}}}/")]
+        .iter()
+        .any(|start| path.starts_with(start))
 }
 
 /// Makes a folder and any missing folder above it, and flushes each new name into its parent.

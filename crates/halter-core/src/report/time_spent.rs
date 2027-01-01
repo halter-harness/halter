@@ -116,9 +116,11 @@ fn add(spent: &mut TimeSpent, doing: Doing, line: &Line, passed: u64) {
             DecidedBy::RefuseSetting | DecidedBy::AllowSetting | DecidedBy::Reviewer => {
                 &mut spent.halter_ms
             }
-            DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag | DecidedBy::Cancel => {
-                &mut spent.questions_ms
-            }
+            DecidedBy::Person
+            | DecidedBy::Editor
+            | DecidedBy::Unanswered
+            | DecidedBy::ResumeFlag
+            | DecidedBy::Cancel => &mut spent.questions_ms,
         },
         (Doing::Question, _) => &mut spent.questions_ms,
         (_, Entry::SessionResumed { .. }) => &mut spent.stopped_ms,
@@ -192,6 +194,7 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::JobStarted { .. }
         | Entry::GitChecked { .. }

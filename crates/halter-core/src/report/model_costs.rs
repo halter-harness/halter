@@ -44,9 +44,9 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
                 continue;
             }
             Entry::AssistantMessage { .. } => (in_force, true),
-            Entry::ModelCallFailed { usage, .. } | Entry::ModelCallStopped { usage, .. } => {
-                (in_force, usage.is_some())
-            }
+            Entry::ModelCallFailed { usage, .. }
+            | Entry::ModelCallStopped { usage, .. }
+            | Entry::PartTitled { usage, .. } => (in_force, usage.is_some()),
             Entry::NotesWritten { model, usage, .. } => ((model.as_str(), None), usage.is_some()),
             Entry::ApprovalReviewed { model, .. } => ((model.as_str(), None), true),
             Entry::HelperStarted { helper, model, .. } => {
@@ -79,4 +79,34 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
             cost_usd: cost.usd(false),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn a_title_counts_for_the_account_that_the_session_uses() {
+        let first = include_str!("../../tests/fixtures/long_run_record.jsonl").lines();
+        let mut started: Value = serde_json::from_str(first.clone().next().unwrap()).unwrap();
+        started["profile"]["model"]["key"] = json!("work");
+        let model = started["profile"]["model"]["id"].clone();
+        let usage = json!({"input_tokens": 10, "cache_read_tokens": 0,
+            "cache_write_tokens": 0, "output_tokens": 5});
+        let titled = json!({"seq": 2, "parent": 1, "ts": started["ts"],
+            "type": "part_titled", "model": model, "through_seq": 0, "title": "Mend the dates",
+            "so_far": "", "usage": usage, "cost_usd": 0.5, "failure": null});
+        let answered = json!({"seq": 1, "parent": 0, "ts": started["ts"],
+            "type": "assistant_message", "turn": 1, "stop": "end_turn", "blocks": [],
+            "usage": usage, "cost_usd": 0.25, "model": model,
+            "provider_content": {"provider": "openai-compatible", "message": {}}});
+        let lines = [started, answered, titled].map(|line| serde_json::from_value(line).unwrap());
+
+        let [cost] = <[_; 1]>::try_from(model_costs(&lines)).unwrap();
+
+        assert_eq!(cost.account.as_deref(), Some("work"));
+        assert_eq!(cost.cost_usd, Some(0.75));
+    }
 }

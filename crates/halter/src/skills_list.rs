@@ -82,6 +82,7 @@ pub(crate) fn hidden_by_the_policy(
 ) -> impl Fn(&Skill) -> Option<String> {
     let followed = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
     let rules = FileRules {
+        pages: None,
         workspace: workspace.to_owned(),
         workspace_access: WorkspaceAccess::Writable,
         temp: workspace.to_owned(),

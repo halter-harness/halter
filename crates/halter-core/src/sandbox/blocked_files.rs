@@ -145,6 +145,7 @@ mod tests {
 
     fn rules() -> FileRules {
         FileRules {
+            pages: None,
             workspace: PathBuf::from("/no-such/work/shop"),
             workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/no-such/temp"),

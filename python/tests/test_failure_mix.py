@@ -312,10 +312,12 @@ def test_a_write_command_that_stopped_on_a_syntax_error_is_counted() -> None:
 def test_output_tokens_and_the_reasoning_written_are_counted() -> None:
     failed_call = {"type": "model_call_failed", "usage": {"output_tokens": 7}}
     notes = {"type": "notes_written", "usage": {"output_tokens": 3}}
+    title = {"type": "part_titled", "usage": {"output_tokens": 40}}
     counts = counted(
         reply(text("abc"), output_tokens=100, reasoning="think"),
         failed_call,
         notes,
+        title,
         reply(shell("c1", "ls é"), output_tokens=20),
         {"type": "model_call_failed", "usage": None},
         reply(text("d"), output_tokens=0, reasoning="r"),
@@ -323,7 +325,7 @@ def test_output_tokens_and_the_reasoning_written_are_counted() -> None:
         reply(text("e"), output_tokens=0),
     )
     assert counts["replies"] == 5
-    assert counts["output_tokens"] == 130
+    assert counts["output_tokens"] == 170
     assert counts["replies_with_reasoning"] == 2
     assert counts["reasoning_characters"] == 6
     written = 5 + 3 + len('{"command": "ls é"}') + 2 + 1

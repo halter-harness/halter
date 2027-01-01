@@ -207,6 +207,7 @@ impl Scratch {
         when_asked: WhenAsked,
     ) -> SessionSetup<ManualClock> {
         SessionSetup {
+            refuses_unreadable: false,
             profile: Profile::from_toml(PROFILE).unwrap(),
             workspace: self.path("workspace"),
             limits: limits(),
@@ -1095,6 +1096,7 @@ async fn stopped(
 ) -> (StoppedSession, ResumeSetup<ManualClock>) {
     let stopped = StoppedSession::open(&scratch.path("sessions"), SESSION).unwrap();
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         limits: limits(),
         halter: build(),
         clock: clock(),

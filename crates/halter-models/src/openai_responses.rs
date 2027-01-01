@@ -28,7 +28,7 @@ pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 /// resume works after any gap.
 ///
 /// A failure's text never holds the API key, even when the server quotes it back.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OpenaiResponsesModel {
     client: reqwest::Client,
     url: Url,

@@ -1,0 +1,44 @@
+//! Reads which files the parts of the work changed, off the screen's thread.
+
+use std::sync::Arc;
+
+use halter_core::clock::SystemClock;
+use halter_core::rewind::part_changes::part_changes;
+use halter_core::sandbox::session_sandbox::SessionSandbox;
+use halter_core::session_checkpoints::CheckpointSetup;
+use tokio::task::JoinSet;
+
+use crate::ui::driver::News;
+use crate::ui::run_parts::FilesOfPart;
+
+/// Reads them for one session, from the snapshots that its process takes.
+#[derive(Debug, Clone)]
+pub(crate) struct PartAnswers {
+    checkpoints: Arc<CheckpointSetup>,
+    sandbox: Option<Arc<SessionSandbox>>,
+}
+
+impl PartAnswers {
+    /// For the session that takes its snapshots with `checkpoints`, and runs its commands in its
+    /// `sandbox` when it has one.
+    pub(crate) fn new(
+        checkpoints: &CheckpointSetup,
+        sandbox: Option<&SessionSandbox>,
+    ) -> PartAnswers {
+        PartAnswers {
+            checkpoints: Arc::new(checkpoints.clone()),
+            sandbox: sandbox.cloned().map(Arc::new),
+        }
+    }
+
+    /// Starts to read the files `of` a part, in `tasks`, which end with what the screen is told.
+    pub(crate) fn read(&self, of: FilesOfPart, tasks: &mut JoinSet<News>) {
+        let from = self.clone();
+        tasks.spawn(async move {
+            let sandbox = from.sandbox.as_deref();
+            let read = part_changes(&of.snapshots, &from.checkpoints, sandbox, &SystemClock);
+            let read = read.await;
+            News::PartRead { of, read }
+        });
+    }
+}

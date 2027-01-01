@@ -288,6 +288,24 @@ fn is_worktree(setting: &Setting) -> bool {
     setting.section == "core" && setting.subsection.is_none() && setting.key == "worktree"
 }
 
+/// Whether Git is known to start no program for the setting `name`, as in `remote.origin.url`, when
+/// it has this `value`.
+pub(crate) fn setting_starts_no_program(name: &str, value: &str) -> bool {
+    let Some((section, rest)) = name.split_once('.') else {
+        return false;
+    };
+    let (subsection, key) = match rest.rsplit_once('.') {
+        Some((subsection, key)) => (Some(subsection.to_owned()), key),
+        None => (None, rest),
+    };
+    starts_no_program(&Setting {
+        section: section.to_ascii_lowercase(),
+        subsection,
+        key: key.to_ascii_lowercase(),
+        value: value.to_owned(),
+    })
+}
+
 /// Whether Git is known to start no program for `setting`, whatever its value.
 fn starts_no_program(setting: &Setting) -> bool {
     let key = setting.key.as_str();

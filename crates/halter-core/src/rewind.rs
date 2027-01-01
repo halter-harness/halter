@@ -4,6 +4,7 @@
 pub mod differences;
 mod masked_names;
 pub(crate) mod message;
+pub mod part_changes;
 mod restoring;
 pub mod session_changes;
 pub(crate) mod work_diff;

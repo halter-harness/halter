@@ -7,7 +7,7 @@ use std::time::Duration;
 use halter_core::added_tool::{AddedTool, StopCall};
 use halter_core::approval::Decision;
 use halter_core::clock::ManualClock;
-use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{EndReason, Entry, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SetHook};
 use halter_core::hook::{Hook, HookRun, RunHook, RunningHook};
 use halter_core::limits::Limits;
@@ -456,6 +456,76 @@ async fn a_call_that_waited_for_a_yes_goes_through_its_hooks_again() {
         );
         assert_eq!(issues.calls(), []);
     }
+}
+
+/// A hook whose run goes on until it is told that it may end.
+#[derive(Debug, Default)]
+struct HeldHook {
+    begun: Notify,
+    may_end: Notify,
+}
+
+impl RunHook for HeldHook {
+    fn run<'a>(&'a self, _: &'a str, _: Duration, _: StopCall<'a>) -> RunningHook<'a> {
+        Box::pin(async {
+            self.begun.notify_one();
+            self.may_end.notified().await;
+            HookRun::silent(HookEnding::Exited { code: 0 })
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_switch_to_ask_while_a_hook_runs_counts_for_the_command_behind_it() {
+    let scratch = Scratch::new();
+    let held = Arc::new(HeldHook::default());
+    let guard = Hook {
+        runner: Arc::clone(&held) as Arc<dyn RunHook>,
+        ..hook("/opt/guard.sh", &["shell"], &passing())
+    };
+    let setup = SessionSetup {
+        hooks: vec![guard],
+        policy: asks_before_a_publish(),
+        when_asked: WhenAsked::Allow,
+        ..scratch.setup(Vec::new())
+    };
+    let script = model(vec![vec![shell("call_1", "npm publish")]]);
+    let mut handle = start(setup, "publish it".to_owned(), script, None).unwrap();
+    within_3_seconds(held.begun.notified()).await;
+    let to_ask = SessionChange {
+        when_asked: Some(WhenAsked::Ask),
+        ..SessionChange::default()
+    };
+    handle.commands.send(Command::Change(to_ask)).await.unwrap();
+    let no = Command::Decide {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Refused,
+    };
+    held.may_end.notify_one();
+    let mut before = Vec::new();
+    within_3_seconds(async {
+        while !matches!(
+            before.last(),
+            Some(Line {
+                entry: Entry::ApprovalRequested { .. },
+                ..
+            })
+        ) {
+            if let Some(Event::Recorded(line)) = handle.events.recv().await {
+                before.push(line);
+            }
+        }
+    })
+    .await;
+    handle.commands.send(no).await.unwrap();
+
+    let (_, after) = end(handle).await;
+
+    assert_eq!(steps(&after), ["Refused", "RefusedByBoundary"]);
 }
 
 #[tokio::test]
