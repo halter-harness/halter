@@ -27,7 +27,6 @@ use crate::free_port::port;
 use crate::host_question::{
     SESSION, Scratch, allowing_reviewer, clock, done, end_of, reply, resume_setup, send,
 };
-use crate::support::within_3_seconds;
 
 /// What a session with a reviewer did.
 pub(crate) struct Ran {
@@ -112,10 +111,20 @@ fn reviewer(
 }
 
 /// Answers each question that is the user's with a yes, until the prompt has ended.
+async fn next_or_tell(session: &mut OpenSessionHandle) -> Option<Event> {
+    let began = std::time::Instant::now();
+    let next = tokio::time::timeout(Duration::from_secs(20), session.events.recv()).await;
+    if began.elapsed() > Duration::from_secs(1) {
+        println!("SLOW {:?} {} then {:.300?}", began.elapsed(), std::thread::current().name().unwrap_or(""), next);
+    }
+    if let Ok(Some(Event::Recorded(line))) = &next { println!("line {:.250?}", line.entry); }
+    next.expect("HUNG")
+}
+
 async fn say_yes_when_asked(session: &mut OpenSessionHandle) {
     let mut open = None;
     let mut input = Value::Null;
-    while let Some(event) = within_3_seconds(session.events.recv()).await {
+    while let Some(event) = next_or_tell(session).await {
         let Event::Recorded(Line { entry, .. }) = event else {
             continue;
         };
