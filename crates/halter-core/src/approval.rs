@@ -268,6 +268,8 @@ pub enum DecidedBy {
     Person,
     /// An editor that runs Halter, for the person who uses it.
     Editor,
+    /// Nobody. The person closed the question in their editor, or the editor could not ask it.
+    Unanswered,
     /// The reviewer model. Its review line comes just before.
     Reviewer,
     /// The session's refuse setting.
