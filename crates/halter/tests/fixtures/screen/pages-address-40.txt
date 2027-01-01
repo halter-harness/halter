@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      put that there.
+
+      Then open this address in your
+      browser:
+      http://127.0.0.1:41873/open/0a1
+      b2c3d0a1b2c3d0a1b2c3d0a1b2c3d
+      return make a new address
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

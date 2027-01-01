@@ -563,8 +563,8 @@ impl SessionSandbox {
         }
     }
 
-    /// A shell that only reads files, under this sandbox's rules for them. It has no way to the
-    /// network and doesn't keep the session's proxy running.
+    /// A shell for reading and editing single files, under this sandbox's rules for them. It has no
+    /// way to the network and doesn't keep the session's proxy running.
     pub(crate) fn file_shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         self.bare_shell(Vec::new(), workspace, outputs)
     }

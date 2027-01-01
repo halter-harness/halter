@@ -48,6 +48,8 @@ percent-encoding = "2.3"
 proc_pidinfo = "0.1.4"
 # Reads Markdown. A page is made from its events, so nothing the model wrote reaches one as HTML.
 pulldown-cmark = { version = "0.13", default-features = false }
+# Makes the certificates the proxy shows a command that uses a key.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 ratatui-textarea = { version = "0.9", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13", default-features = false }
@@ -57,6 +59,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "event"
 # The protocol's own client. It changes often, so a new version is read before it is taken.
 rmcp = { version = "=3.16.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
+# Checks a server's certificate against the ones the system trusts.
+rustls-platform-verifier = "0.7"
 schemars = "1.2"
 # Names the answers of the macOS Keychain that the library above has no case for.
 security-framework = { version = "3.7", default-features = false }
@@ -75,6 +79,7 @@ sse-stream = "0.2.6"
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false }
 toml = "1.2"
 # Changes one value of a TOML file and leaves the comments and the layout around it.
 toml_edit = { version = "0.25", features = ["serde"] }

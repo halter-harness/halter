@@ -144,12 +144,12 @@ fn page_state(opening: PageOpening, key: Option<&str>) -> String {
         ),
         PageOpening::OnKey => ("It didn't open by itself.", "opens it in your browser."),
         PageOpening::Failed => ("Your browser didn't open it.", "tries again."),
-        PageOpening::NoBrowser => (
-            "Halter can't open a browser here.",
-            "says where the page is.",
-        ),
+        PageOpening::NoBrowser => {
+            return "Halter can't open a browser here. /pages has an address for yours.".to_owned();
+        }
     };
     match (opening, key) {
+        (PageOpening::OnKey | PageOpening::Failed, None) => format!("{state} /pages opens it."),
         (_, None) => state.to_owned(),
         (PageOpening::OnKey, Some(key)) => format!("{key} {on_key}"),
         (_, Some(key)) => format!("{state} {key} {on_key}"),
@@ -960,17 +960,17 @@ mod tests {
             (
                 PageOpening::OnKey,
                 "ctrl+s opens it in your browser.",
-                "It didn't open by itself.",
+                "It didn't open by itself. /pages opens it.",
             ),
             (
                 PageOpening::Failed,
                 "Your browser didn't open it. ctrl+s tries again.",
-                "Your browser didn't open it.",
+                "Your browser didn't open it. /pages opens it.",
             ),
             (
                 PageOpening::NoBrowser,
-                "Halter can't open a browser here. ctrl+s says where the page is.",
-                "Halter can't open a browser here.",
+                "Halter can't open a browser here. /pages has an address for yours.",
+                "Halter can't open a browser here. /pages has an address for yours.",
             ),
         ] {
             let rows = page_rows(opening, Detail::Closed, Some("ctrl+s"), 80);
@@ -994,7 +994,7 @@ mod tests {
         assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
         assert!(rows[0].contains("…  version 3"), "{}", rows[0]);
         assert_eq!(rows[0].chars().count(), 40 - MARGIN);
-        assert!(rows.concat().contains("ctrl+s"), "{rows:?}");
+        assert!(rows.concat().contains("/pages"), "{rows:?}");
     }
 
     #[test]

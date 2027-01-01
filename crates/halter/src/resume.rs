@@ -56,7 +56,7 @@ use crate::reviewer_choice::{
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
 use crate::session_hooks::hooks_for_a_session;
-use crate::show_setup::show_for_a_resume;
+use crate::show_setup::{Pages, show_for_a_resume};
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
@@ -147,8 +147,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) extension_notices: Vec<String>,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
-    /// What opens its pages, when it can show some.
-    pub(crate) pages: Option<Arc<PageBrowser>>,
+    /// What the screen does with its pages, when it can show some.
+    pub(crate) pages: Option<Pages>,
 }
 
 impl ReadyToResume {
@@ -392,8 +392,8 @@ struct OwnTools {
     tools: Vec<AddedTool>,
     /// Why it goes on without one that the user may miss.
     notices: Vec<String>,
-    /// What opens the pages that the session shows, when it can show some.
-    pages: Option<Arc<PageBrowser>>,
+    /// What the screen does with the pages that the session shows, when it can show some.
+    pages: Option<Pages>,
 }
 
 /// Halter's own tools for the session `stopped`, by the policy as it is now and what was `asked`.

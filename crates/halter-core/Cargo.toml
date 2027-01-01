@@ -18,7 +18,10 @@ halter-pages = { path = "../halter-pages" }
 httparse.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["dir", "fs", "process", "signal", "user"] }
+rcgen.workspace = true
 rustix.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -27,6 +30,7 @@ sha2.workspace = true
 similar.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 toml.workspace = true
 toml_edit.workspace = true
 url.workspace = true

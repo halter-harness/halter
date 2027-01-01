@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Open Three agents on one task set on your own machine
+
+      Run this there first, and leave it running:
+      ssh -L 41873:127.0.0.1:41873 maya@203.0.113.9
+
+      It ends in the address that this machine knows of itself. If you gave ssh another one, put
+      that there.
+
+      Then open this address in your browser:
+      http://127.0.0.1:41873/open/0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d
+
+      It works once, within a minute.
+
+
+
+
+
+
+
+
+
+
+
+      return   make a new address
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

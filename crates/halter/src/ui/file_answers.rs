@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 
 use crate::exit::Outcome;
 use crate::file_picker::file_picker;
+use crate::show_setup::Pages;
 use crate::ui::clipboard_picture::{Clipboard, NoPicture, OnClipboard};
 use crate::ui::desktop_opener::DesktopOpener;
 use crate::ui::driver::News;
@@ -30,6 +31,10 @@ use crate::ui::part_answers::PartAnswers;
 use crate::ui::picture_viewer::PictureViewer;
 use crate::ui::state::{Action, Taken};
 use crate::ui::to_open::ToOpen;
+
+/// Said where a session can show no page.
+pub(crate) const NO_PAGES: &str =
+    "This session has no folder for pages. It needs Halter's own sandbox, the setting os.";
 
 /// Finds and reads the files of one session off the screen's thread.
 #[derive(Debug, Clone)]
@@ -52,7 +57,7 @@ impl FileAnswers {
         workspace: &Path,
         session_folder: &Path,
         checkpoints: &CheckpointSetup,
-        pages: Option<Arc<PageBrowser>>,
+        pages: Option<&Pages>,
     ) -> Result<FileAnswers, Outcome> {
         Ok(FileAnswers {
             picker: Arc::new(file_picker(sandbox, workspace, session_folder)?),
@@ -66,7 +71,7 @@ impl FileAnswers {
             viewer: PictureViewer(DesktopOpener::for_this_machine(OS, |name| {
                 std::env::var(name).ok()
             })),
-            pages,
+            pages: pages.map(|pages| Arc::clone(&pages.browser)),
             parts: PartAnswers::new(checkpoints, sandbox),
         })
     }
@@ -173,7 +178,11 @@ impl FileAnswers {
                 }
                 ToOpen::Page(page) => match &files.pages {
                     Some(pages) => pages.open_shown(&page).await,
-                    None => Err("This session has no folder for pages.".to_owned()),
+                    None => Err(NO_PAGES.to_owned()),
+                },
+                ToOpen::OnePageVersion(page, version) => match &files.pages {
+                    Some(pages) => pages.open_version(&page, version).await,
+                    None => Err(NO_PAGES.to_owned()),
                 },
             })
         });
