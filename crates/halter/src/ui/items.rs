@@ -13,7 +13,8 @@ use crate::ui::item_lines::{
 };
 use crate::ui::item_shape::{Arranged, Turned};
 use crate::ui::layout::{Detail, Heading, View};
-use crate::ui::run_parts::ShownWork;
+use crate::ui::read_rows::ShownReads;
+use crate::ui::run_parts::{ShownPart, ShownWork};
 use crate::ui::state::{Activity, Item, opens};
 
 /// The items of a conversation, oldest first. They read as a slice. Only the methods here change
@@ -48,6 +49,8 @@ struct Place {
     rows: usize,
     /// How many of those stand above the row that opens it, or none when it is no step in sight.
     step: Option<usize>,
+    /// The same for the row that it shares with the commands after it.
+    reads: Option<usize>,
 }
 
 /// The rows of a conversation that a window shows. Each row's number counts from the first of them.
@@ -109,7 +112,32 @@ impl Items {
         self.stale.extend(ends.filter(|at| *at < self.places.len()));
         let before = std::mem::replace(&mut self.work, work);
         if let Some(first) = first {
-            self.mark_reshaped(first, &before, &self.turned.clone());
+            let turned = self.turned.clone();
+            self.open_new_reads(&before.parts[same..], same);
+            self.mark_reshaped(first, &before, &turned);
+        }
+    }
+
+    /// Opens each row that commands share now and did not in the parts `before`, where the user has one
+    /// of them open, so that what is being read stays. `first` is the first part that is another one.
+    fn open_new_reads(&mut self, before: &[ShownPart], first: usize) {
+        let Some(view) = self.look.as_ref().map(|look| look.layout.view) else {
+            return;
+        };
+        let was_there = |new: &ShownReads| {
+            let mut before = before.iter().flat_map(|part| &part.reads);
+            before.any(|reads| reads.items.start == new.items.start)
+        };
+        for reads in self.work.parts[first..].iter().flat_map(|part| &part.reads) {
+            let detail = |heading| self.turned.detail_of(heading, view);
+            let row = Heading::Reads(reads.items.start);
+            let has_an_open_one = || {
+                let mut commands = reads.items.clone();
+                commands.any(|item| detail(Heading::Step(item)) == Detail::Open)
+            };
+            if detail(row) == Detail::Closed && !was_there(reads) && has_an_open_one() {
+                self.turned.turn(row);
+            }
         }
     }
 
@@ -127,10 +155,10 @@ impl Items {
         self.turned.detail_of(heading, view)
     }
 
-    /// Opens the part that the item at `index` is closed away in, if it is.
-    pub(crate) fn open_part_around(&mut self, index: usize, view: View) {
-        if let Some(title) = self.arranged().hidden_under(index, view) {
-            self.turn(title, view);
+    /// Opens what the item at `index` is closed away in, if it is.
+    pub(crate) fn open_around(&mut self, index: usize, view: View) {
+        while let Some(heading) = self.arranged().hidden_under(index, view) {
+            self.turn(heading, view);
         }
     }
 
@@ -218,9 +246,13 @@ impl Items {
         for &index in &changed {
             let rows = self.rows_of(index, activity, now, look);
             self.places[index].above = rows.above;
-            let mut headings = rows.headings.iter();
-            let step = headings.find(|heading| heading.opens == Heading::Step(index));
-            self.places[index].step = step.map(|heading| heading.row);
+            let row_of = |opens| {
+                let mut headings = rows.headings.iter();
+                let heading = headings.find(|heading| heading.opens == opens);
+                heading.map(|heading| heading.row)
+            };
+            self.places[index].reads = row_of(Heading::Reads(index));
+            self.places[index].step = row_of(Heading::Step(index));
             if index >= laid_out || self.places[index].rows != rows.lines.len() {
                 moved = moved.or(Some(index));
             }
@@ -314,6 +346,7 @@ impl Items {
         let place = self.places.get(heading.item())?;
         let below = match heading {
             Heading::Part(_) => Some(place.above),
+            Heading::Reads(_) => place.reads,
             Heading::Step(_) => place.step,
         };
         Some(place.top + below?)
@@ -323,8 +356,9 @@ impl Items {
     pub(crate) fn headings(&self) -> impl DoubleEndedIterator<Item = Heading> {
         self.places.iter().enumerate().flat_map(|(index, place)| {
             let title = self.starts_a_part(index).then_some(Heading::Part(index));
+            let reads = place.reads.map(|_| Heading::Reads(index));
             let step = place.step.map(|_| Heading::Step(index));
-            title.into_iter().chain(step)
+            title.into_iter().chain(reads).chain(step)
         })
     }
 
@@ -339,6 +373,7 @@ impl Items {
     pub(crate) fn heading_in_place_of(&self, heading: Heading) -> Option<Heading> {
         let is_there = match heading {
             Heading::Part(index) => self.starts_a_part(index),
+            Heading::Reads(index) => self.places.get(index)?.reads.is_some(),
             Heading::Step(index) => self.places.get(index)?.step.is_some(),
         };
         if is_there {
@@ -349,14 +384,24 @@ impl Items {
         above.or_else(|| self.headings().next())
     }
 
-    /// The items that `heading` stands over: those of the whole part under a title.
+    /// The items that `heading` stands over: those of the whole part under a title, and the commands that
+    /// share a row.
     pub(crate) fn under(&self, heading: Heading) -> Range<usize> {
         let index = heading.item();
-        let parts = self.work.parts.iter();
-        let mut parts = parts.filter(|_| matches!(heading, Heading::Part(_)));
-        parts
-            .find(|part| part.items.start == index)
-            .map_or(index..index + 1, |part| part.items.clone())
+        let mut parts = self.work.parts.iter();
+        let found = match heading {
+            Heading::Part(_) => {
+                let part = parts.find(|part| part.items.start == index);
+                part.map(|part| part.items.clone())
+            }
+            Heading::Reads(_) => {
+                let mut reads = parts.flat_map(|part| &part.reads);
+                let reads = reads.find(|reads| reads.items.start == index);
+                reads.map(|reads| reads.items.clone())
+            }
+            Heading::Step(_) => None,
+        };
+        found.unwrap_or(index..index + 1)
     }
 
     /// The last row of the item at `index`, or none before layout. For one that is closed away it is
@@ -652,6 +697,28 @@ mod tests {
         }
         state.items.clear();
         assert_as_if_new(&mut state.items, Activity::Idle, &summary, "cleared");
+    }
+
+    #[test]
+    fn the_row_of_a_title_is_the_one_with_its_words_and_not_the_empty_one_above() {
+        let mut state = State::new();
+        for event in session_of(27) {
+            state.take_event(event);
+        }
+        for view in [View::Summary, View::Steps] {
+            let look = look(80, view);
+            let shown = state.items.printed_lines(state.activity, now(), &look);
+            state.items.lay_out(state.activity, now(), &look);
+            let titles = state.items.headings();
+            let titles = titles.filter(|heading| matches!(heading, Heading::Part(_)));
+            let titles: Vec<Heading> = titles.collect();
+            assert!(titles.len() > 1, "{titles:?}");
+            for title in titles {
+                let row = state.items.row_of(title).unwrap();
+                let words = shown[row].to_string();
+                assert!(words.contains(char::is_alphabetic), "{title:?}: {words}");
+            }
+        }
     }
 
     #[test]

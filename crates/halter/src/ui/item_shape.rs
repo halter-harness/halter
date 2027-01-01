@@ -10,6 +10,7 @@ use crate::ui::end_block::WorkResult;
 use crate::ui::item_lines::{ItemLook, rail_row};
 use crate::ui::layout::{Detail, Heading, Spacing, View};
 use crate::ui::part_title::WIDE_FROM;
+use crate::ui::read_rows::ShownReads;
 use crate::ui::run_parts::{FailureNow, ShownFailure, ShownPart, ShownWork};
 use crate::ui::state::Item;
 use crate::ui::theme::Theme;
@@ -31,6 +32,8 @@ pub(crate) struct Turned {
     steps: BTreeSet<usize>,
     /// The first item of each part.
     parts: BTreeSet<usize>,
+    /// The first item of each row that commands share.
+    reads: BTreeSet<usize>,
 }
 
 /// How one item is drawn.
@@ -38,7 +41,11 @@ pub(crate) struct Turned {
 pub(crate) struct Shape<'a> {
     /// The title above it, when a part starts with it.
     pub(crate) title: Option<ShownTitle<'a>>,
-    /// Whether it is in sight, and not closed away under a title.
+    /// The row that it shares with the commands after it, when that starts with it and is in sight.
+    pub(crate) reads: Option<ShownReadsRow<'a>>,
+    /// What it stands under.
+    pub(crate) place: StepPlace,
+    /// Whether it is in sight, and not closed away under a title or in such a row.
     pub(crate) is_shown: bool,
     /// What parts it from what is above it.
     pub(crate) gap: Gap,
@@ -54,6 +61,15 @@ pub(crate) struct Shape<'a> {
     pub(crate) result: Option<&'a WorkResult>,
 }
 
+/// What a step stands under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepPlace {
+    /// At most the title of its part.
+    OnItsOwn,
+    /// The row that it shares with other commands which only looked at the project.
+    UnderReads,
+}
+
 /// The title of a part, where it is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ShownTitle<'a> {
@@ -61,6 +77,16 @@ pub(crate) struct ShownTitle<'a> {
     /// What parts it from what is above it.
     pub(crate) gap: Gap,
     /// Whether it shows its steps.
+    pub(crate) detail: Detail,
+}
+
+/// The row that some commands share, where it is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShownReadsRow<'a> {
+    pub(crate) reads: &'a ShownReads,
+    /// What parts it from what is above it.
+    pub(crate) gap: Gap,
+    /// Whether it shows its commands.
     pub(crate) detail: Detail,
 }
 
@@ -100,6 +126,7 @@ impl Turned {
     pub(crate) fn turn(&mut self, heading: Heading) {
         let (among, item) = match heading {
             Heading::Part(item) => (&mut self.parts, item),
+            Heading::Reads(item) => (&mut self.reads, item),
             Heading::Step(item) => (&mut self.steps, item),
         };
         if !among.remove(&item) {
@@ -111,25 +138,23 @@ impl Turned {
     pub(crate) fn forget(&mut self, index: usize) {
         self.steps.remove(&index);
         self.parts.remove(&index);
+        self.reads.remove(&index);
     }
 
     /// Whether what `heading` stands over is open in this `view`.
     pub(crate) fn detail_of(&self, heading: Heading, view: View) -> Detail {
+        let titles = match view {
+            View::Summary => Detail::Closed,
+            View::Steps | View::Full => Detail::Open,
+        };
+        let steps = match view {
+            View::Summary | View::Steps => Detail::Closed,
+            View::Full => Detail::Open,
+        };
         let (in_the_view, is_turned) = match heading {
-            Heading::Part(item) => (
-                match view {
-                    View::Summary => Detail::Closed,
-                    View::Steps | View::Full => Detail::Open,
-                },
-                self.parts.contains(&item),
-            ),
-            Heading::Step(item) => (
-                match view {
-                    View::Summary | View::Steps => Detail::Closed,
-                    View::Full => Detail::Open,
-                },
-                self.steps.contains(&item),
-            ),
+            Heading::Part(item) => (titles, self.parts.contains(&item)),
+            Heading::Reads(item) => (steps, self.reads.contains(&item)),
+            Heading::Step(item) => (steps, self.steps.contains(&item)),
         };
         if is_turned {
             in_the_view.turned()
@@ -158,6 +183,11 @@ impl<'a> Arranged<'a> {
         self.turned.detail_of(heading, view)
     }
 
+    fn detail_of_reads(&self, reads: &ShownReads, view: View) -> Detail {
+        let heading = Heading::Reads(reads.items.start);
+        self.turned.detail_of(heading, view)
+    }
+
     /// Whether `part` shows more than its title.
     fn is_tall(&self, part: &ShownPart, view: View) -> bool {
         self.detail_of_part(part, view) == Detail::Open || !part.in_sight.is_empty()
@@ -175,6 +205,8 @@ impl<'a> Arranged<'a> {
             };
             return Shape {
                 title: None,
+                reads: None,
+                place: StepPlace::OnItsOwn,
                 is_shown: true,
                 gap,
                 is_inset: false,
@@ -194,7 +226,13 @@ impl<'a> Arranged<'a> {
         } else {
             part.in_sight.range(..index).next_back().copied()
         };
-        let is_shown = is_open || part.in_sight.contains(&index);
+        let reads = part.reads.iter().find(|reads| reads.items.contains(&index));
+        let reads = reads.filter(|_| is_open);
+        let of_the_reads = reads.map(|reads| self.detail_of_reads(reads, view));
+        let is_shown = match of_the_reads {
+            Some(detail) => detail == Detail::Open,
+            None => is_open || part.in_sight.contains(&index),
+        };
         let is_parted = before.is_some_and(|before| {
             view == View::Full || [before, index].iter().any(|at| is_text(&self.items[*at]))
         });
@@ -203,10 +241,22 @@ impl<'a> Arranged<'a> {
             gap: self.gap_above_part(place, look),
             detail: of_the_part,
         });
+        let row_above = reads.filter(|reads| reads.items.start == index);
         Shape {
             title,
+            reads: row_above
+                .zip(of_the_reads)
+                .map(|(reads, detail)| ShownReadsRow {
+                    reads,
+                    gap: Gap::rail_if(is_parted, look),
+                    detail,
+                }),
+            place: match reads {
+                Some(_) => StepPlace::UnderReads,
+                None => StepPlace::OnItsOwn,
+            },
             is_shown,
-            gap: Gap::rail_if(is_shown && is_parted, look),
+            gap: Gap::rail_if(is_shown && is_parted && reads.is_none(), look),
             is_inset: look.width >= WIDE_FROM,
             detail,
             failure: part.failures.get(&index),
@@ -234,12 +284,20 @@ impl<'a> Arranged<'a> {
         Gap::rail_if(!is_in_a_part || look.layout.view == View::Full, look)
     }
 
-    /// The title that hides the item at `index` in this `view`, or none when it is in sight.
+    /// The row that hides the item at `index` in this `view`, or none when it is in sight: the title of
+    /// its part, or the row that it shares with other commands.
     pub(crate) fn hidden_under(&self, index: usize, view: View) -> Option<Heading> {
         let part = &self.work.parts[self.part_of(index)?];
-        let is_hidden =
-            self.detail_of_part(part, view) == Detail::Closed && !part.in_sight.contains(&index);
-        is_hidden.then_some(Heading::Part(part.items.start))
+        if self.detail_of_part(part, view) == Detail::Closed {
+            let title = Heading::Part(part.items.start);
+            return (!part.in_sight.contains(&index)).then_some(title);
+        }
+        let reads = part
+            .reads
+            .iter()
+            .find(|reads| reads.items.contains(&index))?;
+        let is_hidden = self.detail_of_reads(reads, view) == Detail::Closed;
+        is_hidden.then_some(Heading::Reads(reads.items.start))
     }
 }
 

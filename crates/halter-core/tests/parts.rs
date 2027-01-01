@@ -773,6 +773,51 @@ fn how_often_a_command_failed_is_counted_since_it_passed() {
 }
 
 #[test]
+fn a_command_only_looked_when_it_showed_the_project_and_did_not_fail() {
+    for (command, exit_code, printed, looked) in [
+        ("cat dates.py", 0, "import datetime", true),
+        (
+            "cd /home/dev/dates && sed -n 1,9p dates.py | head -4",
+            0,
+            "",
+            true,
+        ),
+        ("git log --oneline", 0, "1a2b3c4 Add dates", true),
+        ("rg leap", 1, "(no output)", true),
+        ("rg 'leap", 2, "rg: error", false),
+        ("cat gone.py", 1, "cat: gone.py: No such file", false),
+        ("cd web && cat app.js", 0, "", false),
+        ("(pushd web; cat app.js)", 0, "", false),
+        ("cat /home/dev/dates/src/../dates.py", 0, "", true),
+        ("rg /api/v1 src", 0, "", true),
+        ("sed -n '/def leap/,/return/p' dates.py", 0, "", true),
+        ("awk '/leap/ {print $1}' dates.py", 0, "", false),
+        ("git diff main..HEAD", 0, "", true),
+        ("cat /home/dev/other/dates.py", 0, "", false),
+        ("sed -n 1,9p ../other/dates.py", 0, "", false),
+        ("rg leap ../other", 0, "", false),
+        ("ls ~/notes", 0, "", false),
+        ("git -C /home/dev/other log", 0, "", false),
+        ("cat dates.py > copy.py", 0, "", false),
+        ("cat dates.py | tee copy.py", 0, "", false),
+        ("sed -i s/a/b/ dates.py", 0, "", false),
+        ("pytest", 0, "1 passed in 0.1s", false),
+    ] {
+        let steps = steps(&[ran(command, exit_code, printed)]);
+        assert_eq!(steps.all()[0].only_looked(), looked, "{command}");
+    }
+    // Only the snapshots show that a file changed while it ran.
+    for (after, looked) in [("1", true), ("2", false)] {
+        let shows = ran("cat dates.py", 0, "");
+        let steps = steps(&[around(shows, "1", after)]);
+        assert_eq!(steps.all()[0].only_looked(), looked, "{after}");
+    }
+    let running = ran("cat dates.py", 0, "").remove(0);
+    assert!(!steps(&[vec![running], edit("dates.py")]).all()[0].only_looked());
+    assert!(!steps(&[edit("dates.py")]).all()[0].only_looked());
+}
+
+#[test]
 fn a_failure_of_a_part_is_settled_by_a_later_part() {
     let done = [
         edit("a.py"),
