@@ -16,7 +16,7 @@ use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, outcome, took};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
-const GAP: usize = 2;
+pub(crate) const GAP: usize = 2;
 
 /// The columns that the words of a row keep beside its result, where they are that long.
 const LEAST_WORDS_WIDTH: usize = 7;
@@ -29,7 +29,7 @@ const REASON_WIDTH: usize = 40;
 const MANY_FAILURES: usize = 3;
 
 /// How wide the time of a step gets, so that the times stand under each other.
-const TIME_WIDTH: usize = 5;
+pub(crate) const TIME_WIDTH: usize = 5;
 
 /// A command's row: its label and how it ended, or how long it has run. `failure` is what is known of it
 /// when it failed.
@@ -207,7 +207,7 @@ fn cut_off(theme: &Theme) -> Span<'static> {
 }
 
 /// The first line of a text, with the folded mark when more follows.
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     let text = plain(text.trim());
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default().to_owned();
@@ -293,6 +293,7 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: format!("exit code {}\nF.", exit_code.unwrap_or_default()),
+            bytes_left_out: 0,
             result: (status == ToolStatus::Completed)
                 .then_some(exit_code)
                 .flatten()
@@ -366,6 +367,7 @@ mod tests {
             exit_code: None,
             duration_ms: Some(30_020),
             output: "timed out after 30 s and was stopped\nslow".to_owned(),
+            bytes_left_out: 0,
             picture: None,
             page: None,
         };
@@ -521,6 +523,7 @@ mod tests {
             status: ToolStatus::Failed,
             exit_code: None,
             duration_ms: None,
+            bytes_left_out: 0,
             output: format!(
                 "could not start the command: {}",
                 "no such file ".repeat(10)

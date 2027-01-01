@@ -911,6 +911,7 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: output.to_owned(),
+            bytes_left_out: 0,
             result: (status == ToolStatus::Completed)
                 .then_some(exit_code)
                 .flatten()

@@ -15,6 +15,7 @@ use halter_core::steps::{Step, Steps};
 
 use crate::ui::end_block::{ResultCommand, ResultFile, ResultLast, WorkResult};
 use crate::ui::part_title::{Done, one_row, title_words};
+use crate::ui::read_rows::{ShownReads, reads_among};
 use crate::ui::settings::StepTitles;
 use crate::ui::state::Item;
 use crate::ui::theme::marks;
@@ -107,6 +108,8 @@ pub(crate) struct ShownPart {
     pub(crate) steps: usize,
     /// The items that stay in sight when it is closed.
     pub(crate) in_sight: BTreeSet<usize>,
+    /// The rows that commands share which only looked at the project.
+    pub(crate) reads: Vec<ShownReads>,
     /// The items whose command failed.
     pub(crate) failures: BTreeMap<usize, ShownFailure>,
 }
@@ -462,6 +465,7 @@ impl Part {
             }),
             steps: steps.len(),
             in_sight: range.clone().filter(stays).collect(),
+            reads: reads_among(steps, places, items),
             failures,
             items: range,
         }

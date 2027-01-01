@@ -54,46 +54,63 @@ pub(crate) fn title_words(done: &Done<'_>) -> String {
         let keep = if all > MOST_CHANGED_NAMES { 1 } else { all };
         return format!("Changed {}", listed(&names, keep, more));
     }
-    looked_at(done.steps).unwrap_or_else(|| ran(&done.items))
+    let looked = Looked::by(done.steps).words(READ_WIDTH);
+    looked.unwrap_or_else(|| ran(&done.items))
 }
 
-/// What `steps` read and searched for, or none when they name neither.
-fn looked_at(steps: &[Step]) -> Option<String> {
-    let (mut files, mut searches) = (Vec::new(), Vec::new());
-    for looked_at in steps.iter().filter_map(|step| step.looked_at.as_ref()) {
-        for file in &looked_at.files {
-            if !files.contains(file) {
-                files.push(file.clone());
+/// The files that some steps read and what they searched for, each once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Looked {
+    files: Vec<String>,
+    searches: Vec<String>,
+}
+
+impl Looked {
+    /// What `steps` read and searched for.
+    pub(crate) fn by<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Looked {
+        let mut looked = Looked::default();
+        let steps = steps.into_iter();
+        for looked_at in steps.filter_map(|step| step.looked_at.as_ref()) {
+            for file in &looked_at.files {
+                if !looked.files.contains(file) {
+                    looked.files.push(file.clone());
+                }
+            }
+            for search in &looked_at.searches {
+                let search = format!("\"{}\"", cut(&one_row(search), PIECE_WIDTH - 2));
+                if !looked.searches.contains(&search) {
+                    looked.searches.push(search);
+                }
             }
         }
-        for search in &looked_at.searches {
-            let search = format!("\"{}\"", cut(&one_row(search), PIECE_WIDTH - 2));
-            if !searches.contains(&search) {
-                searches.push(search);
+        looked
+    }
+
+    /// The same in words, with as many of the files named as fit in `room` columns, or none when no file
+    /// and no search has a name.
+    pub(crate) fn words(&self, room: usize) -> Option<String> {
+        let files = short_names(&self.files);
+        let search_words = |verb: &str| format!("{verb} for {}", listed(&self.searches, 1, 0));
+        let read = |keep: usize| {
+            let read = format!("Read {}", listed(&files, keep, 0));
+            if self.searches.is_empty() {
+                read
+            } else {
+                format!("{read}, {}", search_words("searched"))
             }
+        };
+        if files.is_empty() {
+            return (!self.searches.is_empty()).then(|| search_words("Searched"));
         }
+        let mut fewer = (1..=files.len()).rev().map(read);
+        let fits = |words: &String| display_width(words) <= room;
+        Some(fewer.find(fits).unwrap_or_else(|| read(1)))
     }
-    let files = short_names(&files);
-    let search_words = |verb: &str| format!("{verb} for {}", listed(&searches, 1, 0));
-    let read = |keep: usize| {
-        let read = format!("Read {}", listed(&files, keep, 0));
-        if searches.is_empty() {
-            read
-        } else {
-            format!("{read}, {}", search_words("searched"))
-        }
-    };
-    if files.is_empty() {
-        return (!searches.is_empty()).then(|| search_words("Searched"));
-    }
-    let mut fewer = (1..=files.len()).rev().map(read);
-    let fits = |words: &String| display_width(words) <= READ_WIDTH;
-    Some(fewer.find(fits).unwrap_or_else(|| read(1)))
 }
 
 /// What the steps with these `items` ran: the first one, and how many more there are. A call that never
 /// ran is named only where none did.
-fn ran(items: &[&Item]) -> String {
+pub(crate) fn ran(items: &[&Item]) -> String {
     let mut ran: Vec<String> = Vec::new();
     let (not_run, run): (Vec<_>, Vec<_>) = items
         .iter()
@@ -394,6 +411,7 @@ mod tests {
             }),
             steps: 4,
             in_sight: BTreeSet::new(),
+            reads: Vec::new(),
             failures: BTreeMap::new(),
         }
     }
@@ -514,6 +532,7 @@ mod tests {
             let mut item = command(marks::PAGE, "show report.md");
             if let Item::Command { end, .. } = &mut item {
                 *end = Some(StepEnd {
+                    bytes_left_out: 0,
                     status,
                     exit_code: None,
                     duration_ms: None,
@@ -550,6 +569,7 @@ mod tests {
                 exit_code: None,
                 duration_ms: None,
                 output: String::new(),
+                bytes_left_out: 0,
                 result: None,
                 passed: false,
                 picture: None,

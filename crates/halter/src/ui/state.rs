@@ -334,6 +334,8 @@ pub(crate) struct StepEnd {
     pub(crate) duration_ms: Option<u64>,
     /// What the model was shown.
     pub(crate) output: String,
+    /// How many bytes of the output are left out of that.
+    pub(crate) bytes_left_out: u64,
     /// How the command went, when it ran to its end. For a call about a background job it is the
     /// job's command, once that ended.
     pub(crate) result: Option<CommandResult>,
@@ -1853,6 +1855,7 @@ impl State {
                     exit_code: None,
                     duration_ms: None,
                     output: CHECK_CUT_OFF.to_owned(),
+                    bytes_left_out: 0,
                     result: None,
                     passed: false,
                     picture: None,
@@ -1885,6 +1888,7 @@ impl State {
             output,
             exit_code,
             duration_ms,
+            bytes_left_out,
             pictures,
             page,
             ..
@@ -1899,6 +1903,7 @@ impl State {
                     exit_code: *exit_code,
                     duration_ms: *duration_ms,
                     output: output.clone(),
+                    bytes_left_out: *bytes_left_out,
                     result: is_done
                         .then(|| result_of_a_job(record, line, output))
                         .flatten(),
@@ -1917,6 +1922,7 @@ impl State {
             output,
             exit_code,
             duration_ms,
+            bytes_left_out,
             ..
         } = entry
         else {
@@ -1929,6 +1935,7 @@ impl State {
                 exit_code: *exit_code,
                 duration_ms: *duration_ms,
                 output: output.clone(),
+                bytes_left_out: *bytes_left_out,
                 result: None,
                 passed: false,
                 picture: None,
@@ -2534,7 +2541,7 @@ impl State {
         self.page = None;
         self.keep_at_top = shown.map(|(_, item)| item);
         if let Some((_, item)) = shown {
-            self.items.open_part_around(item, self.view);
+            self.items.open_around(item, self.view);
         }
         if shown.is_none_or(|(line, _)| line != seq) {
             self.note = Some(
@@ -10440,10 +10447,10 @@ mod tests {
         };
         let closed = shown(None);
         let has = |rows: &[String], words: &str| rows.iter().any(|row| row.contains(words));
-        assert!(!has(&closed, "$ cat src/report.py"), "{closed:#?}");
+        assert!(!has(&closed, "cat src/report.py"), "{closed:#?}");
 
         let open = shown(Some(6));
-        assert!(has(&open, "$ cat src/report.py"), "{open:#?}");
+        assert!(has(&open, "cat src/report.py"), "{open:#?}");
         assert!(!has(&open, "± src/dates.py"), "the other parts stay closed");
         // Asked for again, it stays open.
         assert_eq!(shown(Some(6)), open);

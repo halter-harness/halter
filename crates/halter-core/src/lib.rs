@@ -120,6 +120,7 @@ pub mod proxy;
 pub mod public_address;
 mod python_library;
 mod raw_text;
+mod reading_only;
 pub mod recall;
 pub mod receipt;
 pub mod record;

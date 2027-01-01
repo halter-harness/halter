@@ -113,12 +113,13 @@ impl State {
         }
     }
 
-    /// Sends what the step at `heading` ran to the clipboard, or all the commands of a part.
+    /// Sends what the step at `heading` ran to the clipboard, or all the commands under a row that stands
+    /// over several.
     fn copy_from(&mut self, heading: Heading) {
-        let of_a_part = matches!(heading, Heading::Part(_));
+        let is_one = matches!(heading, Heading::Step(_));
         let copied: Vec<_> = self.items[self.items.under(heading)]
             .iter()
-            .filter(|item| !of_a_part || ran_a_command(item))
+            .filter(|item| is_one || ran_a_command(item))
             .filter_map(copied_from)
             .collect();
         let what = match copied.as_slice() {
@@ -401,6 +402,32 @@ mod tests {
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(state.take_key(control_c), Some(Action::Cancel));
         assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_row_that_commands_share_is_walked_opened_and_copied_like_a_title() {
+        let mut state = at_work();
+        for event in [ran(11, "cat a.py"), ran(13, "rg leap")].concat() {
+            state.take_event(event);
+        }
+        state.change_view(View::Steps);
+        draw(&mut state, 20);
+        let shared = Heading::Reads(5);
+        press(&mut state, KeyCode::Tab);
+        assert_eq!(state.chosen_row(), Some(shared));
+
+        press(&mut state, KeyCode::Char('c'));
+        let copied = ScreenAction::Copy("cat a.py\nrg leap".to_owned());
+        assert_eq!(state.screen_action.take(), Some(copied));
+        press(&mut state, KeyCode::Enter);
+        draw(&mut state, 20);
+        press(&mut state, KeyCode::Down);
+        assert_eq!(state.chosen_row(), Some(Heading::Step(5)));
+        press(&mut state, KeyCode::Up);
+        press(&mut state, KeyCode::Enter);
+        draw(&mut state, 20);
+        press(&mut state, KeyCode::Up);
+        assert_eq!(state.chosen_row(), Some(Heading::Part(5)));
     }
 
     #[test]
