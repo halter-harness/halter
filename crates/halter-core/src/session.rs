@@ -45,7 +45,7 @@ use crate::added_tool::{
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile, SettledBy,
 };
-use crate::boundary::Boundary;
+use crate::boundary::{Boundary, BoundaryReviewer};
 use crate::call_gate::{
     CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
     refused_command, refused_tool_call, scripts_changed,
@@ -93,7 +93,7 @@ use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_refused_before_line, hosts_to_ask_about};
 use crate::reply_reminder::{Unusable, end_at_last_reply, had_its_reminders};
-use crate::resume::{InDoubt, Step, last_prompt_number};
+use crate::resume::{InDoubt, Step, answer_open_question, last_prompt_number};
 use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
@@ -120,6 +120,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
 use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
+use crate::used_words::WordsCount;
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
@@ -176,6 +177,9 @@ pub struct SessionSetup<C> {
     pub sandbox: SandboxSetting,
     /// Who answers a call that needs a decision, until a resume sets another.
     pub when_asked: WhenAsked,
+    /// Whether a command that Halter can't read is refused, like any other question, when `when_asked` refuses.
+    /// It runs otherwise.
+    pub refuses_unreadable: bool,
     /// The policy read for the workspace, which line 0 records with the sandbox.
     pub policy: Policy,
     /// The names of the variables in Halter's environment, which line 0 records as passed to
@@ -730,12 +734,13 @@ fn create<C: Clock, M>(
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?
         .map(|sandbox| sandbox.holding_back(&hidden_env));
     let settings = (setup.sandbox, setup.when_asked);
-    let gate = session_gate(
+    let mut gate = session_gate(
         settings,
         &setup.policy,
         setup.gate_environment,
         sandbox.as_ref(),
     );
+    gate.refuses_unreadable = setup.refuses_unreadable;
     let mut boundary = boundary_with_sandbox(
         session_boundary(
             setup.sandbox,
@@ -747,9 +752,7 @@ fn create<C: Clock, M>(
         sandbox.as_ref(),
     );
     boundary.credential_files = setup.credential_files;
-    boundary.reviewer = review
-        .as_ref()
-        .map(|review| review.reviewer.described(&manifest.profile.model.id));
+    boundary.reviewer = answering_reviewer(setup.when_asked, review.as_ref(), &manifest.profile);
     manifest.boundary = Some(boundary);
     manifest
         .tools
@@ -824,7 +827,7 @@ pub(crate) fn hidden_keys<M>(
 }
 
 /// The session's reviewer with what it is told a command can reach. A session set to `review`
-/// needs a reviewer; under any other setting none is kept.
+/// needs a reviewer. Under any other setting it is asked nothing until the person switches to it.
 pub(crate) fn review_setup<M>(
     when_asked: WhenAsked,
     sandbox: SandboxSetting,
@@ -832,21 +835,27 @@ pub(crate) fn review_setup<M>(
     public_hosts: Option<PublicHosts>,
     reviewer: Option<Reviewer<M>>,
 ) -> Result<Option<Review<M>>, SessionError> {
-    match (when_asked, reviewer) {
-        (WhenAsked::Review, None) => Err(SessionError::NoReviewer),
-        (WhenAsked::Review, Some(reviewer)) => Ok(Some(Review {
-            reviewer,
-            allowed_hosts: match sandbox {
-                SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
-                SandboxSetting::Outside => None,
-            },
-            public_hosts,
-        })),
-        (
-            WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow,
-            Some(_) | None,
-        ) => Ok(None),
+    if when_asked == WhenAsked::Review && reviewer.is_none() {
+        return Err(SessionError::NoReviewer);
     }
+    Ok(reviewer.map(|reviewer| Review {
+        reviewer,
+        allowed_hosts: match sandbox {
+            SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
+            SandboxSetting::Outside => None,
+        },
+        public_hosts,
+    }))
+}
+
+/// The reviewer that answers in a session set to `when_asked`, as its boundary names it.
+pub(crate) fn answering_reviewer<M>(
+    when_asked: WhenAsked,
+    review: Option<&Review<M>>,
+    session: &Profile,
+) -> Option<BoundaryReviewer> {
+    let review = review.filter(|_| when_asked == WhenAsked::Review)?;
+    Some(review.reviewer.described(&session.model.id))
 }
 
 /// The gate of a session that runs under this policy and these two settings.
@@ -1244,8 +1253,23 @@ pub fn switched_since_opened(lines: &[Line]) -> SessionChange {
     SessionChange {
         tools: recorded_tool_words(lines),
         hooks,
+        when_asked: recorded_when_asked(lines),
         ..SessionChange::default()
     }
+}
+
+/// Who the person last switched the answers to in the session of `lines` since it was last opened,
+/// or none when they switched nothing. A rewind changes nothing about it.
+fn recorded_when_asked(lines: &[Line]) -> Option<WhenAsked> {
+    let since_opened = lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::SessionResumed { .. }));
+    let mut switched = since_opened.filter_map(|line| match &line.entry {
+        Entry::SessionChanged(change) => change.when_asked,
+        _ => None,
+    });
+    switched.next()
 }
 
 /// Whether the person switched `hook` on or off in the session of `lines` since it was last
@@ -1674,7 +1698,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let choice = self.next_choice().await?;
             // The prompt's time starts again in each process, and the wait for the choice is not in it.
             self.prompt_started = self.clock.awake();
-            let step = self.left_to_the_check(step);
+            let mut step = self.left_to_the_check(step);
+            // Under `ask` the question stays open, and the person answers it in the open session.
+            if self.when_asked() != WhenAsked::Ask {
+                answer_open_question(&mut step, None, self.when_asked())?;
+            }
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
                 None => return Ok(()),
@@ -2382,7 +2410,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ..
         } = gated;
         let earlier = Earlier::of(&self.log.lines);
-        let mut findings = match self.gate.check(command, grants, &earlier) {
+        let mut findings = match self.gate_now().check(command, grants, &earlier) {
             GateStep::Run => Vec::new(),
             GateStep::Ask(findings) => findings,
             GateStep::Refuse(text) => {
@@ -2455,7 +2483,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         // Until the command has ended, no job may change a file that somebody looked at or that a
         // command with a credential reads. Under `allow` nobody looked. A process that outlived its
         // sandbox on macOS is in no job, and nothing pauses it.
-        let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
+        let was_judged = shown.is_some() && self.when_asked() != WhenAsked::Allow;
         if was_judged || !grants.is_empty() {
             let still = self.hold_jobs_for_a_start(call_id).await?;
             if let ControlFlow::Break(over) = still {
@@ -2540,7 +2568,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     let spent = self.prompt_time();
                     let decided = match &call.checked {
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
-                            if self.gate.when_asked == WhenAsked::Ask =>
+                            if self.when_asked() == WhenAsked::Ask =>
                         {
                             self.wait_for_person(&call.id).await?
                         }
@@ -2615,7 +2643,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
-        let decided = match self.gate.when_asked {
+        let decided = match self.when_asked() {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
             WhenAsked::Wait => {
@@ -2736,6 +2764,28 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// Who answers a call that needs a decision now: whom the person last switched to, or else whom
+    /// the session was opened with.
+    fn when_asked(&self) -> WhenAsked {
+        recorded_when_asked(&self.log.lines).unwrap_or(self.gate.when_asked)
+    }
+
+    /// The gate, with who answers now.
+    fn gate_now(&self) -> CallGate {
+        CallGate {
+            when_asked: self.when_asked(),
+            ..self.gate.clone()
+        }
+    }
+
+    /// Who answers what the reviewer doesn't, or none when the session has no reviewer. A person who
+    /// switched is at the terminal.
+    fn fallback(&self) -> Option<Fallback> {
+        let review = self.review.as_ref()?;
+        let switched = recorded_when_asked(&self.log.lines);
+        Some(switched.map_or(review.reviewer.fallback, |_| Fallback::Person))
+    }
+
     /// The answer to the question about `call_id` when the reviewer gives none or can't be asked:
     /// the person's, a stop with `WaitingForDecision`, or a refusal.
     async fn fallback_answer(
@@ -2743,7 +2793,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         call_id: &str,
         findings: &[Finding],
     ) -> Result<(Decision, DecidedBy), SessionError> {
-        let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
+        let Some(fallback) = self.fallback() else {
             return Err(SessionError::NoReviewer);
         };
         match fallback {
@@ -2771,6 +2821,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
         };
+        let switched = recorded_when_asked(&self.log.lines);
+        let words_count = switched.map_or(review.reviewer.words_count, |_| WordsCount::Once);
         let folder = self.workspace.display().to_string();
         let scripts = scripts_for_review(
             &self.workspace,
@@ -2808,7 +2860,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
-                    Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
+                    Arrival::Line(entry) => {
+                        self.log.write_now(&self.clock, entry)?;
+                        // The person wants to answer from now on, this question included.
+                        if recorded_when_asked(&self.log.lines) == Some(WhenAsked::Ask) {
+                            let answer = no_answer(NoAnswerReason::Dropped);
+                            break (Reviewed::Answer(answer), dropped(), sink.usage_seen());
+                        }
+                    }
                     Arrival::Decide { call_id: answered, decision } => {
                         if answered == call_id {
                             break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
@@ -2822,7 +2881,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 result = &mut call => {
                     let (answered, usage) = match result {
                         Ok(reply) => (
-                            quoted_answer(&reply, &self.log.lines, findings),
+                            quoted_answer(
+                                &reply,
+                                &self.log.lines,
+                                findings,
+                                words_count,
+                            ),
                             reply.usage.or_else(|| sink.usage_seen()),
                         ),
                         Err(_) => (
@@ -2903,7 +2967,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<bool, SessionError> {
         mask_question(&mut question, &self.mask);
         let input_sha256 = sha256_of_input(input);
-        let asks_the_user = match self.gate.when_asked {
+        let asks_the_user = match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
             WhenAsked::Refuse | WhenAsked::Allow => false,
         };
@@ -2973,15 +3037,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// what nobody answers refused, since they may have left it.
     fn asks_about_hosts(&self) -> bool {
         match self.person {
-            PersonAt::Terminal => match self.gate.when_asked {
+            PersonAt::Terminal => match self.when_asked() {
                 WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Allow => true,
                 WhenAsked::Refuse => false,
-                WhenAsked::Review => self
-                    .review
-                    .as_ref()
-                    .is_none_or(|review| review.reviewer.fallback != Fallback::Refuse),
+                WhenAsked::Review => self.fallback() != Some(Fallback::Refuse),
             },
-            PersonAt::Editor(_) => self.gate.when_asked == WhenAsked::Ask,
+            PersonAt::Editor(_) => self.when_asked() == WhenAsked::Ask,
             PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
         }
     }
@@ -4938,6 +4999,7 @@ mod tests {
             .expect("the profile is valid"),
             fallback: Fallback::Person,
             send_files: true,
+            words_count: WordsCount::Always,
         }
     }
 
@@ -4952,7 +5014,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_is_told_the_sandboxs_hosts_and_is_kept_only_under_review() {
+    fn a_reviewer_is_told_the_sandboxs_hosts_and_is_needed_only_under_review() {
         let policy = Policy {
             allowed_hosts: vec!["registry.example.org".to_owned()],
             public_hosts: vec!["docs.example.org".to_owned()],
@@ -4999,7 +5061,7 @@ mod tests {
         ] {
             let reviewer = Some(named_reviewer());
             let kept = review_setup(other, SandboxSetting::Os, &policy, None, reviewer);
-            assert!(matches!(kept, Ok(None)), "{other:?}");
+            assert!(matches!(kept, Ok(Some(_))), "{other:?}");
         }
         assert!(matches!(
             review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None, None),

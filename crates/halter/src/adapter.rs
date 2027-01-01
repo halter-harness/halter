@@ -172,9 +172,13 @@ impl Adapter {
         &self,
         reviewer: &mut Option<Reviewer<Adapter>>,
     ) -> Result<(), Outcome> {
-        let Some(reviewer) = reviewer else {
-            return Ok(());
-        };
+        reviewer
+            .as_mut()
+            .map_or(Ok(()), |reviewer| self.share_with_this(reviewer))
+    }
+
+    /// Does what [`Adapter::share_with`] does with a reviewer that is there.
+    pub(crate) fn share_with_this(&self, reviewer: &mut Reviewer<Adapter>) -> Result<(), Outcome> {
         if let (Adapter::Local(own), Adapter::Local(its)) = (self, &reviewer.model) {
             if own.file_sha256() != its.file_sha256() {
                 return Err(Outcome::CannotRun(
@@ -228,6 +232,7 @@ mod tests {
     use halter_core::profile::Prices;
     use halter_core::reviewer::Fallback;
     use halter_core::sandbox::session_sandbox::SandboxProgram;
+    use halter_core::used_words::WordsCount;
     use halter_models::{LlamaSetup, ProgramArchive, ProgramSource};
 
     use crate::model_choices::new_profile;
@@ -272,6 +277,7 @@ mod tests {
             profile: new_profile(),
             fallback: Fallback::Person,
             send_files: false,
+            words_count: WordsCount::Always,
         }
     }
 

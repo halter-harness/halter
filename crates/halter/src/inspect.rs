@@ -12,6 +12,7 @@ use halter_core::helper::{Helper, SharedModel};
 use halter_core::inspector::{ToInspect, inspector, recorded_work};
 use halter_core::manifest::Manifest;
 use halter_core::person_at::PersonAt;
+use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::receipt::FilesUntouched;
 use halter_core::record::{SessionLock, lock_session, read_file, read_lines};
@@ -22,6 +23,7 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::{SessionSetup, inspect as start_inspection};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::sessions_of;
+use halter_core::when_asked::WhenAsked;
 use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
@@ -46,7 +48,7 @@ use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::text_log::shown;
-use crate::when_asked_choice::when_asked_setting;
+use crate::when_asked_choice::{WhenAskedChoice, WhoAnswers, when_asked_setting};
 use crate::{InspectArgs, ToldArgs, build_info};
 
 /// Inspects the work once, in a session of its own, and says how that ended. The faults it shows are
@@ -55,6 +57,11 @@ pub(crate) fn inspect(args: InspectArgs) -> Outcome {
     match try_inspect(args) {
         Ok(outcome) | Err(outcome) => outcome,
     }
+}
+
+/// The setting that decides what the inspector may do, although nobody is asked.
+fn who_would_answer(flag: Option<WhenAskedChoice>, policy: &Policy) -> Result<WhenAsked, Outcome> {
+    when_asked_setting(flag.map(WhoAnswers::WhenAsked), policy, &PersonAt::Nowhere)
 }
 
 fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
@@ -92,7 +99,7 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
         ..inspector
     };
     warn_of_unapplied_settings(sandbox, &policy);
-    let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
+    let when_asked = who_would_answer(args.when_asked, &policy)?;
     let profile_file = profile_path(named.cloned()).map_err(Outcome::CannotRun)?;
     let credentials = Credentials::of_this_user();
     let places = SandboxPlaces {
@@ -126,6 +133,7 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
         os_sandbox.as_ref(),
     )?;
     let setup = SessionSetup {
+        refuses_unreadable: false,
         limits: args
             .caps
             .limits(&profile.model, &policy, &PersonAt::Nowhere),

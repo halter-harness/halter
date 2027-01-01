@@ -126,6 +126,7 @@ fn clock() -> ManualClock {
 
 fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup<ManualClock> {
     SessionSetup {
+        refuses_unreadable: false,
         profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
         workspace: scratch.workspace(),
         limits,
@@ -2513,6 +2514,7 @@ async fn a_key_in_the_middle_of_32_kb_is_seen_where_the_conversation_can_grow() 
 
 fn resume_setup(limits: Limits) -> ResumeSetup<ManualClock> {
     ResumeSetup {
+        refuses_unreadable: false,
         limits,
         halter: BuildInfo {
             version: "0.0.1".to_owned(),

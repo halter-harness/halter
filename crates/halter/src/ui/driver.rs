@@ -97,6 +97,7 @@ use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::items::Items;
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::mode_switch::{switch_mode, who_answers_now};
 use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
@@ -417,6 +418,10 @@ fn do_screen_action(
         }
         ScreenAction::Settings(ask) => {
             settings_action(screen, state, facts, handover, clock, actions, ask)?;
+        }
+        ScreenAction::SwitchMode => {
+            let in_force = in_force_now(state, facts, handover);
+            ask_the_session(actions, switch_mode(state, &in_force));
         }
         ScreenAction::Sessions => {
             if let Some(session_id) = pick_session(screen, state, facts, handover, clock)? {
@@ -925,7 +930,10 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = settings.change_here(&shown, &change, in_force.reviewer.as_ref(), clock);
+            // The one that the session began with answers again whenever it is opened anew.
+            let began_with = facts.in_force.answering_reviewer();
+            let reviewer = in_force.answering_reviewer().or(began_with);
+            let answer = settings.change_here(&shown, &change, reviewer, clock);
             (said, changed, policy) =
                 after_a_change(&change, answer, state, facts, handover).into_parts();
             in_force = in_force_now(state, facts, handover);
@@ -2102,6 +2110,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
         in_force.skills.retain(|skill| skill.skill.name != *name);
         in_force.skills.push(switched.clone());
     }
+    in_force.when_asked = who_answers_now(state, &in_force);
     in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {

@@ -571,6 +571,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// with these `findings`, is open, so that what somebody looks at before the answer is what runs. When the
     /// setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
     ///
+    /// A switch of who answers that came by now counts for this question. A later one waits for the next:
+    /// it could send this one to the user with the jobs still running.
+    ///
     /// Under `wait` the question ends this process, so the jobs are stopped before it: they may
     /// write as they stop. They run on when the command's scripts can't be read or the user has just
     /// refused the same call. It is then refused here, without a question, since a job may change the
@@ -583,7 +586,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         gated: &GatedCommand<'_>,
         findings: &[Finding],
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
-        match self.gate.when_asked {
+        self.write_arrived().await?;
+        match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
                 let seen = match self.script_files(gated.command).await {

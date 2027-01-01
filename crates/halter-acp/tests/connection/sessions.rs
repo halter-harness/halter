@@ -39,6 +39,7 @@ fn opened_again(
         ..
     } = setup(scratch, id, scratch.work());
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         limits,
         halter,
         clock,

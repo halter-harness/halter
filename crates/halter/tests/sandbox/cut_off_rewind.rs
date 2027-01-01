@@ -122,6 +122,7 @@ async fn rewound(
     kind: RewindKind,
 ) -> Receipt {
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         limits: Limits {
             max_turns: 0,
             max_seconds: 0,

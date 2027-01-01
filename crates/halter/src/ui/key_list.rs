@@ -45,6 +45,10 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 ),
                 ("tab".to_owned(), "complete a command or a file's name"),
                 (
+                    keys.switch_mode.to_owned(),
+                    "switch between ask and allow mode",
+                ),
+                (
                     format!("{} {}", keys.escape, keys.escape),
                     "rewind, if nothing is typed",
                 ),
