@@ -192,7 +192,7 @@ fn a_narrow_bar_is_round_only_as_far_as_its_middle() {
 
 #[test]
 fn names_that_would_touch_are_cut() {
-    let long = "n".repeat(90);
+    let long = "n".repeat(120);
     let letters = |rows: usize| {
         let rows = format!("{long},5\n").repeat(rows);
         let markdown = format!("```chart\ntype: bar\nx: a\ny: b\n\na,b\n{rows}```\n");
@@ -201,7 +201,7 @@ fn names_that_would_touch_are_cut() {
         name.rsplit_once('>').unwrap().1.chars().count()
     };
     // A letter is 7 wide, and two stay free between names.
-    assert_eq!((letters(2), letters(3)), (48, 31));
+    assert_eq!((letters(1), letters(2), letters(3)), (99, 48, 31));
 }
 
 #[test]

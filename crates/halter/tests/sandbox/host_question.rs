@@ -94,10 +94,12 @@ impl Scratch {
         let halter_home = self.0.join("halter");
         let temp = halter_home.join("temp").join(SESSION);
         let cache = halter_home.join("cache/work");
-        for folder in [&temp, &cache] {
+        let pages = halter_home.join("pages/work/files");
+        for folder in [&temp, &cache, &pages] {
             fs::create_dir_all(folder).expect("Halter's home is writable");
         }
         let paths = SessionPaths {
+            pages: Some(pages),
             workspace: self.0.join("work"),
             temp,
             cache,

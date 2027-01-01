@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
 use halter_core::manifest::Manifest;
+use halter_core::page_store::files_folder;
 use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
@@ -39,6 +40,8 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) workspace_access: WorkspaceAccess,
     /// Whether the session may get a copy of the user's skills for commands to read.
     pub(crate) may_have_skills: bool,
+    /// Whether the session may show pages, and so gets a folder where commands write their files.
+    pub(crate) may_have_pages: bool,
     /// The credentials that the session's servers and its search get.
     pub(crate) credentials: &'a Credentials,
 }
@@ -225,7 +228,10 @@ pub(crate) fn session_sandbox(
     let home = home_folder().ok_or_else(|| cannot("HOME is not set".to_owned()))?;
     let temp = temp_folder(&halter_home, places.session_id);
     let cache = cache_folder(&halter_home, places.workspace);
-    for folder in [&temp, &cache] {
+    let pages = places
+        .may_have_pages
+        .then(|| files_folder(&pages_folder(&halter_home, places.workspace)));
+    for folder in [&temp, &cache].into_iter().chain(&pages) {
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
         // Halter makes a real folder, so a command put the link there, and the sandbox would let
@@ -249,6 +255,7 @@ pub(crate) fn session_sandbox(
         workspace: places.workspace.to_owned(),
         temp,
         cache,
+        pages,
         home,
         halter_home,
         outputs: session_folder.join(OUTPUTS_FOLDER),
@@ -289,6 +296,11 @@ fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
 /// The project's cache folder.
 pub(crate) fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
     halter_home.join("cache").join(project_name(workspace))
+}
+
+/// The project's folder for pages.
+pub(crate) fn pages_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+    halter_home.join("pages").join(project_name(workspace))
 }
 
 /// The name of a project's own folders in Halter's home: the workspace's name, for a person
