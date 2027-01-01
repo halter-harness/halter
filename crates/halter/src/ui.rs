@@ -12,6 +12,7 @@ mod clipboard_picture;
 mod closing_page;
 mod code_colours;
 mod columns;
+mod comment_rows;
 mod credential_question;
 mod cut_off_bar;
 mod desktop_opener;
@@ -2022,7 +2023,7 @@ async fn run_both(
             request = signals.next() => match request {
                 Request::Cancel => {
                     leaving = true;
-                    free_the_screen(&stop_picking, &open_program);
+                    free_the_screen(&news, &stop_picking, &open_program);
                     let _ = handle.commands.send(Command::Close).await;
                 }
                 Request::ExitAtOnce => exit_at_once_from_the_screen(&open_program, &editor_file),
@@ -2185,9 +2186,14 @@ async fn give_back_and_print(closed: Result<State, Outcome>, shown: Shown) -> Re
     printed.map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))
 }
 
-/// Ends what keeps the screen's thread from seeing the session's end: an open pager or editor, or a
-/// pick from the list of sessions.
-fn free_the_screen(stop_picking: &AtomicBool, open_program: &foreground::OpenProgram) {
+/// Tells the screen that the session ends, and closes what keeps its thread from seeing that: an open
+/// pager or editor, or a pick from the list of sessions.
+fn free_the_screen(
+    news: &std_mpsc::Sender<News>,
+    stop_picking: &AtomicBool,
+    open_program: &foreground::OpenProgram,
+) {
+    tell(news, News::SessionEnds);
     stop_picking.store(true, Ordering::Relaxed);
     open_program.stop();
 }

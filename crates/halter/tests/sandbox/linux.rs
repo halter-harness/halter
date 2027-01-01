@@ -498,6 +498,33 @@ async fn git_still_works_inside_the_sandbox() {
     assert!(!scratch.path("work/.git/commondir").exists());
 }
 
+#[tokio::test]
+async fn git_adds_a_whole_project_that_has_no_settings_for_halter() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let mut rules = scratch.rules_with_git_pointers();
+    let settings = work.join(".halter");
+    rules.protected.push(settings.clone());
+    // A file that the user froze before there is one.
+    rules.protected.push(settings.join("policy.toml"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let added = "echo new > new && git -c safe.directory='*' add -A && \
+        git -c safe.directory='*' ls-files | grep -c -e '^new$' -e halter";
+    let ran = run(&mut shell, added).await;
+    assert_eq!(ran.ending, Ending::Exited(0), "{}", ran.output);
+    assert!(ran.output.ends_with("1\n"), "{}", ran.output);
+    // Nothing can be made there meanwhile, and nothing is left of it.
+    let written = run(&mut shell, "echo x > .halter/policy.toml").await;
+    assert_eq!(written.ending, Ending::Exited(1), "{}", written.output);
+    assert!(!settings.exists());
+}
+
 /// Runs `command`, which must be refused because `folder` leads somewhere else.
 async fn assert_refused(shell: &mut Shell, command: &str, folder: &str) {
     let refused = run(shell, command).await;

@@ -83,16 +83,11 @@ impl State {
         self.open_page(Page::Jobs(Box::new(page)));
     }
 
-    /// Reads what the page of jobs shows of the session's `outputs` folder and of the project in
-    /// `workspace`, once it is old at `now`. Returns whether the screen changed.
-    pub(crate) fn look_at_jobs(
-        &mut self,
-        outputs: &Path,
-        workspace: &Path,
-        now: Timestamp,
-    ) -> bool {
+    /// Reads what the page of jobs shows of the session's `outputs` folder, once it is old at `now`.
+    /// Returns whether the screen changed.
+    pub(crate) fn look_at_jobs(&mut self, outputs: &Path, now: Timestamp) -> bool {
         match &mut self.page {
-            Some(Page::Jobs(page)) => page.look(outputs, workspace, now),
+            Some(Page::Jobs(page)) => page.look(outputs, now),
             _ => false,
         }
     }
@@ -221,7 +216,7 @@ impl State {
     }
 
     fn leave(&mut self) -> Action {
-        self.leaving = true;
+        self.session_ends();
         Action::Quit
     }
 
@@ -333,8 +328,10 @@ mod tests {
             };
             assert_eq!(leave(&mut state), None, "{case}");
             assert!(asks(&state), "{case}");
+            assert!(state.keeps_comments_out().is_some(), "{case}");
             assert_eq!(state.take_key(key(KeyCode::Esc)), None);
             assert!(state.page.is_none() && !state.leaving, "{case}");
+            assert_eq!(state.keeps_comments_out(), None, "{case}");
 
             leave(&mut state);
             let yes = leaves.map_or(key(KeyCode::Char('y')), control);

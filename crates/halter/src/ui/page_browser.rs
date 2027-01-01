@@ -12,11 +12,11 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::page_store::{NotKept, PageLimits, PageStore, project_of};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::shown_page::{OpeningPage, PageOpener, PageOpening, ShownPage};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, mpsc};
 use uuid::Uuid;
 
 use crate::ui::desktop_opener::{DesktopOpener, open_with};
-use crate::ui::page_server::PageServer;
+use crate::ui::page_server::{PageServer, SentComments};
 
 /// How long a call waits for word that the browser didn't start. Some systems give none until the
 /// user closes it.
@@ -49,6 +49,9 @@ pub(crate) struct PageBrowser<C = SystemClock> {
     server: OnceCell<Option<PageServer<C>>>,
     /// The pages that this session brought before the user by itself.
     brought: Mutex<HashSet<String>>,
+    /// Where the server puts the comments that the user sends, and where they are taken from.
+    to_the_session: mpsc::Sender<SentComments>,
+    comments: tokio::sync::Mutex<mpsc::Receiver<SentComments>>,
 }
 
 impl PageBrowser {
@@ -56,17 +59,32 @@ impl PageBrowser {
     /// pages.
     pub(crate) fn of_the_session(sandbox: &SessionSandbox) -> Option<PageBrowser> {
         let project = project_of(sandbox.pages_folder()?);
-        Some(PageBrowser {
-            store: PageStore::new(project, PageLimits::DEFAULT),
-            opener: DesktopOpener::for_this_machine(OS, |name| std::env::var(name).ok()),
-            clock: SystemClock,
-            server: OnceCell::new(),
-            brought: Mutex::default(),
-        })
+        let store = PageStore::new(project, PageLimits::DEFAULT);
+        let opener = DesktopOpener::for_this_machine(OS, |name| std::env::var(name).ok());
+        Some(PageBrowser::new(store, opener, SystemClock))
     }
 }
 
 impl<C: Clock + Clone + 'static> PageBrowser<C> {
+    fn new(store: PageStore, opener: DesktopOpener, clock: C) -> PageBrowser<C> {
+        let (to_the_session, comments) = mpsc::channel(1);
+        PageBrowser {
+            store,
+            opener,
+            clock,
+            server: OnceCell::new(),
+            brought: Mutex::default(),
+            to_the_session,
+            comments: tokio::sync::Mutex::new(comments),
+        }
+    }
+
+    /// Waits for the next comments that the user sends from a page. Dropping the future loses none.
+    pub(crate) async fn next_comments(&self) -> SentComments {
+        let next = self.comments.lock().await.recv().await;
+        next.expect("this holds a sender itself")
+    }
+
     /// Where it finds the pages.
     pub(crate) fn store(&self) -> PageStore {
         self.store.clone()
@@ -152,7 +170,9 @@ impl<C: Clock + Clone + 'static> PageBrowser<C> {
     async fn server(&self) -> Option<&PageServer<C>> {
         let start = || async {
             let new_secret = || Uuid::new_v4().simple().to_string();
-            let server = PageServer::start(self.store(), self.clock.clone(), new_secret).await;
+            let (store, clock) = (self.store(), self.clock.clone());
+            let server = PageServer::start(store, clock, new_secret, self.to_the_session.clone());
+            let server = server.await;
             // Without one the browser gets the page as a file, which shows all of it.
             server.ok()
         };
@@ -261,13 +281,8 @@ mod tests {
         }
 
         fn browser_of(&self, command: Option<&'static str>) -> PageBrowser<ManualClock> {
-            PageBrowser {
-                store: PageStore::new(&self.folder.join("shop"), PageLimits::DEFAULT),
-                opener: DesktopOpener(command),
-                clock: self.clock.clone(),
-                server: OnceCell::new(),
-                brought: Mutex::default(),
-            }
+            let store = PageStore::new(&self.folder.join("shop"), PageLimits::DEFAULT);
+            PageBrowser::new(store, DesktopOpener(command), self.clock.clone())
         }
 
         fn shown(&self, version: u32) -> ShownPage {

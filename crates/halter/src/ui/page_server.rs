@@ -15,17 +15,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use halter_core::clock::Clock;
+use halter_core::page_comments::PageComments;
 use halter_core::page_store::{NotKept, PageStore};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::ui::page_server::answer::Pages;
 use crate::ui::page_server::connection_timer::ConnectionTimer;
-use crate::ui::page_server::guests::NewSecret;
+use crate::ui::page_server::guests::{Guests, NewSecret};
 
 /// How many connections are open at once. A browser keeps at most six to one server.
 const MOST_CONNECTIONS: usize = 64;
@@ -37,6 +38,16 @@ const LONGEST_SILENCE: Duration = Duration::from_secs(30);
 /// Halter has run out of open files.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
+/// What the user sent from a page, and where the page hears what became of it.
+#[derive(Debug)]
+pub(crate) struct SentComments {
+    /// The comments.
+    pub(crate) comments: PageComments,
+    /// Takes word that they are on their way to the model, or why not. It is closed once the page
+    /// was told that nobody answered, and then they have to stay out of the session.
+    pub(crate) taken: oneshot::Sender<Result<(), String>>,
+}
+
 /// A running server. Dropping it closes the port and every connection.
 #[derive(Debug)]
 pub(crate) struct PageServer<C> {
@@ -46,15 +57,17 @@ pub(crate) struct PageServer<C> {
 
 impl<C: Clock + Clone + 'static> PageServer<C> {
     /// Starts to serve the pages of `store` on a free port, inside the runtime that this is called in.
-    /// `new_secret` makes text that nobody can guess.
+    /// `new_secret` makes text that nobody can guess. What the user writes on a page goes to `session`.
     pub(crate) async fn start(
         store: PageStore,
         clock: C,
         new_secret: NewSecret,
+        session: mpsc::Sender<SentComments>,
     ) -> io::Result<PageServer<C>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
-        let pages = Arc::new(Pages::new(store, clock.clone(), port, new_secret));
+        let guests = Guests::new(new_secret);
+        let pages = Arc::new(Pages::new(store, clock.clone(), port, guests, session));
         let task = tokio::spawn(serve(listener, Arc::clone(&pages), clock));
         Ok(PageServer { pages, task })
     }
@@ -130,6 +143,7 @@ mod tests {
     use std::path::Path;
 
     use halter_core::clock::ManualClock;
+    use halter_core::page_comments::{LONGEST_COMMENT, MOST_COMMENTS, PageComment};
     use halter_core::page_store::{NewVersion, PageLimits};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -148,6 +162,8 @@ mod tests {
         page: String,
         server: PageServer<ManualClock>,
         port: u16,
+        /// What the session is sent.
+        session: mpsc::Receiver<SentComments>,
     }
 
     /// What a browser got.
@@ -165,7 +181,9 @@ mod tests {
             let store = PageStore::new(&folder.join("shop"), PageLimits::DEFAULT);
             let page = keep(&store, &clock, "<p>one</p>").await;
             let new_secret = || Uuid::new_v4().simple().to_string();
-            let server = PageServer::start(store.clone(), clock.clone(), new_secret);
+            let (to_the_session, session) = mpsc::channel(1);
+            let server =
+                PageServer::start(store.clone(), clock.clone(), new_secret, to_the_session);
             let server = server.await.expect("a port is free");
             let port = server.pages.port();
             Site {
@@ -175,6 +193,7 @@ mod tests {
                 page,
                 server,
                 port,
+                session,
             }
         }
 
@@ -567,6 +586,162 @@ mod tests {
         // The end of the connection is an end or an error, by what was still unread.
         let _ = silent.read_to_end(&mut got).await;
         assert!(!String::from_utf8_lossy(&got).contains("200"));
+    }
+
+    /// The path and the headers with which a page sends comments.
+    fn sends<'a>(
+        site: &Site,
+        host: &'a str,
+        origin: &'a str,
+        cookie: &'a str,
+        secret: &'a str,
+    ) -> (String, [(&'a str, &'a str); 6]) {
+        let headers = [
+            ("Host", host),
+            ("Cookie", cookie),
+            ("Sec-Fetch-Dest", "empty"),
+            ("X-Halter", secret),
+            ("Origin", origin),
+            ("Content-Type", "application/json"),
+        ];
+        (format!("POST /page/{}/comments", site.page), headers)
+    }
+
+    const COMMENTS: &str = r#"{"version":1,"comments":[
+        {"quote":"one\u001b[2J","words":"Why?"},{"quote":null,"words":"Shorter."}]}"#;
+
+    #[tokio::test]
+    async fn comments_go_to_the_session_and_the_page_hears_what_became_of_them() {
+        let mut site = Site::new("comments").await;
+        let (cookie, secret) = site.let_in().await;
+        keep(&site.store, &site.clock, "<p>two</p>").await;
+        let host = format!("127.0.0.1:{}", site.port);
+        let origin = format!("http://{host}");
+        let (path, headers) = sends(&site, &host, &origin, &cookie, &secret);
+        let (_, no_session) = mpsc::channel(1);
+        let mut session = std::mem::replace(&mut site.session, no_session);
+        for (answer, status, said) in [
+            (Ok(()), 204, ""),
+            (Err("Not now.".to_owned()), 409, "Not now."),
+        ] {
+            let takes = async {
+                let SentComments { comments, taken } = session.recv().await.unwrap();
+                taken.send(answer).unwrap();
+                comments
+            };
+            let (got, comments) = tokio::join!(site.send(&path, &headers, COMMENTS), takes);
+            assert_eq!((got.status, got.body.as_str()), (status, said));
+            // The version is the one that the user had before them.
+            assert_eq!((comments.title.as_str(), comments.version), ("Report", 1));
+            let on = |quote: Option<&str>, words: &str| PageComment {
+                quote: quote.map(str::to_owned),
+                words: words.to_owned(),
+            };
+            assert_eq!(
+                comments.comments,
+                [on(Some("one[2J"), "Why?"), on(None, "Shorter.")]
+            );
+        }
+        drop(session);
+        let got = site.send(&path, &headers, COMMENTS).await;
+        assert_eq!(
+            (got.status, got.body.as_str()),
+            (409, "This session has ended.")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_most_and_the_longest_comments_reach_the_session() {
+        let mut site = Site::new("most").await;
+        let (cookie, secret) = site.let_in().await;
+        let host = format!("127.0.0.1:{}", site.port);
+        let origin = format!("http://{host}");
+        let (path, headers) = sends(&site, &host, &origin, &cookie, &secret);
+        let (_, no_session) = mpsc::channel(1);
+        let mut session = std::mem::replace(&mut site.session, no_session);
+        let longest = "ä".repeat(LONGEST_COMMENT);
+        let comment = serde_json::json!({"quote": longest, "words": longest});
+        let sent = serde_json::json!({"version": 1, "comments": vec![comment; MOST_COMMENTS]});
+        let takes = async {
+            let SentComments { comments, taken } = session.recv().await.unwrap();
+            taken.send(Ok(())).unwrap();
+            comments.comments
+        };
+        let sent = sent.to_string();
+        let (got, comments) = tokio::join!(site.send(&path, &headers, &sent), takes);
+        assert_eq!(got.status, 204);
+        assert_eq!(comments.len(), MOST_COMMENTS);
+        assert!(comments.iter().all(|comment| comment.words == longest));
+    }
+
+    #[tokio::test]
+    async fn a_page_is_told_when_nobody_takes_its_comments_and_then_they_stay_out() {
+        let mut site = Site::new("busy").await;
+        let (cookie, secret) = site.let_in().await;
+        let host = format!("127.0.0.1:{}", site.port);
+        let origin = format!("http://{host}");
+        let (path, headers) = sends(&site, &host, &origin, &cookie, &secret);
+        let (_, no_session) = mpsc::channel(1);
+        let mut session = std::mem::replace(&mut site.session, no_session);
+        let takes = async {
+            let sent = session.recv().await.unwrap();
+            site.clock.advance(Duration::from_secs(5));
+            sent
+        };
+        let (got, sent) = tokio::join!(site.send(&path, &headers, COMMENTS), takes);
+        assert_eq!(got.status, 409);
+        assert!(got.body.contains("Try again."), "{}", got.body);
+        assert!(sent.taken.is_closed());
+
+        // The session took them in the last moment, so the user must not send them again.
+        let takes = async {
+            let sent = session.recv().await.unwrap();
+            site.clock.advance(Duration::from_secs(5));
+            sent.taken.send(Ok(())).unwrap();
+        };
+        let (got, ()) = tokio::join!(site.send(&path, &headers, COMMENTS), takes);
+        assert_eq!(got.status, 204, "{}", got.body);
+    }
+
+    #[tokio::test]
+    async fn comments_that_no_page_of_halters_sent_reach_no_session() {
+        let mut site = Site::new("forged").await;
+        let (cookie, secret) = site.let_in().await;
+        let host = format!("127.0.0.1:{}", site.port);
+        let origin = format!("http://{host}");
+        let (path, headers) = sends(&site, &host, &origin, &cookie, &secret);
+        // Each of the headers is needed.
+        for left_out in 0..headers.len() {
+            let mut some = headers.to_vec();
+            some.remove(left_out);
+            let got = site.send(&path, &some, COMMENTS).await;
+            assert!((400..500).contains(&got.status), "{:?}", headers[left_out]);
+        }
+        // A server at another port gets the cookie, but neither the secret nor the origin.
+        let other_port = [
+            ("X-Halter", cookie.as_str()),
+            ("Origin", "http://127.0.0.1:1"),
+        ];
+        for forged in other_port {
+            let mut some = headers.to_vec();
+            some.retain(|(name, _)| *name != forged.0);
+            some.push(forged);
+            assert_eq!(site.send(&path, &some, COMMENTS).await.status, 404);
+        }
+        let many = format!("{}{}", COMMENTS, " ".repeat(1024 * 1024));
+        for body in [
+            "",
+            r#"{"version":1,"comments":[]}"#,
+            &COMMENTS.replace("\"version\":1", "\"version\":0"),
+            &COMMENTS.replace("\"version\":1", "\"version\":2"),
+            &many,
+        ] {
+            let got = site.send(&path, &headers, body).await;
+            assert_eq!(got.status, 404, "{}", body.len());
+        }
+        let nowhere = site.send("POST /page/none/comments", &headers, COMMENTS);
+        assert_eq!(nowhere.await.status, 404);
+        assert!(site.session.try_recv().is_err());
     }
 
     #[tokio::test]

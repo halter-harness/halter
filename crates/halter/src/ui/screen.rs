@@ -28,6 +28,7 @@ use crate::text_log::shown;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
+use crate::ui::comment_rows::in_one_line;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
@@ -1642,7 +1643,7 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
             ]));
             break;
         }
-        let first_line = plain(message.text.lines().next().unwrap_or_default());
+        let first_line = in_one_line(&message.text);
         let room = width.saturating_sub(TEXT_START + MARGIN + display_width(when) + 2);
         let text = cut(&first_line, room.max(1));
         let gap =
@@ -2213,6 +2214,7 @@ pub(crate) mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
+    use halter_core::page_comments::{PageComment, PageComments};
     use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -5973,7 +5975,7 @@ pub(crate) mod tests {
         let mut state = with_jobs();
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        assert!(state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000")));
+        assert!(state.look_at_jobs(&outputs.0, at("43:10.000")));
         for (name, width, height) in [
             ("jobs", 100, 30),
             ("jobs-80", 80, 24),
@@ -6064,7 +6066,7 @@ pub(crate) mod tests {
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000"));
+        state.look_at_jobs(&outputs.0, at("43:10.000"));
         for (name, width, height) in [
             ("job-output", 100, 30),
             ("job-output-80", 80, 24),
@@ -6074,7 +6076,7 @@ pub(crate) mod tests {
         }
 
         outputs.print(1, 1..120);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:11.000"));
+        state.look_at_jobs(&outputs.0, at("43:11.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:11.000"));
         assert!(shown.contains("/page/119 "), "{shown}");
 
@@ -6088,13 +6090,13 @@ pub(crate) mod tests {
             at("43:11.000"),
         );
         outputs.print(1, 1..140);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:12.000"));
+        state.look_at_jobs(&outputs.0, at("43:12.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:12.000"));
         assert!(!shown.contains("/page/119 "), "{shown}");
         assert!(shown.contains("/page/110 "), "{shown}");
 
         state.take_key(KeyEvent::from(KeyCode::End));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:13.000"));
+        state.look_at_jobs(&outputs.0, at("43:13.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:13.000"));
         assert!(shown.contains("/page/139 "), "{shown}");
 
@@ -7884,6 +7886,34 @@ pub(crate) mod tests {
         for (width, height) in SIZES {
             let buffer = drawn(&mut with_a_page(), width, height, "00:05.000");
             assert_fixture(&format!("page-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn comments_on_a_page_stand_under_what_they_are_on_in_every_size() {
+        let comments = |all: &[(Option<&str>, &str)]| {
+            let comments = all.iter().map(|(quote, words)| PageComment {
+                quote: quote.map(str::to_owned),
+                words: (*words).to_owned(),
+            });
+            PageComments {
+                title: "Three agents".to_owned(),
+                version: 1,
+                comments: comments.collect(),
+            }
+        };
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            let first = comments(&[
+                (Some("After that the gap grew"), "Say which day."),
+                (None, "Put the table before the chart, since I print this."),
+            ]);
+            state.take_event(prompt_started(1, "00:00.000", &first.prompt()));
+            state.take_event(turn_started(2, "00:00.010"));
+            let second = comments(&[(None, "Make it shorter.")]);
+            state.comments_came(&second);
+            let buffer = drawn(&mut state, width, height, "00:01.000");
+            assert_fixture(&format!("page-comments-{width}"), &buffer);
         }
     }
 

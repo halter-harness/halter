@@ -50,6 +50,7 @@ use halter_core::message_file::MessageFile;
 use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::page_comments::PageComments;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
@@ -3912,6 +3913,16 @@ impl State {
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
+    /// Takes in that the session ends, so it is sent nothing more.
+    pub(crate) fn session_ends(&mut self) {
+        self.leaving = true;
+    }
+
+    /// Whether the session takes no prompt, as far as the last look at its model says.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     fn says_held(&self) -> Option<String> {
         self.held.as_ref().map(HeldPrompts::note)
     }
@@ -4699,6 +4710,45 @@ impl State {
         };
         self.sent.push(words);
         self.just_sent = true;
+        self.goes_to_the_session(message);
+        sent
+    }
+
+    /// Why the session can't take comments from a page now, in a sentence, when it can't. What is on the
+    /// screen stays as it is.
+    pub(crate) fn keeps_comments_out(&self) -> Option<String> {
+        if self.leaving {
+            return Some("Halter is closing this session.".to_owned());
+        }
+        if let Some(replaced_by) = self.gives_way_to() {
+            return Some(replaced_by.under_way().to_owned());
+        }
+        if self.cut_off.is_some() {
+            return Some("Halter asks what to do with the prompt that was cut off.".to_owned());
+        }
+        if self.rewinding.is_some() {
+            return Some("Halter is still busy with the last rewind.".to_owned());
+        }
+        // What the user chooses there needs a session at rest, so no prompt may start under it.
+        if matches!(
+            self.page,
+            Some(Page::Rewind(_) | Page::Switch(_) | Page::Closing(_))
+        ) {
+            return Some("Halter waits for your answer on its screen.".to_owned());
+        }
+        self.says_held()
+    }
+
+    /// Takes in the comments that the user sent from a page, and gives what sends them as their next
+    /// message. What they are typing stays. `keeps_comments_out` says first whether it may.
+    pub(crate) fn comments_came(&mut self, comments: &PageComments) -> Action {
+        let message = comments.prompt();
+        self.goes_to_the_session(message.clone());
+        Action::Send(message)
+    }
+
+    /// Shows that `message` is on its way to the session.
+    fn goes_to_the_session(&mut self, message: String) {
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
                 text: message,
@@ -4707,14 +4757,13 @@ impl State {
             });
         }
         if self.runs() {
-            return sent;
+            return;
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
-        sent
     }
 
     fn prompt_recorded(&mut self, at: Timestamp, text: &str, attached: &[MessageFile]) {
@@ -5169,6 +5218,7 @@ mod tests {
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
     use halter_core::meter::CallOutcome;
+    use halter_core::page_comments::PageComment;
     use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
     use halter_core::picked_file::NotPicked;
     use halter_core::profile::Prices;
@@ -5369,6 +5419,72 @@ mod tests {
 
         assert_eq!(sent, Some(Action::Send("add a test".to_owned())));
         assert_eq!(state.scrolled_to, None);
+    }
+
+    fn comments_on_a_page() -> PageComments {
+        PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: None,
+                words: "Make this shorter.".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn comments_from_a_page_are_sent_and_what_the_user_types_stays() {
+        let mut state = long_conversation();
+        state.take_key(press(KeyCode::PageUp));
+        typed(&mut state, "and then");
+        let sent = comments_on_a_page().prompt();
+
+        let action = state.comments_came(&comments_on_a_page());
+        assert_eq!(action, Action::Send(sent.clone()));
+        assert_eq!(state.text(), "and then");
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.activity, Activity::Working);
+        assert_eq!(state.waiting.len(), 0);
+
+        // More of them wait like a message that is typed meanwhile, until Halter reads them.
+        assert_eq!(state.keeps_comments_out(), None);
+        state.comments_came(&comments_on_a_page());
+        let waiting: Vec<&str> = state.waiting.iter().map(|one| one.text.as_str()).collect();
+        assert_eq!(waiting, [sent]);
+    }
+
+    #[test]
+    fn comments_stay_on_their_page_when_the_session_takes_no_message() {
+        let mut state = long_conversation();
+        assert_eq!(state.keeps_comments_out(), None);
+        let keeps = |state: &State, why: &str| {
+            let says = state.keeps_comments_out();
+            assert!(
+                says.as_ref().is_some_and(|says| says.contains(why)),
+                "{says:?}"
+            );
+        };
+        state.hold_prompts(Some(HeldPrompts::NotLocal {
+            why: "example-1 runs elsewhere".to_owned(),
+        }));
+        state.screen_action = None;
+        keeps(&state, "Only local models are allowed");
+        // Looking again would press Enter on what the user types.
+        assert_eq!(state.screen_action, None);
+        state.still_held(None);
+
+        state.rewinding = Some(TO_PROMPT_2);
+        keeps(&state, "the last rewind");
+        state.rewinding = None;
+        keeps(&choosing(), "your answer");
+        keeps(&asked_what_becomes_of_the_conversation(), "your answer");
+        keeps(&cut_after(3), "cut off");
+        assert_eq!(state.keeps_comments_out(), None);
+
+        state.wait_for(ReplacedBy::ThisOneWithAnotherModel);
+        keeps(&state, ReplacedBy::ThisOneWithAnotherModel.under_way());
+        state.session_ends();
+        keeps(&state, "closing");
     }
 
     #[test]
