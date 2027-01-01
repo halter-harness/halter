@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use halter_core::event::CheckSetting;
 use halter_core::notes::NoteText;
 
+use crate::check_words::why_refused;
 use crate::skill_commands::SkillCommand;
 use crate::ui::layout::View;
 use crate::ui::settings::{Bell, OpenPages, StepTitles};
@@ -430,9 +431,12 @@ fn check_command(rest: &str) -> Result<SlashCommand, String> {
         lines if lines.contains('\n') => {
             Err("The check was not changed: it takes one line.".to_owned())
         }
-        command => Ok(SlashCommand::SetCheck(CheckSetting::Command(
-            command.to_owned(),
-        ))),
+        command => match why_refused(command) {
+            Some(why) => Err(format!("The check was not changed: {why}.")),
+            None => Ok(SlashCommand::SetCheck(CheckSetting::Command(
+                command.to_owned(),
+            ))),
+        },
     }
 }
 
@@ -599,6 +603,23 @@ mod tests {
             (
                 "/check make\ntest",
                 Err("The check was not changed: it takes one line.".to_owned()),
+            ),
+            ("/check pytest | tail", command("pytest | tail")),
+            (
+                "/check pytest | head -5",
+                Err(
+                    "The check was not changed: it can never fail, since `head -5` exits with 0 \
+                     whatever happens. Give `pytest` instead."
+                        .to_owned(),
+                ),
+            ),
+            (
+                "/check true",
+                Err(
+                    "The check was not changed: it can never fail, since `true` exits with 0 \
+                     whatever happens. Give a command that fails when the work is wrong."
+                        .to_owned(),
+                ),
             ),
         ] {
             assert_eq!(parse(typed, &[]), asks, "{typed:?}");
