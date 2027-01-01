@@ -3849,7 +3849,7 @@ pub(crate) mod tests {
     #[test]
     fn reflow_between_press_and_release_does_not_open_a_different_step() {
         let mut state = steps_that_print(&[
-            ("alpha", "ALPHA-FIRST\nALPHA-SECOND"),
+            ("alpha", "ALPHA-FIRST\nALPHA-SECOND\nALPHA-THIRD"),
             ("bravo", "BRAVO-DETAIL"),
             ("charlie", "CHARLIE-DETAIL"),
             ("delta", "DELTA-DETAIL"),
@@ -4006,8 +4006,8 @@ pub(crate) mod tests {
         let reflowed = screen(&mut state);
         assert_eq!(
             state.top_line(),
-            top + 3,
-            "three Alpha rows opened above the window"
+            top + 2,
+            "two Alpha rows opened above the window"
         );
         assert_eq!(
             reflowed.lines().nth(usize::from(HEADER_ROWS)),
@@ -4048,7 +4048,7 @@ pub(crate) mod tests {
         let screen = |state: &mut State| text(&drawn(state, 80, 24, "00:07.000"));
         screen(&mut state);
         let bravo = state.items.first_row(2).unwrap();
-        state.scrolled_to = Some(bravo);
+        state.scrolled_to = Some(bravo - 1);
         let open = screen(&mut state);
         let at = row_with(&open, "▾ $ printf bravo");
         click_step(&mut state, (7, at), 100);
@@ -4059,7 +4059,7 @@ pub(crate) mod tests {
         assert_eq!(scrolled.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
         assert!(state.time_passed(at_ms(700)));
         let closed = screen(&mut state);
-        assert_eq!(state.top_line(), top - 2);
+        assert_eq!(state.top_line(), top - 1);
         assert_eq!(closed.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
     }
 
@@ -4377,7 +4377,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_notice_mark_is_amber_and_a_command_mark_teal() {
+    fn a_notice_and_a_message_have_an_amber_mark_and_a_command_a_teal_one() {
         let mut state = State::new();
         for event in [
             session_started(),
@@ -4389,6 +4389,13 @@ pub(crate) mod tests {
                 "model_call_stopped",
                 json!({"turn": 1, "attempt": 1, "usage": null, "cost_usd": null}),
             ),
+            line(
+                4,
+                "00:02.500",
+                "user_message",
+                json!({"prompt": 1, "text": "keep the old file name"}),
+            ),
+            turn_started(5, "00:02.600"),
         ] {
             state.take_event(event);
         }
@@ -4403,6 +4410,7 @@ pub(crate) mod tests {
         };
         assert_eq!(colour_at(&buffer, 8, row_of(8, "$")).0, DARK.teal);
         assert_eq!(colour_at(&buffer, 3, row_of(3, "!")).0, DARK.amber);
+        assert_eq!(colour_at(&buffer, 3, row_of(3, "↳")).0, DARK.amber);
     }
 
     fn typed(state: &mut State, text: &str) {

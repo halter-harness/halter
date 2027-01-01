@@ -2,7 +2,7 @@
    ◆ halter   ~/code/dates  on branch ma
 
  ▸ ✗  Changed dates.py      31 passed
- ▸ $  ruff chec…  ✗ failed after 0.4s ⧉
+ ▸ $  ruff check src    ✗ exit code 1 ⧉
    │  src/report.py:3:8: F401 `os` i…
  ▸ ◐  Ran python3 scripts/report.py …
  ▸ !  curl https://exampl…  ✗ refused

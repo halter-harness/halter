@@ -40,6 +40,14 @@ pub(crate) fn result_words(result: &CommandResult) -> String {
     }
 }
 
+/// What a command that failed says of it: the counts of its tests, or its exit code.
+pub(crate) fn failure_words(result: &CommandResult) -> String {
+    match &result.tests {
+        Some(_) => result_words(result),
+        None => format!("exit code {}", result.exit_code),
+    }
+}
+
 /// How a command went in the fewest words: how many tests failed where some did, or else how many
 /// passed, unless the exit code says something else or a pipe hid it.
 pub(crate) fn fewest_words(result: &CommandResult) -> String {
@@ -50,7 +58,12 @@ pub(crate) fn fewest_words(result: &CommandResult) -> String {
     if !has_failed_tests && result.tests_and_exit_code_disagree() {
         return format!("exit code {}", result.exit_code);
     }
-    let words = result_words(result);
+    let words = match result.verdict {
+        CommandVerdict::Failed => failure_words(result),
+        CommandVerdict::Passed | CommandVerdict::Ended | CommandVerdict::NotKnown => {
+            result_words(result)
+        }
+    };
     words.split(',').next().unwrap_or_default().to_owned()
 }
 
@@ -148,6 +161,7 @@ mod tests {
             ("pytest | tail", "2 failed, 5 passed in 0.1s", 0, "2 failed"),
             ("pytest", "5 passed, 1 skipped in 0.1s", 0, "5 passed"),
             ("pytest", "5 passed in 0.1s", 1, "exit code 1"),
+            ("make", "", 2, "exit code 2"),
             (
                 "make test | tail",
                 "5 passed in 0.1s",

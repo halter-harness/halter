@@ -3,8 +3,8 @@
 
    ┃  ◫  bar.png    sent at 1385x…
  ▾ ◐  Looked at bill.pdf, page 1 and…
- ▸ ◫  view bill.…  ✓ finished in 0.2s ⧉
- ▸ ◫  view bill.…  ✓ finished in 0.2s ⧉
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
    │  Click it or press ⌃S to open it
    │  in your viewer
    ┆  waiting for the model, 2s

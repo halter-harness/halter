@@ -27,6 +27,7 @@ use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::command_label::command_label;
 use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
@@ -173,6 +174,8 @@ pub(crate) enum Item {
         seq: u64,
         /// The command as the model wrote it. For another tool its name and its input.
         command: String,
+        /// The same as short as a person still knows it by.
+        label: String,
         /// When it started, for the counter while it runs.
         started: Timestamp,
         /// The newest output while it runs, up to a few kilobytes.
@@ -1859,6 +1862,7 @@ impl State {
             call_id: CHECK_STEP.to_owned(),
             seq,
             command: format!("{CHECK_START}{command}"),
+            label: format!("{CHECK_START}{}", self.label_of(command)),
             started: at,
             live: String::new(),
             end: None,
@@ -2084,32 +2088,53 @@ impl State {
                     end: None,
                 }
             }
-            _ => Item::Command {
-                mark: match name {
-                    "shell" => marks::COMMAND,
-                    VIEW => marks::PICTURE,
-                    SHOW => marks::PAGE,
-                    _ => marks::TOOL,
-                },
-                call_id: call_id.to_owned(),
-                seq,
-                command: match name {
-                    "shell" => text("command"),
-                    "job" => {
-                        job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
-                    }
-                    PROPOSE_NOTE => format!("{name} {}", text("text")),
-                    EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
-                    VIEW => format!("{name} {}", asked_for(input)),
-                    SHOW => format!("{name} {}", show_tool::asked_for(input)),
-                    _ => format!("{name} {input}"),
-                },
-                started: at,
-                live: String::new(),
-                end: None,
-            },
+            _ => self.command_item(seq, at, call_id, name, input),
         };
         self.items.push(item);
+    }
+
+    /// The step of a call to any other tool than the edit.
+    fn command_item(
+        &self,
+        seq: u64,
+        at: Timestamp,
+        call_id: &str,
+        name: &str,
+        input: &Value,
+    ) -> Item {
+        let text = |field: &str| input[field].as_str().unwrap_or_default();
+        let command = match name {
+            "shell" => text("command").to_owned(),
+            "job" => job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
+            PROPOSE_NOTE => format!("{name} {}", text("text")),
+            EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
+            VIEW => format!("{name} {}", asked_for(input)),
+            SHOW => format!("{name} {}", show_tool::asked_for(input)),
+            _ => format!("{name} {input}"),
+        };
+        Item::Command {
+            mark: match name {
+                "shell" => marks::COMMAND,
+                VIEW => marks::PICTURE,
+                SHOW => marks::PAGE,
+                _ => marks::TOOL,
+            },
+            call_id: call_id.to_owned(),
+            seq,
+            label: match name {
+                "shell" => self.label_of(&command),
+                _ => command.clone(),
+            },
+            command,
+            started: at,
+            live: String::new(),
+            end: None,
+        }
+    }
+
+    /// The shell command `command` as short as a person still knows it by.
+    fn label_of(&self, command: &str) -> String {
+        command_label(command, &self.workspace.to_string_lossy())
     }
 
     /// Takes in that a tool call ended.
@@ -6252,7 +6277,7 @@ mod tests {
             (
                 "completed",
                 "The MCP server tracker answered:\nopen",
-                "✓ finished in 0.0s",
+                " 0.0s",
             ),
             (
                 "failed",

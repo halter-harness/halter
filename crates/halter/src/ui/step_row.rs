@@ -1,19 +1,18 @@
 //! Turns a step into one row: its mark, the start of its text, and how it ended at the right edge.
 
-use halter_core::command_result::CommandVerdict;
 use halter_core::event::ToolStatus;
 use jiff::Timestamp;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
-use crate::command_words::result_words;
+use crate::command_words::{fewest_words, result_words};
 use crate::ui::edit_diff::EditDiff;
-use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
-use crate::ui::part_title::line_counts;
-use crate::ui::run_parts::ShownFailure;
+use crate::ui::item_lines::{INSET, MARGIN, TEXT_START, display_width, duration, plain};
+use crate::ui::part_title::{WIDE_FROM, line_counts};
+use crate::ui::run_parts::{FailureNow, ShownFailure};
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, reason, took, verdict_mark};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, outcome, took};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -29,10 +28,13 @@ const REASON_WIDTH: usize = 40;
 /// From this many failed runs of a command in a row on, the last one says how many there were.
 const MANY_FAILURES: usize = 3;
 
-/// A command's row: the command and how it ended, or how long it has run. `failure` is what is known
-/// of it when it failed and nothing since has settled that.
+/// How wide the time of a step gets, so that the times stand under each other.
+const TIME_WIDTH: usize = 5;
+
+/// A command's row: its label and how it ended, or how long it has run. `failure` is what is known of it
+/// when it failed.
 pub(crate) fn command_row(
-    (mark, command): (&'static str, &str),
+    (mark, label): (&'static str, &str),
     started: Timestamp,
     end: Option<&StepEnd>,
     unended: Unended,
@@ -40,7 +42,7 @@ pub(crate) fn command_row(
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let mut result = match (end, unended) {
+    let result = match (end, unended) {
         (None, Unended::Running(now)) => vec![
             Span::styled("running", Style::new().fg(theme.teal)),
             Span::styled(
@@ -49,41 +51,84 @@ pub(crate) fn command_row(
             ),
         ],
         (None, Unended::CutOff) => vec![cut_off(theme)],
-        (Some(end), _) => match job_outcome((mark, command), end, failure, theme) {
-            Some((mark, words, colour)) => vec![Span::styled(
-                format!("{mark} {}", cut(&words, REASON_WIDTH)),
-                Style::new().fg(colour),
-            )],
-            None => command_result(end, theme),
-        },
+        (Some(end), _) => command_result((mark, label), end, failure, width, theme),
     };
-    if let Some(failure) = failure.filter(|failure| failure.times >= MANY_FAILURES) {
-        let says_it_failed = result[0].content.ends_with("failed");
-        let verb = if says_it_failed { "" } else { ", failed" };
-        let words = format!("{verb} {} times", failure.times);
-        result.insert(1, Span::styled(words, Style::new().fg(theme.red)));
-    }
-    let words = Span::styled(first_line(command), Style::new().fg(theme.text));
+    let words = Span::styled(first_line(label), Style::new().fg(theme.text));
     step_row((mark, theme.teal), &words, result, width)
 }
 
-/// How the background job ended that the call `command` started or waited for, or none for another
+/// How a command ended, what its failure came to since and how long it ran, each in words of its own, so
+/// that a narrow row can leave out the last ones.
+fn command_result(
+    (mark, label): (&'static str, &str),
+    end: &StepEnd,
+    failure: Option<&ShownFailure>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let job = job_outcome((mark, label), end, failure, theme);
+    let is_job = job.is_some();
+    let Some((words, colour)) = job.or_else(|| outcome(label, mark, end, theme)) else {
+        let time = took(end, "").map(|time| format!("{time:>TIME_WIDTH$}"));
+        let (words, colour) = match time {
+            Some(time) => (time, theme.faint),
+            None => ("finished".to_owned(), theme.quiet),
+        };
+        return vec![Span::styled(words, Style::new().fg(colour))];
+    };
+    let (words, since, colour) = match failure {
+        Some(failure) => with_what_came_of_it(words, failure, colour, theme),
+        None => (words, None, colour),
+    };
+    let words = cut(&words, REASON_WIDTH);
+    let has_time = !is_job && width >= WIDE_FROM - INSET;
+    let time = took(end, &words).filter(|_| has_time);
+    let time = time.map(|time| format!("  {time:>TIME_WIDTH$}"));
+    let words = [Some(words), since].into_iter().flatten();
+    let words = words.map(|words| Span::styled(words, Style::new().fg(colour)));
+    let time = time.map(|time| Span::styled(time, Style::new().fg(theme.faint)));
+    words.chain(time).collect()
+}
+
+/// The `words` in their `colour` on a command that failed, and what to add on what came of it.
+fn with_what_came_of_it(
+    words: String,
+    failure: &ShownFailure,
+    colour: Color,
+    theme: &Theme,
+) -> (String, Option<String>, Color) {
+    let since = match failure.now {
+        FailureNow::Stands { times } if times < MANY_FAILURES => None,
+        FailureNow::Stands { times } if words.ends_with("failed") => {
+            Some(format!(" {times} times"))
+        }
+        FailureNow::Stands { times } => Some(format!(", failed {times} times")),
+        FailureNow::PassedLater => Some(", passed later".to_owned()),
+        FailureNow::Settled => None,
+    };
+    if !failure.is_settled() {
+        return (words, since, colour);
+    }
+    let fewest = failure.result.as_ref().map(fewest_words);
+    let fewest = fewest.map(|fewest| format!("{} {fewest}", marks::FAILED));
+    (fewest.unwrap_or(words), since, theme.faint)
+}
+
+/// How the background job ended that the call `label` started or waited for, or none for another
 /// command. The step that started a job that failed since then says so.
 fn job_outcome(
-    (mark, command): (&'static str, &str),
+    (mark, label): (&'static str, &str),
     end: &StepEnd,
     failure: Option<&ShownFailure>,
     theme: &Theme,
-) -> Option<(&'static str, String, Color)> {
-    let of_the_step = job_result(command, mark, end, theme)?;
-    let failed = failure.map(|failure| match &failure.result {
-        Some(result) => result_words(result),
-        None => "failed".to_owned(),
-    });
-    Some(match failed {
-        Some(words) => (marks::FAILED, words, theme.red),
-        None => of_the_step,
-    })
+) -> Option<(String, Color)> {
+    let (sign, words, colour) = job_result(label, mark, end, theme)?;
+    let (sign, words, colour) = match failure.map(|failure| &failure.result) {
+        Some(Some(result)) => (marks::FAILED, result_words(result), theme.red),
+        Some(None) => (marks::FAILED, "failed".to_owned(), theme.red),
+        None => (sign, words, colour),
+    };
+    Some((format!("{sign} {words}").trim_start().to_owned(), colour))
 }
 
 /// An edit's row: the path and the lines added and removed, or that it failed or was refused.
@@ -143,37 +188,22 @@ pub(crate) fn asked_words(name: &str, input: &str) -> String {
     }
 }
 
+/// The same with all that it asked for, so a call of the shell that gave more than its command shows its
+/// whole input.
+pub(crate) fn asked_in_full(name: &str, input: &str) -> String {
+    let fields = serde_json::from_str::<serde_json::Map<String, Value>>(input);
+    if fields.is_ok_and(|fields| fields.len() > 1) {
+        return format!("{name} {input}");
+    }
+    asked_words(name, input)
+}
+
 /// The result of a step that never ended.
 fn cut_off(theme: &Theme) -> Span<'static> {
     Span::styled(
         format!("{} {CUT_OFF}", marks::FAILED),
         Style::new().fg(theme.red),
     )
-}
-
-/// How a command ended, shortly: finished or failed, and how long it ran.
-fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
-    let (words, colour) = if let Some(result) = &end.result {
-        let (mark, colour) = verdict_mark(result.verdict, theme);
-        let words = match (result.verdict, result.tests) {
-            // The exit code shows once the step is open.
-            (CommandVerdict::Failed, None) => "failed".to_owned(),
-            _ => cut(&result_words(result), REASON_WIDTH),
-        };
-        (format!("{mark} {words}").trim_start().to_owned(), colour)
-    } else if end.passed {
-        (format!("{} finished", marks::PASSED), theme.green)
-    } else {
-        let reason = reason(&end.output);
-        // The time goes on in the same row, so a whole sentence loses its full stop.
-        let reason = cut(reason.trim_end_matches('.'), REASON_WIDTH);
-        (format!("{} {reason}", marks::FAILED), theme.red)
-    };
-    let took = took(end, &words);
-    vec![
-        Span::styled(words, Style::new().fg(colour)),
-        Span::styled(took, Style::new().fg(theme.faint)),
-    ]
 }
 
 /// The first line of a text, with the folded mark when more follows.
@@ -289,7 +319,7 @@ mod tests {
         assert_eq!(line.trim_end(), line, "no space after the result");
         assert_eq!(line.chars().count(), 60 - MARGIN);
         assert!(line.starts_with("   $  python3 -m pytest "), "{line}");
-        assert!(line.ends_with("✗ failed after 0.8s"), "{line}");
+        assert!(line.ends_with("✗ exit code 1   0.8s"), "{line}");
     }
 
     #[test]
@@ -323,10 +353,7 @@ mod tests {
         )
         .to_string();
 
-        assert!(
-            line.contains("x…  ✓ finished in 0.8s"),
-            "two columns part them: {line}"
-        );
+        assert!(line.contains("x…   0.8s"), "two columns part them: {line}");
         assert_eq!(line.chars().count(), 60 - MARGIN);
     }
 
@@ -395,18 +422,18 @@ mod tests {
     #[test]
     fn a_narrow_window_keeps_the_start_of_the_command_and_of_its_result() {
         let many = ShownFailure {
-            times: 3,
             result: None,
+            now: FailureNow::Stands { times: 3 },
         };
         let failed = ended(Some(1), ToolStatus::Completed);
         let mut stopped = ended(None, ToolStatus::Failed);
         stopped.output = "could not start the command at all".to_owned();
         for (end, failure, row) in [
-            (&failed, None, "   $  cargo bui…  ✗ failed after 0.8s"),
+            (&failed, None, "   $  cargo build       ✗ exit code 1"),
             (
                 &failed,
                 Some(&many),
-                "   $  cargo build    ✗ failed 3 times",
+                "   $  cargo build       ✗ exit code 1",
             ),
             (&stopped, None, "   $  cargo …  ✗ could not start the…"),
         ] {
@@ -421,6 +448,69 @@ mod tests {
             );
             assert_eq!(line.to_string(), row);
         }
+    }
+
+    /// What the row of `command` says at its end, from the third column after the command on, and whether
+    /// that is red.
+    fn said(command: &str, end: &StepEnd, failure: Option<&ShownFailure>) -> (String, bool) {
+        let called = (marks::COMMAND, command);
+        let over = Unended::CutOff;
+        let row = command_row(called, at("00"), Some(end), over, failure, 100, &DARK);
+        let words = row.spans[5..].iter().map(|span| span.content.as_ref());
+        let is_red = row.spans[5].style.fg == Some(DARK.red);
+        (words.collect(), is_red)
+    }
+
+    #[test]
+    fn a_failure_says_how_often_it_came_or_that_the_command_passed_later() {
+        let output = "exit code 1\n2 failed, 5 passed in 0.1s";
+        let tests = CommandResult::new("pytest", 1, output);
+        let mut tested = ended(Some(1), ToolStatus::Completed);
+        tested.result = Some(tests);
+        let mut unbuilt = ended(Some(1), ToolStatus::Completed);
+        let output = "exit code 1\nFAIL\texample.com/dates [build failed]\nFAIL";
+        unbuilt.result = Some(CommandResult::new("go test ./...", 1, output));
+        let build = ended(Some(1), ToolStatus::Completed);
+        for (end, now, words, is_red) in [
+            (
+                &tested,
+                FailureNow::Stands { times: 2 },
+                "✗ 2 failed, 5 passed   0.8s",
+                true,
+            ),
+            (
+                &tested,
+                FailureNow::Stands { times: 3 },
+                "✗ 2 failed, 5 passed, failed 3 times   0.8s",
+                true,
+            ),
+            (
+                &unbuilt,
+                FailureNow::Stands { times: 3 },
+                "✗ test run failed 3 times   0.8s",
+                true,
+            ),
+            (
+                &tested,
+                FailureNow::PassedLater,
+                "✗ 2 failed, passed later   0.8s",
+                false,
+            ),
+            (&build, FailureNow::Settled, "✗ exit code 1   0.8s", false),
+        ] {
+            let result = end.result;
+            let failure = ShownFailure { result, now };
+            let shown = said("pytest", end, Some(&failure));
+            assert_eq!(shown, (words.to_owned(), is_red));
+        }
+    }
+
+    #[test]
+    fn a_step_that_worked_shows_only_its_time_or_that_it_finished() {
+        let mut end = ended(Some(0), ToolStatus::Completed);
+        assert_eq!(said("make", &end, None).0, " 0.8s");
+        end.duration_ms = None;
+        assert_eq!(said("make", &end, None).0, "finished");
     }
 
     #[test]

@@ -20,6 +20,9 @@ pub struct PartFacts {
     /// linter on at least as much. For any other command it is enough that tests passed after it. A
     /// run whose result is not known settles nothing.
     pub not_passed: Vec<NotPassed>,
+    /// The other steps of the part whose command failed, in their order: those that a later step of the
+    /// prompt settles.
+    pub settled: Vec<SettledFailure>,
     /// What tells which files the part changed, or none when a snapshot is missing. A step that still
     /// runs is not in it.
     pub snapshots: Option<PartSnapshots>,
@@ -43,6 +46,15 @@ pub struct NotPassed {
     pub times: usize,
     /// Whether a later step tried the same again and failed too, so that one tells how it stands.
     pub fails_again: bool,
+}
+
+/// A step whose command failed, which a later step settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledFailure {
+    /// Its place among the steps.
+    pub step: usize,
+    /// Whether the same command passed later. Otherwise another one shows that the work is mended.
+    pub passed_later: bool,
 }
 
 /// The snapshots that tell which files a part of the work changed.
@@ -118,40 +130,55 @@ pub fn part_facts(steps: &Steps, part: Range<usize>) -> PartFacts {
         .clone()
         .rev()
         .find(|&at| all[at].is_test_run() && !all[at].work_was_away);
+    let failed = part.clone().filter(|&at| failed_to_work(steps, at));
+    let (not_passed, settled): (Vec<_>, Vec<_>) = failed.partition(|&at| !is_settled(steps, at));
     PartFacts {
         last_test_run: last_test_run.map(|step| TestRunOfPart {
             step,
             passed_later: all[step].outcome == Outcome::Failed && passed_after(steps, step),
         }),
-        not_passed: part
-            .clone()
-            .filter_map(|at| not_passed(steps, at))
+        not_passed: not_passed.into_iter().map(|at| stands(steps, at)).collect(),
+        settled: settled
+            .into_iter()
+            .map(|step| SettledFailure {
+                step,
+                passed_later: passed_after(steps, step),
+            })
             .collect(),
         snapshots: part_snapshots(steps, part),
     }
 }
 
-/// What there is to say of the step at `at` when its command failed and nothing since has settled that.
-fn not_passed(steps: &Steps, at: usize) -> Option<NotPassed> {
+/// Whether the step at `at` ran a command that failed with the work in place.
+fn failed_to_work(steps: &Steps, at: usize) -> bool {
+    let step = &steps.all()[at];
+    is_failure(step) && steps.ran(step).is_some()
+}
+
+fn is_failure(step: &Step) -> bool {
+    step.outcome == Outcome::Failed && !step.work_was_away
+}
+
+/// Whether a later step settles the failure of the one at `at`.
+fn is_settled(steps: &Steps, at: usize) -> bool {
     let all = steps.all();
-    let is_failure = |step: &&Step| step.outcome == Outcome::Failed && !step.work_was_away;
-    let failed = Some(&all[at]).filter(is_failure)?;
-    let ran = steps.ran(failed)?;
-    let same = |step: &&Step| steps.ran(step) == Some(ran);
-    let later = &all[at + 1..];
-    if later.iter().any(|step| settles(steps, step, failed)) {
-        return None;
-    }
+    let mut later = all[at + 1..].iter();
+    later.any(|step| settles(steps, step, &all[at]))
+}
+
+/// How the failure of the step at `at` stands, which nothing since has settled.
+fn stands(steps: &Steps, at: usize) -> NotPassed {
+    let all = steps.all();
+    let failed = &all[at];
+    let same = |step: &&Step| steps.ran(step) == steps.ran(failed);
     let up_to_now = all[..=at].iter().rev().filter(same);
     let since_it_passed = up_to_now.take_while(|step| step.outcome != Outcome::Passed);
-    Some(NotPassed {
+    let mut later_failures = all[at + 1..].iter().filter(|step| is_failure(step));
+    NotPassed {
         step: at,
-        times: since_it_passed.filter(is_failure).count(),
-        fails_again: later
-            .iter()
-            .filter(is_failure)
-            .any(|step| tries_again(steps, step, failed)),
-    })
+        times: since_it_passed.filter(|step| is_failure(step)).count(),
+        fails_again: later_failures.any(|step| tries_again(steps, step, failed)),
+    }
 }
 
 /// Whether the command of the step at `at`, which failed, passed in a later one.

@@ -6,7 +6,7 @@
    ┃
    │
  ▸ ◐  Ran cargo build --release and 1 more                                                2 steps
-   │  ▸ $ cargo build --release                                                ✗ failed after 41s ⧉
+   │  ▸ $ cargo build --release                                            ✗ exit code 101    41s ⧉
    │      error: could not compile `dates` (lib) due to 1 previous error
    │
    │    ! The model call failed: the provider is rate limiting. Retrying in 4s (attempt 2 of 5).

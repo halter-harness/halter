@@ -6,13 +6,13 @@
    │
    │  ▸ ! curl https://example.com/years                            ✗ refused
    │      The user has not allowed example.com.
-   │  ▸ $ python3 scripts/report.py 2028                   ✓ finished in 1.5s ⧉
+   │  ▸ $ python3 scripts/report.py 2028                                 1.5s ⧉
    │
    ●  The report counts leap days now.                                        ⧉
    │
    │  Changed        src/dates.py                                       +1 −1
    │                 others not known
-   │  Not passed     ruff check src                 ✗ failed with exit code 1
+   │  Not passed     ruff check src                             ✗ exit code 1
    │  Last command   python3 scripts/report.py 2028                  finished
    │
    ╰─ Done. It took 26s and cost $0.0041.

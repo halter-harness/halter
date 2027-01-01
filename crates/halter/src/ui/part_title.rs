@@ -101,22 +101,22 @@ fn ran(items: &[&Item]) -> String {
         .partition(|item| matches!(item, Item::NotRun { .. }));
     for item in run.into_iter().chain(not_run) {
         let words = match item {
-            Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
-                format!("Ran {}", cut(&one_row(command), PIECE_WIDTH))
+            Item::Command { mark, label, .. } if *mark == marks::COMMAND => {
+                format!("Ran {}", cut(&one_row(label), PIECE_WIDTH))
             }
             Item::Command {
-                mark, command, end, ..
+                mark, label, end, ..
             } if *mark == marks::PAGE => {
                 let did = match end {
                     None => "Started to show",
                     Some(end) if end.page.is_some() => "Showed",
                     Some(_) => "Tried to show",
                 };
-                let words = one_row(command);
+                let words = one_row(label);
                 let file = words.split_once(' ').map_or("a page", |(_, file)| file);
                 cut(&format!("{did} {file}"), PIECE_WIDTH)
             }
-            Item::Command { mark, command, .. } => used(mark, &one_row(command)),
+            Item::Command { mark, label, .. } => used(mark, &one_row(label)),
             Item::Edit { path, end, .. } => {
                 let did = match end {
                     None => "Started to change",
@@ -329,6 +329,7 @@ mod tests {
             call_id: String::new(),
             seq: 0,
             command: command.to_owned(),
+            label: command.to_owned(),
             started: jiff::Timestamp::UNIX_EPOCH,
             live: String::new(),
             end: None,
@@ -393,7 +394,7 @@ mod tests {
             }),
             steps: 4,
             in_sight: BTreeSet::new(),
-            not_passed: BTreeMap::new(),
+            failures: BTreeMap::new(),
         }
     }
 
