@@ -100,6 +100,21 @@ async fn end_while_copying(running: Running, clock: &ManualClock) -> Vec<crate::
     ended.1
 }
 
+/// Waits for the end of the prompt while the copy never gets whole, and lets no time pass before the
+/// store's program was asked for `copies` copies in all. On a busy machine it may start later than that.
+async fn end_once_copying(scratch: &Scratch, copies: usize, running: Running, clock: &ManualClock) {
+    let time_passes = async {
+        while scratch.jobs_of("copy").len() < copies {
+            tokio::task::yield_now().await;
+        }
+        clock
+            .advance_through_sleep(Duration::from_millis(500))
+            .await;
+    };
+    let (ended, ()) = tokio::join!(running.end(), time_passes);
+    assert_eq!(ended.0, EndReason::Completed);
+}
+
 #[tokio::test]
 async fn a_snapshot_looks_only_at_what_changed_since_the_last_one() {
     let scratch = Scratch::watched();
@@ -192,14 +207,14 @@ async fn a_new_session_of_the_program_goes_on_with_the_copy() {
         scratch.start_asking(clock, script, policy, checkpoints, WhenAsked::Refuse)
     };
     let time = clock();
-    end_while_copying(start(first.clone(), &time), &time).await;
+    end_once_copying(&scratch, 1, start(first.clone(), &time), &time).await;
     fs::write(scratch.path("workspace/between"), "").unwrap();
     fs::remove_dir_all(scratch.path("sessions")).unwrap();
 
     let mut second = scratch.store_on(&settings).await;
     assert!(second.share_the_copy_of(&first));
     let time = clock();
-    end_while_copying(start(second, &time), &time).await;
+    end_once_copying(&scratch, 2, start(second, &time), &time).await;
 
     let programs: Vec<_> = scratch.jobs_of("copy").iter().map(program).collect();
     assert_eq!(programs.len(), 2);
