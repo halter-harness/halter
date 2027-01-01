@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+ ▸ !  curl https://exampl…  ✗ refused
+   │  The user has not allowed examp…
+ ▸ $  python3 sc…  ✓ finished in 1.5s ⧉
+   ●  The report counts leap days     ⧉
+   │  now.
+   ╰─ Done. It took 26s and cost
+      $0.0041.
+   ┃    Type what you want done next
+   ⌃O show more          cost $0.0164
+--- fills
+
+
+
+
+
+
+
+
+
+
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

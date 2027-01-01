@@ -3010,7 +3010,7 @@ pub(crate) mod tests {
     pub(crate) const LOOK: Appearance = Appearance {
         theme: ThemeName::Dark,
         spacing: None,
-        view: View::Folded,
+        view: View::Summary,
         bell: Bell::On,
     };
 
@@ -3415,7 +3415,7 @@ pub(crate) mod tests {
         for (row, above) in [
             (0, SlashCommand::Theme(ThemeName::Auto)),
             (1, SlashCommand::Spacing(Spacing::Roomy)),
-            (2, SlashCommand::View(View::Folded)),
+            (2, SlashCommand::View(View::Steps)),
             (3, SlashCommand::Bell(Bell::On)),
         ] {
             let mut page = SettingsPage::new(file(""), in_force());

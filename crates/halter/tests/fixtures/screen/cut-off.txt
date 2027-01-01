@@ -5,13 +5,13 @@
    ┃  build the site                                                                              ⧉
    ┃
    │
-   ●  I'll build it.                                                                           ⧉
-   │
- ▸ $  npm run build                                                                               ⧉
-   │  ✗ cut off
-   │
- ▸ ±  src/dates.py
-   │  ✗ cut off
+ ▸ ▪  Ran npm run build and 1 more                                                        2 steps
+   │  ▸ $ npm run build                                                                 ✗ cut off ⧉
+   │  ▸ ± src/dates.py                                                                  ✗ cut off
+
+
+
+
 
 
 

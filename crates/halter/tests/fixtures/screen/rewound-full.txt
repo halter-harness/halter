@@ -1,7 +1,7 @@
 
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
-   │       + return (end - start).days
+   │           + return (end - start).days
    │
    ●  days_between now returns whole days.                                                     ⧉
    │
@@ -40,7 +40,7 @@
 
 
 
-      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 
 

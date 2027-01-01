@@ -51,6 +51,90 @@ pub(crate) fn a_long_conversation() -> Vec<Event> {
     prompts.flatten().collect()
 }
 
+/// A prompt at work on its third part. The first one looked around and ended with tests that failed, the
+/// second one mended them and ended with a lint that fails, and a command of the third still runs.
+pub(crate) fn a_run_of_three_parts() -> Vec<Event> {
+    let edit = json!({
+        "path": "src/dates.py",
+        "old_text": "def days(year):\n    return 365\n",
+        "new_text": "def days(year):\n    return 366 if leap(year) else 365\n",
+    });
+    let first = "I look at how the report counts its days first.";
+    let second = "The report takes every year for one of 365 days.";
+    let third = "The tests pass. I try the report on a leap year.";
+    let failed = "exit code 1\n..FF.\nE   AssertionError: assert 365 == 366\n\
+                  2 failed, 29 passed in 0.31s\n";
+    let unused = "exit code 1\nsrc/report.py:3:8: F401 `os` imported but unused\n";
+    let mut events = vec![
+        session_started(),
+        prompt_started(1, "00:00.000", "make the report count leap days"),
+        turn_started(2, "00:00.100"),
+        reply_with_calls(3, "00:02.000", first, &[]),
+    ];
+    run(
+        &mut events,
+        "00:03.000",
+        "rg -n 365 src",
+        "exit code 0\nsrc/dates.py:2:    return 365\n",
+        0,
+    );
+    run(
+        &mut events,
+        "00:05.000",
+        "cat src/report.py src/dates.py",
+        "exit code 0\nimport os\n",
+        0,
+    );
+    run(&mut events, "00:08.000", "python3 -m pytest", failed, 1);
+    let seq = events.len() as u64;
+    let (at, edited) = ("00:12.000", "Edited src/dates.py.");
+    events.extend([
+        reply_with_calls(seq, at, second, &[]),
+        edit_started(seq + 1, at, "edit", &edit, (Some("0"), "1")),
+        call_finished(seq + 2, at, "edit", "completed", edited, None, Some(5)),
+    ]);
+    run(
+        &mut events,
+        "00:15.000",
+        "python3 -m pytest",
+        "exit code 0\n31 passed in 0.29s\n",
+        0,
+    );
+    run(&mut events, "00:18.000", "ruff check src", unused, 1);
+    let seq = events.len() as u64;
+    let (at, asked) = (
+        "00:21.000",
+        json!({"command": "curl https://example.com/years"}),
+    );
+    let why = "The user has not allowed example.com.";
+    events.extend([
+        reply_with_calls(seq, at, third, &[("refused", "shell", asked)]),
+        call_finished(seq + 1, at, "refused", "refused", why, None, None),
+        command_started(
+            seq + 2,
+            "00:22.000",
+            "report",
+            "python3 scripts/report.py 2028",
+        ),
+        Event::ToolOutput {
+            call_seq: seq + 2,
+            text: "January 31\nFebruary 29\nMarch 31\nApril 30\n".to_owned(),
+            bytes_skipped: 0,
+        },
+    ]);
+    events
+}
+
+/// A command that starts, prints `output` and exits with `exit_code`, as the next two of the `events`.
+fn run(events: &mut Vec<Event>, at: &str, command: &str, output: &str, exit_code: i32) {
+    let seq = events.len() as u64;
+    let id = format!("call-{seq}");
+    events.push(command_started(seq, at, &id, command));
+    let (status, took) = ("completed", Some(400));
+    let ended = call_finished(seq + 1, at, &id, status, output, Some(exit_code), took);
+    events.push(ended);
+}
+
 /// A session at work with `calls` model calls, up to 899. Each has a reply and the step that it asks
 /// for: every eighth an edit, and the others a command with 60 lines of output. Every tenth reply
 /// has a block of code. A new prompt starts every 25 calls, and the last one still runs.

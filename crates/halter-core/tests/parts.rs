@@ -8,7 +8,7 @@ use halter_core::event::Line;
 use halter_core::parts::{NotPassed, PartFacts, part_facts, parts_by_checks};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges, part_changes};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::steps::Steps;
+use halter_core::steps::{Step, Steps};
 use serde_json::{Value, json};
 
 /// Where the record's session works.
@@ -31,7 +31,7 @@ fn record(steps: &[Vec<Value>]) -> Vec<Line> {
 }
 
 fn steps(steps: &[Vec<Value>]) -> Steps {
-    Steps::of_prompt(&record(steps), 1)
+    Steps::of_prompt(&record(steps).iter().collect::<Vec<_>>(), 1)
 }
 
 fn call(name: &str, input: &Value, finished: Value) -> Vec<Value> {
@@ -890,6 +890,7 @@ fn reading_line_by_line_gives_the_same_steps() {
         check_run("./ci.sh", 1),
     ];
     let record = record(&done);
+    let record: Vec<&Line> = record.iter().collect();
     let mut read = Steps::of_prompt(&record[..2], 1);
     for lines in 3..=record.len() {
         read.read_on(&record[..lines]);
@@ -960,6 +961,9 @@ fn a_step_that_runs_or_can_change_nothing_needs_no_snapshot() {
     view[0]["cannot_write_workspace"] = json!(true);
     let done = [view, running];
     assert_eq!(changes_without_a_store(&done), Some(PartChanges::default()));
+    let is_empty = |done: &[Vec<Value>]| facts(done).snapshots.unwrap().is_empty();
+    assert!(is_empty(&done));
+    assert!(!is_empty(&[around(passes("pytest"), "1", "2")]));
 }
 
 #[test]
@@ -979,4 +983,21 @@ fn a_file_that_the_edit_tool_wrote_out_of_sight_of_the_snapshots_is_named() {
     };
     let changes = changes_without_a_store(&done).unwrap();
     assert_eq!(changes.files, [file("/tmp/notes.txt"), file("big.csv")]);
+}
+
+#[test]
+fn a_command_that_only_looks_or_tries_the_work_out_is_not_one_that_may_change_files() {
+    let done = [
+        passes("python3 make.py"),
+        passes("cd /home/dev/dates && cat notes.txt | head -5"),
+        passes("ls -la"),
+        passes("pytest"),
+        edit("a.py"),
+    ];
+    let steps = steps(&done);
+    let may_change: Vec<bool> = steps.all().iter().map(Step::may_change_files).collect();
+    assert_eq!(may_change, [true, false, false, false, false]);
+    let looked_at = steps.all()[1].looked_at.as_ref().unwrap();
+    assert_eq!(looked_at.files, ["notes.txt"]);
+    assert_eq!(steps.all()[0].looked_at, None);
 }

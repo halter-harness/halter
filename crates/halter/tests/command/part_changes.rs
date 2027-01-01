@@ -69,7 +69,7 @@ impl Project {
 
     /// What the steps with these inputs, tools and snapshots around them changed.
     async fn changes(&self, steps: &[(&str, Value, &str, &str)]) -> Option<PartChanges> {
-        let steps = Steps::of_prompt(&record(steps), 1);
+        let steps = Steps::of_prompt(&record(steps).iter().collect::<Vec<_>>(), 1);
         let all = 0..steps.all().len();
         let snapshots = part_facts(&steps, all).snapshots.unwrap();
         let changes = part_changes(&snapshots, &self.checkpoints, None, &SystemClock);

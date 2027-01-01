@@ -213,6 +213,10 @@ pub(crate) mod marks {
     pub(crate) const RAIL: &str = "│";
     /// The rail beside a step that is still running.
     pub(crate) const RAIL_RUNNING: &str = "┆";
+    /// A part of the work that is over.
+    pub(crate) const PART: &str = "▪";
+    /// A part of the work that Halter is at.
+    pub(crate) const PART_LIVE: &str = "◐";
     /// Halter's reply.
     pub(crate) const REPLY: &str = "●";
     /// A shell command.
@@ -237,7 +241,7 @@ pub(crate) mod marks {
     pub(crate) const PASSED: &str = "✓";
     /// A step that failed.
     pub(crate) const FAILED: &str = "✗";
-    /// Lines left out of a folded step.
+    /// Text that goes on where it is cut.
     pub(crate) const FOLDED: &str = "…";
     /// Unchanged lines left out between two changes of a diff.
     pub(crate) const GAP: &str = "⋯";
