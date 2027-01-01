@@ -50,7 +50,7 @@ async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
 }
 
 /// A server with a certificate of its own for `NAME`. It tells what each connection sent and
-/// answers `served`.
+/// answers that it served.
 struct Server {
     address: SocketAddr,
     certificate: String,
@@ -103,7 +103,7 @@ impl Server {
                 // Nobody may be listening any more.
                 let _ = told.send(request);
                 if answers {
-                    let _ = stream.write_all(b"served").await;
+                    let _ = stream.write_all(b"HTTP/1.1 200 Served\r\n\r\n").await;
                     let _ = stream.shutdown().await;
                 } else {
                     // Ends when the proxy closes the connection.
@@ -319,7 +319,7 @@ async fn the_server_of_a_key_gets_the_key_and_the_command_never_does() {
             Some(b"http/1.1".as_slice())
         );
         let answer = exchange(&mut client, &login_with(&stand_in, &server)).await;
-        assert_eq!(answer, "served");
+        assert!(answer.starts_with("HTTP/1.1 200 Served\r\n"), "{answer}");
         let got = server.requests.recv().await.unwrap();
         assert!(
             got.contains(&format!("Authorization: Bearer {KEY}\r\n")),
@@ -342,7 +342,8 @@ async fn a_tunnel_to_a_server_of_no_key_stays_closed_to_the_proxy() {
             .await
             .unwrap();
         let request = login_with(&stand_in, &server);
-        assert_eq!(exchange(&mut client, &request).await, "served");
+        let answer = exchange(&mut client, &request).await;
+        assert_eq!(answer, "HTTP/1.1 200 Served\r\n\r\n");
         assert_eq!(server.requests.recv().await.unwrap(), request);
     })
     .await;
@@ -549,10 +550,8 @@ async fn a_client_that_never_leaves_after_its_answer_is_not_waited_for() {
             .encrypt(tunnel, NAME)
             .await
             .unwrap();
-        assert_eq!(
-            exchange(&mut client, &login_with(&stand_in, &server)).await,
-            "served"
-        );
+        let answer = exchange(&mut client, &login_with(&stand_in, &server)).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         proxy.clock.advance_through_sleep(HEAD_TIME_LIMIT).await;
         let (mut tunnel, _) = client.into_inner();
         assert_eq!(tunnel.read(&mut [0]).await.unwrap(), 0);

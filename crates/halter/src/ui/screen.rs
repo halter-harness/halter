@@ -206,9 +206,7 @@ fn draw_everything(
         draw_page(frame, state, facts, now, look);
         return 0..0;
     }
-    let spacing = state
-        .spacing
-        .unwrap_or_else(|| Spacing::for_rows(area.height));
+    let spacing = Spacing::for_rows(area.height);
     let pad = spacing.padding();
     let writing_rows = writing_rows(state, area, spacing, look);
     let writing_top = draw_named(buffer, state, facts, writing_rows, spacing, look);
@@ -2254,6 +2252,8 @@ pub(crate) mod tests {
     use halter_core::receipt::{
         LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
     };
+    use halter_core::rewind::checkbox_file::{CheckboxFile, ItemAtTheEnd, ItemsAtTheEnd, Tick};
+    use halter_core::rewind::part_changes::{ChangedFile, ChangedLines, PartChanges};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use halter_core::shown_page::PageKind;
@@ -4221,6 +4221,85 @@ pub(crate) mod tests {
         }
     }
 
+    /// A prompt that is over and worked through the list in `todo.md`. Its tests failed before one step
+    /// ticked two items.
+    fn list_worked_through() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "work through todo.md"));
+        let tests = "python3 -m pytest -q";
+        for (seq, command, snapshots, code, printed) in [
+            (2, "./scripts/blocks.sh", ["s1", "s2"], 0, ""),
+            (4, tests, ["s2", "s2"], 0, "31 passed in 2.40s"),
+            (6, "./scripts/progress.sh", ["s2", "s3"], 0, ""),
+            (8, tests, ["s3", "s3"], 1, "1 failed, 32 passed in 2.50s"),
+            (10, "./scripts/tick.sh 1 2", ["s3", "s4"], 0, ""),
+            (12, "mypy src", ["s4", "s4"], 0, "Success: no issues found"),
+        ] {
+            let call = format!("call-{seq}");
+            let started = json!({
+                "call_id": call, "name": "shell", "input": {"command": command},
+                "before_sha256": null, "after_sha256": null, "workspace_before": snapshots[0]
+            });
+            state.take_event(line(seq, "00:01.000", "tool_call_started", started));
+            let output = format!("exit code {code}\n{printed}\n");
+            let finished = json!({
+                "call_id": call, "status": "completed", "output": output, "exit_code": code,
+                "duration_ms": 200, "bytes_left_out": 0, "workspace_after": snapshots[1]
+            });
+            state.take_event(line(seq + 1, "00:02.000", "tool_call_finished", finished));
+        }
+        let answer = "The first two items are done. The other three are still open.";
+        state.take_event(reply(14, "00:26.000", answer, 0));
+        state.take_event(prompt_ended(15, "00:26.000"));
+        state
+    }
+
+    #[test]
+    fn a_list_that_was_worked_through_shows_each_item_at_the_end() {
+        let file = |path: &str, added, removed| ChangedFile {
+            path: path.to_owned(),
+            lines: Some(ChangedLines { added, removed }),
+        };
+        let changes = PartChanges {
+            files: vec![
+                file("src/importer.py", 22, 9),
+                file("src/progress.py", 31, 0),
+                file("todo.md", 2, 2),
+            ],
+            ..PartChanges::default()
+        };
+        let items = [
+            ("Read large files in blocks of 64 KB", Tick::SetBy(4)),
+            ("Show progress during an import", Tick::SetBy(4)),
+            ("Refuse a file with a bad header", Tick::Open),
+            ("Add the new flags to the README", Tick::Open),
+            ("Raise the version to 1.4", Tick::FromBefore),
+        ];
+        let items = items.map(|(text, tick)| ItemAtTheEnd {
+            text: text.to_owned(),
+            tick,
+        });
+        let list = CheckboxFile {
+            path: "todo.md".to_owned(),
+            items: ItemsAtTheEnd::Read(items.into()),
+            fewer: 0,
+            only_changed_by: [4].into(),
+        };
+        for (width, height) in SIZES {
+            let mut state = list_worked_through();
+            while let Some(action) = state.due() {
+                match action {
+                    Action::ReadPart(of) => state.part_read(&of, &Ok(Some(changes.clone()))),
+                    Action::ReadList(of) => state.list_read(&of, Ok(Some(list.clone()))),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let shown = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("list-at-the-end-{width}"), &shown);
+        }
+    }
+
     #[test]
     fn a_window_under_24_rows_drops_the_empty_rows() {
         let folder = Folder::new("compact");
@@ -4547,7 +4626,7 @@ pub(crate) mod tests {
     #[test]
     fn the_list_after_a_command_shows_its_choices_with_the_chosen_one_filled() {
         let mut state = finished();
-        typed(&mut state, "/view ");
+        typed(&mut state, "/theme ");
         state.take_key(KeyEvent::from(KeyCode::Down));
 
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
@@ -4555,8 +4634,8 @@ pub(crate) mod tests {
 
         let row = screen
             .lines()
-            .position(|line| line.trim_start().starts_with("steps"))
-            .expect("the view's choices are listed");
+            .position(|line| line.trim_start().starts_with("dark"))
+            .expect("the themes are listed");
         assert_eq!(
             colour_at(&buffer, 10, u16::try_from(row).unwrap()).1,
             DARK.chosen_fill
@@ -4974,14 +5053,14 @@ pub(crate) mod tests {
             "settings-approvals",
             &drawn(&mut state, 80, 24, "00:50.000"),
         );
-        press(&mut state, &[KeyCode::Esc, DOWN, DOWN, ENTER, ENTER]);
+        press(&mut state, &[KeyCode::Esc, DOWN, DOWN, DOWN, ENTER, ENTER]);
         assert_fixture("settings-theme", &drawn(&mut state, 80, 24, "00:50.000"));
     }
 
     #[test]
     fn the_advisor_is_picked_from_the_settings_and_its_row_stands_there_afterwards() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN; 13]);
+        press(&mut state, &[DOWN; 14]);
         assert_at_all_sizes("settings-advisor", &mut state);
         let ask = Some(ScreenAction::Models(ModelsAsk::ShowForTheAdvisor));
         press(&mut state, &[ENTER]);
@@ -5506,6 +5585,60 @@ pub(crate) mod tests {
         assert!(
             !closed.contains("   y"),
             "the paste went to the writing area:\n{closed}"
+        );
+    }
+
+    #[test]
+    fn the_step_display_sheet_shows_what_each_choice_looks_like() {
+        use crate::ui::settings_page::tests::choose_row;
+        for (width, height) in SIZES {
+            let mut state = on_the_settings_page("");
+            choose_row(state.settings_page().unwrap(), "Step display");
+            press(&mut state, &[ENTER]);
+            let opened = drawn(&mut state, width, height, "00:50.000");
+            assert_fixture(&format!("settings-steps-{width}"), &opened);
+            press(&mut state, &[DOWN]);
+            let steps = drawn(&mut state, width, height, "00:50.000");
+            assert_fixture(&format!("settings-steps-one-row-each-{width}"), &steps);
+            press(&mut state, &[DOWN]);
+            let full = drawn(&mut state, width, height, "00:50.000");
+            assert_fixture(&format!("settings-steps-full-{width}"), &full);
+            press(&mut state, &[DOWN; 2]);
+            let titles = drawn(&mut state, width, height, "00:50.000");
+            assert_fixture(&format!("settings-step-titles-{width}"), &titles);
+        }
+    }
+
+    #[test]
+    fn the_step_display_sheet_says_why_the_editor_did_not_open() {
+        use crate::ui::settings_page::tests::choose_row;
+        let mut state = on_the_settings_page("");
+        choose_row(state.settings_page().unwrap(), "Step display");
+        press(&mut state, &[ENTER, KeyCode::Char('e')]);
+        let why = "Your editor could not start: no such file.";
+        state.show_settings(policy_file(""), in_force(), Some(why.to_owned()));
+        for (width, height) in SIZES {
+            let page = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(page.contains("Your editor could not start"), "{page}");
+        }
+        press(&mut state, &[DOWN]);
+        let page = text(&drawn(&mut state, 80, 24, "00:50.000"));
+        assert!(!page.contains("Your editor could not start"), "{page}");
+    }
+
+    #[test]
+    fn return_keeps_the_detail_level_that_a_key_chose_for_this_session() {
+        use crate::ui::settings_page::tests::choose_row;
+        let mut state = on_the_settings_page("");
+        state.view = View::Steps;
+        choose_row(state.settings_page().unwrap(), "Step display");
+        press(&mut state, &[ENTER]);
+        let page = text(&drawn(&mut state, 100, 30, "00:50.000"));
+        assert!(page.contains("❯  Steps          current"), "{page}");
+        press(&mut state, &[ENTER]);
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::View(View::Steps)))
         );
     }
 
@@ -6412,20 +6545,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_chosen_spacing_wins_over_the_windows_size() {
-        let writing_rows = |state: &mut State| {
-            let buffer = drawn(state, 100, 38, "00:50.000");
+    fn a_window_under_24_rows_has_no_empty_rows_in_the_writing_area() {
+        let writing_rows = |height| {
+            let buffer = drawn(&mut finished(), 100, height, "00:50.000");
             fills(&buffer)
                 .lines()
                 .filter(|row| row.contains('w'))
                 .count()
         };
-        let mut state = finished();
-        assert_eq!(writing_rows(&mut state), 3);
-
-        state.spacing = Some(Spacing::Compact);
-
-        assert_eq!(writing_rows(&mut state), 1);
+        assert_eq!(writing_rows(24), 3);
+        assert_eq!(writing_rows(23), 1);
     }
 
     #[test]
@@ -6446,7 +6575,6 @@ pub(crate) mod tests {
     #[test]
     fn a_list_with_too_little_room_shows_the_rows_around_the_chosen_one() {
         let mut state = finished();
-        state.spacing = Some(Spacing::Roomy);
         typed(&mut state, "/");
         state.take_key(KeyEvent::from(KeyCode::Down));
 
@@ -7073,12 +7201,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_chosen_roomy_spacing_in_a_short_window_still_shows_the_keys() {
+    fn the_lowest_window_with_empty_rows_still_shows_the_keys() {
         let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
         let mut state = questioned(&steps.join("\n"));
-        state.spacing = Some(Spacing::Roomy);
-
-        let screen = text(&drawn(&mut state, 100, 20, "00:03.000"));
+        let screen = text(&drawn(&mut state, 100, 24, "00:03.000"));
 
         assert!(
             screen.contains("↓ to the last row, then y answers   n don't run it"),
@@ -7202,18 +7328,15 @@ pub(crate) mod tests {
     #[test]
     fn a_small_window_shows_each_key_of_the_cut_off_bar() {
         let (width, height) = SMALLEST;
-        for spacing in [Spacing::Roomy, Spacing::Compact] {
-            for (stop_armed, keys) in [
-                (false, ["return carry on   s end it", "r rewind"]),
-                (true, ["return carry on", "s again to end it   r rewind"]),
-            ] {
-                let mut state = cut_off();
-                state.spacing = Some(spacing);
-                state.cut_off.as_mut().unwrap().stop_armed = stop_armed;
-                let shown = text(&drawn(&mut state, width, height, "00:30.000"));
-                for key in keys {
-                    assert!(shown.contains(key), "{spacing:?} {key:?}\n{shown}");
-                }
+        for (stop_armed, keys) in [
+            (false, ["return carry on   s end it", "r rewind"]),
+            (true, ["return carry on", "s again to end it   r rewind"]),
+        ] {
+            let mut state = cut_off();
+            state.cut_off.as_mut().unwrap().stop_armed = stop_armed;
+            let shown = text(&drawn(&mut state, width, height, "00:30.000"));
+            for key in keys {
+                assert!(shown.contains(key), "{key:?}\n{shown}");
             }
         }
     }
@@ -7222,28 +7345,26 @@ pub(crate) mod tests {
     fn the_cut_off_bar_explains_its_keys_only_where_they_fit() {
         let explained = |width, height| {
             let mut state = cut_off();
-            state.spacing = Some(Spacing::Roomy);
             let shown = text(&drawn(&mut state, width, height, "00:30.000"));
             shown.contains("return   carry on from here")
         };
-        assert!(explained(100, 20));
-        assert!(!explained(100, 19));
-        assert!(explained(55, 20));
-        assert!(!explained(54, 20));
+        assert!(explained(100, 24));
+        assert!(!explained(100, 23));
+        assert!(explained(55, 24));
+        assert!(!explained(54, 24));
     }
 
     #[test]
     fn a_compact_window_gives_the_cut_off_bar_its_two_rows_alone() {
         let mut state = cut_off();
-        for (spacing, rows, key) in [
-            (Spacing::Roomy, 7, "return   carry on from here"),
-            (Spacing::Compact, 2, "return carry on   s end it   r rewind"),
+        for (height, rows, key) in [
+            (24, 7, "return   carry on from here"),
+            (23, 2, "return carry on   s end it   r rewind"),
         ] {
-            state.spacing = Some(spacing);
-            let buffer = drawn(&mut state, 100, 38, "00:30.000");
+            let buffer = drawn(&mut state, 100, height, "00:30.000");
             let filled = fills(&buffer);
             let bar_rows = filled.lines().filter(|row| row.contains('w')).count();
-            assert_eq!(bar_rows, rows, "{spacing:?}");
+            assert_eq!(bar_rows, rows, "{height} rows");
             assert!(text(&buffer).contains(key), "{}", text(&buffer));
         }
     }

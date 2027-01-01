@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+   ❯  Full output
+
+      Every step with all of its output or its whole diff.
+
+      How it looks
+   ▪  Find why the date test fails        ✗ 1 failed, passed later    2 steps
+   │    $ cat src/dates.py                                               0.4s
+   │      def valid(month, day):
+   │          return day <= 31
+   │    $ python3 -m pytest                   ✗ 1 failed, passed later   0.4s
+   │      1 failed, 7 passed in 0.12s
+   ▪  Check the length of the month               +1 −1   8 passed    2 steps
+   │    ± src/dates.py                                                  +1 −1
+   │         1   def valid(month, day):
+   │         2 −     return day <= 31
+
+      ↑ ↓      choose a row
+      return   use it from now on
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+          rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+
+
+
+
+
