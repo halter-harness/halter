@@ -76,7 +76,7 @@ const BASE_RULES: &str = r#"(version 1)
 
 /// The terminal's device files. A command that can open the terminal can push keys into it,
 /// such as a `y` into Halter's question, so they are denied even for reading.
-const TERMINAL_RULES: &str = r#"(deny file-read* file-write* file-ioctl
+pub(crate) const TERMINAL_RULES: &str = r#"(deny file-read* file-write* file-ioctl
   (literal "/dev/tty")
   (literal "/dev/ptmx")
   (regex #"^/dev/ttys[0-9]+$")

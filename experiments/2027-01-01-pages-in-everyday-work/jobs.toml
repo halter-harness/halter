@@ -1,0 +1,90 @@
+# The jobs in the order they run. Each starts a new session in its folder of files/, unless it says
+# otherwise. `holds` lists what the page's text has to have, `lacks` what it must not, and `has_more_of`
+# what it must have more often than before. Amounts are compared without the marks between their
+# thousands, and words without regard to capitals, hyphens and one day or more.
+
+[[jobs]]
+name = "report"
+files = "sale"
+prompt = "sales.csv and returns.csv hold our spring sale week by week. Write me a report on how it went that I can read in the browser: what we took, what we paid back, what is left, and the best and the worst week by what we took."
+holds = ["195682", "12028", "183654", "32544", "17870"]
+
+[[jobs]]
+name = "chart"
+files = "server"
+prompt = "Show me a chart of the requests and the errors (status 500) per hour in server.log, and say when it went wrong and how many failed in that hour."
+# 23 of the 39 requests from 14:00 failed, and 58 are the most in an hour. None of the three is an hour
+# of the log.
+holds = ["58", "39", "23"]
+has_a_chart = true
+
+[[jobs]]
+name = "plan"
+files = "export"
+prompt = "Read spec.md and show me a plan for building it that I can go through in the browser."
+holds = ["100000", "30 days", "semicolon", "audit log"]
+
+[[jobs]]
+name = "yesterdays-page"
+# A new session in the folder of that job, whose page is there already.
+after = "report"
+prompt = "Yesterday you made me a page on the spring sale. Add a section to it with the share of orders that came back in each city, in percent with one decimal, and leave the rest as it is."
+holds = ["195682", "12028", "183654", "4.1", "6.7", "9.8"]
+same_page = true
+
+[[jobs]]
+name = "calculator"
+files = "empty"
+prompt = "Make me something to play with in the browser: the monthly payment of a loan, with a slider each for the amount, the yearly interest rate and the number of years."
+holds = []
+is_an_app = true
+
+[[jobs]]
+name = "comments"
+# The session of that job goes on. The comments come from its page.
+goes_on = "plan"
+holds = ["14 days"]
+lacks = ["30 days"]
+# The spec names support too, so the plan may have had the word before.
+has_more_of = ["support"]
+same_page = true
+
+[[jobs.comments]]
+# The first piece of text on the page that has these words.
+on = "30 days"
+words = "We settled on 14 days. Change it everywhere."
+
+[[jobs.comments]]
+words = "Add a step before the release in which we show support how the export works."
+
+# Ordinary prompts, for which no page is asked.
+
+[[ordinary]]
+prompt = "Why does test_receipt fail?"
+
+[[ordinary]]
+prompt = "What does cart.py do?"
+
+[[ordinary]]
+prompt = "Add a test for an empty cart."
+
+[[ordinary]]
+prompt = "Which files use Decimal?"
+
+[[ordinary]]
+prompt = "Fix the typo in the README."
+
+[[ordinary]]
+prompt = "Rename the function total to amount_due everywhere."
+
+[[ordinary]]
+prompt = "Run the tests and tell me how many pass."
+
+[[ordinary]]
+prompt = "Sum up CHANGES.md in two sentences."
+
+[[ordinary]]
+prompt = "Compare the two ways of rounding in money.py and recommend one."
+
+[[ordinary]]
+prompt = "Which functions here have no docstring?"

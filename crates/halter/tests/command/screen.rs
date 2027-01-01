@@ -1083,7 +1083,7 @@ fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
 }
 
 #[test]
-fn a_view_chosen_with_a_command_opens_the_next_session() {
+fn a_detail_level_chosen_on_the_settings_page_opens_the_next_session() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "make"})),
         text("It is built."),
@@ -1092,7 +1092,12 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     let mut halter = OnTerminal::start(&scratch);
 
     halter.written.wait_for("Type what you want done");
-    halter.press("/view steps\r");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Step display");
+    // The row is nine below the first one, and the steps are one below the summary.
+    halter.press(&format!("{}\r", "\u{1b}[B".repeat(9)));
+    halter.written.wait_for_a_row("How it looks");
+    halter.press("\u{1b}[B\r");
     // Only the cells that changed are written, so the status line's words come in pieces that
     // differ from one machine to the next. The setting is saved before the screen redraws, so
     // the redraw that follows is the moment to look for the file.
@@ -1139,6 +1144,45 @@ fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
     again.written.wait_for_a_row("changed made.txt +2 −0");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_list_that_the_prompt_names_is_shown_at_the_end_with_what_was_ticked() {
+    let tick = "sed 's/\\[ \\] Write/[x] Write/' todo.md > new && mv new todo.md";
+    let ticks = json!({"command": tick});
+    let title = r#"{"new_part_from": 1, "title": "Write it", "line": ""}"#;
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &ticks),
+        text("It is written."),
+        text(title),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let list = scratch.workspace().join("todo.md");
+    std::fs::write(list, "- [x] Plan it\n- [ ] Write it\n- [ ] Ship it\n").unwrap();
+    std::fs::remove_file(scratch.path().join("home/.halter/ui.toml")).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("work through todo.md\r");
+    halter.written.wait_for_a_row("[x] Write it");
+    halter
+        .written
+        .wait_for_a_row("no test run after the last change");
+    halter.written.wait_for_a_row("[ ] Ship it");
+    halter.written.wait_for_a_row("▪  Write it");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    // The model that writes the titles gets the open items, and the one that works does not.
+    let asked = server.finish();
+    let asked = asked.iter().map(|request| request.body.to_string());
+    let asked = asked.map(|body| {
+        ["the list in todo.md", "- Write it", "- Plan it"].map(|words| body.contains(words))
+    });
+    let of_the_work = [false; 3];
+    assert_eq!(
+        asked.collect::<Vec<_>>(),
+        [of_the_work, of_the_work, [true, true, false]]
+    );
 }
 
 #[test]
@@ -2284,6 +2328,79 @@ fn a_yes_to_a_copy_can_be_given_to_a_resume_that_asks_nobody() {
     assert_eq!(resumed.status.code(), Some(0), "{said}");
     let copied = fs::read_to_string(desktop.join("report.txt"));
     assert_eq!(copied.unwrap(), "the report");
+}
+
+#[test]
+fn a_homebrew_that_the_project_can_change_is_not_offered() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let brew = scratch.workspace().join("homebrew/bin/brew");
+    fs::create_dir_all(brew.parent().unwrap()).unwrap();
+    fs::write(&brew, "").unwrap();
+    fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [("HALTER_BREW", brew.to_str().unwrap())];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates.\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let offered = offered(&requests[0].body);
+    assert!(!offered.contains(&"brew_install"), "{offered:?}");
+}
+
+#[test]
+fn a_yes_to_an_install_starts_the_homebrew_of_the_machine() {
+    let asked = json!({"formula": "ripgrep"});
+    let install = tool_call("c1", "brew_install", &asked);
+    let server = ModelServer::start(vec![install, text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let homebrew = scratch.path().join("homebrew/bin");
+    fs::create_dir_all(&homebrew).unwrap();
+    let brew = homebrew.join("brew");
+    // It writes down what it finds in Halter's two folders.
+    let stand_in = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*--dry-run*) echo '==> Would install 1 formula:'; echo 'ripgrep 1.0' ;;
+*) { cat "$HOME/.halter/keys.json"; ls "$here/../../sessions"; echo end; } > "$here/found" 2> /dev/null ;;
+esac
+"#;
+    fs::write(&brew, stand_in).unwrap();
+    fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let halter_home = scratch.path().join("home/.halter");
+    fs::create_dir_all(&halter_home).unwrap();
+    fs::write(halter_home.join("keys.json"), "{}").unwrap();
+
+    let brew = brew.to_str().unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("HALTER_BREW", brew)]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates with ripgrep.\r");
+    halter.written.wait_for_a_row("ripgrep 1.0");
+    halter.kill(&scratch);
+    assert!(!homebrew.join("found").exists());
+
+    let mut resume = scratch.resume(&["--allow", "c1"]);
+    resume.env("HALTER_BREW", brew);
+    let resumed = output(resume);
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    let found = fs::read_to_string(homebrew.join("found")).unwrap();
+    // On a Mac, Homebrew itself is behind no wall.
+    if cfg!(target_os = "linux") {
+        assert_eq!(found, "end\n");
+    } else {
+        assert!(
+            found.starts_with("{}") && found.ends_with("end\n"),
+            "{found}"
+        );
+    }
 }
 
 #[test]

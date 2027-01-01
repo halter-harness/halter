@@ -41,6 +41,16 @@ if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
   export "CARGO_TARGET_${machine}_UNKNOWN_LINUX_GNU_RUNNER=$as_nobody"
 fi
 
+step "Rust: format"
+cargo fmt --all --check
+
+step "Rust: lint"
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+step "Rust: tests"
+cargo test --workspace --locked
+
 step "Rust: crash test (a session stopped at every line of its record, then resumed)"
 cargo test -p halter-harness --features crash-points --locked --test command crash
 

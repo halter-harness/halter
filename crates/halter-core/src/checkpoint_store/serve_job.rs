@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::changed_files::ToSnapshot;
+use crate::checkpoint_store::contents_at::contents_at;
 use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
 use crate::checkpoint_store::ignore_rules::are_ignored;
@@ -134,6 +135,15 @@ pub enum StoreJob {
         /// The id of the snapshot.
         snapshot: String,
     },
+    /// Finds what snapshots hold at some paths. The answer has a list for each snapshot, with the id of
+    /// the contents at each path or none where there is no file, and none for a snapshot that the store
+    /// no longer has, or is a [`CheckpointFailure`].
+    ContentsAt {
+        /// The ids of the snapshots.
+        snapshots: Vec<String>,
+        /// The paths.
+        paths: Vec<WorkspacePath>,
+    },
     /// Finds the paths in a snapshot that a disk may take for other paths. The answer is a list
     /// of paths for each of those given, or a [`CheckpointFailure`].
     NamesAlike {
@@ -233,31 +243,9 @@ pub async fn serve_job(
             coverage,
             least_free,
         } => {
-            let answer = async {
-                let free = free_on_disk(paths, free_bytes)?;
-                if free < least_free {
-                    return Err(CheckpointFailure::LowDisk { free });
-                }
-                let lock = take_lock(paths, clock).await?;
-                let git = workspace_git(paths, &lock)?;
-                let now = clock.now();
-                // Without the note, the next command only waits for a group of the copy.
-                let _ = StoreLock::note_a_command(&paths.store, now);
-                let mut report = |progress| {
-                    // It only informs. A Halter that has gone away is noticed when the answer is
-                    // written.
-                    let _ = write_line(output, &JobLine::<()>::Progress(progress));
-                };
-                let whose = (session.as_str(), program.as_str());
-                let taken =
-                    take_snapshot_on_copy(&git, whose, &changed, &coverage, now, &mut report);
-                if matches!(taken, Ok(None)) {
-                    // The command waits for the copy now. With the note, it only waits longer.
-                    let _ = StoreLock::forget_the_command(&paths.store);
-                }
-                taken
-            };
-            let answer = answer.await;
+            let whose = (session.as_str(), program.as_str());
+            let what = (&changed, &coverage);
+            let answer = snapshot_on_copy(paths, clock, whose, what, least_free, output).await;
             write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::Tidy { keep_days } => {
@@ -281,6 +269,13 @@ pub async fn serve_job(
         StoreJob::Files { snapshot } => {
             write_answer(output, &JobLine::Answer(files_in(&reading(), &snapshot)))
         }
+        StoreJob::ContentsAt {
+            snapshots,
+            paths: asked,
+        } => write_answer(
+            output,
+            &JobLine::Answer(contents_at(&reading(), &snapshots, &asked)),
+        ),
         StoreJob::NamesAlike {
             snapshot,
             paths: names,
@@ -303,6 +298,38 @@ pub async fn serve_job(
             write_contents(&git, &contents, output)
         }
     }
+}
+
+/// Takes the snapshot of what `changed` on top of a copy. `whose` names the session and the program
+/// with the copy. None when the copy has to be made first.
+async fn snapshot_on_copy(
+    paths: &StorePaths,
+    clock: &impl Clock,
+    whose: (&str, &str),
+    (changed, coverage): (&ToSnapshot, &Coverage),
+    least_free: u64,
+    output: &mut impl Write,
+) -> Result<Option<String>, CheckpointFailure> {
+    let free = free_on_disk(paths, free_bytes)?;
+    if free < least_free {
+        return Err(CheckpointFailure::LowDisk { free });
+    }
+    let lock = take_lock(paths, clock).await?;
+    let git = workspace_git(paths, &lock)?;
+    let now = clock.now();
+    // Without the note, the next command only waits for a group of the copy.
+    let _ = StoreLock::note_a_command(&paths.store, now);
+    let mut report = |progress| {
+        // It only informs. A Halter that has gone away is noticed when the answer is
+        // written.
+        let _ = write_line(output, &JobLine::<()>::Progress(progress));
+    };
+    let taken = take_snapshot_on_copy(&git, whose, changed, coverage, now, &mut report);
+    if matches!(taken, Ok(None)) {
+        // The command waits for the copy now. With the note, it only waits longer.
+        let _ = StoreLock::forget_the_command(&paths.store);
+    }
+    taken
 }
 
 /// Writes each of the stored `contents` after its line, up to the first that cannot be read.

@@ -18,6 +18,8 @@ pub(crate) enum BodyLength {
     Bytes(u64),
     /// After a chunk of no bytes.
     Chunked,
+    /// Where the connection ends, as only an answer's can.
+    UntilClose,
 }
 
 /// A body still being read from `source`.
@@ -36,6 +38,8 @@ enum Next {
     Chunk(u64),
     /// The empty line after a chunk's bytes.
     ChunkEnd,
+    /// Bytes of a body that ends with the connection.
+    UntilClose,
     /// Nothing of this body.
     Ended,
 }
@@ -45,6 +49,7 @@ impl<R: AsyncBufRead + Unpin> BodyReader<R> {
         let next = match length {
             BodyLength::Bytes(count) => Next::Bytes(count),
             BodyLength::Chunked => Next::ChunkSize,
+            BodyLength::UntilClose => Next::UntilClose,
         };
         BodyReader { source, next }
     }
@@ -65,6 +70,11 @@ impl<R: AsyncBufRead + Unpin> BodyReader<R> {
                     let (bytes, left) = self.up_to(left).await?;
                     self.next = Next::Bytes(left);
                     return Ok(Some(bytes));
+                }
+                Next::UntilClose => {
+                    let bytes = self.source.fill_buf().await?.to_vec();
+                    self.source.consume(bytes.len());
+                    return Ok((!bytes.is_empty()).then_some(bytes));
                 }
                 Next::ChunkSize => {
                     self.next = match chunk_size(&self.line().await?)? {
@@ -204,6 +214,12 @@ mod tests {
             let read = read(sent, BodyLength::Chunked, at_once).await.unwrap();
             assert_eq!(read, (b"hello, and\r\nmore!".to_vec(), b"next".to_vec()));
         }
+    }
+
+    #[tokio::test]
+    async fn a_body_without_a_length_goes_on_until_the_connection_ends() {
+        let read = read(b"5\r\nhello", BodyLength::UntilClose, 3).await;
+        assert_eq!(read.unwrap(), (b"5\r\nhello".to_vec(), Vec::new()));
     }
 
     #[tokio::test]

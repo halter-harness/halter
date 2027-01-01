@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::approval::{Decision, Question};
+use halter_core::brew::{Brew, Homebrew};
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line, SessionChange};
@@ -31,7 +32,7 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::helpers::{asks, helper_results, with_role};
-use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
+use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::nested_git::with_a_server;
 use crate::support::{while_it_goes_on, within_3_seconds};
 
@@ -57,7 +58,7 @@ fn running(first: usize, commands: &[String]) -> Vec<Reply> {
 
 /// A project, and a home folder with a few folders of the user's.
 fn scratch() -> Scratch {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().with_path("/usr/bin:/bin");
     for folder in ["Desktop/notes", "Documents", "Library", ".config"] {
         fs::create_dir_all(scratch.0.join("home").join(folder)).expect("the folder is writable");
     }
@@ -73,7 +74,8 @@ fn write_to(scratch: &Scratch, path: &str) -> String {
 }
 
 /// Sends a message and answers each question about a folder with what `answer` returns for it, until
-/// the prompt has ended. Returns the folders asked about, as they lie in the home folder.
+/// the prompt has ended. Returns the folders asked about, as they lie in the home folder. It waits for
+/// as long as the [`while_it_goes_on`] around each test does.
 async fn prompt(
     scratch: &Scratch,
     session: &mut OpenSessionHandle,
@@ -82,29 +84,73 @@ async fn prompt(
     send(session, Command::Message("go on".to_owned())).await;
     let mut asked = Vec::new();
     loop {
-        let event = within_3_seconds(session.events.recv()).await;
-        let Some(Event::Recorded(Line { entry, .. })) = event else {
-            assert!(event.is_some(), "the session goes on");
-            continue;
-        };
-        match entry {
-            Entry::ApprovalRequested {
-                call_id,
-                question: Question::Folder { folder },
-                ..
-            } => {
-                let home = at_home(scratch, "").display().to_string();
-                let folder = folder.strip_prefix(&home).unwrap_or(&folder).to_owned();
-                let decision = answer(&folder);
-                asked.push(folder);
-                send(session, Command::Decide { call_id, decision }).await;
-            }
-            Entry::PromptEnded { end, .. } => {
-                assert_eq!(end, EndReason::Completed);
+        let event = session.events.recv().await;
+        if takes(event, scratch, session, &answer, &mut asked).await {
+            return asked;
+        }
+    }
+}
+
+/// As [`prompt`], with `looking` beside it, which looks again and again for what the session does.
+/// Each event has to come within 3 seconds, since [`while_it_goes_on`] can't end such work.
+async fn prompt_beside(
+    looking: impl Future<Output = ()>,
+    scratch: &Scratch,
+    session: &mut OpenSessionHandle,
+    answer: impl Fn(&str) -> Decision,
+) -> Vec<String> {
+    let prompt = async {
+        send(session, Command::Message("go on".to_owned())).await;
+        let mut asked = Vec::new();
+        loop {
+            let event = within_3_seconds(session.events.recv()).await;
+            if takes(event, scratch, session, &answer, &mut asked).await {
                 return asked;
             }
-            _ => {}
         }
+    };
+    // The prompt can end without what is looked for, and the test then says what is missing.
+    let looking = async {
+        looking.await;
+        std::future::pending().await
+    };
+    tokio::select! {
+        asked = prompt => asked,
+        asked = looking => asked,
+    }
+}
+
+/// Answers the question in `event` when it is one about a folder, and adds that to `asked`. Returns
+/// whether the prompt has ended.
+async fn takes(
+    event: Option<Event>,
+    scratch: &Scratch,
+    session: &OpenSessionHandle,
+    answer: &impl Fn(&str) -> Decision,
+    asked: &mut Vec<String>,
+) -> bool {
+    let event = event.expect("the session goes on");
+    let Event::Recorded(Line { entry, .. }) = event else {
+        return false;
+    };
+    match entry {
+        Entry::ApprovalRequested {
+            call_id,
+            question: Question::Folder { folder },
+            ..
+        } => {
+            let home = at_home(scratch, "").display().to_string();
+            let folder = folder.strip_prefix(&home).unwrap_or(&folder).to_owned();
+            let decision = answer(&folder);
+            asked.push(folder);
+            send(session, Command::Decide { call_id, decision }).await;
+            false
+        }
+        Entry::PromptEnded { end, .. } => {
+            assert_eq!(end, EndReason::Completed);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -333,7 +379,7 @@ async fn a_folder_is_not_opened_while_a_job_runs() {
             }
             clock.advance_through_sleep(Duration::from_secs(5)).await;
         };
-        let (asked, ()) = tokio::join!(prompt(&scratch, &mut session, yes), wait_passes);
+        let asked = prompt_beside(wait_passes, &scratch, &mut session, yes).await;
         let last = outputs(&scratch).pop().unwrap();
         // The word for it that comes with a copy opens nothing yet either.
         let desktop = at_home(&scratch, "Desktop").display().to_string();
@@ -511,7 +557,7 @@ async fn with_checkpoints_by(
         &settings,
         &setup.clock,
     ));
-    let store = within_3_seconds(opened).await.expect("the store opens");
+    let store = opened.await.expect("the store opens");
     setup.checkpoints = CheckpointSetup::On(Box::new(store));
     setup
 }
@@ -623,7 +669,7 @@ async fn a_stop_while_a_new_folder_is_looked_at_has_it_looked_at_again() {
         let look = Duration::from_secs(10);
         send(&session, Command::Message("go on".to_owned())).await;
         loop {
-            let event = within_3_seconds(session.events.recv()).await;
+            let event = session.events.recv().await;
             let Some(Event::Recorded(Line { entry, .. })) = event else {
                 assert!(event.is_some(), "the session goes on");
                 continue;
@@ -643,7 +689,7 @@ async fn a_stop_while_a_new_folder_is_looked_at_has_it_looked_at_again() {
             }
         }
         let too_long = clock.advance_through_sleep(look);
-        tokio::join!(prompt(&scratch, &mut session, no), too_long);
+        prompt_beside(too_long, &scratch, &mut session, no).await;
         close(session).await;
         assert!(!at_home(&scratch, "Desktop/b").exists());
     })
@@ -683,7 +729,7 @@ async fn a_folder_that_gets_too_slow_is_closed_and_what_a_command_planted_there_
             }
             clock.advance_through_sleep(Duration::from_secs(60)).await;
         };
-        tokio::join!(prompt(&scratch, &mut session, no), too_long);
+        prompt_beside(too_long, &scratch, &mut session, no).await;
         prompt(&scratch, &mut session, no).await;
         close(session).await;
 
@@ -720,7 +766,7 @@ async fn a_rewind_past_the_yes_stops_a_job_that_writes_there_before_the_folder_c
             }
             clock.advance_through_sleep(Duration::from_secs(5)).await;
         };
-        tokio::join!(prompt(&scratch, &mut session, yes), wait_passes);
+        prompt_beside(wait_passes, &scratch, &mut session, yes).await;
         let to = RewindTo {
             target: 0,
             kind: RewindKind::Conversation,
@@ -792,6 +838,26 @@ async fn a_folder_with_the_git_that_makes_the_checkpoints_is_never_offered() {
         fs::copy(find_git().expect("git is installed"), &git).unwrap();
         let setup = with_checkpoints_by(&git, &scratch, scratch.setup(Policy::default())).await;
         let commands = [write_to_all(&scratch, &["Desktop/a", "Documents/b"])];
+        let mut session = open_with(setup, running(1, &commands));
+        assert_eq!(prompt(&scratch, &mut session, yes).await, ["Documents"]);
+        close(session).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_with_homebrew_in_it_is_never_offered() {
+    while_it_goes_on(async {
+        let scratch = scratch();
+        let program = at_home(&scratch, "Desktop/homebrew/bin/brew");
+        fs::create_dir_all(program.with_file_name("")).unwrap();
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        let homebrew = Homebrew::at(&program, &at_home(&scratch, "")).expect("it is there");
+        let commands = [write_to_all(&scratch, &["Desktop/a", "Documents/b"])];
+        let setup = SessionSetup {
+            added_tools: vec![Brew::new(homebrew, None, &[], clock()).tool()],
+            ..scratch.setup(Policy::default())
+        };
         let mut session = open_with(setup, running(1, &commands));
         assert_eq!(prompt(&scratch, &mut session, yes).await, ["Documents"]);
         close(session).await;

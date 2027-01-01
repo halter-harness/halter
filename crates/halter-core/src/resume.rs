@@ -1731,6 +1731,7 @@ mod tests {
     fn a_run_of_the_check_before_the_next_turn_is_passed_over() {
         let started = Entry::CheckStarted {
             command: "make test".to_owned(),
+            pipefail: false,
             workspace_before: None,
         };
         let finished = Entry::CheckFinished {

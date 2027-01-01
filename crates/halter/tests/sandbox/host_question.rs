@@ -2,6 +2,7 @@
 //! the question a person at the terminal is asked, what each answer does, and that a resume
 //! allows again only what the person allowed.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -56,8 +57,9 @@ id = "example-model-1"
 base_url = "http://localhost:8080/v1"
 "#;
 
-/// Halter's home, a workspace and a home folder, removed when the test ends.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// Halter's home, a workspace and a home folder, removed when the test ends, and the `PATH` that the
+/// commands of its sessions get.
+pub(crate) struct Scratch(pub(crate) PathBuf, OsString);
 
 impl Scratch {
     pub(crate) fn new() -> Scratch {
@@ -70,7 +72,18 @@ impl Scratch {
         for folder in ["work", "home", "halter/sessions"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }
-        Scratch(root.canonicalize().expect("the folder was just made"))
+        let root = root.canonicalize().expect("the folder was just made");
+        Scratch(
+            root,
+            std::env::var_os("PATH").expect("the tests have a PATH"),
+        )
+    }
+
+    /// The same with `path` as the `PATH`. Halter looks at every link in the folders there before it
+    /// asks about a folder, so the one of this machine would make a test as slow as it is long.
+    pub(crate) fn with_path(mut self, path: &str) -> Scratch {
+        self.1 = path.into();
+        self
     }
 
     pub(crate) fn sessions(&self) -> PathBuf {
@@ -125,7 +138,10 @@ impl Scratch {
             profile: halter_home.join("profile.toml"),
             halter_home,
         };
-        SessionSandbox::new(program, &paths, policy, &[], std::env::vars_os(), access)
+        let environment = std::env::vars_os()
+            .filter(|(name, _)| name != "PATH")
+            .chain([("PATH".into(), self.1.clone())]);
+        SessionSandbox::new(program, &paths, policy, &[], environment, access)
             .expect("the sandbox sets up")
     }
 

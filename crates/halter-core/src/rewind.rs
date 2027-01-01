@@ -1,6 +1,7 @@
 //! Takes a session back to an earlier line: what a client asks for, what the files get, and the
 //! receipt that says what was done.
 
+pub mod checkbox_file;
 pub mod differences;
 mod masked_names;
 pub(crate) mod message;

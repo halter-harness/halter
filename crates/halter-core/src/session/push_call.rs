@@ -35,7 +35,7 @@ impl ReadyPush {
     /// What the user must say yes to, in the session of `lines`.
     pub(super) fn findings(&self, lines: &[Line]) -> Vec<Finding> {
         if needs_a_yes(lines, &self.facts) {
-            vec![Finding::Pushes(Box::new(self.facts.clone()))]
+            vec![pushes(self)]
         } else {
             Vec::new()
         }
@@ -74,7 +74,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let mut ready = looked?;
             ready.facts = ready.facts.masked(&self.mask);
             let lines = &self.log.lines;
-            let is_answered = can_ask || was_answered_with(lines, call_id, &ready.facts);
+            let is_answered = can_ask || was_answered_with(lines, call_id, &pushes(&ready));
             if ready.findings(lines).is_empty() || is_answered {
                 Ok(ready)
             } else {
@@ -82,19 +82,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 Err((ToolStatus::RefusedByBoundary, text))
             }
         });
-        let ends = match looked {
-            Some(Ok(ready)) => return Ok(ControlFlow::Continue(ready)),
-            Some(Err((status, text))) => {
-                self.write(finished(call_id.to_owned(), status, text))
-                    .await?;
-                None
-            }
-            None => {
-                self.end_before(call_id.to_owned(), EndReason::Cancelled)
-                    .await?
-            }
-        };
-        Ok(ControlFlow::Break(ends))
+        let result = |(status, text)| Box::new(finished(call_id.to_owned(), status, text));
+        let looked = looked.map(|looked| looked.map_err(result));
+        self.go_on_after_a_look(call_id, looked).await
     }
 
     fn push_look(
@@ -113,7 +103,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Whether the user said yes to this very push in the answer that a resume goes on with.
     pub(super) fn yes_was_for(&self, call_id: &str, push: &ReadyPush) -> bool {
-        was_answered_with(&self.log.lines, call_id, &push.facts)
+        was_answered_with(&self.log.lines, call_id, &pushes(push))
     }
 
     /// Sends `push`. A cancel or the end of its time gives it up, and it may arrive all the same.
@@ -157,9 +147,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 }
 
-/// Whether the last question about the call `call_id` had these `facts` and the user themselves
+/// What the user is asked about `push`.
+fn pushes(push: &ReadyPush) -> Finding {
+    Finding::Pushes(Box::new(push.facts.clone()))
+}
+
+/// Whether the last question about the call `call_id` was about `finding` alone and the user themselves
 /// answered it with a yes.
-fn was_answered_with(lines: &[Line], call_id: &str, facts: &PushFacts) -> bool {
+pub(super) fn was_answered_with(lines: &[Line], call_id: &str, finding: &Finding) -> bool {
     if !the_user_answered_last(lines) {
         return false;
     }
@@ -176,13 +171,13 @@ fn was_answered_with(lines: &[Line], call_id: &str, facts: &PushFacts) -> bool {
         Entry::ApprovalRequested { question, .. } => Some(question),
         _ => None,
     });
-    let is_about_these = |question: &Question| match question {
+    let is_about_it = |question: &Question| match question {
         Question::ToolCall { findings, .. } => {
-            matches!(&**findings, [Finding::Pushes(asked)] if **asked == *facts)
+            matches!(&**findings, [asked] if asked == finding)
         }
         Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => false,
     };
-    is_yes == Some(true) && asked.is_some_and(is_about_these)
+    is_yes == Some(true) && asked.is_some_and(is_about_it)
 }
 
 fn answer(ending: CallEnding) -> ToolAnswer {

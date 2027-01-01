@@ -3,14 +3,14 @@
 
 
 
-
       All projects    Now
       Web search      Off here. New sessions ask first.
       Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       API keys        None
-      Appearance      Auto theme, spacing by window height
+      Step display    Summary, descriptive titles
+      Appearance      Auto theme, bell on
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off

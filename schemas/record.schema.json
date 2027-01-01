@@ -1132,6 +1132,10 @@
           "description": "The command.",
           "type": "string"
         },
+        "pipefail": {
+          "description": "Whether it runs with bash's `pipefail`, so that it fails when a program in a pipe does.",
+          "type": "boolean"
+        },
         "type": {
           "type": "string",
           "const": "check_started"
@@ -3612,6 +3616,27 @@
           "$ref": "#/$defs/PushFacts",
           "required": [
             "finding"
+          ]
+        },
+        {
+          "description": "The call would install a program on the user's machine with Homebrew.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "installs"
+            },
+            "plan": {
+              "description": "What it would bring, in Homebrew's words, one row each.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "finding",
+            "plan"
           ]
         },
         {

@@ -5,8 +5,9 @@ use std::borrow::Cow;
 use halter_core::event::CheckSetting;
 use halter_core::notes::NoteText;
 
+use crate::check_words::why_refused;
 use crate::skill_commands::SkillCommand;
-use crate::ui::layout::{Spacing, View};
+use crate::ui::layout::View;
 use crate::ui::settings::{Bell, OpenPages, StepTitles};
 use crate::ui::theme::ThemeName;
 
@@ -19,8 +20,6 @@ pub(crate) enum SlashCommand {
     Resume,
     /// Shows this view.
     View(View),
-    /// Spaces the screen this way, whatever the window's size.
-    Spacing(Spacing),
     /// Draws the screen in this theme.
     Theme(ThemeName),
     /// Lets the terminal's bell ring, or keeps it quiet.
@@ -169,7 +168,7 @@ static COMMANDS: [Choice; 17] = [
     },
     Choice {
         label: Cow::Borrowed("/settings"),
-        about: Cow::Borrowed("change checkpoints, approvals and appearance"),
+        about: Cow::Borrowed("change the step display, approvals and more"),
         then: Then::Run(SlashCommand::Settings),
     },
     Choice {
@@ -196,26 +195,16 @@ static COMMANDS: [Choice; 17] = [
 
 /// The commands the list shows once a letter of their names is typed. The settings page leads to each
 /// of them too.
-static TYPED_COMMANDS: [Choice; 6] = [
+static TYPED_COMMANDS: [Choice; 4] = [
     Choice {
         label: Cow::Borrowed("/helpers"),
         about: Cow::Borrowed("see the helpers the model asked, and what each one did"),
         then: Then::Run(SlashCommand::Helpers),
     },
     Choice {
-        label: Cow::Borrowed("/view"),
-        about: Cow::Borrowed("choose how much of the work to show"),
-        then: Then::Fill(Cow::Borrowed("/view ")),
-    },
-    Choice {
         label: Cow::Borrowed("/theme"),
         about: Cow::Borrowed("choose the colour theme"),
         then: Then::Fill(Cow::Borrowed("/theme ")),
-    },
-    Choice {
-        label: Cow::Borrowed("/spacing"),
-        about: Cow::Borrowed("choose roomy or compact spacing"),
-        then: Then::Fill(Cow::Borrowed("/spacing ")),
     },
     Choice {
         label: Cow::Borrowed("/bell"),
@@ -234,39 +223,6 @@ static TYPED_COMMANDS: [Choice; 6] = [
 const OTHER_NAMES: [(&str, &str); 3] =
     [("/clear", "/new"), ("/undo", "/rewind"), ("/exit", "/quit")];
 
-/// The choices after `/view`.
-static VIEWS: [Choice; 3] = [
-    Choice {
-        label: Cow::Borrowed("summary"),
-        about: Cow::Borrowed("a title for each part of the work"),
-        then: Then::Run(SlashCommand::View(View::Summary)),
-    },
-    Choice {
-        label: Cow::Borrowed("steps"),
-        about: Cow::Borrowed("the titles, with one row for each step"),
-        then: Then::Run(SlashCommand::View(View::Steps)),
-    },
-    Choice {
-        label: Cow::Borrowed("full"),
-        about: Cow::Borrowed("everything, as the model got it"),
-        then: Then::Run(SlashCommand::View(View::Full)),
-    },
-];
-
-/// The choices after `/spacing`.
-static SPACINGS: [Choice; 2] = [
-    Choice {
-        label: Cow::Borrowed("roomy"),
-        about: Cow::Borrowed("an empty row between steps"),
-        then: Then::Run(SlashCommand::Spacing(Spacing::Roomy)),
-    },
-    Choice {
-        label: Cow::Borrowed("compact"),
-        about: Cow::Borrowed("no empty rows, for a small window"),
-        then: Then::Run(SlashCommand::Spacing(Spacing::Compact)),
-    },
-];
-
 /// The choices after `/bell`.
 static BELLS: [Choice; 2] = [
     Choice {
@@ -278,23 +234,6 @@ static BELLS: [Choice; 2] = [
         label: Cow::Borrowed("off"),
         about: Cow::Borrowed("the bell never rings"),
         then: Then::Run(SlashCommand::Bell(Bell::Off)),
-    },
-];
-
-/// The choices for who writes the titles, which only the settings page offers. What the calls add was
-/// measured on twenty sessions of `DeepSeek` Flash and Qwen4.
-pub(crate) static STEP_TITLES: [Choice; 2] = [
-    Choice {
-        label: Cow::Borrowed("descriptive"),
-        about: Cow::Borrowed(
-            "the session's model says what each part is for, for about 5% more cost",
-        ),
-        then: Then::Run(SlashCommand::StepTitles(StepTitles::Descriptive)),
-    },
-    Choice {
-        label: Cow::Borrowed("file names"),
-        about: Cow::Borrowed("Halter names the files and commands, at no cost"),
-        then: Then::Run(SlashCommand::StepTitles(StepTitles::FileNames)),
     },
 ];
 
@@ -342,7 +281,7 @@ pub(crate) fn is_command(text: &str) -> bool {
     text.starts_with('/')
 }
 
-/// Whether `label`, such as `/view`, is a command of Halter's own.
+/// Whether `label`, such as `/theme`, is a command of Halter's own.
 pub(crate) fn is_built_in(label: &str) -> bool {
     built_in(label).is_some()
 }
@@ -428,8 +367,6 @@ fn starting_with(choices: &[Choice], typed: &str) -> Vec<Choice> {
 /// The choices a command takes after its name, or none.
 fn arguments(name: &str) -> &'static [Choice] {
     match name {
-        "/view" => &VIEWS,
-        "/spacing" => &SPACINGS,
         "/theme" => &THEMES,
         "/bell" => &BELLS,
         "/open-pages" => &OPEN_PAGES,
@@ -494,9 +431,12 @@ fn check_command(rest: &str) -> Result<SlashCommand, String> {
         lines if lines.contains('\n') => {
             Err("The check was not changed: it takes one line.".to_owned())
         }
-        command => Ok(SlashCommand::SetCheck(CheckSetting::Command(
-            command.to_owned(),
-        ))),
+        command => match why_refused(command) {
+            Some(why) => Err(format!("The check was not changed: {why}.")),
+            None => Ok(SlashCommand::SetCheck(CheckSetting::Command(
+                command.to_owned(),
+            ))),
+        },
     }
 }
 
@@ -552,8 +492,7 @@ mod tests {
 
     #[test]
     fn a_letter_also_lists_the_commands_the_menu_leaves_out() {
-        assert_eq!(labels("/s"), ["/status", "/settings", "/spacing"]);
-        assert_eq!(labels("/v"), ["/view"]);
+        assert_eq!(labels("/s"), ["/status", "/settings"]);
         assert_eq!(labels("/theme"), ["/theme"]);
         assert_eq!(labels("/x"), Vec::<String>::new());
     }
@@ -571,7 +510,7 @@ mod tests {
         assert_eq!(labels("/cl"), Vec::<String>::new());
         assert_eq!(labels("/u"), Vec::<String>::new());
         assert_eq!(labels("/e"), Vec::<String>::new());
-        assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
+        assert!(["/undo", "/theme", "/quit"].into_iter().all(is_built_in));
         assert!(!is_built_in("/pdf"));
     }
 
@@ -589,35 +528,31 @@ mod tests {
 
     #[test]
     fn a_command_and_a_space_list_its_choices() {
-        assert_eq!(labels("/view "), ["summary", "steps", "full"]);
-        assert_eq!(labels("/view s"), ["summary", "steps"]);
-        assert_eq!(labels("/spacing c"), ["compact"]);
+        assert_eq!(labels("/theme "), ["auto", "dark", "light", "terminal"]);
+        assert_eq!(labels("/theme l"), ["light"]);
         assert_eq!(labels("/bell o"), ["on", "off"]);
     }
 
     #[test]
     fn nothing_is_listed_for_words_or_for_a_finished_command() {
-        assert_eq!(labels(" /view"), Vec::<String>::new());
-        assert_eq!(labels("fix /view"), Vec::<String>::new());
-        assert_eq!(labels("/view full more"), Vec::<String>::new());
+        assert_eq!(labels(" /theme"), Vec::<String>::new());
+        assert_eq!(labels("fix /theme"), Vec::<String>::new());
+        assert_eq!(labels("/theme light more"), Vec::<String>::new());
         assert_eq!(labels("/help "), Vec::<String>::new());
-        assert_eq!(labels("/view\nfull"), Vec::<String>::new());
+        assert_eq!(labels("/theme\nlight"), Vec::<String>::new());
     }
 
     #[test]
     fn a_whole_command_is_read_with_its_choice() {
         assert_eq!(
-            parse("/view steps", &[]),
-            Ok(SlashCommand::View(View::Steps))
+            parse("/theme dark", &[]),
+            Ok(SlashCommand::Theme(ThemeName::Dark))
         );
         assert_eq!(
-            parse("/view  full ", &[]),
-            Ok(SlashCommand::View(View::Full))
+            parse("/theme  light ", &[]),
+            Ok(SlashCommand::Theme(ThemeName::Light))
         );
-        assert_eq!(
-            parse("/spacing compact", &[]),
-            Ok(SlashCommand::Spacing(Spacing::Compact))
-        );
+        assert_eq!(parse("/bell off", &[]), Ok(SlashCommand::Bell(Bell::Off)));
         assert_eq!(parse("/new", &[]), Ok(SlashCommand::New));
         assert_eq!(parse("/resume", &[]), Ok(SlashCommand::Resume));
         assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
@@ -642,7 +577,7 @@ mod tests {
             parse("/remember  Use tabs,  not spaces. ", &[]),
             Ok(note("Use tabs,  not spaces."))
         );
-        assert_eq!(parse("/remember /view full", &[]), Ok(note("/view full")));
+        assert_eq!(parse("/remember /theme dark", &[]), Ok(note("/theme dark")));
         for (text, why) in [
             ("/remember ", "The note was not kept: the note is empty."),
             (
@@ -669,6 +604,23 @@ mod tests {
                 "/check make\ntest",
                 Err("The check was not changed: it takes one line.".to_owned()),
             ),
+            ("/check pytest | tail", command("pytest | tail")),
+            (
+                "/check pytest | head -5",
+                Err(
+                    "The check was not changed: it can never fail, since `head -5` exits with 0 \
+                     whatever happens. Give `pytest` instead."
+                        .to_owned(),
+                ),
+            ),
+            (
+                "/check true",
+                Err(
+                    "The check was not changed: it can never fail, since `true` exits with 0 \
+                     whatever happens. Give a command that fails when the work is wrong."
+                        .to_owned(),
+                ),
+            ),
         ] {
             assert_eq!(parse(typed, &[]), asks, "{typed:?}");
         }
@@ -685,13 +637,10 @@ mod tests {
             )
         );
         assert_eq!(
-            parse("/view sideways", &[]),
-            Err("/view takes summary, steps or full".to_owned())
+            parse("/theme sideways", &[]),
+            Err("/theme takes auto, dark, light or terminal".to_owned())
         );
-        assert_eq!(
-            parse("/spacing", &[]),
-            Err("/spacing takes roomy or compact".to_owned())
-        );
+        assert_eq!(parse("/bell", &[]), Err("/bell takes on or off".to_owned()));
         assert_eq!(
             parse("/quit now", &[]),
             Err("/quit takes nothing after it.".to_owned())
@@ -700,8 +649,8 @@ mod tests {
 
     #[test]
     fn only_a_slash_at_the_very_start_makes_a_command() {
-        assert!(is_command("/view"));
-        assert!(!is_command(" /view"));
+        assert!(is_command("/theme"));
+        assert!(!is_command(" /theme"));
         assert!(!is_command("look at /etc/hosts"));
     }
 

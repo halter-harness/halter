@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::{
     DONE, Running, Scratch, clock, close, edit, finished, hold, model, no_checkpoint, open, reply,
-    said, say, send, shell, start, started, stopped, within_3_seconds,
+    said, say, send, shell, start, started, stopped, while_it_works,
 };
 
 /// What a copy says after its first group, when more are to come.
@@ -325,7 +325,7 @@ async fn a_snapshot_that_lost_track_waits_a_while_for_the_whole_copy() {
     let limit = Duration::from_mins(1);
 
     let (ended, ()) = tokio::join!(end_while_copying(running, &clock), async {
-        within_3_seconds(clock.sleep_begins(limit)).await;
+        while_it_works(clock.sleep_begins(limit)).await;
         assert_eq!(scratch.looked_at("lost_track").len(), 4);
         clock.advance(limit);
     });
@@ -360,7 +360,7 @@ async fn the_wait_for_the_whole_copy_leaves_time_for_the_snapshot_and_goes_on_in
             // The machine sleeps for an hour, which counts for neither wait.
             clock.advance_asleep(Duration::from_hours(1));
             let wait = clock.advance_through_sleep(Duration::from_secs(left / 2));
-            within_3_seconds(wait).await;
+            while_it_works(wait).await;
         }
     });
 
@@ -382,7 +382,7 @@ async fn a_wait_for_the_whole_copy_outlasts_new_ignore_rules() {
     let limit = Duration::from_mins(1);
 
     let (lines, ()) = tokio::join!(end_while_copying(running, &clock), async {
-        within_3_seconds(async {
+        while_it_works(async {
             while scratch.looked_at("lost_track").len() < 5 {
                 tokio::task::yield_now().await;
             }
@@ -450,7 +450,7 @@ async fn a_cancel_ends_only_the_wait_for_the_whole_copy() {
     let commands = running.handle.commands.clone();
 
     let ((end, lines), ()) = tokio::join!(running.end(), async {
-        within_3_seconds(clock.sleep_begins(Duration::from_mins(1))).await;
+        while_it_works(clock.sleep_begins(Duration::from_mins(1))).await;
         commands.send(Command::Cancel).await.unwrap();
         // The session goes on while somebody can still send it commands.
         drop(commands);
@@ -484,9 +484,9 @@ async fn the_first_snapshot_waits_for_the_whole_copy_again_however_long_the_firs
     let replies = vec![first, end, second];
     let mut session = open(setup, ScriptedModel::new(replies), None).unwrap();
     send(&session, "run it").await;
-    within_3_seconds(clock.advance_through_sleep(Duration::from_millis(500))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_millis(500))).await;
     loop {
-        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        let event = while_it_works(session.events.recv()).await.unwrap();
         if matches!(event, Event::Recorded(line) if matches!(line.entry, Entry::PromptEnded { .. }))
         {
             break;
@@ -500,13 +500,13 @@ async fn the_first_snapshot_waits_for_the_whole_copy_again_however_long_the_firs
             tokio::task::yield_now().await;
         }
     };
-    within_3_seconds(starts_over).await;
+    while_it_works(starts_over).await;
     // A command waits beside it, but no longer than a minute. So the next ones are the commands'.
     send(&session, "run it").await;
-    within_3_seconds(clock.advance_through_sleep(Duration::from_mins(1))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_mins(1))).await;
     let mut lines = Vec::new();
     while said(&lines).len() < 4 {
-        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        let event = while_it_works(session.events.recv()).await.unwrap();
         if let Event::Recorded(line) = event {
             lines.push(line);
         }
@@ -547,10 +547,10 @@ async fn a_rewind_does_not_wait_long_for_the_whole_copy() {
     for _the_snapshot in ["before", "after"] {
         tokio::select! {
             rewound = &mut rewinding => panic!("it does not wait: {rewound:?}"),
-            () = within_3_seconds(clock.advance_through_sleep(Duration::from_secs(5))) => {}
+            () = while_it_works(clock.advance_through_sleep(Duration::from_secs(5))) => {}
         }
     }
-    let rewound = within_3_seconds(rewinding).await;
+    let rewound = while_it_works(rewinding).await;
 
     assert!(matches!(
         rewound.unwrap().unwrap().entry,
@@ -629,7 +629,7 @@ async fn told_of_copy(session: &mut OpenSessionHandle) -> CopyState {
 /// The same, or none when there is no copy any more.
 async fn newest_on_copy(session: &mut OpenSessionHandle) -> Option<CopyState> {
     loop {
-        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        let event = while_it_works(session.events.recv()).await.unwrap();
         if let Event::WorkspaceCopy(state) = event {
             return state;
         }
@@ -720,7 +720,7 @@ async fn a_rewind_looks_at_what_the_session_changed_before_the_copy_gets_there()
         kind: RewindKind::FilesAndConversation,
         include: Include::default(),
     };
-    let rewound = within_3_seconds(Box::pin(rewind(stopped, setup, to))).await;
+    let rewound = while_it_works(Box::pin(rewind(stopped, setup, to))).await;
 
     let Entry::Rewound { receipt, .. } = rewound.unwrap().unwrap().entry else {
         panic!("the rewind is done");

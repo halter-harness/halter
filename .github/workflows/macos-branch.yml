@@ -20,11 +20,18 @@ jobs:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
     runs-on: ${{ inputs.runner }}
-    # An Intel Mac needs about 20 minutes to build alone. Apple silicon ones differ: the same check
-    # took 13 minutes on one and more than 25 on another.
-    timeout-minutes: 40
+    # An Intel Mac took 77 minutes: 41 to build and run the Rust tests, and 36 for all that comes
+    # after them. Apple silicon ones differ: the same check took 13 minutes on one and more
+    # than 25 on another.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: cargo build -p halter-harness --tests
+      - name: with the wall
+        run: script -q /dev/null cargo test -p halter-harness --test sandbox -- --nocapture --test-threads 1 thin_wall::a_program_behind_the_wall_has_ < /dev/null
+      - name: without the three rules and the one for terminals
+        env:
+          PROBE_OPEN: "1"
+        run: script -q /dev/null cargo test -p halter-harness --test sandbox -- --nocapture --test-threads 1 thin_wall::a_program_behind_the_wall_has_ < /dev/null

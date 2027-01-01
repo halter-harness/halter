@@ -23,14 +23,14 @@ use serde_json::{Value, json};
 use crate::scratch::Scratch;
 
 /// A project with a checkpoint store.
-struct Project {
-    folder: PathBuf,
+pub(crate) struct Project {
+    pub(crate) folder: PathBuf,
     jobs: StoreJobs,
-    checkpoints: CheckpointSetup,
+    pub(crate) checkpoints: CheckpointSetup,
 }
 
 impl Project {
-    async fn new(scratch: &Scratch) -> Project {
+    pub(crate) async fn new(scratch: &Scratch) -> Project {
         let folder = scratch.path().join("project");
         let store = scratch.path().join("store");
         for folder in [&folder, &store] {
@@ -55,13 +55,13 @@ impl Project {
         }
     }
 
-    fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+    pub(crate) fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
         let path = self.folder.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
 
-    async fn snapshot(&self) -> String {
+    pub(crate) async fn snapshot(&self) -> String {
         let limits = SnapshotLimits::DEFAULT;
         let mut ignore = |_| ();
         let taken = self
@@ -81,7 +81,7 @@ impl Project {
 }
 
 /// The lines of a session with one prompt, on which `steps` were done.
-fn record(steps: &[(&str, Value, &str, &str)]) -> Vec<Line> {
+pub(crate) fn record(steps: &[(&str, Value, &str, &str)]) -> Vec<Line> {
     let first = include_str!("../../../halter-core/tests/fixtures/record.jsonl").lines();
     let first: Value = serde_json::from_str(first.take(1).collect::<String>().as_str()).unwrap();
     let mut lines = vec![

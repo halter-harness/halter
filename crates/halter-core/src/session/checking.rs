@@ -8,6 +8,7 @@ use super::{
     millis,
 };
 use crate::advisor::FAILED_TWICE_TEXT;
+use crate::check_command::{as_run, needs_pipefail};
 use crate::clock::Clock;
 use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
@@ -178,14 +179,21 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(reaches) = self.unless_stopped(look).await? else {
             return Ok(Some(EndReason::Cancelled));
         };
+        let pipefail = needs_pipefail(command);
         self.write(Entry::CheckStarted {
             command: command.to_owned(),
+            pipefail,
             workspace_before,
         })
         .await?;
         let limit = self.limit_within(CHECK_TIME);
         let run = self
-            .run_command(command, None, limit, reaches.unwrap_or_default())
+            .run_command(
+                &as_run(command, pipefail),
+                None,
+                limit,
+                reaches.unwrap_or_default(),
+            )
             .await?;
         let after = self.checkpoint_after(None).await?;
         self.write(Entry::CheckFinished {

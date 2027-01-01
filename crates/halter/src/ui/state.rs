@@ -9,6 +9,7 @@ mod inspecting;
 mod naming_files;
 mod pages;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::ops::{ControlFlow, Range};
@@ -23,7 +24,9 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
+use halter_core::brew::BREW_INSTALL;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
+use halter_core::check_command::as_run;
 use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -62,6 +65,7 @@ use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::reviewer::reviewer_retired;
+use halter_core::rewind::checkbox_file::CheckboxFile;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::part_changes::PartChanges;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
@@ -123,7 +127,7 @@ use crate::ui::item_lines::{ItemLook, plain, token_count};
 use crate::ui::items::{Items, RowsInSight};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
-use crate::ui::layout::{Detail, Heading, Spacing, View};
+use crate::ui::layout::{Detail, Heading, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
@@ -138,7 +142,7 @@ use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::run_parts::{FilesOfPart, FilesOfStep, RunParts};
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep, ListOfPrompt, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Bell, OpenPages, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
@@ -387,6 +391,8 @@ pub(crate) enum Action {
     ReadPart(FilesOfPart),
     /// Read which files the command of a step changed.
     ReadStep(FilesOfStep),
+    /// Read what became of the checkboxes in a file that a prompt names.
+    ReadList(ListOfPrompt),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -744,6 +750,8 @@ pub(crate) struct State {
     changed_model: Option<ModelFacts>,
     /// What the last run of the check said of the work, until the next prompt or run.
     pub(crate) check_said: Option<CheckSaid>,
+    /// Whether the last run of the check has bash's `pipefail`.
+    check_has_pipefail: bool,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -840,8 +848,6 @@ pub(crate) struct State {
     pub(crate) focus: Focus,
     /// The characters the terminal can show.
     pub(crate) glyphs: Glyphs,
-    /// The spacing the user chose with /spacing, or none to fit it to the window.
-    pub(crate) spacing: Option<Spacing>,
     /// Whether the terminal's bell rings, from /bell.
     pub(crate) bell: Bell,
     /// Who writes the titles of the parts of the work.
@@ -1041,6 +1047,7 @@ impl State {
             seen_cache_time: None,
             changed_model: None,
             check_said: None,
+            check_has_pipefail: false,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -1096,7 +1103,6 @@ impl State {
             background: Shade::default(),
             focus: Focus::default(),
             glyphs: Glyphs::default(),
-            spacing: None,
             bell: Bell::On,
             step_titles: StepTitles::default(),
             open_pages: OpenPages::On,
@@ -1387,6 +1393,16 @@ impl State {
     ) {
         self.run_parts.step_read(of, read);
         self.keep_the_top_row();
+        self.arrange_parts();
+    }
+
+    /// Takes in what became of the checkboxes of a prompt, or none when nobody can tell or it has none.
+    pub(crate) fn list_read(
+        &mut self,
+        of: &ListOfPrompt,
+        read: Result<Option<CheckboxFile>, CheckpointFailure>,
+    ) {
+        self.run_parts.list_read(of, read);
         self.arrange_parts();
     }
 
@@ -1761,7 +1777,10 @@ impl State {
             | Entry::PartTitled { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. } => {}
-            Entry::CheckStarted { command, .. } => {
+            Entry::CheckStarted {
+                command, pipefail, ..
+            } => {
+                self.check_has_pipefail = *pipefail;
                 self.start_check(line.seq, line.ts, command);
             }
             Entry::CheckFinished { .. } => self.check_ended(&line.entry),
@@ -2161,6 +2180,7 @@ impl State {
             SHOW => format!("{name} {}", show_tool::asked_for(input)),
             COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
             PUSH if input["force"] == true => format!("{name} {} with force", text("branch")),
+            BREW_INSTALL => format!("{name} {}", text("formula")),
             PUSH => format!("{name} {}", text("branch")),
             _ => format!("{name} {input}"),
         };
@@ -2206,6 +2226,7 @@ impl State {
     /// its command went, or none when it ran none to its end.
     fn end_step(&mut self, call_id: &str, mut ended: StepEnd) -> Option<CommandResult> {
         let running_edit = self.running_edit.take();
+        let pipefail = self.check_has_pipefail;
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
         let running = self.items.iter().rposition(|item| match item {
@@ -2227,13 +2248,15 @@ impl State {
                 let is_completed = ended.status == ToolStatus::Completed;
                 // Only a command has an exit code, and the check is one.
                 let ran = match *mark {
-                    marks::COMMAND => Some(command.as_str()),
-                    marks::CHECK => command.strip_prefix(CHECK_START),
+                    marks::COMMAND => Some(Cow::Borrowed(command.as_str())),
+                    marks::CHECK => command
+                        .strip_prefix(CHECK_START)
+                        .map(|check| as_run(check, pipefail)),
                     _ => None,
                 };
                 if let Some(ran) = ran {
                     let code = ended.exit_code.filter(|_| is_completed);
-                    ended.result = code.map(|code| CommandResult::new(ran, code, &ended.output));
+                    ended.result = code.map(|code| CommandResult::new(&ran, code, &ended.output));
                     let verdict = ended.result.map(|result| result.verdict);
                     ended.passed = verdict == Some(CommandVerdict::Passed);
                 } else {
@@ -2965,7 +2988,6 @@ impl State {
     pub(crate) fn appearance(&self) -> Appearance {
         Appearance {
             theme: self.theme,
-            spacing: self.spacing,
             view: self.view,
             bell: self.bell,
             step_titles: self.step_titles,
@@ -3811,12 +3833,11 @@ impl State {
     fn run_command(&mut self, command: SlashCommand) -> Option<Action> {
         match command {
             SlashCommand::View(view) => {
-                self.change_view(view);
+                // Kept again, the view on the screen leaves open what the user opened.
+                if view != self.view {
+                    self.change_view(view);
+                }
                 self.screen_action = Some(ScreenAction::Remember(Setting::View(view)));
-            }
-            SlashCommand::Spacing(spacing) => {
-                self.spacing = Some(spacing);
-                self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
             }
             SlashCommand::Bell(bell) => {
                 self.bell = bell;
@@ -4038,6 +4059,9 @@ impl State {
         if let Some(files) = self.run_parts.files_to_read() {
             return Some(Action::ReadPart(files));
         }
+        if let Some(list) = self.run_parts.list_to_read() {
+            return Some(Action::ReadList(list));
+        }
         let near = self.rows_near_the_window();
         let shows = |seq| {
             let item = item_of(&self.newest_items, seq);
@@ -4164,7 +4188,6 @@ impl State {
             from_clipboard: self.from_clipboard,
             view: self.view,
             theme: self.theme,
-            spacing: self.spacing,
             bell: self.bell,
             step_titles: self.step_titles,
             open_pages: self.open_pages,
@@ -4977,7 +5000,6 @@ impl State {
     /// Opens with the settings kept from earlier sessions, and says what was wrong with them.
     pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
         self.view = settings.view.unwrap_or_default();
-        self.spacing = settings.spacing;
         self.bell = settings.bell.unwrap_or_default();
         self.step_titles = settings.step_titles.unwrap_or_default();
         self.open_pages = settings.open_pages.unwrap_or_default();
@@ -5320,6 +5342,7 @@ fn words_that_come_back(text: &str, attached: &[MessageFile]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::layout::Spacing;
     use crate::ui::named_files::{Answer, NamedFile};
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
@@ -7451,6 +7474,7 @@ mod tests {
                 json!({"branch": "fix-dates", "force": true}),
                 "push fix-dates with force",
             ),
+            (BREW_INSTALL, json!({"formula": "jq"}), "brew_install jq"),
         ] {
             let mut state = working();
             state.take_event(own_call_started(3, "00:02.000", "call_1", (name, &input)));
@@ -7508,14 +7532,25 @@ mod tests {
 
     #[test]
     fn a_check_whose_tests_failed_behind_a_pipe_does_not_say_that_it_passed() {
-        for (command, output, said) in [
-            ("pytest | tail", "1 failed in 0.1s", CheckSaid::Failed),
-            ("pytest | tail", "1 passed in 0.1s", CheckSaid::Passed),
-            ("make | tail", "", CheckSaid::NotKnown),
-            ("cat log | head", "", CheckSaid::Passed),
+        for (command, pipefail, output, said) in [
+            (
+                "pytest | tail",
+                false,
+                "1 failed in 0.1s",
+                CheckSaid::Failed,
+            ),
+            (
+                "pytest | tail",
+                false,
+                "1 passed in 0.1s",
+                CheckSaid::Passed,
+            ),
+            ("make | tail", false, "", CheckSaid::NotKnown),
+            ("make | tail", true, "", CheckSaid::Passed),
+            ("cat log | head", false, "", CheckSaid::Passed),
         ] {
             let mut state = working();
-            let started = serde_json::json!({"command": command});
+            let started = serde_json::json!({"command": command, "pipefail": pipefail});
             state.take_event(line(3, "00:02.000", "check_started", started));
             let ended = serde_json::json!({
                 "status": "completed", "output": output, "exit_code": 0, "duration_ms": 2000,
@@ -7847,23 +7882,13 @@ mod tests {
     }
 
     #[test]
-    fn a_view_or_spacing_from_a_command_is_kept_for_the_next_session() {
+    fn a_detail_level_from_the_settings_is_kept_for_the_next_session() {
         let mut state = State::new();
-        typed(&mut state, "/view steps");
-        state.take_key(press(KeyCode::Enter));
+        state.run_command(SlashCommand::View(View::Steps));
         assert_eq!(state.view, View::Steps);
         assert_eq!(
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::View(View::Steps)))
-        );
-
-        typed(&mut state, "/spacing compact");
-        state.take_key(press(KeyCode::Enter));
-
-        assert_eq!(state.spacing, Some(Spacing::Compact));
-        assert_eq!(
-            state.screen_action.take(),
-            Some(ScreenAction::Remember(Setting::Spacing(Spacing::Compact)))
         );
     }
 
@@ -8221,7 +8246,6 @@ mod tests {
         state.use_settings(
             Settings {
                 view: Some(View::Full),
-                spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
                 bell: Some(Bell::Off),
                 step_titles: None,
@@ -8233,7 +8257,6 @@ mod tests {
         state.take_event(session_started());
 
         assert_eq!(state.view, View::Full);
-        assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.theme, ThemeName::Light);
         assert_eq!((state.bell, state.open_pages), (Bell::Off, OpenPages::Off));
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
@@ -8322,31 +8345,27 @@ mod tests {
     #[test]
     fn enter_on_a_command_that_takes_a_choice_lists_its_choices() {
         let mut state = State::new();
-        typed(&mut state, "/v");
+        typed(&mut state, "/th");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.text(), "/view ");
+        assert_eq!(state.text(), "/theme ");
         let (listed, _) = state.command_list();
         let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
-        assert_eq!(labels, ["summary", "steps", "full"]);
+        assert_eq!(labels, ["auto", "dark", "light", "terminal"]);
 
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Enter));
 
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.theme, ThemeName::Light);
         assert!(state.writing.is_empty());
     }
 
     #[test]
     fn a_command_typed_in_full_runs_with_its_choice() {
         let mut state = State::new();
-        typed(&mut state, "/spacing compact");
+        typed(&mut state, "/bell off");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.spacing, Some(Spacing::Compact));
-
-        typed(&mut state, "/view steps");
-        state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Steps);
+        assert_eq!(state.bell, Bell::Off);
     }
 
     #[test]
@@ -10882,7 +10901,6 @@ mod tests {
         state.sent = vec!["fix the dates".to_owned()];
         state.view = View::Steps;
         state.theme = ThemeName::Light;
-        state.spacing = Some(Spacing::Compact);
         state.bell = Bell::Off;
         state.open_pages = OpenPages::Off;
         state.colour_support = ColourSupport::Sixteen;
@@ -10896,13 +10914,8 @@ mod tests {
 
         assert_eq!(written(&next), "and the time zones");
         assert_eq!(
-            (next.view, next.theme, next.spacing, next.colour_support),
-            (
-                View::Steps,
-                ThemeName::Light,
-                Some(Spacing::Compact),
-                ColourSupport::Sixteen
-            )
+            (next.view, next.theme, next.colour_support),
+            (View::Steps, ThemeName::Light, ColourSupport::Sixteen)
         );
         assert_eq!(
             (next.background, next.glyphs, next.focus, next.clicks),

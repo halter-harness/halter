@@ -23,7 +23,7 @@ impl View {
         }
     }
 
-    /// The view's name, as `/view` and the settings file write it.
+    /// The view's name, as the settings file writes it.
     pub(crate) fn name(self) -> &'static str {
         match self {
             View::Summary => "summary",

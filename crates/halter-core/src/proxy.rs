@@ -19,6 +19,7 @@ use crate::host_rule::HostRule;
 use crate::network_log::NetworkLog;
 use crate::network_use::HostRefusal;
 use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
+use crate::proxy::cleaned_answer::AnswerRefusal;
 use crate::proxy::keys_in_use::KeysInUse;
 use crate::proxy::listener::ProxyListener;
 use crate::proxy::opened_request::RequestRefusal;
@@ -29,6 +30,8 @@ use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
 mod body_reader;
 pub mod certificates;
+mod cleaned_answer;
+mod key_cleaner;
 pub mod keys_in_use;
 pub mod listener;
 mod message_text;
@@ -130,7 +133,8 @@ where
     /// This proxy, which also fills in keys. Where a tunnel leads to a server of one of the keys in
     /// `keys`, the proxy answers the client itself with a certificate of `authority`, puts the key
     /// in place of its stand-in in each request's login header, and sends the request on to the
-    /// server if `trusted` takes the server's certificate. Every other tunnel stays closed to it.
+    /// server if `trusted` takes the server's certificate. It takes the key out of the answer again.
+    /// Every other tunnel stays closed to it.
     ///
     /// Each connection to such a server carries one request, and all of them are closed when the
     /// command that the keys were given to ends.
@@ -323,6 +327,7 @@ enum Reply {
     LookupTooSlow(String),
     Unreachable(String),
     RequestRefused(RequestRefusal),
+    AnswerRefused(AnswerRefusal),
     NotSecure { host: String, why: String },
 }
 
@@ -354,6 +359,10 @@ async fn reply(client: &mut (impl AsyncWrite + Unpin), answer: Reply) {
         Reply::RequestRefused(refusal) => (
             "403 Forbidden",
             format!("Halter's proxy did not pass the request on: {refusal}"),
+        ),
+        Reply::AnswerRefused(refusal) => (
+            "502 Bad Gateway",
+            format!("Halter's proxy did not pass the answer on: {refusal}"),
         ),
         Reply::NotSecure { host, why } => (
             "502 Bad Gateway",

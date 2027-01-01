@@ -109,14 +109,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let (sandbox, files) = (sandbox.clone(), files.to_vec());
         let looking = tokio::task::spawn_blocking(move || {
-            let mut folders: Vec<String> = Vec::new();
-            for folder in files.iter().filter_map(|file| sandbox.folder_to_open(file)) {
-                let folder = folder.to_string_lossy().into_owned();
-                if !folders.contains(&folder) {
-                    folders.push(folder);
-                }
-            }
+            let folders = sandbox.folders_to_open(&files).into_iter();
             folders
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
         });
         let in_time = async {
             tokio::select! {

@@ -617,6 +617,9 @@ pub enum Entry {
     CheckStarted {
         /// The command.
         command: String,
+        /// Whether it runs with bash's `pipefail`, so that it fails when a program in a pipe does.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pipefail: bool,
         /// The snapshot of the workspace taken just before it, or none when there is none.
         // Left out of the line when absent, so the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

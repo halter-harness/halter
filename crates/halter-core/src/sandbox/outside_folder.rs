@@ -1,9 +1,10 @@
 //! Tells which folders outside the project the user may be asked about, and why others are never
 //! offered: the computer runs or trusts what is in them.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::sandbox::file_rules::{FileRules, WorkspaceAccess, resolved};
+use crate::sandbox::file_rules::{FileRules, Ways, WorkspaceAccess, resolved};
 
 /// The folders right below the home folder that the system or its programs trust, beside every one
 /// whose name starts with a dot.
@@ -44,8 +45,11 @@ pub(crate) enum NeverOffered {
 pub(crate) struct UserFolders {
     /// The user's home folder, with links followed.
     pub(crate) home: PathBuf,
-    /// The folders that programs are found in by their name, with links followed.
+    /// The folders that programs are found in by their name, and those of programs that Halter starts
+    /// outside the sandbox, with links followed.
     pub(crate) programs: Vec<PathBuf>,
+    /// The folders in the `PATH` of commands, as they were named.
+    named_programs: Vec<PathBuf>,
     /// The files and folders that Halter itself runs or goes by outside the sandbox, as they were
     /// named.
     pub(crate) relied_on: Vec<PathBuf>,
@@ -54,14 +58,17 @@ pub(crate) struct UserFolders {
 impl UserFolders {
     /// The folders of the user whose home is `home` and whose commands get `path` as their `PATH`,
     /// when Halter itself runs or goes by the files `relied_on`.
-    pub(crate) fn new(home: &Path, path: Option<&str>, relied_on: &[PathBuf]) -> UserFolders {
-        let programs = std::env::split_paths(path.unwrap_or_default());
+    pub(crate) fn new(home: &Path, path: Option<&OsStr>, relied_on: &[PathBuf]) -> UserFolders {
+        let named_programs: Vec<PathBuf> = std::env::split_paths(path.unwrap_or_default())
+            .filter(|folder| folder.is_absolute())
+            .collect();
         UserFolders {
             home: resolved(home),
-            programs: programs
-                .filter(|folder| folder.is_absolute())
-                .map(|folder| resolved(&folder))
+            programs: named_programs
+                .iter()
+                .map(|folder| resolved(folder))
                 .collect(),
+            named_programs,
             relied_on: relied_on.to_vec(),
         }
     }
@@ -102,12 +109,31 @@ impl UserFolders {
             .then_some(NeverOffered::Settings)
     }
 
-    /// Whether the user may be asked to open `folder`, whose links are followed, to every command of
-    /// a session with these `rules`. More is closed here than for one copied file: a folder with
-    /// anything in it that the rules treat in another way stays shut, since a command could move
-    /// what lies around that. So does one that Halter's own program or a profile is reached through,
-    /// since a command could put another in its place. It looks at the disk.
-    pub(crate) fn can_open(&self, folder: &Path, rules: &FileRules) -> bool {
+    /// Those of `folders`, whose links are followed, that the user may be asked to open to every
+    /// command of a session with these `rules`. It looks at the disk, at the links that the computer
+    /// goes by once for all of them.
+    pub(crate) fn that_can_open(
+        &self,
+        mut folders: Vec<PathBuf>,
+        rules: &FileRules,
+    ) -> Vec<PathBuf> {
+        folders.retain(|folder| self.rules_let_open(folder, rules));
+        if !folders.is_empty() {
+            let trusted = self.trusted_ways(rules);
+            folders.retain(|folder| {
+                let (mut ends, mut turns) = (trusted.ends.iter(), trusted.turns.iter());
+                !ends.any(|end| end.starts_with(folder) || folder.starts_with(end))
+                    && !turns.any(|turn| turn.starts_with(folder))
+            });
+        }
+        folders
+    }
+
+    /// Whether `folder` may be opened as far as the rules and what Halter relies on go. More is closed
+    /// here than for one copied file: a folder with anything in it that the rules treat in another way
+    /// stays shut, since a command could move what lies around that. So does one that Halter's own
+    /// program or a profile is reached through, since a command could put another in its place.
+    fn rules_let_open(&self, folder: &Path, rules: &FileRules) -> bool {
         let kept = rules
             .all_writable()
             .chain([rules.workspace.as_path()])
@@ -121,7 +147,6 @@ impl UserFolders {
             && self.never_offers(folder, rules).is_none()
             && !kept.into_iter().any(|path| path.starts_with(folder))
             && self.stays_reliable(folder, rules)
-            && !self.holds_what_a_link_trusts(folder, rules)
     }
 
     /// Whether nothing that Halter relies on, a file or all that a folder holds, could be changed or
@@ -135,45 +160,64 @@ impl UserFolders {
         })
     }
 
-    /// Whether a link leads to something in `folder` or around it from a name with a dot in front in the
-    /// home folder, from `.config` there, or from a folder that programs are started from. Many people
-    /// keep the settings of their shell or their own programs in such a folder, and what a command
-    /// put there would run outside the sandbox later.
-    fn holds_what_a_link_trusts(&self, folder: &Path, rules: &FileRules) -> bool {
+    /// Where the computer is led by each link with a dot in front of its name in the home folder, in
+    /// `.config` there, or in a folder that programs are started from, and by the name of each such
+    /// folder. Many people keep the settings of their shell or their own programs in another folder
+    /// that way, and what a command put there, or in the place of a link on the way, would run outside
+    /// the sandbox later.
+    fn trusted_ways(&self, rules: &FileRules) -> Ways {
         let has_dot = |path: &PathBuf| {
             let name = path.file_name().unwrap_or_default();
             name.as_encoded_bytes().starts_with(b".")
         };
         let config = self.home.join(".config");
-        names_in(&self.home)
+        let links = links_in(&self.home)
             .filter(has_dot)
-            .chain(names_in(&config))
-            .chain(self.programs.iter().flat_map(|place| names_in(place)))
-            .filter(|path| path.is_symlink())
-            .map(|link| rules.real_outside_hidden(&link))
-            .any(|real| real.starts_with(folder) || folder.starts_with(&real))
+            .chain(links_in(&config))
+            .chain(self.programs.iter().flat_map(|place| links_in(place)));
+        rules.ways_outside_hidden(links.chain(self.named_programs.iter().cloned()))
     }
 
     /// The folder to ask the user about after a command named `file`, which it could not write: the
     /// nearest one that is there around what the name leads to. None when that one is never opened. It
     /// looks at the disk.
     pub(crate) fn to_open_for(&self, file: &Path, rules: &FileRules) -> Option<PathBuf> {
-        // What a hidden folder holds is not looked at.
-        if !file.is_absolute() || rules.hides_by_name(file) {
-            return None;
+        self.to_open_for_all(&[file.to_owned()], rules).pop()
+    }
+
+    /// The folders to ask the user about for `files`, each once, as [`UserFolders::to_open_for`] gives
+    /// them.
+    pub(crate) fn to_open_for_all(&self, files: &[PathBuf], rules: &FileRules) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in files.iter().filter_map(|file| folder_around(file, rules)) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
         }
-        let real = rules.real_outside_hidden(file);
-        let around = real.ancestors().skip(1).find(|folder| folder.is_dir())?;
-        let folder = around.canonicalize().ok()?;
-        // The record and the question hold it as text.
-        (folder.to_str().is_some() && self.can_open(&folder, rules)).then_some(folder)
+        self.that_can_open(folders, rules)
     }
 }
 
-/// What lies in `folder`, or nothing when it can't be read.
-fn names_in(folder: &Path) -> impl Iterator<Item = PathBuf> {
+/// The nearest folder that is there around what `file` leads to. None when its name leads into a
+/// hidden folder or can't be written as text.
+fn folder_around(file: &Path, rules: &FileRules) -> Option<PathBuf> {
+    // What a hidden folder holds is not looked at.
+    if !file.is_absolute() || rules.hides_by_name(file) {
+        return None;
+    }
+    let real = rules.real_outside_hidden(file);
+    let around = real.ancestors().skip(1).find(|folder| folder.is_dir())?;
+    let folder = around.canonicalize().ok()?;
+    // The record and the question hold it as text.
+    folder.to_str().is_some().then_some(folder)
+}
+
+/// The links in `folder`, or nothing when it can't be read.
+fn links_in(folder: &Path) -> impl Iterator<Item = PathBuf> {
     let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    found.map(|entry| entry.path())
+    found
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .map(|entry| entry.path())
 }
 
 #[cfg(test)]
@@ -192,9 +236,12 @@ mod tests {
             hidden: vec![PathBuf::from("/no-such/sam/private/keys")],
             pages: None,
         };
-        let programs = Some("/no-such/sam/tools/bin");
+        let programs = Some(OsStr::new("/no-such/sam/tools/bin"));
         let folders = UserFolders::new(Path::new("/no-such/sam"), programs, &[]);
-        let opens = |folder: &str, rules: &FileRules| folders.can_open(Path::new(folder), rules);
+        let opens = |folder: &str, rules: &FileRules| {
+            let folder = PathBuf::from(folder);
+            folders.that_can_open(vec![folder.clone()], rules) == [folder]
+        };
         assert!(opens("/no-such/sam/Desktop", &rules));
         assert!(opens("/no-such/sam/plans/2026", &rules));
         for closed in [
@@ -244,9 +291,15 @@ mod tests {
         };
         let opened = |file: &str| {
             let folders = UserFolders::new(&home, None, &[home.join(file)]);
-            let mut names = vec!["builds", "builds/halter", "links", "Desktop"];
-            names.retain(|name| folders.can_open(&home.join(name), &rules));
-            names
+            let names = ["builds", "builds/halter", "links", "Desktop"];
+            let all = names.iter().map(|name| home.join(name)).collect();
+            let opened = folders.that_can_open(all, &rules);
+            let below = opened
+                .iter()
+                .map(|folder| folder.strip_prefix(&home).unwrap());
+            below
+                .map(|folder| folder.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
         };
         assert_eq!(opened("builds/halter/halter"), ["links", "Desktop"]);
         // A command could change the link on the way as well as the file.
@@ -294,11 +347,17 @@ mod tests {
             pages: None,
         };
         let programs = home.join("bin");
-        let folders = UserFolders::new(&home, programs.to_str(), &[]);
+        let folders = UserFolders::new(&home, Some(programs.as_os_str()), &[]);
         let opened = || {
-            let mut names = vec!["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
-            names.retain(|name| folders.can_open(&home.join(name), &rules));
-            names
+            let names = ["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
+            let all = names.iter().map(|name| home.join(name)).collect();
+            let opened = folders.that_can_open(all, &rules);
+            let below = opened
+                .iter()
+                .map(|folder| folder.strip_prefix(&home).unwrap());
+            below
+                .map(|folder| folder.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
         };
         assert_eq!(opened().len(), 5);
         // A link with a plain name leads to nothing that a program goes by.
@@ -322,6 +381,54 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_a_link_on_the_way_to_what_the_computer_trusts_is_not_opened() {
+        use std::os::unix::fs::symlink;
+        let name = format!("halter-trusted-ways-{}", std::process::id());
+        let scratch = std::env::temp_dir().join(name);
+        for folder in [
+            "real/bin",
+            "shell",
+            "tools",
+            "out/in",
+            "out/beside",
+            "Desktop",
+        ] {
+            std::fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let home = scratch.canonicalize().unwrap();
+        let rules = FileRules {
+            workspace: home.join("work"),
+            workspace_access: WorkspaceAccess::Writable,
+            temp: PathBuf::from("/no-such/temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+            pages: None,
+        };
+        // `tools/bin` is a link in the `PATH`, and the folder it leads to holds the programs.
+        symlink(home.join("real/bin"), home.join("tools/bin")).unwrap();
+        let path = home.join("tools/bin");
+        let folders = UserFolders::new(&home, Some(path.as_os_str()), &[]);
+        let opens = |name: &str| {
+            let folder = home.join(name);
+            folders.that_can_open(vec![folder.clone()], &rules) == [folder]
+        };
+        assert!(!opens("tools"));
+        assert!(!opens("real"));
+        // The shell's settings are reached through a second link, which goes out of a folder again.
+        symlink(home.join("shell/zshrc"), home.join(".zshrc")).unwrap();
+        assert!(!opens("shell"));
+        assert!(opens("out/in"));
+        symlink("../out/in/../zshrc", home.join("shell/zshrc")).unwrap();
+        assert!(!opens("shell"));
+        assert!(!opens("out/in"));
+        assert!(opens("out/beside"));
+        assert!(opens("Desktop"));
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
     fn a_folder_that_the_computer_runs_or_trusts_things_from_is_never_offered() {
         let rules = FileRules {
             workspace: PathBuf::from("/no-such/sam/code/shop"),
@@ -338,7 +445,7 @@ mod tests {
         };
         let folders = UserFolders::new(
             Path::new("/no-such/sam"),
-            Some("/no-such/sam/tools/bin:relative:/usr/bin"),
+            Some(OsStr::new("/no-such/sam/tools/bin:relative:/usr/bin")),
             &[],
         );
         for (folder, why) in [
