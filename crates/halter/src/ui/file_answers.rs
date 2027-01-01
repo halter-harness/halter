@@ -45,12 +45,13 @@ pub(crate) struct FileAnswers {
 
 impl FileAnswers {
     /// For the session in `session_folder` that works in `workspace`, in its `sandbox` when it has
-    /// one, and takes its snapshots with `checkpoints`.
+    /// one, and takes its snapshots with `checkpoints`. `pages` opens the pages that it shows.
     pub(crate) fn new(
         sandbox: Option<&SessionSandbox>,
         workspace: &Path,
         session_folder: &Path,
         checkpoints: &CheckpointSetup,
+        pages: Option<Arc<PageBrowser>>,
     ) -> Result<FileAnswers, Outcome> {
         Ok(FileAnswers {
             picker: Arc::new(file_picker(sandbox, workspace, session_folder)?),
@@ -64,7 +65,7 @@ impl FileAnswers {
             viewer: PictureViewer(DesktopOpener::for_this_machine(OS, |name| {
                 std::env::var(name).ok()
             })),
-            pages: sandbox.and_then(PageBrowser::of_the_session).map(Arc::new),
+            pages,
             parts: PartAnswers::new(checkpoints, sandbox),
         })
     }

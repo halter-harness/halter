@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_pages::page_file;
+use halter_pages::{file_that_leads_to, page_file};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -263,31 +263,105 @@ impl PageStore {
         version: u32,
         clock: &impl Clock,
     ) -> Result<Option<PathBuf>, NotKept> {
+        let name = page.to_owned();
+        let write = move |store: &PageStore| store.write_file_to_open(&name, version);
+        self.in_turn(clock, write).await
+    }
+
+    /// Writes a file that sends a browser on to `address`, where `page` is, and returns where the file
+    /// is. None when the page has no version. The file is as private as that of
+    /// [`file_to_open`](PageStore::file_to_open), takes its place and waits for its turn as that does.
+    pub async fn file_to_reach(
+        &self,
+        page: &str,
+        address: &str,
+        clock: &impl Clock,
+    ) -> Result<Option<PathBuf>, NotKept> {
+        let (name, html) = (page.to_owned(), file_that_leads_to(address));
+        let write = move |store: &PageStore| match store.newest(&name)? {
+            Some(_) => store.write_to_open(&name, &html).map(Some),
+            None => Ok(None),
+        };
+        self.in_turn(clock, write).await
+    }
+
+    /// Does `work` while no other Halter in the project may. None when the project has no page yet.
+    async fn in_turn<T: Send + 'static>(
+        &self,
+        clock: &impl Clock,
+        work: impl FnOnce(&PageStore) -> io::Result<Option<T>> + Send + 'static,
+    ) -> Result<Option<T>, NotKept> {
         if !self.folder.exists() {
             return Ok(None);
         }
         let lock = self.lock(clock).await?;
-        let (store, page) = (self.clone(), page.to_owned());
-        let written = tokio::task::spawn_blocking(move || {
-            let written = store.write_file_to_open(&page, version);
+        let store = self.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let done = work(&store);
             // Held up to here, also when nobody waits for the answer any more.
             drop(lock);
-            written
+            done
         });
-        Ok(written.await.map_err(io::Error::other)??)
+        Ok(done.await.map_err(io::Error::other)??)
     }
 
     fn write_file_to_open(&self, page: &str, version: u32) -> io::Result<Option<PathBuf>> {
         let Some(content) = self.content(page, version)? else {
             return Ok(None);
         };
+        let html = page_file(&self.title(page, version)?, &content);
+        self.write_to_open(page, &html).map(Some)
+    }
+
+    /// Removes the file that sends a browser to `address`, where `page` is. Another file that took its
+    /// place stays. Waits for its turn as [`file_to_open`](PageStore::file_to_open) does.
+    pub async fn remove_file_to_reach(
+        &self,
+        page: &str,
+        address: &str,
+        clock: &impl Clock,
+    ) -> Result<(), NotKept> {
+        if !is_page_name(page) {
+            return Ok(());
+        }
+        let (path, html) = (self.to_open(page), file_that_leads_to(address));
+        let remove = move |_: &PageStore| {
+            if found(fs::read_to_string(&path))?.is_some_and(|there| there == html) {
+                remove_file(&path)?;
+            }
+            Ok(None::<()>)
+        };
+        self.in_turn(clock, remove).await.map(|_| ())
+    }
+
+    /// The number of the newest version of `page` that is still there, or none when the store has none.
+    pub fn newest(&self, page: &str) -> io::Result<Option<u32>> {
+        if !is_page_name(page) {
+            return Ok(None);
+        }
+        for number in self.numbers(page)?.into_iter().rev() {
+            if self.size(page, number)?.is_some() {
+                return Ok(Some(number));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The title of `version` of `page`, or the page's name when its note can't be read.
+    pub fn title(&self, page: &str, version: u32) -> io::Result<String> {
+        if !is_page_name(page) {
+            return Ok(page.to_owned());
+        }
         let note = self.note(page, version)?.and_then(Result::ok);
-        let title = note.map_or_else(|| page.to_owned(), |(note, _)| note.title);
+        Ok(note.map_or_else(|| page.to_owned(), |(note, _)| note.title))
+    }
+
+    fn write_to_open(&self, page: &str, html: &str) -> io::Result<PathBuf> {
         make_private_folder(&self.folder.join(TO_OPEN))?;
         let path = self.to_open(page);
         let beside = path.with_added_extension(UNFINISHED);
-        replace_private_file(&path, &beside, page_file(&title, &content).as_bytes())?;
-        Ok(Some(path))
+        replace_private_file(&path, &beside, html.as_bytes())?;
+        Ok(path)
     }
 
     /// The file of `page` for a browser.

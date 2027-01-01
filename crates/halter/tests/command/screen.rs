@@ -128,7 +128,18 @@ impl Written {
 
     /// Waits as `wait_for` does, or until `done` holds.
     pub(crate) fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        self.wait_for_seen(wanted, |seen| written_or_shown(seen, wanted) || done());
+        let mut last_wrote = Instant::now();
+        while !(written_or_shown(&self.seen, wanted) || done()) {
+            // What `done` looks at can come true while halter writes nothing.
+            if self.read_within(50) {
+                last_wrote = Instant::now();
+            }
+            assert!(
+                last_wrote.elapsed() < Duration::from_secs(3),
+                "halter did not get to {wanted:?} within 3 seconds: {:?}",
+                self.text()
+            );
+        }
     }
 
     /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written

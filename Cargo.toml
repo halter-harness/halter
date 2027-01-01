@@ -23,6 +23,10 @@ command-fds = { version = "0.3.4", features = ["tokio"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "use-dev-tty"] }
 futures-util = { version = "0.3", default-features = false }
 http = "1.4"
+# These three are in the tree for requests already. Halter's own server for pages needs them too.
+http-body-util = "0.1"
+hyper = { version = "1.13", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
 # Reads the text of a PDF and draws its pages, in Rust alone. It brings the usual Latin fonts and the
 # tables of Asian letters that a file may leave out, and no Asian font.
 hayro = "0.10"
