@@ -72,7 +72,8 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
             heading: "Reading",
             keys: vec![
                 (keys.view.to_owned(), "show more or less of the work"),
-                ("▸".to_owned(), "click to open or close just that step"),
+                ("tab".to_owned(), "choose a row, to open or copy it"),
+                ("▸".to_owned(), "click to open that row"),
                 (keys.wheel.to_owned(), "scroll"),
                 (keys.page.to_owned(), "scroll by a page"),
                 (keys.newest.to_owned(), "go to the newest line"),

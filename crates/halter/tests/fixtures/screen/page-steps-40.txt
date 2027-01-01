@@ -9,7 +9,7 @@
    │  ⌃S opens it in your browser.
    ┆  waiting for the model, 4s
    ┃    Add a message. Halter reads
-   ⌃O show more          cost $0.0000
+   esc esc stop          cost $0.0000
 --- fills
 
 

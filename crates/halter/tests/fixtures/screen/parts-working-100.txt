@@ -27,7 +27,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   esc esc stop   return add a message             context ━━━━━━━━ 2%   cache 96%   cost $0.0123
+   esc esc stop   tab open   ⌃O detail             context ━━━━━━━━ 2%   cache 96%   cost $0.0123
 --- fills
 
 
