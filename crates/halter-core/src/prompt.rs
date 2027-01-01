@@ -350,27 +350,32 @@ mod tests {
         ]);
         texts.extend(reply_reminders());
         texts.extend(rewind_messages());
-        texts.extend([
-            (
-                "Line naming refused hosts",
-                REFUSED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming hosts the user allowed",
-                ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming hosts the user refused before",
-                HOSTS_REFUSED_BEFORE_LINE.as_bytes().to_vec(),
-            ),
-        ]);
+        texts.extend(host_lines());
         texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
         texts.extend(check_texts());
+        texts.push((
+            "Instructions for the title of a part",
+            crate::title_request::TITLE_INSTRUCTIONS.as_bytes().to_vec(),
+        ));
         texts
+    }
+
+    /// The lines about the hosts that a command could or could not reach.
+    fn host_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Line naming refused hosts", REFUSED_HOSTS_LINE),
+            ("Line naming hosts the user allowed", ALLOWED_HOSTS_LINE),
+            (
+                "Line naming hosts the user refused before",
+                HOSTS_REFUSED_BEFORE_LINE,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, line)| (name, line.as_bytes().to_vec()))
     }
 
     /// The lines about files that the sandbox closed to a command.

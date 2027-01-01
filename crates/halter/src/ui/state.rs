@@ -130,7 +130,7 @@ use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::run_parts::{FilesOfPart, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
-use crate::ui::settings::{Bell, Setting, Settings};
+use crate::ui::settings::{Bell, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
@@ -406,6 +406,8 @@ pub(crate) enum Action {
     UseNewKey,
     /// Close this session and open it again with the model of this profile.
     ChangeModel(Box<Picked>),
+    /// Have the titles of the parts of the work written this way from now on.
+    TitleParts(StepTitles),
     /// Have the model write notes for the change to this profile, which is about to come.
     WriteNotesFor(Box<ChangedProfile>),
 }
@@ -809,6 +811,8 @@ pub(crate) struct State {
     pub(crate) spacing: Option<Spacing>,
     /// Whether the terminal's bell rings, from /bell.
     pub(crate) bell: Bell,
+    /// Who writes the titles of the parts of the work.
+    pub(crate) step_titles: StepTitles,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
     /// The model picker while the add-key form stands in its place.
@@ -1058,6 +1062,7 @@ impl State {
             glyphs: Glyphs::default(),
             spacing: None,
             bell: Bell::On,
+            step_titles: StepTitles::default(),
             page: None,
             key_picker: None,
             settings_left: None,
@@ -1314,7 +1319,7 @@ impl State {
             self.model_wait = None;
         }
         self.run_parts = RunParts::default();
-        self.run_parts.read_on(&path);
+        self.run_parts.read_on(&path, self.step_titles);
         self.arrange_parts();
     }
 
@@ -1477,6 +1482,7 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
+                | Entry::PartTitled { .. }
                 | Entry::HelperEnded { .. }
         );
         match line.entry {
@@ -1497,6 +1503,7 @@ impl State {
                 | Entry::PicturesMissing { .. }
                 | Entry::Compacted { .. }
         );
+        let is_a_title = matches!(line.entry, Entry::PartTitled { .. });
         let changes_what_runs = matches!(
             line.entry,
             Entry::JobStarted { .. }
@@ -1506,7 +1513,8 @@ impl State {
                 | Entry::SessionResumed { .. }
         );
         lines.push(line);
-        self.run_parts.read_on(&active_path(&lines));
+        self.run_parts
+            .read_on(&active_path(&lines), self.step_titles);
         self.lines = lines;
         self.arrange_parts();
         if changes_what_runs {
@@ -1519,6 +1527,10 @@ impl State {
         }
         if ends_a_call || changes_model {
             self.meter = meter_now(&self.lines);
+        }
+        // The last call for a title ends after the prompt, whose line has the totals without it.
+        if is_a_title {
+            self.session_totals = Some(session_totals(&self.lines));
         }
         if ends_a_call || changes_the_session || shortens_the_conversation {
             self.cache_use = cache_in_use(&self.lines);
@@ -1700,6 +1712,7 @@ impl State {
             Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
             Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. } => {}
             Entry::CheckStarted { command, .. } => {
@@ -2866,6 +2879,7 @@ impl State {
             spacing: self.spacing,
             view: self.view,
             bell: self.bell,
+            step_titles: self.step_titles,
         }
     }
 
@@ -3702,6 +3716,15 @@ impl State {
                 self.bell = bell;
                 self.screen_action = Some(ScreenAction::Remember(Setting::Bell(bell)));
             }
+            SlashCommand::StepTitles(titles) => {
+                self.step_titles = titles;
+                self.screen_action = Some(ScreenAction::Remember(Setting::StepTitles(titles)));
+                let lines = std::mem::take(&mut self.lines);
+                self.run_parts.read_on(&active_path(&lines), titles);
+                self.lines = lines;
+                self.arrange_parts();
+                return Some(Action::TitleParts(titles));
+            }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
@@ -4014,6 +4037,7 @@ impl State {
             theme: self.theme,
             spacing: self.spacing,
             bell: self.bell,
+            step_titles: self.step_titles,
             colour_support: self.colour_support,
             background: self.background,
             glyphs: self.glyphs,
@@ -4753,6 +4777,7 @@ impl State {
         self.view = settings.view.unwrap_or_default();
         self.spacing = settings.spacing;
         self.bell = settings.bell.unwrap_or_default();
+        self.step_titles = settings.step_titles.unwrap_or_default();
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
@@ -7193,6 +7218,54 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_who_writes_the_titles_shows_on_the_parts_that_are_there_already() {
+        use crate::ui::item_lines::ItemLook;
+        use crate::ui::sample::{call_finished, command_started};
+        let mut state = working();
+        state.take_event(command_started(3, "00:02.000", "c1", "make dates"));
+        let output = "exit code 0\n";
+        let ended = call_finished(4, "00:03.000", "c1", "completed", output, Some(0), None);
+        state.take_event(ended);
+        let titled = serde_json::json!({
+            "model": "example-model-1", "through_seq": 3, "new_part_from": 3,
+            "title": "Correct the month", "so_far": "", "usage": null, "cost_usd": null,
+            "failure": null,
+        });
+        state.take_event(line(5, "00:04.000", "part_titled", titled));
+        let look = ItemLook {
+            width: 80,
+            layout: Layout {
+                view: View::Summary,
+                spacing: Spacing::Compact,
+                picture_hint: None,
+                page_key: None,
+            },
+            theme: crate::ui::theme::DARK,
+        };
+        let has = |state: &State, title: &str| {
+            let now = "2027-01-10T09:00:05Z".parse().unwrap();
+            let rows = state.items.printed_lines(state.activity, now, &look);
+            rows.iter().any(|row| row.to_string().contains(title))
+        };
+        assert!(has(&state, "Correct the month"));
+
+        for (titles, title) in [
+            (StepTitles::FileNames, "Ran make dates"),
+            (StepTitles::Descriptive, "Correct the month"),
+        ] {
+            let asked = state.run_command(SlashCommand::StepTitles(titles));
+            assert_eq!(asked, Some(Action::TitleParts(titles)));
+            assert!(has(&state, title), "{title}");
+            let kept = Some(ScreenAction::Remember(Setting::StepTitles(titles)));
+            assert_eq!(state.screen_action.take(), kept);
+        }
+
+        state.run_command(SlashCommand::StepTitles(StepTitles::FileNames));
+        let next = state.for_the_next_session();
+        assert_eq!(next.step_titles, StepTitles::FileNames);
+    }
+
+    #[test]
     fn the_result_of_a_step_comes_from_its_command_and_what_that_printed() {
         use crate::ui::sample::{call_finished, command_started};
         let mut state = working();
@@ -7816,6 +7889,7 @@ mod tests {
                 spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
                 bell: Some(Bell::Off),
+                step_titles: None,
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -8757,6 +8831,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_title_that_comes_after_the_prompt_counts_in_the_totals_of_the_session() {
+        let mut state = State::new();
+        for event in a_prompt_with_a_command() {
+            state.take_event(event);
+        }
+        let before = state.session_totals.expect("the prompt has ended");
+        let titled = json!({
+            "model": "example-model-1", "through_seq": 4, "title": "Correct the month",
+            "so_far": "", "cost_usd": 0.25, "failure": null,
+            "usage": {"input_tokens": 900, "output_tokens": 20, "cache_read_tokens": 0,
+                "cache_write_tokens": 0},
+        });
+        state.take_event(line(9, "00:44.000", "part_titled", titled));
+        let after = state.session_totals.unwrap();
+        assert_eq!(after.usage.input_tokens, before.usage.input_tokens + 900);
+        let cost = |totals: Totals| totals.cost_usd.unwrap_or_default();
+        assert!(
+            (cost(after) - cost(before) - 0.25).abs() < 1e-9,
+            "{after:?}"
+        );
     }
 
     #[test]

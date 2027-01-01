@@ -264,8 +264,8 @@ fn table_lines(
 
 /// Each row's turn, counted from 1 across the whole session. A call retried after a failed
 /// or stopped one shares its turn's number, and a call after a reply always starts a turn. A
-/// review shares the number of the turn whose call it answered about, and a call for notes the
-/// number of the turn before it. So does a helper.
+/// review shares the number of the turn whose call it answered about, and a call for notes or a title
+/// the number of the turn before it. So does a helper.
 fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
     let mut numbers = Vec::with_capacity(rows.len());
     let mut last: Option<&MeterRow> = None;
@@ -273,7 +273,7 @@ fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
     for row in rows {
         if matches!(
             row.outcome,
-            CallOutcome::Review | CallOutcome::Notes | CallOutcome::Helper
+            CallOutcome::Review | CallOutcome::Notes | CallOutcome::Title | CallOutcome::Helper
         ) {
             numbers.push(number);
             continue;
@@ -306,6 +306,7 @@ fn cells(
         (CallOutcome::Stopped, _) => ("stopped".to_owned(), quiet),
         (CallOutcome::Review, _) => ("review".to_owned(), quiet),
         (CallOutcome::Notes, _) => ("notes".to_owned(), quiet),
+        (CallOutcome::Title, _) => ("title".to_owned(), quiet),
         (CallOutcome::Helper, _) => {
             let role = helpers
                 .get(&row.seq)

@@ -17,6 +17,7 @@ mod masked_line;
 mod rewinding;
 mod session_jobs;
 mod side_by_side;
+mod title_calls;
 mod viewed_call;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -68,7 +69,7 @@ use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
-use crate::helper::Helper;
+use crate::helper::{Helper, SharedModel};
 use crate::history_loss::history_losses;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
@@ -106,6 +107,7 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
 use crate::session::hooks_before::HookVerdict;
 use crate::session::masked_line::{mask_question, masked_line};
+use crate::session::title_calls::TitleCalls;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
@@ -396,6 +398,15 @@ pub enum Command {
     /// It is dropped while a prompt runs or was cut off. A cancel stops the call, and any other command
     /// that comes meanwhile waits for its end.
     WriteNotesFor(Box<ChangedProfile>),
+    /// Have this model write titles for the parts of the work from now on, or none when it is to stop.
+    ///
+    /// The model is called beside the work, once about every six steps and once more when a prompt has
+    /// ended as completed. A `part_titled` line says how each call ended. It costs what it costs in the
+    /// session's totals, and no call starts once a cap is reached. The model that works is never told of
+    /// it, and nothing waits for it. A close stops a call that runs, and so does the end of a session of
+    /// one prompt. A failed call is not tried again, and after three in a row a prompt goes on without
+    /// titles.
+    TitleParts(Option<SharedModel>),
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
     PreviewRewind(RewindTo),
@@ -1168,6 +1179,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
                 outputs,
                 parts.clock.clone(),
             ),
+            titles: TitleCalls::default(),
             commands: Commands {
                 channel: commands,
                 held: VecDeque::new(),
@@ -1510,6 +1522,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         loop {
             self.checkpoints.tell_newest();
             self.rest_servers_off().await;
+            self.title_the_rest();
             let Some(asked) = self.inbox.next_while_idle().await else {
                 return Ok(());
             };
@@ -1534,14 +1547,18 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Stops every job of a session that `ended` so, and writes how each one ended, with a snapshot
-    /// after them unless the session failed. Its own failure counts before one to write these lines.
+    /// after them unless the session failed. Stops a call for a title too. Its own failure counts before
+    /// one to write these lines.
     pub(crate) async fn close_jobs<T>(
         &mut self,
         ended: Result<T, SessionError>,
     ) -> Result<T, SessionError> {
         let snapshot = ended.is_ok().then(last_snapshot);
         let stopped = self.stop_all_jobs(JobEnding::SessionClosed, snapshot).await;
-        ended.and_then(|value| stopped.map(|_| value))
+        let value = ended?;
+        stopped?;
+        self.stop_titling().await?;
+        Ok(value)
     }
 
     /// Stops every job, to count as ended as `ending`, and writes how each one ended. One snapshot
@@ -1636,6 +1653,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.prompt_started = self.clock.awake();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
         self.inbox.cancel_waiting = false;
+        self.inbox.titles.prompt_left_behind();
         self.write(Entry::PromptStarted {
             prompt: self.prompt,
             text: kept.text,
@@ -2002,6 +2020,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if let Some(end) = self.introduce_check().await? {
                 return self.end_unless_checked(end).await;
             }
+            self.title_if_due();
             let end = match self.run_turn(turn).await? {
                 Some(end) => self.end_or_go_on(end).await?,
                 None => None,
@@ -3950,6 +3969,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Writes the prompt's last line, with what it and the session have used.
     async fn write_prompt_ended(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         self.undo_of_jobs_in_git().await?;
+        self.inbox.titles.prompt_ended(&end);
         let (prompt_totals, session_totals) = prompt_and_session_totals(&self.log.lines);
         self.write(Entry::PromptEnded {
             prompt: self.prompt,
@@ -4050,6 +4070,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
@@ -4226,6 +4247,7 @@ async fn unless_cancelled<T>(
 /// job.
 struct Inbox<C> {
     jobs: SessionJobs<C>,
+    titles: TitleCalls,
     commands: Commands,
     // False once every sender is gone, after which no command can come.
     open: bool,
@@ -4556,7 +4578,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         }
         match self.next_while_open().await {
             Some(arrival) => arrival,
-            None => Arrival::Line(self.jobs.next_line().await),
+            None => Arrival::Line(next_line(&mut self.jobs, &mut self.titles).await),
         }
     }
 
@@ -4577,7 +4599,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     }
                     None => self.open = false,
                 },
-                line = self.jobs.next_line() => return Some(Arrival::Line(line)),
+                line = next_line(&mut self.jobs, &mut self.titles) => return Some(Arrival::Line(line)),
             }
         }
         None
@@ -4607,6 +4629,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         while let Some(line) = self.jobs.next_line_already() {
             lines.push(line);
         }
+        lines.extend(self.titles.next_line_already());
         lines
     }
 
@@ -4644,7 +4667,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             let command = tokio::select! {
                 biased;
                 command = self.commands.receive() => command,
-                line = self.jobs.next_line() => return Some(WhileIdle::Line(line)),
+                line = next_line(&mut self.jobs, &mut self.titles) => return Some(WhileIdle::Line(line)),
             };
             match command {
                 Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text.into())),
@@ -4657,6 +4680,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::StopJob(job)) => self.jobs.stop_for_the_user(job),
+                Some(Command::TitleParts(model)) => self.titles.model = model,
                 Some(Command::WriteNotesFor(change)) => {
                     return Some(WhileIdle::NotesFor(change));
                 }
@@ -4685,7 +4709,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             let command = tokio::select! {
                 biased;
                 command = self.commands.receive() => command,
-                line = self.jobs.next_line() => return Some(WithCutOff::Line(line)),
+                line = next_line(&mut self.jobs, &mut self.titles) => return Some(WithCutOff::Line(line)),
             };
             let choice = match command {
                 Some(Command::CarryOn) => Choice::CarryOn,
@@ -4701,6 +4725,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 }
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
+                    continue;
+                }
+                Some(Command::TitleParts(model)) => {
+                    self.titles.model = model;
                     continue;
                 }
                 // No question is open before the prompt is carried on. And a session that was just
@@ -4755,6 +4783,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 self.jobs.stop_for_the_user(job);
                 None
             }
+            Command::TitleParts(model) => {
+                self.titles.model = model;
+                None
+            }
             Command::Decide { call_id, decision } => Some(Arrival::Decide {
                 call_id,
                 decision: Some(decision),
@@ -4765,6 +4797,19 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             }),
             Command::Change(change) => Some(Arrival::Line(changed(change))),
         }
+    }
+}
+
+/// Waits for the next line that is not about the session's own steps: one of a job, or the one about a
+/// call for a title. Dropping it loses none.
+async fn next_line<C: Clock + Clone + 'static>(
+    jobs: &mut SessionJobs<C>,
+    titles: &mut TitleCalls,
+) -> Entry {
+    tokio::select! {
+        biased;
+        line = jobs.next_line() => line,
+        line = titles.next_line() => line,
     }
 }
 

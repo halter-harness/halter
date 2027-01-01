@@ -38,7 +38,7 @@ const HOSTS_THAT_NEED_REASONING: &[&str] =
 /// included, is sent back on later turns, because some servers refuse a history without them.
 ///
 /// A failure's text never holds the API key, even when the server quotes it back.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OpenaiCompatibleModel {
     client: reqwest::Client,
     url: Url,

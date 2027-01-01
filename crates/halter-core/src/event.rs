@@ -554,6 +554,34 @@ pub enum Entry {
         #[schemars(with = "String")]
         asked_to_keep: Option<String>,
     },
+    /// The model was asked beside the work which part of it the newest steps belong to, and what to call
+    /// that part. Only a client that wants titles to show has it asked. It is written however the call
+    /// ended, since the provider bills a failed or stopped one too. No request of the conversation holds
+    /// any of it.
+    PartTitled {
+        /// The model that was asked, by the name in its profile.
+        model: String,
+        /// The `seq` of the line that starts the newest step the model was told of.
+        through_seq: u64,
+        /// The `seq` of the line that starts the first step of a new part, or none when the steps go on
+        /// with the part before them.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u64")]
+        new_part_from: Option<u64>,
+        /// What the part is for, in a few words, or empty when there is no title. It takes the place of
+        /// an earlier title of the same part.
+        title: String,
+        /// What the model said of the part so far, which the next such call gets to read. Later steps can
+        /// make it wrong, so nothing shows it.
+        so_far: String,
+        /// The tokens the call used, or none when the server did not report them.
+        usage: Option<Usage>,
+        /// What the call cost in US dollars, or none without prices or without usage.
+        cost_usd: Option<f64>,
+        /// Why there is no title, or none when there is one.
+        failure: Option<TitleFailure>,
+    },
     /// The older turns left the model's view to keep the requests inside its window. From here on,
     /// each request has the texts of this line in place of the lines up to `through_seq`. Those
     /// stay in the record.
@@ -807,6 +835,21 @@ pub enum NotesFailure {
     Stopped,
     /// The reply held no text, or was refused.
     NoText,
+}
+
+/// Why the model gave no title for a part of the work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum TitleFailure {
+    /// The call failed.
+    ModelError {
+        /// How.
+        failure: ModelFailure,
+    },
+    /// The call took too long, or the session was closed meanwhile.
+    Stopped,
+    /// The reply was not one that the model was asked for.
+    NotUsable,
 }
 
 /// What made a compaction due.
