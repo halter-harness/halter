@@ -21,7 +21,7 @@
    ┃    Type what you want done next, or @ to add a file
    ┃
 
-   ⌃O show more              context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
+   return send   tab open    context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
 --- fills
 
 

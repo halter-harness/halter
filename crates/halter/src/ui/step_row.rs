@@ -134,7 +134,7 @@ pub(crate) fn not_run_row(
 
 /// What a call of the tool `name` asked for with `input`: the command itself for the shell, and the name
 /// before the input for another tool.
-fn asked_words(name: &str, input: &str) -> String {
+pub(crate) fn asked_words(name: &str, input: &str) -> String {
     let input_of_shell = (name == "shell").then(|| serde_json::from_str::<Value>(input));
     let command = input_of_shell.and_then(Result::ok);
     match command.as_ref().map(|input| &input["command"]) {

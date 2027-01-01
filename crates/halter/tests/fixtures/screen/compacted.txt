@@ -27,7 +27,7 @@
    ┃    Type what you want done next, or @ to add a file
    ┃
 
-   return read the digest   ? all keys   / commands      cache 76%   check not run   cost $0.0040
+   return read the digest   tab open   ⌃O detail         cache 76%   check not run   cost $0.0040
 --- fills
 
 

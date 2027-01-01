@@ -9,7 +9,7 @@
    │  in your viewer
    ┆  waiting for the model, 2s
    ┃    Add a message. Halter reads
-   ⌃O show more          cost $0.0000
+   esc esc stop          cost $0.0000
 --- fills
 
 

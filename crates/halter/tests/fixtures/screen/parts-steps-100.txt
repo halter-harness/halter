@@ -27,7 +27,7 @@
    ┃    Type what you want done next, or @ to add a file
    ┃
 
-   ⌃O show more   fn↑ fn↓ scroll   ? all keys    context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
+   return send   tab open   ⌃O detail            context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
 --- fills
 
 

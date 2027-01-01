@@ -21,7 +21,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   ⌃O show more   esc esc stop             context ━━━━━━━━ 0%   cost $0.0000
+   esc esc stop   tab open   ⌃O detail     context ━━━━━━━━ 0%   cost $0.0000
 --- fills
 
 

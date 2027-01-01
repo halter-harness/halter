@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+ ▸ ✗  Changed dates.py      31 passed
+ ▸ $  ruff chec…  ✗ failed after 0.4s ⧉
+   │  src/report.py:3:8: F401 `os` i…
+ ▸ ◐  Ran python3 scripts/report.py …
+ ▸ !  curl https://exampl…  ✗ refused
+   │  The user has not allowed examp…
+ ❯ $  python3 script…  running for 2s ⧉
+   ┃    Press esc to type
+   esc esc stop          cost $0.0123
+--- fills
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

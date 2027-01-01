@@ -27,7 +27,7 @@ use crate::ui::step_lines::{
     not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row, rewound_lines,
     sent_rows,
 };
-use crate::ui::step_row::{command_row, edit_row, not_run_row};
+use crate::ui::step_row::{asked_words, command_row, edit_row, not_run_row};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -351,15 +351,40 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
             Some((text, "the prompt", below))
         }
         Item::Reply { text } => Some((text, "the reply", 0)),
-        Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
-            Some((command, "the command", 0))
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command, what, 0))
         }
-        Item::Command { mark, command, .. } if *mark == marks::CHECK => {
-            Some((command.strip_prefix(CHECK_START)?, "the check", 0))
-        }
-        Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }
         | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    }
+}
+
+/// What a step with this `mark` ran, without what Halter put before it, and what that is.
+fn exact_command<'a>(mark: &str, command: &'a str) -> Option<(&'a str, &'static str)> {
+    match mark {
+        marks::COMMAND => Some((command, "the command")),
+        marks::CHECK => Some((command.strip_prefix(CHECK_START)?, "the check")),
+        _ => Some((command, "the call")),
+    }
+}
+
+/// The exact text that the key for it copies from a step, with what that is: the command, the input of
+/// another call, or the path of an edit. Other items have none.
+pub(crate) fn copied_from(item: &Item) -> Option<(String, &'static str)> {
+    match item {
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command.to_owned(), what))
+        }
+        Item::Edit { path, .. } => Some((path.clone(), "the path")),
+        Item::NotRun { name, input, .. } => Some((asked_words(name, input), "the call")),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
         | Item::Notice { .. }
         | Item::Rewound { .. }
         | Item::Message { .. }
