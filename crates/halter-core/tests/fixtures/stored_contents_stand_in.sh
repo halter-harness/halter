@@ -6,5 +6,5 @@
 request=$(cat)
 case "$request" in
     *'"job":"ignored"'*) echo '{"answer":{"Ok":[false]}}' ;;
-    *) cat contents ;;
+    *) exec cat contents ;;
 esac

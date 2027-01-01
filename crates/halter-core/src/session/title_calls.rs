@@ -10,15 +10,19 @@ use tokio::task::{JoinError, JoinSet};
 
 use super::{Session, SessionError, in_time};
 use crate::active_path::active_path;
+use crate::attached_files::own_words;
 use crate::changed_profile::profile_now;
+use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line, TitleFailure};
+use crate::grant::Mask;
 use crate::helper::SharedModel;
 use crate::model::{DeltaSink, Effort, ModelClient, ModelFailure, ModelReply, ModelRequest, Usage};
 use crate::part_titles::written_titles;
 use crate::profile::Prices;
+use crate::rewind::checkbox_file::{NamedFiles, list_before, named_files};
 use crate::steps::{Step, Steps};
-use crate::title_request::{Titled, title_in, title_request};
+use crate::title_request::{Titled, add_list, title_in, title_request};
 use crate::totals::cost_usd;
 
 /// How many steps a call for a title is about, while the prompt runs.
@@ -26,6 +30,9 @@ const STEPS_OF_A_CALL: usize = 6;
 
 /// How long a call may take.
 const TITLE_TIME: Duration = Duration::from_secs(60);
+
+/// How long the list that the prompt names may take to read before that.
+const LIST_TIME: Duration = Duration::from_secs(10);
 
 /// The calls that write titles for the parts of the work, one at a time.
 #[derive(Default)]
@@ -123,7 +130,7 @@ impl TitleCalls {
     fn start<C: Clock + Clone + 'static>(
         &mut self,
         model: SharedModel,
-        request: ModelRequest,
+        question: Question,
         has_parts: bool,
         first: usize,
         asked: Asked,
@@ -133,6 +140,10 @@ impl TitleCalls {
         let steps = first..asked.steps.len();
         self.asked = Some(asked);
         self.running.spawn(async move {
+            let Question { mut request, list } = question;
+            if let Some((path, items)) = read(list, &clock).await {
+                add_list(&mut request, &path, &items);
+            }
             let answer = in_time(model.call(&request, &sink), TITLE_TIME, &clock).await;
             let reported = answer
                 .as_ref()
@@ -144,6 +155,29 @@ impl TitleCalls {
             }
         });
     }
+}
+
+/// What the model is asked for a title.
+struct Question {
+    request: ModelRequest,
+    /// The list that its request still lacks, where the prompt names one.
+    list: Option<ListToRead>,
+}
+
+/// The list that the message of a prompt names, and where to read it.
+struct ListToRead {
+    named: NamedFiles,
+    store: StoreJobs,
+    /// Hides the session's credentials.
+    mask: Mask,
+}
+
+/// The path of the `list` and its items. None without one, and when reading it fails or takes too long,
+/// since a title can do without.
+async fn read(list: Option<ListToRead>, clock: &impl Clock) -> Option<(String, Vec<String>)> {
+    let list = list?;
+    let read = list_before(&list.named, &list.store, &list.mask, clock);
+    in_time(read, LIST_TIME, clock).await?.ok()?
 }
 
 /// What came of a call with this `answer`, or none when it took too long.
@@ -247,18 +281,97 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             started: self.clock.now(),
             steps: all.iter().map(|step: &Step| step.seq).collect(),
         };
+        let named = match &path[start].entry {
+            Entry::PromptStarted { text, .. } => named_files(own_words(text), steps),
+            _ => None,
+        };
+        let sandbox = self.sandbox.as_ref();
+        let list = named.zip(self.checkpoints.jobs());
+        let list = list.map(|(named, store)| ListToRead {
+            named,
+            store: store.clone(),
+            mask: sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
+        });
+        let question = Question { request, list };
         if self.limits.reached(&self.used()).is_none() {
             let has_parts = !written.parts.is_empty();
             let clock = self.clock.clone();
             let titles = &mut self.inbox.titles;
-            titles.start(model, request, has_parts, written.told, asked, clock);
+            titles.start(model, question, has_parts, written.told, asked, clock);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::{fs, process};
+
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::checkpoint_store::serve_job::StorePaths;
+    use crate::checkpoint_store::store_jobs::StorePlace;
+    use crate::clock::ManualClock;
+
+    /// A session that changed a file on a prompt which names a list.
+    fn worked_through_a_list() -> Vec<Line> {
+        let lines = [
+            json!({"type": "prompt_started", "prompt": 1, "text": "work through todo.md"}),
+            json!({"type": "tool_call_started", "call_id": "call_1", "name": "shell",
+                "input": {"command": "./make.sh"}, "before_sha256": null, "after_sha256": null,
+                "workspace_before": "1"}),
+            json!({"type": "tool_call_finished", "call_id": "call_1", "status": "completed",
+                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
+                "workspace_after": "2"}),
+        ];
+        let numbered = (0u64..).zip(lines).map(|(seq, mut line): (u64, Value)| {
+            line["seq"] = json!(seq);
+            line["parent"] = json!(seq.checked_sub(1));
+            line["ts"] = json!("2027-01-10T09:00:00Z");
+            serde_json::from_value(line).expect("it is a line")
+        });
+        numbered.collect()
+    }
+
+    /// The list that the prompt names, to be read from `store`.
+    fn list_in(store: &Path) -> Option<ListToRead> {
+        let lines = worked_through_a_list();
+        let steps = Steps::of_prompt(&lines.iter().collect::<Vec<_>>(), 0);
+        let stand_in = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/stored_contents_stand_in.sh");
+        let paths = StorePaths {
+            git: "/nowhere/git".into(),
+            store: store.to_owned(),
+            workspace: "/nowhere/workspace".into(),
+        };
+        Some(ListToRead {
+            named: named_files("work through todo.md", &steps)?,
+            store: StoreJobs::new(StorePlace::Outside(stand_in), paths),
+            mask: Mask::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_store_that_does_not_answer_holds_a_title_up_for_a_short_while_only() {
+        let store = std::env::temp_dir().join(format!("halter-title-list-{}", process::id()));
+        fs::create_dir_all(&store).unwrap();
+        // Whoever reads this waits for a writer that never comes.
+        let made = process::Command::new("mkfifo")
+            .arg(store.join("contents"))
+            .status();
+        assert!(made.unwrap().success());
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let time_passes = async {
+            clock.sleep_begins(LIST_TIME).await;
+            clock.advance(LIST_TIME);
+        };
+
+        let (told, ()) = tokio::join!(read(list_in(&store), &clock), time_passes);
+
+        fs::remove_dir_all(&store).unwrap();
+        assert_eq!(told, None);
+    }
 
     #[tokio::test]
     async fn a_call_that_has_ended_keeps_its_title_when_the_session_stops_the_calls() {
