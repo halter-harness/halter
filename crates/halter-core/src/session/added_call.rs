@@ -150,6 +150,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             workspace_before: before,
             server: tool.server.clone(),
             cannot_write_workspace: !can_write,
+            settled_by: None,
         })
         .await?;
         let seq = self.last_seq();

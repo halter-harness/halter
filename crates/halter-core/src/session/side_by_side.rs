@@ -133,6 +133,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             workspace_before: None,
             server: None,
             cannot_write_workspace: true,
+            settled_by: None,
         })
         .await
     }
