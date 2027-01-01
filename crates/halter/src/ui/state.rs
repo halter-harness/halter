@@ -69,7 +69,7 @@ use halter_core::session::{
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::show_tool::{self, SHOW};
-use halter_core::shown_page::ShownPage;
+use halter_core::shown_page::{PageKind, ShownPage};
 use halter_core::skills::FoundSkill;
 use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
@@ -130,6 +130,7 @@ use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::model_wait::ModelWait;
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
+use crate::ui::outside_source::outside_source;
 use crate::ui::pages_page::{PagesAsk, PagesPage};
 use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
@@ -347,6 +348,9 @@ pub(crate) struct StepEnd {
     pub(crate) picture: Option<SavedPicture>,
     /// The page that the user was shown, if they were shown one.
     pub(crate) page: Option<ShownPage>,
+    /// Where the first text from outside came from that the session had read by then, when that page
+    /// is an app.
+    pub(crate) outside_source: Option<String>,
 }
 
 /// What a key press asks the session to do.
@@ -1865,6 +1869,7 @@ impl State {
                     passed: false,
                     picture: None,
                     page: None,
+                    outside_source: None,
                 },
             );
         }
@@ -1901,6 +1906,10 @@ impl State {
         {
             let is_of_a_job = |call: &Call| call.id == *call_id && call.name == "job";
             let is_done = *status == ToolStatus::Completed && self.calls.iter().any(is_of_a_job);
+            let is_app = page.as_ref().is_some_and(|page| page.kind == PageKind::App);
+            // A record that is opened again has lines after this one too.
+            let earlier = record.partition_point(|one| one.seq < line.seq);
+            let outside_source = is_app.then(|| outside_source(&record[..earlier])).flatten();
             self.end_call(
                 call_id,
                 StepEnd {
@@ -1915,6 +1924,7 @@ impl State {
                     passed: false,
                     picture: pictures.last().cloned(),
                     page: page.as_deref().cloned(),
+                    outside_source,
                 },
             );
         }
@@ -1945,6 +1955,7 @@ impl State {
                 passed: false,
                 picture: None,
                 page: None,
+                outside_source: None,
             },
         );
         self.check_said = Some(CheckSaid::new(*status, *exit_code, result));

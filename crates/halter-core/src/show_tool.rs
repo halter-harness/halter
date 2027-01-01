@@ -1,6 +1,6 @@
-//! The tool that shows the user a document as a page.
+//! The tool that shows the user a document as a page, or leaves an app for them to open.
 //!
-//! The document and the files that it names are read where the session's commands run, so a path in it
+//! The page's file and the files that it names are read where the session's commands run, so a path in it
 //! leads no further than it would for a command. What the user sees is a kept copy, so nothing that a
 //! command does later changes it.
 
@@ -11,7 +11,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_pages::{Document, MOST_MARKDOWN, document, named_files};
+use halter_pages::{App, Document, MOST_MARKDOWN, MOST_PAGE, app, document, named_files};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ use crate::manifest::Manifest;
 use crate::page_store::{KeptAs, LONGEST_TITLE, NewVersion, PAGES_VARIABLE, PageStore};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sha256::sha256_hex;
-use crate::shown_page::{PageOpener, PageOpening, ShownPage};
+use crate::shown_page::{PageKind, PageOpener, PageOpening, ShownPage};
 use crate::tool::ToolSpec;
 use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
@@ -54,7 +54,7 @@ pub fn spec() -> ToolSpec {
     let mut input_schema = json!({
         "type": "object",
         "properties": {
-            "path": { "type": "string", "description": "The Markdown file." }
+            "path": { "type": "string", "description": "The Markdown or HTML file." }
         },
         "required": ["path"],
         "additionalProperties": false
@@ -81,7 +81,16 @@ x: day
 y: solved, cost
 title: Solved per day
 ```
-type is line or bar, unit is optional. A ```table block takes data and columns.";
+type is line or bar, unit is optional. A ```table block takes data and columns.
+Only for something with controls, such as a calculator, write one .html file with its script and \
+style in it. It runs in a locked frame: it loads nothing from outside, and storage, forms that are \
+sent and dialogs fail there. The user opens it.";
+
+/// How many of the addresses in an app the model is told.
+const MOST_ADDRESSES: usize = 10;
+
+/// The longest part of an address that the model is told, in characters.
+const LONGEST_ADDRESS: usize = 200;
 
 /// What a call asks to show.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -256,7 +265,16 @@ struct PageShower<C> {
 struct NewlyKept {
     page: KeptAs,
     title: String,
-    /// What its charts and tables leave out, in sentences.
+    kind: PageKind,
+    /// What of its file the user doesn't get, in sentences.
+    left_out: Vec<String>,
+}
+
+/// What the text of a page's file became.
+struct Made {
+    text: String,
+    title: Option<String>,
+    content: String,
     left_out: Vec<String>,
 }
 
@@ -353,8 +371,8 @@ fn answered(ending: CallEnding) -> ToolAnswer {
 }
 
 impl<C: Clock> PageShower<C> {
-    /// Keeps a version of the document at `path` and brings it before the user, unless `over` comes
-    /// first.
+    /// Keeps a version of the page from the file at `path` and brings it before the user, unless `over`
+    /// comes first.
     async fn shown(
         &self,
         path: &str,
@@ -363,13 +381,18 @@ impl<C: Clock> PageShower<C> {
         let NewlyKept {
             page: KeptAs { page, version },
             title,
+            kind,
             left_out,
         } = self.kept(self.path_to(path), over).await?;
         let page = ShownPage {
-            opening: self.opener.open(&page, version).await,
+            opening: match kind {
+                PageKind::Document => self.opener.open(&page, version).await,
+                PageKind::App => self.opener.offer(&page),
+            },
             page,
             version,
             title,
+            kind,
         };
         Ok(CallEnding::Shown {
             text: told_of(&page, &left_out),
@@ -377,50 +400,32 @@ impl<C: Clock> PageShower<C> {
         })
     }
 
-    /// Keeps a version of the document at `source`, unless `over` comes first.
+    /// Keeps a version of the page from the file at `source`, unless `over` comes first.
     async fn kept(
         &self,
         source: PathBuf,
         mut over: Pin<&mut impl Future<Output = Over>>,
     ) -> Result<NewlyKept, NotShown> {
-        let is_markdown = source.extension().is_some_and(|ending| {
-            ["md", "markdown"]
-                .iter()
-                .any(|one| ending.eq_ignore_ascii_case(one))
-        });
-        if !is_markdown {
-            let why = "it is no Markdown file, whose name ends in .md";
-            return Err(NotShown::Because(why.to_owned()));
-        }
-        let markdown = self.read(&source, over.as_mut()).await?;
-        let markdown = markdown.map_err(NotShown::Because)?;
-        if markdown.len() > MOST_MARKDOWN {
-            // Before anything looks through the whole of it for the files it names.
-            return Err(NotShown::Because("it has more than 2 MB".to_owned()));
-        }
-        let markdown = String::from_utf8(markdown)
-            .map_err(|_| NotShown::Because("it is not UTF-8 text".to_owned()))?;
-        let files = self.files_of(&markdown, &source, over.as_mut()).await?;
-        let making = tokio::task::spawn_blocking(move || {
-            let made = document(&markdown, &files);
-            (markdown, made)
-        });
-        let (markdown, made) = tokio::select! {
-            biased;
-            made = making => made.map_err(|error| NotShown::Because(error.to_string()))?,
-            over = over.as_mut() => return Err(over.into()),
-        };
-        let Document {
+        let kind = kind_of(&source).ok_or_else(|| {
+            let why = "it is no Markdown or HTML file, whose name ends in .md or .html";
+            NotShown::Because(why.to_owned())
+        })?;
+        let Made {
+            text,
             title,
             content,
             left_out,
-        } = made.map_err(|problem| NotShown::Because(problem.to_string()))?;
+        } = match kind {
+            PageKind::Document => self.document(&source, over.as_mut()).await?,
+            PageKind::App => self.app(&source, over.as_mut()).await?,
+        };
         let title = title.unwrap_or_else(|| named_after(&source));
         let title: String = title.chars().take(LONGEST_TITLE).collect();
         let version = NewVersion {
             source,
             title: title.clone(),
-            markdown,
+            kind,
+            text,
             content,
         };
         let kept = tokio::select! {
@@ -432,8 +437,74 @@ impl<C: Clock> PageShower<C> {
         Ok(NewlyKept {
             page,
             title,
+            kind,
             left_out,
         })
+    }
+
+    /// The document that the Markdown at `source` makes.
+    async fn document(
+        &self,
+        source: &Path,
+        mut over: Pin<&mut impl Future<Output = Over>>,
+    ) -> Result<Made, NotShown> {
+        // Checked before anything looks through the whole of it for the files it names.
+        let most = (MOST_MARKDOWN, "2 MB");
+        let text = self.text_of(source, most, over.as_mut()).await?;
+        let files = self.files_of(&text, source, over.as_mut()).await?;
+        let make = move || {
+            let Document {
+                title,
+                content,
+                left_out,
+            } = document(&text, &files).map_err(|problem| problem.to_string())?;
+            Ok(Made {
+                text,
+                title,
+                content,
+                left_out,
+            })
+        };
+        made(make, over).await
+    }
+
+    /// The app that the HTML at `source` makes.
+    async fn app(
+        &self,
+        source: &Path,
+        mut over: Pin<&mut impl Future<Output = Over>>,
+    ) -> Result<Made, NotShown> {
+        let text = self.text_of(source, (MOST_PAGE, "20 MB"), over.as_mut());
+        let text = text.await?;
+        let make = move || {
+            let App {
+                title,
+                content,
+                addresses,
+            } = app(&text);
+            Ok(Made {
+                text,
+                title,
+                content,
+                left_out: told_of_addresses(&addresses).into_iter().collect(),
+            })
+        };
+        made(make, over).await
+    }
+
+    /// The text of the file at `path`, which may have `most` bytes, as these words say.
+    async fn text_of(
+        &self,
+        path: &Path,
+        (most, in_words): (usize, &str),
+        over: Pin<&mut impl Future<Output = Over>>,
+    ) -> Result<String, NotShown> {
+        let bytes = self.read(path, over).await?;
+        let bytes = bytes.map_err(NotShown::Because)?;
+        if bytes.len() > most {
+            return Err(NotShown::Because(format!("it has more than {in_words}")));
+        }
+        String::from_utf8(bytes).map_err(|_| NotShown::Because("it is not UTF-8 text".to_owned()))
     }
 
     /// The bytes of the files that `markdown` names, which came from `source`.
@@ -508,24 +579,68 @@ impl<C: Clock> PageShower<C> {
     }
 }
 
-/// The title of a document without a heading.
+/// What `work` makes, where it holds up nothing else.
+async fn made(
+    work: impl FnOnce() -> Result<Made, String> + Send + 'static,
+    over: Pin<&mut impl Future<Output = Over>>,
+) -> Result<Made, NotShown> {
+    tokio::select! {
+        biased;
+        done = tokio::task::spawn_blocking(work) => {
+            let result = done.map_err(|error| NotShown::Because(error.to_string()))?;
+            result.map_err(NotShown::Because)
+        }
+        over = over => Err(over.into()),
+    }
+}
+
+/// What the file at `source` makes, as the end of its name says, or none when it makes no page.
+fn kind_of(source: &Path) -> Option<PageKind> {
+    let ending = source.extension()?.to_ascii_lowercase();
+    match ending.to_str()? {
+        "md" | "markdown" => Some(PageKind::Document),
+        "html" | "htm" => Some(PageKind::App),
+        _ => None,
+    }
+}
+
+/// What the model is told of the `addresses` in an app, which load nothing there.
+fn told_of_addresses(addresses: &[String]) -> Option<String> {
+    let named = addresses.iter().take(MOST_ADDRESSES);
+    let named = named.map(|address| address.chars().take(LONGEST_ADDRESS).collect());
+    let mut named: Vec<String> = named.collect();
+    if addresses.len() > MOST_ADDRESSES {
+        named.push(format!("{} more", addresses.len() - MOST_ADDRESSES));
+    }
+    let named = named.join(", ");
+    (!addresses.is_empty())
+        .then(|| format!("It can load nothing from outside its file, and it names {named}."))
+}
+
+/// The title of a page that gives itself none.
 fn named_after(source: &Path) -> String {
     let name = source.file_stem().unwrap_or(source.as_os_str());
     name.to_string_lossy().into_owned()
 }
 
-/// What the model is told of `page`, whose charts and tables show less than their files for the
-/// reasons in `left_out`.
+/// What the model is told of `page`, whose user doesn't get what `left_out` says.
 fn told_of(page: &ShownPage, left_out: &[String]) -> String {
     let ShownPage { title, version, .. } = page;
     let opening = match page.opening {
         PageOpening::Opened => "It is open in the user's browser.",
         PageOpening::Changed => "The page is open in the user's browser and shows it now.",
         PageOpening::OnKey => "The user opens it with ctrl+s.",
+        PageOpening::OnClick => {
+            "An older version is open in the user's browser, and this one waits there for their click."
+        }
         PageOpening::Failed => "The browser didn't open it. The user can try again with ctrl+s.",
         PageOpening::NoBrowser => "It didn't open, since the user has no browser here.",
     };
-    let mut lines = vec![format!("{title}: document, version {version}. {opening}")];
+    let kind = match page.kind {
+        PageKind::Document => "document",
+        PageKind::App => "app",
+    };
+    let mut lines = vec![format!("{title}: {kind}, version {version}. {opening}")];
     lines.extend_from_slice(left_out);
     lines.join("\n")
 }

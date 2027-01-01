@@ -2256,6 +2256,7 @@ pub(crate) mod tests {
     };
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
+    use halter_core::shown_page::PageKind;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
     use halter_models::{CacheLife, KNOWN_PROVIDERS, ModelFileError};
@@ -7937,6 +7938,78 @@ pub(crate) mod tests {
         }
     }
 
+    /// A session that read a page of the web and made an app, in either order.
+    fn with_an_app(read_at: u64, shown_at: u64) -> Vec<Event> {
+        let at = |seq: u64| format!("00:0{seq}.000");
+        let end = json!({
+            "status": "completed", "duration_ms": 300, "bytes_left_out": 0,
+            "output": "What the model was told."
+        });
+        let (mut read, mut shown) = (end.clone(), end);
+        read["call_id"] = json!("read");
+        read["outside_text"] = json!(true);
+        shown["call_id"] = json!("shown");
+        shown["page"] = json!({
+            "page": "budget-1a2b3c4d", "version": 1, "title": "Retry budget calculator",
+            "kind": "app", "opening": "on_key"
+        });
+        let address = json!({"address": "https://docs.example.com/retries"});
+        let file = json!({"path": "budget.html"});
+        let call = |seq, id: &str, asked| own_call_started(seq, &at(seq), id, asked);
+        let ended = |seq, end| line(seq, &at(seq), "tool_call_finished", end);
+        let mut events = vec![
+            prompt_started(1, "00:00.000", "Make a retry calculator."),
+            turn_started(2, "00:00.010"),
+        ];
+        let reading = [
+            call(read_at, "read", ("web_fetch", &address)),
+            ended(read_at + 1, read),
+        ];
+        let showing = [
+            call(shown_at, "shown", ("show", &file)),
+            ended(shown_at + 1, shown),
+        ];
+        if read_at < shown_at {
+            events.extend(reading.into_iter().chain(showing));
+        } else {
+            events.extend(showing.into_iter().chain(reading));
+        }
+        events
+    }
+
+    #[test]
+    fn an_app_that_waits_says_what_the_session_read_in_every_size() {
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            for event in with_an_app(3, 5) {
+                state.take_event(event);
+            }
+            let buffer = drawn(&mut state, width, height, "00:09.000");
+            assert_fixture(&format!("page-app-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn an_app_has_no_warning_of_what_was_read_after_it_was_made() {
+        for (read_at, shown_at, warns) in [(3, 5, true), (5, 3, false)] {
+            let events = with_an_app(read_at, shown_at).into_iter();
+            let lines = std::iter::once(session_started())
+                .chain(events)
+                .map(|event| {
+                    let Event::Recorded(line) = event else {
+                        panic!("each is a line of the record");
+                    };
+                    line
+                });
+            let mut state = State::new();
+            state.show_earlier(&lines.collect::<Vec<_>>());
+            let shown = text(&drawn(&mut state, 100, 40, "00:09.000"));
+            assert!(shown.contains("An app waits for you."), "{shown}");
+            let warning = "This session has read docs.example.com.";
+            assert_eq!(shown.contains(warning), warns, "{shown}");
+        }
+    }
+
     #[test]
     fn the_pages_of_the_project_fit_in_every_size() {
         for (width, height) in SIZES {
@@ -7955,6 +8028,13 @@ pub(crate) mod tests {
                 state.take_key(KeyEvent::from(KeyCode::Char(key)));
                 look(&mut state, name);
                 state.take_key(KeyEvent::from(KeyCode::Esc));
+            }
+            for code in [KeyCode::Down, KeyCode::Down, KeyCode::Char('s')] {
+                state.take_key(KeyEvent::from(code));
+            }
+            look(&mut state, "save-app");
+            for code in [KeyCode::Esc, KeyCode::Up, KeyCode::Up] {
+                state.take_key(KeyEvent::from(code));
             }
             let source = PathBuf::from("/home/maya/shop/agents.md");
             let edited = Edited {
@@ -7977,6 +8057,7 @@ pub(crate) mod tests {
             );
             look(&mut state, "unwritten");
             state.ask_about_copy(Copy {
+                kind: PageKind::Document,
                 page: "agents".to_owned(),
                 version: 5,
                 place: source,
