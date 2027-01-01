@@ -22,7 +22,7 @@ mod listing;
 pub(crate) mod marker_folder;
 mod names_alike;
 pub mod not_known;
-mod object_reader;
+pub(crate) mod object_reader;
 mod pack_joining;
 pub mod repository_state;
 pub mod serve_job;

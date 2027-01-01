@@ -631,6 +631,15 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
         Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
         Finding::CopiesOut { .. } => "copies a file out of the project".to_owned(),
+        Finding::Pushes(facts) => {
+            let what = if facts.erases.is_some() {
+                "erases commits of"
+            } else {
+                "pushes"
+            };
+            let place = format!("{} in {} on GitHub", facts.branch, facts.repository);
+            format!("{what} {}", shown(&place))
+        }
     }
 }
 

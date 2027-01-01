@@ -1488,7 +1488,9 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy => theme.red,
+        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy | Asking::Push => {
+            theme.red
+        }
         Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
@@ -2176,6 +2178,7 @@ pub(crate) mod tests {
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
     use crate::ui::model_wait::ModelWait;
+    use crate::ui::push_question::tests::{plain_push, risky_push};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -6911,6 +6914,25 @@ pub(crate) mod tests {
                 // The smallest window has no room for the reasons, so it takes no yes.
                 let fits = width > 40;
                 assert_eq!(state.question.unwrap().seen_all, fits, "{fixture}{size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_push_shows_what_is_sent_and_what_to_look_at() {
+        for (fixture, facts, branch) in [
+            ("push-question", plain_push(), "fix-dates"),
+            ("push-question-risky", risky_push(), "main"),
+        ] {
+            let mut finding = serde_json::to_value(facts).unwrap();
+            finding["finding"] = json!("pushes");
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let input = json!({"branch": branch});
+                let mut state = asked_about_halters_tool("push", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let first = writing_rows(&buffer)[0];
+                assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
             }
         }
     }

@@ -15,6 +15,7 @@ mod inspecting;
 mod job_call;
 mod kept_work;
 mod masked_line;
+mod push_call;
 mod rewinding;
 mod session_jobs;
 mod side_by_side;
@@ -819,7 +820,7 @@ pub(crate) fn hidden_keys<M>(
     let reviewer = review.map(|review| &review.reviewer.profile);
     let helpers = added_tools.iter().filter_map(|tool| match &tool.runner {
         ToolRunner::Helper(helper) => Some(&helper.profile),
-        ToolRunner::Tool(_) | ToolRunner::Report(_) => None,
+        ToolRunner::Tool(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => None,
     });
     let others = reviewer.into_iter().chain(helpers);
     session_keys

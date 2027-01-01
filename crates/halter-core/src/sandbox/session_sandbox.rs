@@ -29,6 +29,7 @@ use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerPlace, 
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
+use crate::push::look_job::PushLookJob;
 use crate::python_library::folders_added_in;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
@@ -857,10 +858,7 @@ impl SessionSandbox {
         let git = self.rules.outside_writable("the git program", git)?;
         let store = self.rules.outside_writable("the checkpoint store", store)?;
         let rules = self.rules.for_checkpoint_store(&store);
-        let place = match &self.launcher {
-            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(&rules)),
-            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(&rules)),
-        };
+        let place = self.place_under(&rules);
         let paths = StorePaths {
             git,
             store,
@@ -872,6 +870,29 @@ impl SessionSandbox {
             WorkspacePath::new(inside.as_os_str().as_bytes())
         });
         Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
+    }
+
+    /// The look at a push from the session's repository with the `git` program, in a sandbox that reads
+    /// what a command may read and has no network. Fails when a command can change that program.
+    pub fn push_look(&self, git: &Path) -> Result<PushLookJob, FileRulesError> {
+        let git = self.rules.outside_writable("the git program", git)?;
+        let folder = beside(&self.rules.temp, PUSH_FOLDER_ENDING);
+        let rules = self.rules.for_checkpoint_store(&folder);
+        let workspace = self.rules.workspace.clone();
+        Ok(PushLookJob::new(
+            self.place_under(&rules),
+            git,
+            folder,
+            workspace,
+        ))
+    }
+
+    /// Where a program starts under these `rules` instead of the session's own.
+    fn place_under(&self, rules: &FileRules) -> StorePlace {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(rules)),
+            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(rules)),
+        }
     }
 
     /// The `PATH` that the server `name` gets when Halter's own is `search_path`: without the
@@ -1188,6 +1209,9 @@ fn server_proxy_socket(temp: &Path, name: &str) -> PathBuf {
 /// What the name of the folder for the watch's markers has after that of the session's temporary
 /// folder, which it lies beside, where no command can write.
 pub const WATCH_FOLDER_ENDING: &str = ".watch";
+
+/// The same for the folder in which the commits of a push are looked at.
+pub const PUSH_FOLDER_ENDING: &str = ".push";
 
 /// The path beside `folder` whose name is the folder's with `ending` after it.
 fn beside(folder: &Path, ending: &str) -> PathBuf {
