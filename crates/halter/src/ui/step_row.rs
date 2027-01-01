@@ -1,15 +1,17 @@
-//! Turns a step into the one line the outline view shows for it: its mark, the start of its
-//! text, and how it ended at the right edge.
+//! Turns a step into one row: its mark, the start of its text, and how it ended at the right edge.
 
 use halter_core::command_result::CommandVerdict;
+use halter_core::event::ToolStatus;
 use jiff::Timestamp;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use serde_json::Value;
 
 use crate::command_words::result_words;
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
-use crate::ui::reply_text::unmarked;
+use crate::ui::part_title::line_counts;
+use crate::ui::run_parts::ShownFailure;
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::step_lines::{CUT_OFF, Unended, cut, job_result, reason, took, verdict_mark};
 use crate::ui::theme::{Theme, marks};
@@ -17,33 +19,28 @@ use crate::ui::theme::{Theme, marks};
 /// The columns kept free between a step's text and its result.
 const GAP: usize = 2;
 
+/// The columns that the words of a row keep beside its result, where they are that long.
+const LEAST_WORDS_WIDTH: usize = 7;
+
 /// The widest a command's reason for not ending on its own gets, so the command beside it
 /// still shows.
 const REASON_WIDTH: usize = 40;
 
-/// A reply's line: its first line without its marks, cut where it goes on.
-pub(crate) fn reply_line(text: &str, width: usize, theme: &Theme) -> Line<'static> {
-    step_line(
-        marks::REPLY,
-        theme.teal,
-        &unmarked(&first_line(text), theme),
-        Vec::new(),
-        width,
-        theme,
-    )
-}
+/// From this many failed runs of a command in a row on, the last one says how many there were.
+const MANY_FAILURES: usize = 3;
 
-/// A command's line: the command and how it ended, or how long it has run.
-pub(crate) fn command_line(
-    mark: &'static str,
-    command: &str,
+/// A command's row: the command and how it ended, or how long it has run. `failure` is what is known
+/// of it when it failed and nothing since has settled that.
+pub(crate) fn command_row(
+    (mark, command): (&'static str, &str),
     started: Timestamp,
     end: Option<&StepEnd>,
     unended: Unended,
+    failure: Option<&ShownFailure>,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let result = match (end, unended) {
+    let mut result = match (end, unended) {
         (None, Unended::Running(now)) => vec![
             Span::styled("running", Style::new().fg(theme.teal)),
             Span::styled(
@@ -52,27 +49,45 @@ pub(crate) fn command_line(
             ),
         ],
         (None, Unended::CutOff) => vec![cut_off(theme)],
-        (Some(end), _) => match job_result(command, mark, end, theme) {
-            Some((mark, words, colour)) => {
-                let words = cut(
-                    &words,
-                    width
-                        .saturating_sub(TEXT_START + MARGIN + 3)
-                        .min(REASON_WIDTH),
-                );
-                vec![Span::styled(
-                    format!("{mark} {words}"),
-                    Style::new().fg(colour),
-                )]
-            }
+        (Some(end), _) => match job_outcome((mark, command), end, failure, theme) {
+            Some((mark, words, colour)) => vec![Span::styled(
+                format!("{mark} {}", cut(&words, REASON_WIDTH)),
+                Style::new().fg(colour),
+            )],
             None => command_result(end, theme),
         },
     };
-    step_line(mark, theme.teal, &first_line(command), result, width, theme)
+    if let Some(failure) = failure.filter(|failure| failure.times >= MANY_FAILURES) {
+        let says_it_failed = result[0].content.ends_with("failed");
+        let verb = if says_it_failed { "" } else { ", failed" };
+        let words = format!("{verb} {} times", failure.times);
+        result.insert(1, Span::styled(words, Style::new().fg(theme.red)));
+    }
+    let words = Span::styled(first_line(command), Style::new().fg(theme.text));
+    step_row((mark, theme.teal), &words, result, width)
 }
 
-/// An edit's line: the path and the lines added and removed, or that it failed.
-pub(crate) fn edit_line(
+/// How the background job ended that the call `command` started or waited for, or none for another
+/// command. The step that started a job that failed since then says so.
+fn job_outcome(
+    (mark, command): (&'static str, &str),
+    end: &StepEnd,
+    failure: Option<&ShownFailure>,
+    theme: &Theme,
+) -> Option<(&'static str, String, Color)> {
+    let of_the_step = job_result(command, mark, end, theme)?;
+    let failed = failure.map(|failure| match &failure.result {
+        Some(result) => result_words(result),
+        None => "failed".to_owned(),
+    });
+    Some(match failed {
+        Some(words) => (marks::FAILED, words, theme.red),
+        None => of_the_step,
+    })
+}
+
+/// An edit's row: the path and the lines added and removed, or that it failed or was refused.
+pub(crate) fn edit_row(
     path: &str,
     diff: Option<&EditDiff>,
     end: Option<&StepEnd>,
@@ -82,43 +97,50 @@ pub(crate) fn edit_line(
 ) -> Line<'static> {
     let result = match (end, diff) {
         (None, _) => vec![match unended {
-            Unended::Running(_) => Span::styled("running", Style::new().fg(theme.teal)),
+            Unended::Running(_) => Span::styled("editing", Style::new().fg(theme.teal)),
             Unended::CutOff => cut_off(theme),
         }],
-        (Some(_), Some(diff)) => vec![
-            Span::styled(
-                format!("{}{}", marks::ADDED, diff.added),
-                Style::new().fg(theme.green),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("{}{}", marks::REMOVED, diff.removed),
+        (Some(_), Some(diff)) => line_counts(diff.added, diff.removed, theme),
+        (Some(end), None) => {
+            let is_refused = end.status == ToolStatus::RefusedByBoundary;
+            let word = if is_refused { "refused" } else { "failed" };
+            vec![Span::styled(
+                format!("{} {word}", marks::FAILED),
                 Style::new().fg(theme.red),
-            ),
-        ],
-        (Some(_), None) => vec![Span::styled(
-            format!("{} failed", marks::FAILED),
-            Style::new().fg(theme.red),
-        )],
+            )]
+        }
     };
-    step_line(marks::EDIT, theme.teal, &plain(path), result, width, theme)
+    let words = Span::styled(first_line(path), Style::new().fg(theme.text));
+    step_row((marks::EDIT, theme.teal), &words, result, width)
 }
 
-/// The line of a notice, a message or a call that never ran: its mark and first line.
-pub(crate) fn note_line(
-    mark: &'static str,
-    text: &str,
+/// The row of a call of the tool `name` that never ran, which ended with `status`.
+pub(crate) fn not_run_row(
+    (name, input): (&str, &str),
+    status: ToolStatus,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    step_line(
-        mark,
-        theme.amber,
-        &first_line(text),
-        Vec::new(),
-        width,
-        theme,
-    )
+    let (result, colour) = if status == ToolStatus::RefusedByBoundary {
+        (format!("{} refused", marks::FAILED), theme.red)
+    } else {
+        ("not run".to_owned(), theme.amber)
+    };
+    let words = first_line(&asked_words(name, input));
+    let words = Span::styled(words, Style::new().fg(theme.text));
+    let result = vec![Span::styled(result, Style::new().fg(colour))];
+    step_row((marks::NOTICE, theme.amber), &words, result, width)
+}
+
+/// What a call of the tool `name` asked for with `input`: the command itself for the shell, and the name
+/// before the input for another tool.
+fn asked_words(name: &str, input: &str) -> String {
+    let input_of_shell = (name == "shell").then(|| serde_json::from_str::<Value>(input));
+    let command = input_of_shell.and_then(Result::ok);
+    match command.as_ref().map(|input| &input["command"]) {
+        Some(Value::String(command)) => command.clone(),
+        _ => format!("{name} {input}"),
+    }
 }
 
 /// The result of a step that never ended.
@@ -134,7 +156,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
     let (words, colour) = if let Some(result) = &end.result {
         let (mark, colour) = verdict_mark(result.verdict, theme);
         let words = match (result.verdict, result.tests) {
-            // The exit code is left to the other views.
+            // The exit code shows once the step is open.
             (CommandVerdict::Failed, None) => "failed".to_owned(),
             _ => cut(&result_words(result), REASON_WIDTH),
         };
@@ -166,17 +188,42 @@ fn first_line(text: &str) -> String {
     }
 }
 
-/// One step on one line: the mark, the words cut to fit, and the result at the right edge.
-/// The result goes first when the window is too narrow for both.
-fn step_line(
-    mark: &'static str,
-    mark_colour: ratatui::style::Color,
-    words: &str,
+/// The columns that `spans` take.
+pub(crate) fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+/// The columns that the result beside `words` gets in a window `width` columns wide, where the words keep
+/// `least` columns if they are that long.
+pub(crate) fn result_room(words: &str, least: usize, width: usize) -> usize {
+    let kept = display_width(words).min(least);
+    width.saturating_sub(TEXT_START + MARGIN + GAP + kept)
+}
+
+/// `result` without its last words where it is wider than `room`, and cut when its first ones still are.
+fn cut_result(mut result: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
+    while result.len() > 1 && spans_width(&result) > room {
+        result.pop();
+    }
+    if let [only] = result.as_mut_slice() {
+        only.content = cut(&only.content, room).into();
+    }
+    result
+}
+
+/// One row: its mark, the words cut to fit, and the result at the right edge. When the window is too
+/// narrow for both, the words give way down to their first ones, and then the result does.
+pub(crate) fn step_row(
+    (mark, colour): (&'static str, Color),
+    words: &Span<'static>,
     result: Vec<Span<'static>>,
     width: usize,
-    theme: &Theme,
 ) -> Line<'static> {
-    let result_width: usize = result.iter().map(Span::width).sum();
+    let result = cut_result(
+        result,
+        result_room(&words.content, LEAST_WORDS_WIDTH, width),
+    );
+    let result_width = spans_width(&result);
     let room = width.saturating_sub(TEXT_START + MARGIN);
     let words_room = if result.is_empty() {
         room
@@ -185,16 +232,13 @@ fn step_line(
     };
     let mut spans = vec![
         Span::raw(" ".repeat(MARGIN)),
-        Span::styled(
-            mark,
-            Style::new().fg(mark_colour).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(mark, Style::new().fg(colour).add_modifier(Modifier::BOLD)),
         Span::raw("  "),
     ];
     if words_room > 0 {
-        let words = cut(words, words_room);
-        let gap = room.saturating_sub(display_width(&words) + result_width);
-        spans.push(Span::styled(words, Style::new().fg(theme.text)));
+        let cut_to_fit = cut(&words.content, words_room);
+        let gap = room.saturating_sub(display_width(&cut_to_fit) + result_width);
+        spans.push(Span::styled(cut_to_fit, words.style));
         spans.push(Span::raw(" ".repeat(gap)));
     }
     spans.extend(result);
@@ -230,12 +274,12 @@ mod tests {
 
     #[test]
     fn a_command_ends_at_the_right_margin_with_how_it_ended() {
-        let line = command_line(
-            marks::COMMAND,
-            "python3 -m pytest",
+        let line = command_row(
+            (marks::COMMAND, "python3 -m pytest"),
             at("00"),
             Some(&ended(Some(1), ToolStatus::Completed)),
             Unended::Running(at("05")),
+            None,
             60,
             &DARK,
         )
@@ -249,12 +293,12 @@ mod tests {
 
     #[test]
     fn a_running_command_counts_its_seconds() {
-        let line = command_line(
-            marks::COMMAND,
-            "cargo test",
+        let line = command_row(
+            (marks::COMMAND, "cargo test"),
             at("00"),
             None,
             Unended::Running(at("07")),
+            None,
             60,
             &DARK,
         )
@@ -267,12 +311,12 @@ mod tests {
     fn a_long_command_is_cut_and_its_result_kept() {
         let long = "x".repeat(200);
 
-        let line = command_line(
-            marks::COMMAND,
-            &long,
+        let line = command_row(
+            (marks::COMMAND, &long),
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
             Unended::Running(at("05")),
+            None,
             60,
             &DARK,
         )
@@ -297,12 +341,12 @@ mod tests {
             picture: None,
         };
 
-        let line = command_line(
-            marks::COMMAND,
-            "sleep 99",
+        let line = command_row(
+            (marks::COMMAND, "sleep 99"),
             at("00"),
             Some(&end),
             Unended::Running(at("40")),
+            None,
             60,
             &DARK,
         )
@@ -323,7 +367,7 @@ mod tests {
         };
         let done = ended(Some(0), ToolStatus::Completed);
 
-        let counted = edit_line(
+        let counted = edit_row(
             "src/dates.py",
             Some(&diff),
             Some(&done),
@@ -332,7 +376,7 @@ mod tests {
             &DARK,
         )
         .to_string();
-        let failed = edit_line(
+        let failed = edit_row(
             "src/dates.py",
             None,
             Some(&done),
@@ -347,50 +391,34 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_of_several_lines_shows_its_first_and_that_more_follows() {
-        let line = reply_line("Fixed.\nAll 6 tests pass.", 60, &DARK).to_string();
-
-        assert_eq!(line.trim_end(), "   ●  Fixed.…");
-    }
-
-    #[test]
-    fn a_replys_line_leaves_out_the_marks_that_format_it() {
-        for (reply, shown) in [
-            ("## **Fixed** `a.rs`", "Fixed a.rs"),
-            ("*Done*<br>all\nx", "Done all…"),
+    fn a_narrow_window_keeps_the_start_of_the_command_and_of_its_result() {
+        let many = ShownFailure {
+            times: 3,
+            result: None,
+        };
+        let failed = ended(Some(1), ToolStatus::Completed);
+        let mut stopped = ended(None, ToolStatus::Failed);
+        stopped.output = "could not start the command at all".to_owned();
+        for (end, failure, row) in [
+            (&failed, None, "   $  cargo bui…  ✗ failed after 0.8s"),
+            (
+                &failed,
+                Some(&many),
+                "   $  cargo build    ✗ failed 3 times",
+            ),
+            (&stopped, None, "   $  cargo …  ✗ could not start the…"),
         ] {
-            let line = reply_line(reply, 60, &DARK).to_string();
-            assert_eq!(line.trim_end(), format!("   ●  {shown}"));
+            let line = command_row(
+                (marks::COMMAND, "cargo build"),
+                at("00"),
+                Some(end),
+                Unended::Running(at("05")),
+                failure,
+                40,
+                &DARK,
+            );
+            assert_eq!(line.to_string(), row);
         }
-    }
-
-    #[test]
-    fn a_window_too_narrow_for_both_keeps_only_the_result() {
-        let line = command_line(
-            marks::COMMAND,
-            "make",
-            at("00"),
-            Some(&ended(Some(0), ToolStatus::Completed)),
-            Unended::Running(at("05")),
-            20,
-            &DARK,
-        )
-        .to_string();
-
-        assert_eq!(line, "   $  ✓ finished in 0.8s");
-    }
-
-    #[test]
-    fn notices_and_messages_show_their_mark_and_first_line() {
-        let notice = note_line(marks::NOTICE, "Cleared 4 old results\nmore", 60, &DARK);
-        let message = note_line(marks::MESSAGE, "also run the linter", 60, &DARK);
-
-        assert_eq!(
-            notice.to_string().trim_end(),
-            "   !  Cleared 4 old results…"
-        );
-        assert_eq!(message.to_string().trim_end(), "   ↳  also run the linter");
-        assert_eq!(notice.spans[1].style.fg, Some(DARK.amber));
     }
 
     #[test]
@@ -408,12 +436,12 @@ mod tests {
             picture: None,
         };
 
-        let line = command_line(
-            marks::COMMAND,
-            "cargo test",
+        let line = command_row(
+            (marks::COMMAND, "cargo test"),
             at("00"),
             Some(&end),
             Unended::Running(at("05")),
+            None,
             100,
             &DARK,
         )
@@ -421,5 +449,12 @@ mod tests {
 
         assert!(line.starts_with("   $  cargo test"), "{line}");
         assert!(line.chars().count() <= 100 - MARGIN, "{line}");
+    }
+
+    #[test]
+    fn the_last_words_of_a_result_stay_when_they_just_fit() {
+        let result = || vec![Span::raw("✗ failed"), Span::raw("  0.8s")];
+        assert_eq!(cut_result(result(), 14).len(), 2);
+        assert_eq!(cut_result(result(), 13).len(), 1);
     }
 }

@@ -67,7 +67,7 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Reading",
             keys: vec![
-                (keys.view.to_owned(), "show more or less of each step"),
+                (keys.view.to_owned(), "show more or less of the work"),
                 ("▸".to_owned(), "click to open or close just that step"),
                 (keys.wheel.to_owned(), "scroll"),
                 (keys.page.to_owned(), "scroll by a page"),

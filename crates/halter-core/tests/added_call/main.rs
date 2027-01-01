@@ -577,6 +577,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
             workspace_before: None,
             server: tool.server,
             cannot_write_workspace: true,
+            settled_by: None,
         }
     );
     let file = format!("outputs/{}.txt", lines[at].seq);

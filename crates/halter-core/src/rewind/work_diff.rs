@@ -23,7 +23,7 @@ const MOST_BYTES: usize = 160_000;
 
 /// The most lines of a file that are compared, without those at its start and its end that are the
 /// same on both sides. More take seconds.
-const MOST_COMPARED_LINES: usize = 10_000;
+pub(super) const MOST_COMPARED_LINES: usize = 10_000;
 
 /// How many unchanged lines stand around each change.
 const CONTEXT_LINES: usize = 3;
@@ -311,7 +311,7 @@ fn diff_of(file: &FileDifference) -> Option<String> {
 }
 
 /// The text of what is there as `held`, which is empty when nothing is. None for what is no text.
-fn text_of(held: Option<&HeldFile>) -> Option<&str> {
+pub(super) fn text_of(held: Option<&HeldFile>) -> Option<&str> {
     match held {
         None => Some(""),
         Some(HeldFile::File {
@@ -350,7 +350,7 @@ fn changed_lines(then: &str, now: &str) -> Option<String> {
 }
 
 /// How many lines of both sides have to be compared, which is none when one side is empty.
-fn compared_lines(then: &str, now: &str) -> usize {
+pub(super) fn compared_lines(then: &str, now: &str) -> usize {
     if then.is_empty() || now.is_empty() {
         return 0;
     }

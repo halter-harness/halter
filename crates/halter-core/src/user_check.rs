@@ -338,7 +338,8 @@ mod tests {
 
     fn call_started(before: Option<&str>) -> Value {
         json!({"type": "tool_call_started", "call_id": "c", "name": "shell", "input": {},
-            "before_sha256": null, "after_sha256": null, "workspace_before": before})
+            "before_sha256": null, "after_sha256": null, "workspace_before": before,
+            "settled_by": "nothing_to_decide"})
     }
 
     fn call_finished(after: Option<&str>) -> Value {

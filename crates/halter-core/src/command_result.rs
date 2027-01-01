@@ -3,9 +3,11 @@
 
 use crate::approval::UnreadableReason;
 use crate::command_walk::{Call, Walk, WhenItFails, walk_command};
-use crate::project_runner::{TestRun, test_run};
+use crate::project_runner::{TestRun, started_program, test_run};
 use crate::repository_write::git_only_reads;
+use crate::shell_invocation::CallInput;
 use crate::test_counts::{TestCounts, test_counts};
+use crate::tool::shell::NO_OUTPUT;
 use crate::wrapper_command::{Word, program_name};
 
 /// Programs that show files, folders or text. What a pipe hides of one is at most that there was
@@ -17,6 +19,10 @@ const SHOWING_PROGRAMS: [&str; 49] = [
     "sed", "seq", "sort", "stat", "strings", "tac", "tail", "tee", "test", "tr", "tree", "uniq",
     "wc", "yes",
 ];
+
+/// Programs among them that end with the exit code 1 when they find nothing, or a difference, and with
+/// a higher one when they fail.
+const SEARCHING_PROGRAMS: [&str; 8] = ["[", "cmp", "diff", "egrep", "fgrep", "grep", "rg", "test"];
 
 /// The words of `find` that start the program after them for the files it found.
 const FIND_STARTS: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
@@ -78,6 +84,36 @@ impl CommandResult {
         self.tests
             .is_some_and(|tests| tests.is_failure() == (self.exit_code == 0))
     }
+}
+
+/// Whether `command`, which ended with `exit_code` and printed `output` below the line that says so,
+/// only looked for something that is not there, as `rg` says with the exit code 1. A program that
+/// could not look prints why, and so does bash when it could not start one.
+pub(crate) fn only_found_nothing(command: &str, exit_code: i32, output: &str) -> bool {
+    if exit_code != 1 {
+        return false;
+    }
+    let walk = walk_command(command);
+    let is_blank = |line: &str| line.trim().is_empty() || line == NO_OUTPUT;
+    let says_nothing = || output.lines().skip(1).all(is_blank);
+    let bash_failed = || output.lines().any(|line| line.starts_with("bash: "));
+    // The exit code of any other call is not the one that the command ended with.
+    let decides = |call: &&Call| call.when_it_fails == WhenItFails::CommandFails;
+    let deciding = || walk.calls.iter().filter(decides);
+    // What feeds a search can fail unseen and leave nothing to find.
+    let only_searched = || {
+        deciding().next().is_some()
+            && deciding().all(|call| says_no_with_1(call) && call.input != CallInput::Pipe)
+    };
+    walk.unreadable.is_empty()
+        && walk.calls.iter().all(only_shows)
+        && (says_nothing() || (only_searched() && !bash_failed()))
+}
+
+/// Whether the exit code 1 of `call` says that it found nothing or a difference, and any other one
+/// but 0 that it failed.
+fn says_no_with_1(call: &Call) -> bool {
+    SEARCHING_PROGRAMS.contains(&started_program(call))
 }
 
 /// Whether the exit code 0 of the command that `walk` is of proves that its last test run passed. The
@@ -145,7 +181,7 @@ fn measures_coverage(call: &Call) -> bool {
 }
 
 /// Whether `call` only shows something, so that nothing is lost when it fails.
-fn only_shows(call: &Call) -> bool {
+pub(crate) fn only_shows(call: &Call) -> bool {
     let Some(first) = call.words.first() else {
         return shows_as_a_wrapper(call);
     };

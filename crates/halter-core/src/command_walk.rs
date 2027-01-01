@@ -75,6 +75,9 @@ pub(crate) struct Walk {
     pub(crate) set_variables: Vec<(String, Word)>,
     /// Why parts of it could not be read, each reason once.
     pub(crate) unreadable: Vec<UnreadableReason>,
+    /// Whether a part of it can be left out though all that ran worked, as after `||` and in a loop or a
+    /// condition.
+    pub(crate) can_leave_parts_out: bool,
     /// Whether `pipefail` is set where the walk is.
     pipefail: bool,
 }
@@ -195,6 +198,7 @@ impl Walk {
         let mut surely_pipefail = None;
         for (operator, pipeline) in list {
             if matches!(operator, PipelineOperator::Or) {
+                self.can_leave_parts_out = true;
                 let next = self.calls.len();
                 for call in &mut self.calls[after_the_last_or..] {
                     if call.when_it_fails == WhenItFails::CommandFails {
@@ -284,6 +288,10 @@ impl Walk {
 
     fn walk_compound(&mut self, compound: &CompoundCommand, input: &CallInput, level: usize) {
         let pipefail = self.pipefail;
+        self.can_leave_parts_out |= !matches!(
+            compound,
+            CompoundCommand::BraceGroup(_) | CompoundCommand::Subshell(_)
+        );
         match compound {
             CompoundCommand::Arithmetic(arithmetic) => {
                 self.walk_expanding_text(&arithmetic.expr.value, level);

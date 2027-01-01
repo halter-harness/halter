@@ -10,13 +10,11 @@ use ratatui::text::{Line, Span};
 use crate::command_words::result_words;
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
-use crate::ui::layout::{PictureHint, View};
+use crate::ui::layout::{Detail, PictureHint};
+use crate::ui::part_title::line_counts;
 use crate::ui::rewind_receipt::{self, Tense};
 use crate::ui::state::{SentFile, StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
-
-/// The most rows of a diff shown before the rest is folded.
-const DIFF_ROWS: usize = 30;
 
 /// The narrowest a diff's line numbers are, so short files line up with the mock's layout.
 const NUMBER_WIDTH: usize = 4;
@@ -48,13 +46,12 @@ pub(crate) enum Unended {
 /// What a step that never ended shows for its result.
 pub(crate) const CUT_OFF: &str = "cut off";
 
-/// A shell command or tool call: a short heading and status, with the invocation and output
-/// beneath them when opened.
+/// A shell command or tool call that is open: a short heading and status, with the invocation and
+/// output beneath them.
 pub(crate) fn command_lines(
     command: &str,
     run: &Run<'_>,
     end: Option<&StepEnd>,
-    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -65,25 +62,31 @@ pub(crate) fn command_lines(
         Some(end) => command_result(command, run.mark, end, width, theme),
     };
     let mut lines = vec![step_heading(run.mark, &label, theme), detail];
-    if view == View::Full {
-        if command != label {
-            lines.extend(detail_lines(command, width, theme));
-        }
-        if let Some(end) = end {
-            lines.extend(detail_lines(
-                command_output(&end.output, run.mark),
-                width,
-                theme,
-            ));
-        } else {
-            lines.extend(
-                newest_lines(run.live)
-                    .iter()
-                    .map(|text| live_row(text, width, theme)),
-            );
-        }
+    if command != label {
+        lines.extend(detail_lines(command, width, theme));
+    }
+    if let Some(end) = end {
+        lines.extend(detail_lines(
+            command_output(&end.output, run.mark),
+            width,
+            theme,
+        ));
+    } else {
+        lines.extend(live_rows(run.live, LIVE_LINES, width, theme));
     }
     lines
+}
+
+/// The last `most` lines that a running command printed so far, beside a dashed rail.
+pub(crate) fn live_rows(
+    live: &str,
+    most: usize,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let newest = newest_lines(live, most);
+    let rows = newest.iter().map(|text| live_row(text, width, theme));
+    rows.collect()
 }
 
 /// A label from the recorded invocation, not a guess about what it did.
@@ -120,13 +123,12 @@ fn unfinished(unended: Unended, started: Timestamp, theme: &Theme) -> Line<'stat
     }
 }
 
-/// A file and the size of its edit, with the diff underneath when opened.
+/// An edit that is open: the file and the size of its edit, with the diff underneath.
 pub(crate) fn edit_lines(
     path: &str,
     diff: Option<&EditDiff>,
     end: Option<&StepEnd>,
     unended: Unended,
-    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -143,42 +145,26 @@ pub(crate) fn edit_lines(
         },
     };
     let mut lines = vec![step_heading(marks::EDIT, &label, theme), status];
-    if view == View::Full {
-        if label != path {
-            lines.extend(detail_lines(path, width, theme));
-        }
-        match (end, diff) {
-            (_, Some(diff)) => lines.extend(diff_lines(diff, view, width, theme)),
-            (Some(end), None) => lines.extend(detail_lines(&end.output, width, theme)),
-            (None, None) => {}
-        }
+    if label != path {
+        lines.extend(detail_lines(path, width, theme));
+    }
+    match (end, diff) {
+        (_, Some(diff)) => lines.extend(diff_lines(diff, width, theme)),
+        (Some(end), None) => lines.extend(detail_lines(&end.output, width, theme)),
+        (None, None) => {}
     }
     lines
 }
 
 fn edit_counts(diff: &EditDiff, theme: &Theme) -> Line<'static> {
-    rail_spans(
-        vec![
-            Span::styled(
-                format!("{}{}", marks::ADDED, diff.added),
-                Style::new().fg(theme.green),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("{}{}", marks::REMOVED, diff.removed),
-                Style::new().fg(theme.red),
-            ),
-        ],
-        theme,
-    )
+    rail_spans(line_counts(diff.added, diff.removed, theme), theme)
 }
 
-/// A tool call that never ran, with its exact inputs and reason when opened.
+/// A tool call that never ran and is open: its exact inputs and the reason.
 pub(crate) fn not_run_lines(
     name: &str,
     input: &str,
     reason: &str,
-    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -194,11 +180,9 @@ pub(crate) fn not_run_lines(
             theme,
         ),
     ];
-    if view == View::Full {
-        lines.extend(detail_lines(&format!("{name} {input}"), width, theme));
-        if detail != reason || display_width(&detail) > text_width(width) {
-            lines.extend(detail_lines(reason, width, theme));
-        }
+    lines.extend(detail_lines(&format!("{name} {input}"), width, theme));
+    if detail != reason || display_width(&detail) > text_width(width) {
+        lines.extend(detail_lines(reason, width, theme));
     }
     lines
 }
@@ -255,12 +239,12 @@ pub(crate) fn sent_rows(files: &[SentFile], width: usize) -> Vec<String> {
         .collect()
 }
 
-/// What a rewind did: one line, and below it every part of its receipt in the full view.
+/// What a rewind did: one line, and below it every part of its receipt when it is open.
 pub(crate) fn rewound_lines(
     place: &str,
     kind: RewindKind,
     receipt: &Receipt,
-    view: View,
+    detail: Detail,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -269,7 +253,7 @@ pub(crate) fn rewound_lines(
         .into_iter()
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
         .collect();
-    if view == View::Full {
+    if detail == Detail::Open {
         let parts = rewind_receipt::rows(receipt, place, Tense::Past, text_width(width), theme);
         if !parts.is_empty() {
             rows.push(Vec::new());
@@ -351,8 +335,8 @@ pub(crate) fn as_printed_last(line: &str) -> &str {
     whole.rsplit('\r').next().unwrap_or(whole)
 }
 
-/// The last few lines of a running command's output. A line still being written counts.
-fn newest_lines(live: &str) -> Vec<String> {
+/// The last `most` lines of a running command's output. A line still being written counts.
+fn newest_lines(live: &str, most: usize) -> Vec<String> {
     let lines: Vec<&str> = live
         .trim_end_matches('\n')
         .split('\n')
@@ -361,8 +345,17 @@ fn newest_lines(live: &str) -> Vec<String> {
     if lines == [""] {
         return Vec::new();
     }
-    let skip = lines.len().saturating_sub(LIVE_LINES);
+    let skip = lines.len().saturating_sub(most);
     lines[skip..].iter().map(|line| plain(line)).collect()
+}
+
+/// The line that says why a step failed, cut to the space beside the rail.
+pub(crate) fn reason_row(reason: &str, width: usize, theme: &Theme) -> Line<'static> {
+    let words = cut(&plain(reason), text_width(width));
+    rail_spans(
+        vec![Span::styled(words, Style::new().fg(theme.quiet))],
+        theme,
+    )
 }
 
 /// A line of output beside the dashed rail of a step that still runs.
@@ -401,7 +394,7 @@ fn cut_off_row(theme: &Theme) -> Line<'static> {
 }
 
 /// Shell and check results start with an exit summary already shown in the status row.
-fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
+pub(crate) fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
     if matches!(mark, marks::COMMAND | marks::CHECK)
         && let Some((head, body)) = output.split_once('\n')
         && head.starts_with("exit code ")
@@ -423,17 +416,6 @@ fn detail_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
             )
         })
         .collect()
-}
-
-fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
-    let noun = if count == 1 { "line" } else { "lines" };
-    rail_spans(
-        vec![Span::styled(
-            format!("{} {count} more {noun}", marks::FOLDED),
-            Style::new().fg(theme.faint),
-        )],
-        theme,
-    )
 }
 
 /// What the model got of the file that the call `command` looked at, from the first line of its
@@ -696,42 +678,21 @@ pub(crate) fn run_time(milliseconds: u64) -> String {
     }
 }
 
-/// The diff's rows beside the rail, folded after the first thirty unless the view is full.
-pub(crate) fn diff_lines(
-    diff: &EditDiff,
-    view: View,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let biggest = diff
-        .rows
-        .iter()
-        .filter_map(|row| row.number)
-        .max()
-        .unwrap_or(0);
+/// The diff's rows beside the rail.
+pub(crate) fn diff_lines(diff: &EditDiff, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let numbers = diff.rows.iter().filter_map(|row| row.number);
+    let biggest = numbers.max().unwrap_or(0);
     let number_width = biggest.to_string().len().max(NUMBER_WIDTH);
-    let shown = match view {
-        View::Full => diff.rows.len(),
-        View::Folded | View::Outline => DIFF_ROWS,
-    };
-    let mut lines: Vec<Line<'static>> = diff
-        .rows
-        .iter()
-        .take(shown)
-        .flat_map(|row| diff_rows(row, number_width, view, width, theme))
-        .collect();
-    if diff.rows.len() > shown {
-        lines.push(left_out_row(diff.rows.len() - shown, theme));
-    }
-    lines
+    let rows = diff.rows.iter();
+    rows.flat_map(|row| diff_rows(row, number_width, width, theme))
+        .collect()
 }
 
-/// One line of a diff: its line number, a sign and the text, on a fill for a change. The full
-/// view breaks a long line across rows, and the others cut it.
+/// One line of a diff: its line number, a sign and the text, on a fill for a change. A
+/// long line is broken across rows.
 fn diff_rows(
     row: &DiffRow,
     number_width: usize,
-    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -754,11 +715,7 @@ fn diff_rows(
     );
     let lead = format!("{number} {sign} ");
     let room = text_width(width).saturating_sub(display_width(&lead));
-    let texts = match view {
-        View::Full => pieces(&plain(&row.text), room.max(1)),
-        View::Folded | View::Outline => vec![cut(&plain(&row.text), room)],
-    };
-    texts
+    pieces(&plain(&row.text), room.max(1))
         .into_iter()
         .enumerate()
         .map(|(index, text)| {
@@ -826,6 +783,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::ui::step_row::command_row;
     use crate::ui::theme::DARK;
 
     fn lines(count: usize) -> Vec<String> {
@@ -833,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn the_full_view_shows_every_line_of_output_and_the_whole_diff() {
+    fn an_open_step_shows_every_line_of_output_and_the_whole_diff() {
         let output = format!("exit code 2\n{}", lines(40).join("\n"));
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let run = Run {
@@ -844,14 +802,7 @@ mod tests {
         };
         let end = ended(ToolStatus::Completed, Some(2), &output);
 
-        let rows = shown_rows(&command_lines(
-            "make",
-            &run,
-            Some(&end),
-            View::Full,
-            100,
-            &crate::ui::theme::DARK,
-        ));
+        let rows = shown_rows(&command_lines("make", &run, Some(&end), 100, &DARK));
 
         assert_eq!(rows.len(), 42, "the command, 40 lines and the result");
         assert_eq!(rows[2], "   │  line 1");
@@ -868,15 +819,11 @@ mod tests {
             removed: 0,
             rows,
         };
-        let folded = diff_lines(&diff, View::Folded, 100, &crate::ui::theme::DARK);
-        let full = diff_lines(&diff, View::Full, 100, &crate::ui::theme::DARK);
-        assert_eq!(folded.len(), 31, "30 rows and the note of the rest");
-        assert_eq!(folded.last().unwrap().to_string(), "   │  … 10 more lines");
-        assert_eq!(full.len(), 40);
+        assert_eq!(diff_lines(&diff, 100, &DARK).len(), 40);
     }
 
     #[test]
-    fn the_full_view_wraps_long_output_and_folded_hides_it() {
+    fn long_lines_of_output_and_of_a_diff_wrap() {
         let long = "e".repeat(200);
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let run = Run {
@@ -890,24 +837,12 @@ mod tests {
             Some(1),
             &format!("exit code 1\n{long}"),
         );
-        let shown = |view: View| {
-            shown_rows(&command_lines(
-                "make",
-                &run,
-                Some(&end),
-                view,
-                100,
-                &crate::ui::theme::DARK,
-            ))
-        };
 
-        let full = shown(View::Full);
-        let folded = shown(View::Folded);
+        let rows = shown_rows(&command_lines("make", &run, Some(&end), 100, &DARK));
 
         // 200 columns beside the rail, which has 91 in a window of 100: three rows.
-        assert_eq!(full.len(), 5, "{full:#?}");
-        assert_eq!(full[2..].concat().matches('e').count(), 200);
-        assert_eq!(folded, full[..2]);
+        assert_eq!(rows.len(), 5, "{rows:#?}");
+        assert_eq!(rows[2..].concat().matches('e').count(), 200);
         let diff = EditDiff {
             added: 1,
             removed: 0,
@@ -917,7 +852,7 @@ mod tests {
                 text: long.clone(),
             }],
         };
-        let rows: Vec<String> = diff_lines(&diff, View::Full, 100, &crate::ui::theme::DARK)
+        let rows: Vec<String> = diff_lines(&diff, 100, &DARK)
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -935,16 +870,16 @@ mod tests {
             unended: Unended::Running(Timestamp::UNIX_EPOCH),
         };
         let command = "python3 - <<'PY'\nprint('running checks')\nPY";
-        let drawn = |view| shown_rows(&command_lines(command, &run, None, view, 80, &DARK));
-        let folded = drawn(View::Folded);
-        let full = drawn(View::Full);
-        assert_eq!(folded, ["   $  python3 - <<'PY'…", "   ┆  running for 0s"]);
-        assert_eq!(folded, full[..2]);
+        let rows = shown_rows(&command_lines(command, &run, None, 80, &DARK));
+        assert_eq!(
+            rows[..2],
+            ["   $  python3 - <<'PY'…", "   ┆  running for 0s"]
+        );
         assert!(
-            full.iter()
+            rows.iter()
                 .any(|row| row.ends_with("print('running checks')"))
         );
-        assert!(full.last().unwrap().ends_with("running checks"));
+        assert!(rows.last().unwrap().ends_with("running checks"));
     }
 
     #[test]
@@ -1028,11 +963,11 @@ mod tests {
                 live: "",
                 unended: Unended::CutOff,
             };
-            let lines = command_lines(command, &run, Some(&end), View::Folded, 80, &DARK);
-            let last = lines.last().expect("a line on how it ended").to_string();
+            let lines = command_lines(command, &run, Some(&end), 80, &DARK);
+            let status = lines[1].to_string();
             assert!(
-                last.ends_with(&format!("{} {shown}", marks::PASSED)),
-                "{last}"
+                status.ends_with(&format!("{} {shown}", marks::PASSED)),
+                "{status}"
             );
         }
     }
@@ -1064,28 +999,13 @@ mod tests {
         };
         let why = "wiki did not answer in time.\nThe call may have been done.";
         let end = ended(ToolStatus::TimedOut, None, why);
-        let brief = shown_rows(&command_lines(
-            "wiki find {}",
-            &run,
-            Some(&end),
-            View::Folded,
-            40,
-            &DARK,
-        ));
-        let full = shown_rows(&command_lines(
-            "wiki find {}",
-            &run,
-            Some(&end),
-            View::Full,
-            40,
-            &DARK,
-        ));
+        let rows = shown_rows(&command_lines("wiki find {}", &run, Some(&end), 40, &DARK));
         assert_eq!(
-            brief,
+            rows[..2],
             ["   ◇  wiki find {}", "   │  ✗ wiki did not answer in time."]
         );
         assert!(
-            full.last()
+            rows.last()
                 .unwrap()
                 .ends_with("The call may have been done.")
         );
@@ -1100,26 +1020,18 @@ mod tests {
             "Job 17 (scripts/check.sh) ended after 19s with exit code 101.\ntest results",
         );
         end.passed = true;
-        let view = |view| {
-            shown_rows(&command_lines(
-                command,
-                &Run {
-                    mark: marks::TOOL,
-                    started: Timestamp::UNIX_EPOCH,
-                    live: "",
-                    unended: Unended::CutOff,
-                },
-                Some(&end),
-                view,
-                40,
-                &DARK,
-            ))
+        let run = Run {
+            mark: marks::TOOL,
+            started: Timestamp::UNIX_EPOCH,
+            live: "",
+            unended: Unended::CutOff,
         };
+        let rows = shown_rows(&command_lines(command, &run, Some(&end), 40, &DARK));
         assert_eq!(
-            view(View::Folded),
+            rows[..2],
             ["   ◇  Wait for job 17", "   │  ✗ job exited with code 101"]
         );
-        assert!(view(View::Full).last().unwrap().ends_with("test results"));
+        assert!(rows.last().unwrap().ends_with("test results"));
     }
 
     #[test]
@@ -1208,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_is_visible_after_a_long_job_name_even_in_outline() {
+    fn a_signal_is_visible_after_a_long_job_name_even_in_a_closed_step() {
         let at = Timestamp::UNIX_EPOCH;
         let long = "a".repeat(80);
         let mut end = ended(
@@ -1223,17 +1135,17 @@ mod tests {
             live: "",
             unended: Unended::CutOff,
         };
-        let folded = command_lines("Wait for job 17", &run, Some(&end), View::Folded, 40, &DARK);
-        let outline = crate::ui::outline_lines::command_line(
-            marks::TOOL,
-            "Wait for job 17",
+        let open = command_lines("Wait for job 17", &run, Some(&end), 40, &DARK);
+        let closed = command_row(
+            (marks::TOOL, "Wait for job 17"),
             at,
             Some(&end),
             Unended::CutOff,
+            None,
             40,
             &DARK,
         );
-        for row in [&folded[1], &outline] {
+        for row in [&open[1], &closed] {
             assert!(row.spans.iter().any(|span| span.style.fg == Some(DARK.red) && span.content.contains("SIGKILL")), "{row}");
         }
     }
@@ -1265,28 +1177,21 @@ mod tests {
             Some(0),
             "exit code 0\n(no output)\n\n",
         );
-        let open = shown_rows(&command_lines(
-            "make",
-            &run,
-            Some(&end),
-            View::Full,
-            40,
-            &DARK,
-        ));
+        let open = shown_rows(&command_lines("make", &run, Some(&end), 40, &DARK));
         assert_eq!(&open[2..], ["   │  (no output)", "   │  "]);
     }
 
     #[test]
-    fn a_running_command_shows_its_newest_five_lines_and_a_line_still_being_written() {
-        assert_eq!(newest_lines(""), Vec::<String>::new());
-        assert_eq!(newest_lines("a\nb\n"), ["a", "b"]);
+    fn the_newest_lines_of_a_running_command_hold_one_still_being_written() {
+        assert_eq!(newest_lines("", 5), Vec::<String>::new());
+        assert_eq!(newest_lines("a\nb\n", 5), ["a", "b"]);
         let seven = format!("{}\npart", lines(6).join("\n"));
         assert_eq!(
-            newest_lines(&seven),
+            newest_lines(&seven, 5),
             ["line 3", "line 4", "line 5", "line 6", "part"]
         );
-        assert_eq!(newest_lines("  1%\r  5%\r 20%"), [" 20%"]);
-        assert_eq!(newest_lines("a\r\nb\r\n"), ["a", "b"]);
+        assert_eq!(newest_lines("  1%\r  5%\r 20%", 5), [" 20%"]);
+        assert_eq!(newest_lines("a\r\nb\r\n", 5), ["a", "b"]);
     }
 
     #[test]
@@ -1303,7 +1208,7 @@ mod tests {
         assert!(rows[0].ends_with("/a.png   sent at 1385x866"), "{rows:?}");
     }
 
-    /// The row on how `command` went and the colour of its words, in the steps and in the outline.
+    /// The row on how `command` went and the colour of its words, in an open step and in a closed one.
     fn shown_result(command: &str, exit_code: i32, output: &str) -> [(String, Color); 2] {
         let mut end = ended(ToolStatus::Completed, Some(exit_code), output);
         let result = CommandResult::new(command, exit_code, output);
@@ -1317,21 +1222,13 @@ mod tests {
             live: "",
             unended,
         };
-        let step = command_lines(command, &run, Some(&end), View::Folded, 100, &DARK).remove(1);
-        let outline = crate::ui::outline_lines::command_line(
-            mark,
-            command,
-            at,
-            Some(&end),
-            unended,
-            120,
-            &DARK,
-        );
+        let step = command_lines(command, &run, Some(&end), 100, &DARK).remove(1);
+        let closed = command_row((mark, command), at, Some(&end), unended, None, 120, &DARK);
         let step_words = step.spans[3..].iter().map(|span| span.content.as_ref());
-        let outline_words = outline.spans[5..].iter().map(|span| span.content.as_ref());
+        let closed_words = closed.spans[5..].iter().map(|span| span.content.as_ref());
         [
             (step_words.collect(), step.spans[3].style.fg.unwrap()),
-            (outline_words.collect(), outline.spans[5].style.fg.unwrap()),
+            (closed_words.collect(), closed.spans[5].style.fg.unwrap()),
         ]
     }
 
@@ -1364,11 +1261,57 @@ mod tests {
                 [shown.clone(), shown]
             );
         }
-        let [step, outline] = shown_result("make", 2, "");
+        let [step, closed] = shown_result("make", 2, "");
         assert_eq!(
             step,
             ("✗ failed with exit code 2 after 0.8s".to_owned(), DARK.red)
         );
-        assert_eq!(outline, ("✗ failed after 0.8s".to_owned(), DARK.red));
+        assert_eq!(closed, ("✗ failed after 0.8s".to_owned(), DARK.red));
+    }
+
+    /// The rows without the space and the rail in front.
+    fn bare(lines: &[Line<'static>]) -> Vec<String> {
+        let row = |line: &Line<'_>| line.to_string().trim_matches([' ', '│']).to_owned();
+        lines.iter().map(row).collect()
+    }
+
+    #[test]
+    fn an_open_edit_says_its_size_and_names_its_path_once_unless_that_is_cut() {
+        let diff = EditDiff {
+            added: 1,
+            removed: 0,
+            rows: vec![DiffRow {
+                kind: RowKind::Added,
+                number: Some(1),
+                text: "import re".to_owned(),
+            }],
+        };
+        let open = |path: &str| {
+            let lines = edit_lines(path, Some(&diff), None, Unended::CutOff, 30, &DARK);
+            bare(&lines)
+        };
+        assert_eq!(open("dates.py"), ["±  dates.py", "+1 −0", "1 + import re"]);
+        let long = open("src/calendar/holidays/dates.py");
+        assert_eq!(long[1], "+1 −0");
+        assert_eq!(long[2..4].concat(), "src/calendar/holidays/dates.py");
+    }
+
+    #[test]
+    fn an_open_call_that_never_ran_says_why_in_full_and_only_once() {
+        let open = |reason: &str| {
+            let lines = not_run_lines("shell", "make", reason, 30, &DARK);
+            bare(&lines)
+        };
+        assert_eq!(
+            open("the turn ended"),
+            ["!  shell", "the turn ended", "shell make"]
+        );
+        let as_wide_as_its_row = "x".repeat(text_width(30));
+        assert_eq!(open(&as_wide_as_its_row).len(), 3);
+        assert_eq!(open(&format!("{as_wide_as_its_row}y")).len(), 5);
+        assert_eq!(
+            open("stopped\nby the user")[1..],
+            ["stopped", "shell make", "stopped", "by the user"]
+        );
     }
 }

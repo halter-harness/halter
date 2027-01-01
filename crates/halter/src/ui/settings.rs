@@ -68,7 +68,8 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
         }
         index
     };
-    let view = known("view", &VIEW_NAMES).map(|index| VIEWS[index]);
+    let older_view = older_view(&table);
+    let view = older_view.or_else(|| known("view", &VIEW_NAMES).map(|index| VIEWS[index]));
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
@@ -104,8 +105,10 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
         .map_err(|error| format!("cannot save {}: {error}", path.display()))
 }
 
-const VIEWS: [View; 3] = [View::Outline, View::Folded, View::Full];
-const VIEW_NAMES: [&str; 3] = ["outline", "folded", "full"];
+const VIEWS: [View; 3] = [View::Summary, View::Steps, View::Full];
+const VIEW_NAMES: [&str; 3] = ["summary", "steps", "full"];
+/// Names that a file can still hold for a view, each with the view that stands in its place now.
+const OLDER_VIEW_NAMES: [(&str, View); 2] = [("folded", View::Summary), ("outline", View::Steps)];
 const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
 const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
 const THEMES: [ThemeName; 4] = [
@@ -118,6 +121,14 @@ const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
 
 const BELLS: [Bell; 2] = [Bell::On, Bell::Off];
 const BELL_NAMES: [&str; 2] = ["on", "off"];
+
+fn older_view(table: &Table) -> Option<View> {
+    let name = table.get("view")?.as_str()?;
+    let mut older = OLDER_VIEW_NAMES.iter();
+    older
+        .find(|(older, _)| *older == name)
+        .map(|(_, view)| *view)
+}
 
 pub(crate) fn bell_name(bell: Bell) -> &'static str {
     match bell {
@@ -200,7 +211,7 @@ mod tests {
         let folder = folder("back");
         let path = folder.path().join("home").join("ui.toml");
 
-        remember(&path, Setting::View(View::Outline)).unwrap();
+        remember(&path, Setting::View(View::Steps)).unwrap();
         remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
         remember(&path, Setting::View(View::Full)).unwrap();
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
@@ -220,6 +231,20 @@ mod tests {
         );
         let left: Vec<_> = fs::read_dir(folder.path().join("home")).unwrap().collect();
         assert_eq!(left.len(), 1, "only ui.toml is left: {left:?}");
+    }
+
+    #[test]
+    fn a_view_kept_under_an_older_name_opens_the_one_in_its_place() {
+        let folder = folder("older");
+        let path = folder.path().join("ui.toml");
+        for (name, view) in [("folded", View::Summary), ("outline", View::Steps)] {
+            fs::write(&path, format!("view = \"{name}\"\n")).unwrap();
+            let kept = Settings {
+                view: Some(view),
+                ..Settings::default()
+            };
+            assert_eq!(read(&path), (kept, None));
+        }
     }
 
     #[test]
@@ -255,7 +280,7 @@ mod tests {
         );
         let problem = problem.unwrap();
         assert!(
-            problem.contains("view = \"sideways\" is not one of outline, folded, full"),
+            problem.contains("view = \"sideways\" is not one of summary, steps, full"),
             "{problem}"
         );
     }
