@@ -1,7 +1,6 @@
 //! Inspections that a client asks an open session for, between its prompts.
 
 use std::path::Path;
-use std::pin::pin;
 
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
@@ -14,6 +13,7 @@ use halter_core::session::InspectionEnd;
 use halter_core::session_checkpoints::CheckpointStore;
 
 use super::*;
+use crate::while_files_grow::while_files_grow;
 
 const TASK: &str = "Count the days. One day counts as 1.";
 
@@ -72,33 +72,14 @@ fn reports_a_fault() -> Result<ModelReply, ModelFailure> {
     )
 }
 
-/// Waits for `work`, and fails when neither it nor the session's programs get anywhere for 3 seconds.
-/// The session tells nothing while its store and its inspector work, and a busy machine starts their
-/// many programs slowly. Work that goes on without an end fails after ten times that.
+/// Waits for `work` for as long as the session's store is asked more or its inspector records more.
+/// The session tells nothing while they work.
 async fn while_it_works<T>(scratch: &Scratch, work: impl Future<Output = T>) -> T {
-    let mut work = pin!(work);
-    let mut bytes_before = bytes_of_work(scratch);
-    for _ in 0..10 {
-        if let Ok(done) = tokio::time::timeout(PATIENCE, &mut work).await {
-            return done;
-        }
-        let bytes = bytes_of_work(scratch);
-        assert!(bytes > bytes_before, "nothing happened for 3 seconds");
-        bytes_before = bytes;
-    }
-    panic!("the work goes on and on");
-}
-
-/// How much the store has been asked and the inspector has recorded so far. Both only grow.
-fn bytes_of_work(scratch: &Scratch) -> u64 {
     let inspector = scratch
         .sessions()
         .join(SESSION)
         .join("helpers/1/record.jsonl");
-    [scratch.0.join("store/jobs"), inspector]
-        .iter()
-        .map(|path| fs::metadata(path).map_or(0, |file| file.len()))
-        .sum()
+    while_files_grow(&[scratch.0.join("store/jobs"), inspector], work).await
 }
 
 /// What a client hears of an inspection.
