@@ -186,6 +186,7 @@ mod tests {
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
+    use crate::earlier_no::REFUSED_BEFORE;
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
@@ -205,7 +206,7 @@ mod tests {
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
-    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
+    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, HOSTS_REFUSED_BEFORE_LINE, REFUSED_HOSTS_LINE};
     use crate::reply_reminder::{CUT_OFF_REPLY_TEXT, EMPTY_REPLY_TEXT, TYPED_CALL_TEXT};
     use crate::reviewer::{ATTACHED_NAMES, REVIEWER_INSTRUCTIONS};
     use crate::rewind::message::{
@@ -357,6 +358,10 @@ mod tests {
             (
                 "Line naming hosts the user allowed",
                 ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming hosts the user refused before",
+                HOSTS_REFUSED_BEFORE_LINE.as_bytes().to_vec(),
             ),
         ]);
         texts.extend(blocked_file_lines());
@@ -766,6 +771,10 @@ mod tests {
             (
                 "Refusal by the user",
                 REFUSED_BY_THE_USER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a call the user refused before",
+                REFUSED_BEFORE.as_bytes().to_vec(),
             ),
             (
                 "Refusal by the reviewer",

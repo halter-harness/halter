@@ -43,7 +43,7 @@ pub(crate) const HOSTS_REFUSED: &str = "Halter's proxy refused these hosts while
 
 /// What allowing the hosts does.
 const HOSTS_FINDING: &str = "Allow them for the rest of this session? Every later command \
-    could reach them. This command does not run again.";
+    could reach them. A no lasts for the session too. This command does not run again.";
 
 /// What the key that allows the hosts does.
 const ALLOW_THEM: &str = "allow them for this session";

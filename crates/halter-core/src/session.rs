@@ -60,6 +60,7 @@ use crate::compaction::{can_shorten, largest_after_compaction, most_conversation
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
+use crate::earlier_no::{REFUSED_BEFORE, was_just_refused, without_refused_hosts};
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
@@ -89,7 +90,7 @@ use crate::project_instructions;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
-use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
+use crate::refused_hosts::{allowed_hosts_line, hosts_refused_before_line, hosts_to_ask_about};
 use crate::reply_reminder::{Unusable, end_at_last_reply, had_its_reminders};
 use crate::resume::{InDoubt, Step, last_prompt_number};
 use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
@@ -104,7 +105,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
 use crate::session::hooks_before::HookVerdict;
-use crate::session::masked_line::masked_line;
+use crate::session::masked_line::{mask_question, masked_line};
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
@@ -357,6 +358,13 @@ pub enum Command {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Refuse the call of the open question about the call with this id this one time, since the person
+    /// closed it or their editor could not ask it. They may be asked the same again. It is dropped where
+    /// an answer would be.
+    LeaveUnanswered {
+        /// The call the question is about.
+        call_id: String,
     },
     /// Take the older turns out of the model's view before its next turn, however far under its limit
     /// the session is. A `compacted` line answers it. With no older turn to take out by then, nothing
@@ -2233,12 +2241,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed: _,
                 },
-                Some(decision),
+                Some(PersonsAnswer(decision)),
             ) => Asked::AnsweredOnResume {
                 findings,
                 script_files,
                 asked_at,
-                decided: (decision, self.answered_by()),
+                decided: self.decided(decision),
             },
             (asked, _) => asked,
         }
@@ -2389,7 +2397,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let still = self.hold_jobs_for_a_question(call_id, command).await?;
+            let still = self
+                .hold_jobs_for_a_question(call_id, &gated, &findings)
+                .await?;
             if let ControlFlow::Break(over) = still {
                 return Ok(ControlFlow::Break(over));
             }
@@ -2570,12 +2580,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             starts,
             ..
         } = gated;
-        let ScriptsSeen {
-            files: script_files,
-            changed_beside,
-            more_changed_beside,
-            runs_unshown_code,
-        } = match self.script_files(command).await {
+        let seen = match self.script_files(command).await {
             Ok(seen) => seen,
             Err(problem) => {
                 let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
@@ -2584,19 +2589,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(Answer::Refused(None));
             }
         };
-        let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
-        self.write(Entry::ApprovalRequested {
-            call_id: call_id.to_owned(),
-            input_sha256: sha256_hex(&input_bytes),
-            question: Question::Command {
-                findings: findings.clone(),
-                script_files: script_files.clone(),
-                changed_beside,
-                more_changed_beside,
-                runs_unshown_code,
-            },
-        })
-        .await?;
+        let script_files = seen.files.clone();
+        let question = command_question(&findings, seen);
+        if !self.write_question(call_id, input, question).await? {
+            return Ok(Answer::Refused(None));
+        }
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
@@ -2709,7 +2706,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await?
             {
                 Reviewed::Answer(answer) => answer,
-                Reviewed::ByPerson(decision) => return Ok((decision, self.answered_by())),
+                Reviewed::ByPerson(decision) => return Ok(self.decided(decision)),
                 Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
             },
         };
@@ -2876,6 +2873,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
     }
 
+    /// Writes the `question` about a call with `input`, or false when the user has just refused the
+    /// same one. The call then has its result here and nobody is asked. An answer that a setting
+    /// gives is no question to the user, so it is given each time.
+    async fn write_question(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        mut question: Question,
+    ) -> Result<bool, SessionError> {
+        mask_question(&mut question, &self.mask);
+        let input_sha256 = sha256_of_input(input);
+        let asks_the_user = match self.gate.when_asked {
+            WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
+            WhenAsked::Refuse | WhenAsked::Allow => false,
+        };
+        if asks_the_user && was_just_refused(&self.log.lines, &input_sha256, &question) {
+            self.refuse(call_id, REFUSED_BEFORE.to_owned()).await?;
+            return Ok(false);
+        }
+        self.write(Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256,
+            question,
+        })
+        .await?;
+        Ok(true)
+    }
+
     /// Writes the decision about a call that waited `waited` for it. A refused call gets its
     /// result here.
     async fn decide(
@@ -2942,18 +2967,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Whom an answer that the client sent is recorded as.
-    fn answered_by(&self) -> DecidedBy {
-        match self.person.editor() {
+    /// The decision that the client sent, or a no when the person gave none, with whom the record names
+    /// for it.
+    fn decided(&self, decision: Option<Decision>) -> (Decision, DecidedBy) {
+        let by = match self.person.editor() {
             Some(_) => DecidedBy::Editor,
             None => DecidedBy::Person,
-        }
+        };
+        decision.map_or((Decision::Refused, DecidedBy::Unanswered), |decision| {
+            (decision, by)
+        })
     }
 
     /// The editor to name beside an answer from `decided_by`.
     fn editor_behind(&self, decided_by: DecidedBy) -> Option<String> {
         let editor = self.person.editor().map(str::to_owned);
-        editor.filter(|_| decided_by == DecidedBy::Editor)
+        editor.filter(|_| [DecidedBy::Editor, DecidedBy::Unanswered].contains(&decided_by))
     }
 
     /// Waits for the client's answer to the question about `call_id`. A message that comes
@@ -2975,7 +3004,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Some(Arrival::Line(entry)) => self.log.write_now(&self.clock, entry)?,
                     Some(Arrival::Decide { call_id: answered, decision }) => {
                         if answered == call_id {
-                            return Ok((decision, self.answered_by()));
+                            return Ok(self.decided(decision));
                         }
                     }
                 },
@@ -3031,12 +3060,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let hosts = hosts_to_ask_about(refused.map_or(&[], Vec::as_slice));
         if self.asks_about_hosts() && ends.is_none() && !hosts.is_empty() {
             let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
-            let (allowed, cancelled) = self
+            let (lines, cancelled) = self
                 .ask_about_hosts(&call_id, sha256_hex(&input), hosts)
                 .await?;
-            if !allowed.is_empty() {
+            for line in lines {
                 run.output.push('\n');
-                run.output.push_str(&allowed_hosts_line(&allowed));
+                run.output.push_str(&line);
             }
             if cancelled {
                 ends = Some(EndReason::Cancelled);
@@ -3063,15 +3092,24 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Asks the person whether the proxy may let later commands through to `hosts`, which it
-    /// refused while the command of `call_id` ran, and writes the question and the answer.
-    /// The prompt's time does not run while the question is open. Returns the hosts allowed,
-    /// and whether the person stopped the prompt instead of answering.
+    /// refused while the command of `call_id` ran, and writes the question and the answer. One
+    /// that they refused earlier in the session is left out of the question.
+    /// The prompt's time does not run while the question is open. Returns the lines for the call's
+    /// result, and whether the person stopped the prompt instead of answering.
     async fn ask_about_hosts(
         &mut self,
         call_id: &str,
         input_sha256: String,
         hosts: Vec<String>,
     ) -> Result<(Vec<String>, bool), SessionError> {
+        let (hosts, refused_before) = without_refused_hosts(&self.log.lines, hosts);
+        let mut lines = Vec::new();
+        if !refused_before.is_empty() {
+            lines.push(hosts_refused_before_line(&refused_before));
+        }
+        if hosts.is_empty() {
+            return Ok((lines, false));
+        }
         self.write(Entry::ApprovalRequested {
             call_id: call_id.to_owned(),
             input_sha256,
@@ -3101,12 +3139,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             DecidedBy::Cancel => true,
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
             | DecidedBy::ResumeFlag => false,
         };
-        Ok((allowed, cancelled))
+        if !allowed.is_empty() {
+            lines.push(allowed_hosts_line(&allowed));
+        }
+        Ok((lines, cancelled))
     }
 
     /// Lets later commands reach each of `hosts` for the rest of the session. Returns the hosts
@@ -4156,8 +4198,11 @@ struct AskedToCompact {
 struct OpenQuestion {
     call_id: String,
     // The first answer that came.
-    answer: Option<Decision>,
+    answer: Option<PersonsAnswer>,
 }
+
+/// What the person answered, or none when they closed the question without an answer.
+struct PersonsAnswer(Option<Decision>);
 
 impl OpenQuestion {
     fn unanswered(call_id: String) -> OpenQuestion {
@@ -4186,7 +4231,8 @@ enum Arrival {
     Message(KeptMessage),
     Decide {
         call_id: String,
-        decision: Decision,
+        /// None when the person gave no answer.
+        decision: Option<Decision>,
     },
     /// The line of a setting that the person changed, or of a job that ended.
     Line(Entry),
@@ -4345,6 +4391,22 @@ struct ScriptsSeen {
     runs_unshown_code: bool,
 }
 
+/// The question about a command with these `findings` that runs the scripts `seen`.
+fn command_question(findings: &[Finding], seen: ScriptsSeen) -> Question {
+    Question::Command {
+        findings: findings.to_vec(),
+        script_files: seen.files,
+        changed_beside: seen.changed_beside,
+        more_changed_beside: seen.more_changed_beside,
+        runs_unshown_code: seen.runs_unshown_code,
+    }
+}
+
+fn sha256_of_input(input: &serde_json::Value) -> String {
+    let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+    sha256_hex(&input)
+}
+
 /// What a question before a call is about.
 #[derive(Clone, Copy)]
 enum AskedAbout {
@@ -4381,7 +4443,7 @@ enum Reviewed {
     /// The reviewer's answer, or its lack of one.
     Answer(ReviewAnswer),
     /// The person answered the question while the review ran.
-    ByPerson(Decision),
+    ByPerson(Option<Decision>),
     /// The prompt was stopped while the review ran.
     Cancelled,
 }
@@ -4475,7 +4537,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     if let Some(question) = &mut self.open_question
                         && question.call_id == call_id
                     {
-                        question.answer.get_or_insert(decision);
+                        question.answer.get_or_insert(PersonsAnswer(decision));
                     }
                 }
                 None => {}
@@ -4543,7 +4605,12 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                 }
-                Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
+                Some(
+                    Command::Cancel
+                    | Command::CarryOn
+                    | Command::Decide { .. }
+                    | Command::LeaveUnanswered { .. },
+                ) => {}
                 Some(Command::Close) | None => return None,
             }
         }
@@ -4579,6 +4646,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 // opened again has no job, since none outlives its process.
                 Some(
                     Command::Decide { .. }
+                    | Command::LeaveUnanswered { .. }
                     | Command::WriteNotesFor(_)
                     | Command::Inspect(_)
                     | Command::StopJob(_),
@@ -4626,7 +4694,14 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 self.jobs.stop_for_the_user(job);
                 None
             }
-            Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
+            Command::Decide { call_id, decision } => Some(Arrival::Decide {
+                call_id,
+                decision: Some(decision),
+            }),
+            Command::LeaveUnanswered { call_id } => Some(Arrival::Decide {
+                call_id,
+                decision: None,
+            }),
             Command::Change(change) => Some(Arrival::Line(changed(change))),
         }
     }
