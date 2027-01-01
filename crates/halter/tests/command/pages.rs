@@ -12,7 +12,7 @@ use crate::model_change::{OTHER_KEY, keep_the_conversation, save_another_model, 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::named_files::desktop;
 use crate::scratch::{Scratch, last_error_line, output};
-use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
+use crate::screen::{Last, OnTerminal, PROMPT_END_MARK, wait_for_the_prompts_end};
 
 /// The project's folder for pages, when Halter made one.
 fn project(scratch: &Scratch) -> Option<PathBuf> {
@@ -269,10 +269,14 @@ fn comments_on_a_page_are_the_next_prompt() {
     halter.press("half a thought");
     let comments = r#"{"version":1,"comments":[
         {"quote":"The gap grew.","words":"Say when."},{"quote":null,"words":"Shorter."}]}"#;
+    let shown_so_far = halter.written.seen.len();
     let answer = send_comments(&page, comments).unwrap();
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
     halter.written.wait_for("I read them.");
-    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
 
     let messages = server.requests()[3].body["messages"].clone();
     let last = messages.as_array().unwrap().last().unwrap().clone();
