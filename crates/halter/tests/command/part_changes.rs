@@ -10,9 +10,12 @@ use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::clock::SystemClock;
 use halter_core::event::Line;
-use halter_core::parts::part_facts;
+use halter_core::parts::{changed_by_command, part_facts};
 use halter_core::policy::CheckpointSettings;
-use halter_core::rewind::part_changes::{ChangedLines, PartChanges, part_changes};
+use halter_core::rewind::differences::{FileContents, HeldFile};
+use halter_core::rewind::part_changes::{
+    ChangedLines, PartChanges, part_changes, part_differences,
+};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::steps::Steps;
 use serde_json::{Value, json};
@@ -245,4 +248,46 @@ async fn a_part_that_changed_very_many_files_says_how_many_are_not_named() {
     let changes = project.changes(&[made]).await.unwrap();
     assert_eq!((changes.files.len(), changes.more), (500, 2));
     assert_eq!(told(&changes)[0], ("made/000", Some((0, 0))));
+}
+
+#[tokio::test]
+async fn what_a_command_changed_is_read_with_the_text_on_both_sides() {
+    let scratch = Scratch::new("http://localhost:9");
+    let project = Project::new(&scratch).await;
+    project.write("dates.py", "a\nb\n");
+    let before = project.snapshot().await;
+    project.write("dates.py", "a\nc\n");
+    project.write("made.txt", "x\n");
+    let after = project.snapshot().await;
+    let steps = [("shell", command(), before.as_str(), after.as_str())];
+    let steps = Steps::of_prompt(&record(&steps).iter().collect::<Vec<_>>(), 1);
+    let snapshots = changed_by_command(&steps, 0).unwrap();
+
+    let read = part_differences(&snapshots, &project.checkpoints, None, &SystemClock).await;
+
+    let read = read.unwrap().unwrap();
+    assert_eq!(
+        told(&read.changes),
+        [("dates.py", Some((1, 1))), ("made.txt", Some((1, 0)))]
+    );
+    let text = |held: &Option<HeldFile>| match held {
+        Some(HeldFile::File {
+            contents: FileContents::Text(text),
+            ..
+        }) => Some(text.clone()),
+        _ => None,
+    };
+    let held: Vec<_> = read
+        .held
+        .iter()
+        .map(|file| (file.path.as_str(), text(&file.then), text(&file.now)))
+        .collect();
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        held,
+        [
+            ("dates.py", some("a\nb\n"), some("a\nc\n")),
+            ("made.txt", None, some("x\n"))
+        ]
+    );
 }

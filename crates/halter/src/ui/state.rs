@@ -11,7 +11,7 @@ mod pages;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -135,13 +135,14 @@ use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::run_parts::{FilesOfPart, RunParts};
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Bell, OpenPages, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
+use crate::ui::step_files::StepFiles;
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
 use crate::ui::to_open::ToOpen;
@@ -378,6 +379,8 @@ pub(crate) enum Action {
     Open(ToOpen),
     /// Read which files a part of the work changed.
     ReadPart(FilesOfPart),
+    /// Read which files the command of a step changed.
+    ReadStep(FilesOfStep),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -1348,12 +1351,7 @@ impl State {
 
     /// Puts the items into the parts of the work they belong to.
     fn arrange_parts(&mut self) {
-        let item_of = |seq: u64| {
-            let found = self
-                .newest_items
-                .binary_search_by_key(&seq, |(line, _)| *line);
-            found.ok().map(|at| self.newest_items[at].1)
-        };
+        let item_of = |seq| item_of(&self.newest_items, seq);
         let work = self.run_parts.shown(&self.items, item_of, self.runs());
         self.items.set_work(work);
     }
@@ -1365,6 +1363,17 @@ impl State {
         read: &Result<Option<PartChanges>, CheckpointFailure>,
     ) {
         self.run_parts.files_read(of, read);
+        self.arrange_parts();
+    }
+
+    /// Takes in which files the command of a step changed, or none when nobody can tell or it changed none.
+    pub(crate) fn step_read(
+        &mut self,
+        of: &FilesOfStep,
+        read: Result<Option<StepFiles>, CheckpointFailure>,
+    ) {
+        self.run_parts.step_read(of, read);
+        self.keep_the_top_row();
         self.arrange_parts();
     }
 
@@ -3990,6 +3999,14 @@ impl State {
         if let Some(files) = self.run_parts.files_to_read() {
             return Some(Action::ReadPart(files));
         }
+        let near = self.rows_near_the_window();
+        let shows = |seq| {
+            let item = item_of(&self.newest_items, seq);
+            item.is_some_and(|item| self.items.has_a_row_in(item, &near, self.view))
+        };
+        if let Some(files) = self.run_parts.step_to_read(shows) {
+            return Some(Action::ReadStep(files));
+        }
         if self.leaving || !self.can_open_again() {
             return None;
         }
@@ -4354,6 +4371,30 @@ impl State {
         self.scrolled_to.unwrap_or_else(|| self.newest_top())
     }
 
+    /// The rows that the window shows, and as many above and below it, which a page up or down brings.
+    fn rows_near_the_window(&self) -> Range<usize> {
+        let (top, rows) = (self.top_line(), self.last_view.rows);
+        top.saturating_sub(rows)..top + 2 * rows
+    }
+
+    /// Keeps the row at the top of the window there for a reader who scrolled up, whatever changes above
+    /// it before the next frame.
+    fn keep_the_top_row(&mut self) {
+        if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
+            self.keep_step_in_sight = Some(self.item_at_the_top());
+        }
+    }
+
+    /// The item that the row at the top of the window belongs to, and how far below its first row that is.
+    fn item_at_the_top(&self) -> (usize, isize) {
+        let top = self.top_line();
+        let item = self.items.containing_row(top);
+        let below = self.items.first_row(item).map_or(0, |first| {
+            top.cast_signed().saturating_sub(first.cast_signed())
+        });
+        (item, below)
+    }
+
     /// The first line shown when following the newest line.
     fn newest_top(&self) -> usize {
         self.last_view.lines.saturating_sub(self.last_view.rows)
@@ -4490,16 +4531,13 @@ impl State {
             return;
         };
         let top = self.top_line();
-        let anchor = self.items.containing_row(top);
-        let within = self.items.first_row(anchor).map_or(0, |first| {
-            top.cast_signed().saturating_sub(first.cast_signed())
-        });
+        let at_the_top = self.item_at_the_top();
         let detail = self.items.turn(heading, self.view);
         // A deferred click still opens it if the reader scrolls away first.
         // Do not pull the window back to it, or shift the text the reader just scrolled to.
         if row < top {
             if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
-                self.keep_step_in_sight = Some((anchor, within));
+                self.keep_step_in_sight = Some(at_the_top);
             }
             return;
         }
@@ -5005,6 +5043,12 @@ fn guard_words(guard: Guard) -> String {
                 .to_owned()
         }
     }
+}
+
+/// The item that the line `seq` brought, among the `newest` ones of each line.
+fn item_of(newest: &[(u64, usize)], seq: u64) -> Option<usize> {
+    let found = newest.binary_search_by_key(&seq, |(line, _)| *line);
+    found.ok().map(|at| newest[at].1)
 }
 
 /// What a snapshot that could not be taken says: why, and what is missing without it.

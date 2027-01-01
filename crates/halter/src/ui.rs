@@ -86,6 +86,7 @@ pub(crate) mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
+mod step_files;
 pub(crate) mod step_lines;
 mod step_row;
 mod terminal;
@@ -2139,6 +2140,7 @@ fn in_place_of(
             | Action::TakePicture { .. }
             | Action::Open(_)
             | Action::ReadPart(_)
+            | Action::ReadStep(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -2337,7 +2339,8 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::FindDropped { .. }
         | Action::TakePicture { .. }
         | Action::Open(_)
-        | Action::ReadPart(_) => return None,
+        | Action::ReadPart(_)
+        | Action::ReadStep(_) => return None,
     })
 }
 

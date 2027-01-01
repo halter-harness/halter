@@ -3,13 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::last_command::{LastCommand, last_command};
 use halter_core::part_titles::{TitledPart, parts_by_titles};
-use halter_core::parts::{PartFacts, PartSnapshots, part_facts, parts_by_checks};
+use halter_core::parts::{
+    PartFacts, PartSnapshots, changed_by_command, part_facts, parts_by_checks,
+};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges};
 use halter_core::steps::{Step, Steps};
 
@@ -18,6 +21,7 @@ use crate::ui::part_title::{Done, one_row, title_words};
 use crate::ui::read_rows::{ShownReads, reads_among};
 use crate::ui::settings::StepTitles;
 use crate::ui::state::Item;
+use crate::ui::step_files::StepFiles;
 use crate::ui::theme::marks;
 
 /// The parts of every prompt on the branch that the session is on.
@@ -26,8 +30,19 @@ pub(crate) struct RunParts {
     prompts: Vec<WorkOnPrompt>,
     /// How many lines of the branch have been read.
     read: usize,
-    /// Whether the files of a part are being read.
+    /// Whether the files of a part or a step are being read.
     is_reading: bool,
+    /// What is known of the files that commands changed, by the `seq` of their steps.
+    changed: BTreeMap<u64, ChangedByStep>,
+}
+
+/// What is known of the files that one command changed.
+#[derive(Debug)]
+enum ChangedByStep {
+    /// So many reads of them have failed. After a few they are not read again.
+    NotRead { failed: usize },
+    /// These, or none when it changed none or nobody can tell.
+    Read(Option<Arc<StepFiles>>),
 }
 
 /// The steps of one prompt and the parts they make.
@@ -50,6 +65,19 @@ pub(crate) struct ShownWork {
     pub(crate) parts: Vec<ShownPart>,
     /// What came of the work on each prompt that has ended, by the item that says so.
     pub(crate) results: BTreeMap<usize, WorkResult>,
+    /// The files that commands changed, by the items of these.
+    pub(crate) changed: BTreeMap<usize, FilesOfCommand>,
+}
+
+/// The files that one command changed, as far as the screen knows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FilesOfCommand {
+    /// It changed some, which are not read yet.
+    NotReadYet,
+    /// It changed some, which could not be read.
+    NotRead,
+    /// These.
+    Read(Arc<StepFiles>),
 }
 
 /// One part of the work.
@@ -87,6 +115,15 @@ enum Files {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FilesOfPart {
     first_step: u64,
+    /// The snapshots to compare.
+    pub(crate) snapshots: PartSnapshots,
+}
+
+/// Which files are to be read: those that the command of the step changed which starts with the line
+/// `step`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FilesOfStep {
+    step: u64,
     /// The snapshots to compare.
     pub(crate) snapshots: PartSnapshots,
 }
@@ -250,6 +287,66 @@ impl RunParts {
         }
     }
 
+    /// The next command whose files are to be read among those that `shows` says are in sight, the newest
+    /// first, or none while others are being read and once all are known. The answer goes to
+    /// `step_read`.
+    pub(crate) fn step_to_read(&mut self, shows: impl Fn(u64) -> bool) -> Option<FilesOfStep> {
+        if self.is_reading {
+            return None;
+        }
+        let asks = self.prompts.iter().rev().find_map(|work| {
+            let steps = work.steps.all();
+            (0..steps.len()).rev().find_map(|at| {
+                let step = steps[at].seq;
+                let is_done = match self.changed.get(&step) {
+                    Some(ChangedByStep::Read(_)) => true,
+                    Some(ChangedByStep::NotRead { failed }) => *failed >= MOST_READS,
+                    None => false,
+                };
+                if is_done || !shows(step) {
+                    return None;
+                }
+                let snapshots = changed_by_command(&work.steps, at)?;
+                Some(FilesOfStep { step, snapshots })
+            })
+        })?;
+        self.is_reading = true;
+        Some(asks)
+    }
+
+    /// Takes in what came of reading the files `of` a step. After a read that failed they are asked for
+    /// again, a few times at most.
+    pub(crate) fn step_read(
+        &mut self,
+        of: &FilesOfStep,
+        read: Result<Option<StepFiles>, CheckpointFailure>,
+    ) {
+        self.is_reading = false;
+        let failed = match self.changed.get(&of.step) {
+            Some(ChangedByStep::NotRead { failed }) => failed + 1,
+            Some(ChangedByStep::Read(_)) | None => 1,
+        };
+        let known = match read {
+            Ok(files) => ChangedByStep::Read(files.map(Arc::new)),
+            Err(_) => ChangedByStep::NotRead { failed },
+        };
+        self.changed.insert(of.step, known);
+    }
+
+    /// The files that the command of the step at `at` in `steps` changed, with the `seq` of that step.
+    fn files_of_step(&self, steps: &Steps, at: usize) -> Option<(u64, FilesOfCommand)> {
+        let step = steps.all()[at].seq;
+        let files = match self.changed.get(&step) {
+            Some(ChangedByStep::Read(files)) => FilesOfCommand::Read(Arc::clone(files.as_ref()?)),
+            Some(ChangedByStep::NotRead { failed }) if *failed >= MOST_READS => {
+                FilesOfCommand::NotRead
+            }
+            Some(ChangedByStep::NotRead { .. }) => FilesOfCommand::NotReadYet,
+            None => changed_by_command(steps, at).map(|_| FilesOfCommand::NotReadYet)?,
+        };
+        Some((step, files))
+    }
+
     /// The parts whose first step starts with the line `first_step`: one of the parts of a prompt, and
     /// all of its steps when that is the first one.
     fn starting_with(&mut self, first_step: u64) -> impl Iterator<Item = &mut Part> {
@@ -268,7 +365,15 @@ impl RunParts {
         item_of: impl Fn(u64) -> Option<usize>,
         works: bool,
     ) -> ShownWork {
-        let mut shown = ShownWork::default();
+        let steps = self.prompts.iter().flat_map(|work| {
+            let steps = 0..work.steps.all().len();
+            steps.filter_map(|at| self.files_of_step(&work.steps, at))
+        });
+        let changed = steps.filter_map(|(step, files)| Some((item_of(step)?, files)));
+        let mut shown = ShownWork {
+            changed: changed.collect(),
+            ..ShownWork::default()
+        };
         for work in &self.prompts {
             let Some(prompt) = item_of(work.prompt) else {
                 continue;
@@ -655,15 +760,16 @@ mod tests {
     use std::path::Path;
 
     use halter_core::rewind::part_changes::ChangedLines;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::text::Line as Row;
     use serde_json::json;
 
     use super::*;
     use crate::ui::item_lines::ItemLook;
-    use crate::ui::layout::{Layout, Spacing, View};
+    use crate::ui::layout::{Heading, Layout, Spacing, View};
     use crate::ui::sample::{
-        call_finished, command_started, edit_started, line, own_call_started, prompt_ended,
-        prompt_started, reply, session_started, session_started_in, turn_started,
+        call_finished, changed_files, command_started, edit_started, line, own_call_started,
+        prompt_ended, prompt_started, reply, session_started, session_started_in, turn_started,
     };
     use crate::ui::state::{Action, State};
     use crate::ui::theme::DARK;
@@ -1386,5 +1492,199 @@ mod tests {
                 "▪ Correct the year changes not known 1 step"
             ]
         );
+    }
+
+    /// What a window of 100 columns and so many `rows` shows of the conversation.
+    fn window(state: &mut State, rows: usize) -> Vec<String> {
+        let now = "2027-01-10T09:00:03Z".parse().unwrap();
+        let look = ItemLook {
+            width: 100,
+            layout: Layout {
+                page_key: None,
+                view: state.view,
+                spacing: Spacing::Compact,
+                picture_hint: None,
+            },
+            theme: DARK,
+        };
+        let sight = state.conversation_in_sight(rows, now, &look);
+        sight.lines.iter().map(ToString::to_string).collect()
+    }
+
+    /// The step whose files are asked for once a tall window shows the conversation and those of its
+    /// part are known.
+    fn asked_of_step(state: &mut State) -> Option<FilesOfStep> {
+        window(state, 100);
+        asked_of_step_in_sight(state)
+    }
+
+    /// The step whose files are asked for, with the window as it is.
+    fn asked_of_step_in_sight(state: &mut State) -> Option<FilesOfStep> {
+        loop {
+            match state.due() {
+                Some(Action::ReadPart(files)) => state.part_read(&files, &Ok(None)),
+                Some(Action::ReadStep(files)) => return Some(files),
+                None => return None,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    const SCRIPT: &str = "python3 - <<'EOF'\nopen('dates.py', 'w').write('b')\nEOF";
+
+    #[test]
+    fn a_script_in_sight_is_asked_for_the_files_that_it_changed_and_names_them() {
+        let mut state = at_work();
+        run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        run(&mut state, "make", "", 0, Some(["s2", "s2"]));
+        run(&mut state, "ls && make", "", 0, None);
+        end(&mut state);
+        assert_eq!(asked_of_step(&mut state), None, "the part is closed");
+
+        state.items.turn(Heading::Part(1), View::Summary);
+        let of = asked_of_step(&mut state).unwrap();
+        assert_eq!(asked_of_step(&mut state), None, "one at a time");
+        let files = changed_files(&[("dates.py", Some("a\n"), Some("b\n"))]);
+        state.step_read(&of, Ok(Some(files)));
+
+        assert_eq!(
+            rows(&state)[1],
+            "│ $ python3 script, 3 lines changed dates.py +1 −1 0.4s"
+        );
+        assert_eq!(asked_of_step(&mut state), None, "every step is known");
+        state.items.turn(Heading::Step(1), View::Summary);
+        let open = rows(&state);
+        assert_eq!(open[5..9], ["│", "│ dates.py", "│ 1 − a", "│ 1 + b"]);
+    }
+
+    #[test]
+    fn the_newest_script_is_read_first_and_a_failed_read_is_tried_again_a_few_times() {
+        let mut state = at_work();
+        state.view = View::Steps;
+        run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        run(&mut state, SCRIPT, "", 0, Some(["s3", "s4"]));
+        for _ in 0..MOST_READS {
+            let of = asked_of_step(&mut state).unwrap();
+            assert_eq!(of.step, 4, "the newest one");
+            state.step_read(&of, Err(CheckpointFailure::TimedOut));
+        }
+        let of = asked_of_step(&mut state).unwrap();
+        assert_eq!(of.step, 2, "the one before it");
+        state.step_read(&of, Ok(None));
+        assert_eq!(asked_of_step(&mut state), None);
+        assert!(!rows_in(View::Steps, &state).join("").contains("changed "));
+    }
+
+    #[test]
+    fn what_a_command_changed_shows_in_the_frame_after_it_was_read() {
+        let mut state = at_work();
+        state.view = View::Steps;
+        run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        let of = asked_of_step(&mut state).unwrap();
+        assert!(!window(&mut state, 20).concat().contains("changed dates.py"));
+
+        let files = changed_files(&[("dates.py", None, Some("b\n"))]);
+        state.step_read(&of, Ok(Some(files)));
+
+        let shown = window(&mut state, 20).concat();
+        assert!(shown.contains("changed dates.py +1 −0"), "{shown}");
+    }
+
+    #[test]
+    fn only_commands_in_or_near_the_window_are_asked_for_their_files() {
+        let mut state = at_work();
+        state.view = View::Steps;
+        for _ in 0..40 {
+            run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        }
+        let all_asked = |state: &mut State| {
+            let mut asked = Vec::new();
+            window(state, 5);
+            while let Some(of) = asked_of_step_in_sight(state) {
+                asked.push(of.step);
+                state.step_read(&of, Ok(None));
+            }
+            asked
+        };
+        let newest: Vec<u64> = (0..10).map(|back| 80 - 2 * back).collect();
+        assert_eq!(all_asked(&mut state), newest);
+
+        for _ in 0..2 {
+            state.take_key(KeyEvent::from(KeyCode::PageUp));
+        }
+        let next = all_asked(&mut state);
+        assert_eq!(next.first(), Some(&60), "{next:?}");
+        assert!(next.len() < 10, "{next:?}");
+
+        // At the top, a page below the window is near it too.
+        for _ in 0..40 {
+            state.take_key(KeyEvent::from(KeyCode::PageUp));
+            window(&mut state, 5);
+        }
+        let first = all_asked(&mut state);
+        assert_eq!(first.first(), Some(&16), "{first:?}");
+    }
+
+    #[test]
+    fn a_window_that_follows_the_newest_row_still_does_after_a_read() {
+        let mut state = at_work();
+        state.view = View::Steps;
+        for _ in 0..20 {
+            run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        }
+        window(&mut state, 5);
+        let of = asked_of_step_in_sight(&mut state).unwrap();
+
+        // Both come before the next frame.
+        state.step_read(&of, Ok(None));
+        run(&mut state, "make", "", 0, None);
+
+        let shown = window(&mut state, 5).concat();
+        assert!(shown.contains("$ make"), "{shown}");
+    }
+
+    #[test]
+    fn a_diff_read_above_the_window_leaves_the_text_a_reader_scrolled_to_in_place() {
+        let mut state = at_work();
+        state.view = View::Full;
+        run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        for _ in 0..20 {
+            run(&mut state, "make", "", 0, None);
+        }
+        window(&mut state, 8);
+        for _ in 0..40 {
+            if state.top_line() <= 8 {
+                break;
+            }
+            state.take_key(KeyEvent::from(KeyCode::PageUp));
+            window(&mut state, 8);
+        }
+        assert!(state.top_line() > 4, "the script is above the window");
+        let before = window(&mut state, 8);
+        let of = asked_of_step_in_sight(&mut state).unwrap();
+
+        let files = changed_files(&[("dates.py", None, Some("a\nb\nc\n"))]);
+        state.step_read(&of, Ok(Some(files)));
+
+        assert_eq!(window(&mut state, 8), before);
+    }
+
+    #[test]
+    fn an_open_command_says_when_the_files_it_changed_are_not_read_or_could_not_be() {
+        let mut state = at_work();
+        run(&mut state, SCRIPT, "", 0, Some(["s1", "s2"]));
+        run(&mut state, "make", "", 0, None);
+        let full = |state: &State| rows_in(View::Full, state).join("\n");
+        let not_yet = "The files it changed are not read yet.";
+        assert_eq!(full(&state).matches(not_yet).count(), 1);
+
+        state.view = View::Full;
+        for _ in 0..MOST_READS {
+            let of = asked_of_step(&mut state).unwrap();
+            assert!(full(&state).contains(not_yet));
+            state.step_read(&of, Err(CheckpointFailure::TimedOut));
+        }
+        assert!(!full(&state).contains(not_yet));
+        assert!(full(&state).contains("The files it changed could not be read."));
     }
 }
