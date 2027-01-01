@@ -122,7 +122,7 @@ use crate::ui::item_lines::{ItemLook, plain, token_count};
 use crate::ui::items::{Items, RowsInSight};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
-use crate::ui::layout::{Detail, Heading, Spacing, View};
+use crate::ui::layout::{Detail, Heading, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
@@ -839,8 +839,6 @@ pub(crate) struct State {
     pub(crate) focus: Focus,
     /// The characters the terminal can show.
     pub(crate) glyphs: Glyphs,
-    /// The spacing the user chose with /spacing, or none to fit it to the window.
-    pub(crate) spacing: Option<Spacing>,
     /// Whether the terminal's bell rings, from /bell.
     pub(crate) bell: Bell,
     /// Who writes the titles of the parts of the work.
@@ -1095,7 +1093,6 @@ impl State {
             background: Shade::default(),
             focus: Focus::default(),
             glyphs: Glyphs::default(),
-            spacing: None,
             bell: Bell::On,
             step_titles: StepTitles::default(),
             open_pages: OpenPages::On,
@@ -2962,7 +2959,6 @@ impl State {
     pub(crate) fn appearance(&self) -> Appearance {
         Appearance {
             theme: self.theme,
-            spacing: self.spacing,
             view: self.view,
             bell: self.bell,
             step_titles: self.step_titles,
@@ -3808,12 +3804,11 @@ impl State {
     fn run_command(&mut self, command: SlashCommand) -> Option<Action> {
         match command {
             SlashCommand::View(view) => {
-                self.change_view(view);
+                // Kept again, the view on the screen leaves open what the user opened.
+                if view != self.view {
+                    self.change_view(view);
+                }
                 self.screen_action = Some(ScreenAction::Remember(Setting::View(view)));
-            }
-            SlashCommand::Spacing(spacing) => {
-                self.spacing = Some(spacing);
-                self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
             }
             SlashCommand::Bell(bell) => {
                 self.bell = bell;
@@ -4161,7 +4156,6 @@ impl State {
             from_clipboard: self.from_clipboard,
             view: self.view,
             theme: self.theme,
-            spacing: self.spacing,
             bell: self.bell,
             step_titles: self.step_titles,
             open_pages: self.open_pages,
@@ -4974,7 +4968,6 @@ impl State {
     /// Opens with the settings kept from earlier sessions, and says what was wrong with them.
     pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
         self.view = settings.view.unwrap_or_default();
-        self.spacing = settings.spacing;
         self.bell = settings.bell.unwrap_or_default();
         self.step_titles = settings.step_titles.unwrap_or_default();
         self.open_pages = settings.open_pages.unwrap_or_default();
@@ -5317,6 +5310,7 @@ fn words_that_come_back(text: &str, attached: &[MessageFile]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::layout::Spacing;
     use crate::ui::named_files::{Answer, NamedFile};
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
@@ -7834,23 +7828,13 @@ mod tests {
     }
 
     #[test]
-    fn a_view_or_spacing_from_a_command_is_kept_for_the_next_session() {
+    fn a_detail_level_from_the_settings_is_kept_for_the_next_session() {
         let mut state = State::new();
-        typed(&mut state, "/view steps");
-        state.take_key(press(KeyCode::Enter));
+        state.run_command(SlashCommand::View(View::Steps));
         assert_eq!(state.view, View::Steps);
         assert_eq!(
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::View(View::Steps)))
-        );
-
-        typed(&mut state, "/spacing compact");
-        state.take_key(press(KeyCode::Enter));
-
-        assert_eq!(state.spacing, Some(Spacing::Compact));
-        assert_eq!(
-            state.screen_action.take(),
-            Some(ScreenAction::Remember(Setting::Spacing(Spacing::Compact)))
         );
     }
 
@@ -8208,7 +8192,6 @@ mod tests {
         state.use_settings(
             Settings {
                 view: Some(View::Full),
-                spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
                 bell: Some(Bell::Off),
                 step_titles: None,
@@ -8220,7 +8203,6 @@ mod tests {
         state.take_event(session_started());
 
         assert_eq!(state.view, View::Full);
-        assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.theme, ThemeName::Light);
         assert_eq!((state.bell, state.open_pages), (Bell::Off, OpenPages::Off));
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
@@ -8309,31 +8291,27 @@ mod tests {
     #[test]
     fn enter_on_a_command_that_takes_a_choice_lists_its_choices() {
         let mut state = State::new();
-        typed(&mut state, "/v");
+        typed(&mut state, "/th");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.text(), "/view ");
+        assert_eq!(state.text(), "/theme ");
         let (listed, _) = state.command_list();
         let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
-        assert_eq!(labels, ["summary", "steps", "full"]);
+        assert_eq!(labels, ["auto", "dark", "light", "terminal"]);
 
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Enter));
 
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.theme, ThemeName::Light);
         assert!(state.writing.is_empty());
     }
 
     #[test]
     fn a_command_typed_in_full_runs_with_its_choice() {
         let mut state = State::new();
-        typed(&mut state, "/spacing compact");
+        typed(&mut state, "/bell off");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.spacing, Some(Spacing::Compact));
-
-        typed(&mut state, "/view steps");
-        state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Steps);
+        assert_eq!(state.bell, Bell::Off);
     }
 
     #[test]
@@ -10869,7 +10847,6 @@ mod tests {
         state.sent = vec!["fix the dates".to_owned()];
         state.view = View::Steps;
         state.theme = ThemeName::Light;
-        state.spacing = Some(Spacing::Compact);
         state.bell = Bell::Off;
         state.open_pages = OpenPages::Off;
         state.colour_support = ColourSupport::Sixteen;
@@ -10883,13 +10860,8 @@ mod tests {
 
         assert_eq!(written(&next), "and the time zones");
         assert_eq!(
-            (next.view, next.theme, next.spacing, next.colour_support),
-            (
-                View::Steps,
-                ThemeName::Light,
-                Some(Spacing::Compact),
-                ColourSupport::Sixteen
-            )
+            (next.view, next.theme, next.colour_support),
+            (View::Steps, ThemeName::Light, ColourSupport::Sixteen)
         );
         assert_eq!(
             (next.background, next.glyphs, next.focus, next.clicks),

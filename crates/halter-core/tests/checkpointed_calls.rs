@@ -14,7 +14,10 @@ mod compacting;
 mod on_a_copy;
 #[path = "fixtures/on_a_thread.rs"]
 mod on_a_thread;
+#[path = "fixtures/while_files_grow.rs"]
+mod while_files_grow;
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
@@ -52,6 +55,7 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::on_a_thread::on_a_thread;
+use crate::while_files_grow::while_files_grow;
 
 const SESSION: &str = "example-session";
 
@@ -91,6 +95,9 @@ impl Scratch {
         fs::create_dir_all(path.join("store/answers")).unwrap();
         let scratch = Scratch(path.canonicalize().unwrap());
         fs::write(scratch.path("workspace/state.txt"), "start\n").unwrap();
+        let record = format!("sessions/{SESSION}/record.jsonl");
+        let growing = ["store/jobs", "store/seen", &record].map(|file| scratch.path(file));
+        GROWING.set(growing.to_vec());
         scratch
     }
 
@@ -319,10 +326,16 @@ fn edit(id: &str, old: &str, new: &str) -> Block {
     call(id, "edit", input)
 }
 
-async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), work)
-        .await
-        .expect("it takes less than 3 seconds")
+thread_local! {
+    /// The files that grow while the session of this thread's test works. Each test has a thread to
+    /// itself, and its newest scratch folder holds them.
+    static GROWING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Waits for `work` for as long as the session's store is asked more or its record grows.
+async fn while_it_works<T>(work: impl Future<Output = T>) -> T {
+    let growing = GROWING.with_borrow(Clone::clone);
+    while_files_grow(&growing, work).await
 }
 
 /// A session under test, with the lines it has written so far.
@@ -335,8 +348,7 @@ impl Running {
     /// Reads events up to a line that is `wanted`.
     async fn until(&mut self, wanted: impl Fn(&Entry) -> bool) {
         loop {
-            if let Event::Recorded(line) =
-                within_3_seconds(self.handle.events.recv()).await.unwrap()
+            if let Event::Recorded(line) = while_it_works(self.handle.events.recv()).await.unwrap()
             {
                 self.lines.push(line);
                 if self.lines.last().is_some_and(|line| wanted(&line.entry)) {
@@ -350,7 +362,7 @@ impl Running {
     /// a call may come first.
     async fn until_progress(&mut self) -> SnapshotProgress {
         loop {
-            match within_3_seconds(self.handle.events.recv()).await.unwrap() {
+            match while_it_works(self.handle.events.recv()).await.unwrap() {
                 Event::CheckpointProgress(progress) => return progress,
                 Event::Recorded(line) => self.lines.push(line),
                 Event::MessageDelta { .. }
@@ -372,7 +384,7 @@ impl Running {
     /// Waits until a command has printed something.
     async fn until_output(&mut self) {
         while !matches!(
-            within_3_seconds(self.handle.events.recv()).await.unwrap(),
+            while_it_works(self.handle.events.recv()).await.unwrap(),
             Event::ToolOutput { .. }
         ) {}
     }
@@ -383,13 +395,13 @@ impl Running {
 
     /// Waits for the prompt's end, and returns why it ended and every line.
     async fn end(mut self) -> (EndReason, Vec<Line>) {
-        while let Some(event) = within_3_seconds(self.handle.events.recv()).await {
+        while let Some(event) = while_it_works(self.handle.events.recv()).await {
             if let Event::Recorded(line) = event {
                 self.lines.push(line);
             }
         }
         (
-            within_3_seconds(self.handle.finish()).await.unwrap(),
+            while_it_works(self.handle.finish()).await.unwrap(),
             self.lines,
         )
     }
@@ -816,7 +828,7 @@ async fn a_prompt_whose_time_runs_out_during_a_snapshot_ends_without_the_call() 
     let script = vec![vec![shell("call_1", "echo ran > state.txt")]];
     let running = scratch.start(&clock, script).await;
 
-    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
     let (end, lines) = running.end().await;
 
     assert_eq!(end, EndReason::TimeCap);
@@ -832,7 +844,7 @@ async fn a_snapshot_after_a_call_ends_with_the_prompts_time() {
     let mut running = scratch.start(&clock, script).await;
     running.until_progress().await;
 
-    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
     let (end, lines) = running.end().await;
 
     assert_eq!(end, EndReason::TimeCap);
@@ -857,9 +869,9 @@ async fn a_snapshot_after_a_command_that_ran_out_of_time_has_ten_seconds_more() 
     let mut running = scratch.start(&clock, script).await;
     running.until_output().await;
 
-    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
     running.until_progress().await;
-    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(10))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_secs(10))).await;
     let (end, lines) = running.end().await;
 
     assert_eq!(end, EndReason::TimeCap);
@@ -893,7 +905,7 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
         );
         let script = vec![vec![shell("call_1", "true")]];
         let running = scratch.start_with(&clock(), script, policy).await;
-        within_3_seconds(async {
+        while_it_works(async {
             while scratch.jobs().iter().all(|job| job["job"] != "tidy") {
                 tokio::task::yield_now().await;
             }
@@ -919,8 +931,7 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
 /// it holds.
 async fn told_of_store(session: &mut OpenSessionHandle) -> Result<u64, CheckpointFailure> {
     loop {
-        if let Event::CheckpointStore(told) = within_3_seconds(session.events.recv()).await.unwrap()
-        {
+        if let Event::CheckpointStore(told) = while_it_works(session.events.recv()).await.unwrap() {
             return told.map(|store| store.unwrap().files);
         }
     }
@@ -935,10 +946,10 @@ async fn send(session: &OpenSessionHandle, text: &str) {
 async fn close(mut session: OpenSessionHandle) -> Vec<Event> {
     session.commands.send(Command::Close).await.unwrap();
     let mut events = Vec::new();
-    while let Some(event) = within_3_seconds(session.events.recv()).await {
+    while let Some(event) = while_it_works(session.events.recv()).await {
         events.push(event);
     }
-    within_3_seconds(session.finish()).await.unwrap();
+    while_it_works(session.finish()).await.unwrap();
     events
 }
 
@@ -1009,10 +1020,10 @@ async fn an_open_session_tells_when_a_snapshot_ran_out_of_the_prompts_time() {
     send(&session, "change it").await;
     let events = &mut session.events;
     while !matches!(
-        within_3_seconds(events.recv()).await.unwrap(),
+        while_it_works(events.recv()).await.unwrap(),
         Event::CheckpointProgress(_)
     ) {}
-    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    while_it_works(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
     assert_eq!(
         told_of_store(&mut session).await,
         Err(CheckpointFailure::TimedOut)
@@ -1031,8 +1042,7 @@ async fn a_store_that_cannot_be_looked_at_is_told_of_without_what_it_holds() {
     fs::write(scratch.path("store/no_summary"), "").unwrap();
     let mut session = scratch.open(Vec::new()).await;
     let told = loop {
-        if let Event::CheckpointStore(told) = within_3_seconds(session.events.recv()).await.unwrap()
-        {
+        if let Event::CheckpointStore(told) = while_it_works(session.events.recv()).await.unwrap() {
             break told;
         }
     };
@@ -1166,7 +1176,7 @@ async fn take_over_with(
 
 /// Waits out the time a left command may still have, and returns the lines of the resume.
 async fn end_after_the_wait((clock, running): (ManualClock, Running)) -> Vec<Line> {
-    within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+    while_it_works(clock.advance_through_sleep(UNTIL_GONE)).await;
     let (end, lines) = running.end().await;
     assert_eq!(end, EndReason::Completed);
     lines
@@ -1255,7 +1265,7 @@ async fn a_cut_off_command_is_given_time_to_end_before_its_second_snapshot() {
     running
         .until(|entry| matches!(entry, Entry::SessionResumed { .. }))
         .await;
-    within_3_seconds(async {
+    while_it_works(async {
         // A command that Halter left behind writes once more.
         fs::write(scratch.path("workspace/state.txt"), "its last words\n").unwrap();
         clock.advance_through_sleep(UNTIL_GONE).await;
@@ -1361,11 +1371,11 @@ async fn a_cancel_while_a_cut_off_call_is_closed_ends_the_prompt_with_its_result
         // The store waits for as long as the pipe is open.
         let mut open_pipe = None;
         if held != "wait" {
-            within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+            while_it_works(clock.advance_through_sleep(UNTIL_GONE)).await;
             // The pipe opens once the store reads it.
             let opened =
                 on_a_thread(move || fs::OpenOptions::new().write(true).open(pipe).unwrap());
-            open_pipe = Some(within_3_seconds(opened).await.unwrap());
+            open_pipe = Some(while_it_works(opened).await.unwrap());
         }
         running.cancel().await;
 
@@ -1401,13 +1411,13 @@ async fn closing_a_cut_off_call_has_ten_seconds_when_the_prompts_time_is_over() 
             ..limits()
         };
         let (clock, running) = take_over_with(&scratch, checkpoints, short).await;
-        within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+        while_it_works(clock.advance_through_sleep(UNTIL_GONE)).await;
         // The pipe opens once the store reads it.
         let opened = on_a_thread(move || fs::OpenOptions::new().write(true).open(pipe).unwrap());
-        let open_pipe = within_3_seconds(opened).await.unwrap();
+        let open_pipe = while_it_works(opened).await.unwrap();
         // The ten seconds for the first snapshot began with the wait for the command's end.
         let left = if stuck == "first" { 7 } else { 10 };
-        within_3_seconds(clock.advance_through_sleep(Duration::from_secs(left))).await;
+        while_it_works(clock.advance_through_sleep(Duration::from_secs(left))).await;
 
         let (end, lines) = running.end().await;
 
@@ -1437,7 +1447,7 @@ async fn a_rewind_takes_no_second_snapshot_of_an_edit_that_was_never_made() {
     };
 
     // The clock stands still, so a wait for the call's command to end would never be over.
-    let rewound = within_3_seconds(Box::pin(rewind(stopped, setup, to))).await;
+    let rewound = while_it_works(Box::pin(rewind(stopped, setup, to))).await;
 
     assert!(matches!(
         rewound.unwrap().unwrap().entry,

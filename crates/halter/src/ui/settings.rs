@@ -7,16 +7,14 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
-use crate::ui::layout::{Spacing, View};
+use crate::ui::layout::View;
 use crate::ui::theme::ThemeName;
 
 /// One setting the user chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Setting {
-    /// The view from /view.
+    /// The view, from the settings page.
     View(View),
-    /// The spacing from /spacing.
-    Spacing(Spacing),
     /// The theme from /theme.
     Theme(ThemeName),
     /// The bell from /bell.
@@ -62,8 +60,6 @@ pub(crate) enum StepTitles {
 pub(crate) struct Settings {
     /// The view to open in.
     pub(crate) view: Option<View>,
-    /// The spacing to use whatever the window's size.
-    pub(crate) spacing: Option<Spacing>,
     /// The theme to draw in.
     pub(crate) theme: Option<ThemeName>,
     /// Whether the bell rings.
@@ -98,7 +94,6 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     };
     let older_view = older_view(&table);
     let view = older_view.or_else(|| known("view", &VIEW_NAMES).map(|index| VIEWS[index]));
-    let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
     let step_titles = known("step_titles", &STEP_TITLES_NAMES).map(|index| STEP_TITLES[index]);
@@ -108,7 +103,6 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     (
         Settings {
             view,
-            spacing,
             theme,
             bell,
             step_titles,
@@ -128,7 +122,6 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
     let mut table = read_table(path)?;
     let (key, name) = match setting {
         Setting::View(view) => ("view", view.name()),
-        Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
         Setting::Theme(theme) => ("theme", theme.name()),
         Setting::Bell(bell) => ("bell", bell_name(bell)),
         Setting::StepTitles(titles) => ("step_titles", step_titles_name(titles)),
@@ -143,8 +136,6 @@ const VIEWS: [View; 3] = [View::Summary, View::Steps, View::Full];
 const VIEW_NAMES: [&str; 3] = ["summary", "steps", "full"];
 /// Names that a file can still hold for a view, each with the view that stands in its place now.
 const OLDER_VIEW_NAMES: [(&str, View); 2] = [("folded", View::Summary), ("outline", View::Steps)];
-const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
-const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
 const THEMES: [ThemeName; 4] = [
     ThemeName::Auto,
     ThemeName::Dark,
@@ -187,13 +178,6 @@ pub(crate) fn step_titles_name(titles: StepTitles) -> &'static str {
     match titles {
         StepTitles::Descriptive => STEP_TITLES_NAMES[0],
         StepTitles::FileNames => STEP_TITLES_NAMES[1],
-    }
-}
-
-pub(crate) fn spacing_name(spacing: Spacing) -> &'static str {
-    match spacing {
-        Spacing::Roomy => SPACING_NAMES[0],
-        Spacing::Compact => SPACING_NAMES[1],
     }
 }
 
@@ -265,7 +249,6 @@ mod tests {
         let path = folder.path().join("home").join("ui.toml");
 
         remember(&path, Setting::View(View::Steps)).unwrap();
-        remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
         remember(&path, Setting::View(View::Full)).unwrap();
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
         remember(&path, Setting::Bell(Bell::Off)).unwrap();
@@ -277,7 +260,6 @@ mod tests {
             (
                 Settings {
                     view: Some(View::Full),
-                    spacing: Some(Spacing::Compact),
                     theme: Some(ThemeName::Light),
                     bell: Some(Bell::Off),
                     step_titles: Some(StepTitles::FileNames),
@@ -310,19 +292,23 @@ mod tests {
         let path = folder.path().join("ui.toml");
         fs::write(&path, "colour = \"warm\"\nview = \"full\"\n").unwrap();
 
-        remember(&path, Setting::Spacing(Spacing::Roomy)).unwrap();
+        remember(&path, Setting::Bell(Bell::Off)).unwrap();
 
         let table: Table = fs::read_to_string(&path).unwrap().parse().unwrap();
         assert_eq!(table["colour"].as_str(), Some("warm"));
         assert_eq!(table["view"].as_str(), Some("full"));
-        assert_eq!(table["spacing"].as_str(), Some("roomy"));
+        assert_eq!(table["bell"].as_str(), Some("off"));
     }
 
     #[test]
     fn a_value_halter_does_not_know_is_left_out_and_named() {
         let folder = folder("unknown");
         let path = folder.path().join("ui.toml");
-        fs::write(&path, "view = \"sideways\"\nspacing = \"compact\"\n").unwrap();
+        fs::write(
+            &path,
+            "view = \"sideways\"\nbell = \"off\"\nspacing = \"compact\"\n",
+        )
+        .unwrap();
 
         let (settings, problem) = read(&path);
 
@@ -330,9 +316,8 @@ mod tests {
             settings,
             Settings {
                 view: None,
-                spacing: Some(Spacing::Compact),
                 theme: None,
-                bell: None,
+                bell: Some(Bell::Off),
                 step_titles: None,
                 open_pages: None,
             }
@@ -341,6 +326,10 @@ mod tests {
         assert!(
             problem.contains("view = \"sideways\" is not one of summary, steps, full"),
             "{problem}"
+        );
+        assert!(
+            !problem.contains("spacing"),
+            "other keys are nobody's: {problem}"
         );
     }
 

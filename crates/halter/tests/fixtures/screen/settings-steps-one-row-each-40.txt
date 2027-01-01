@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Steps
+      Full output
+
+      The titles, with one row for
+      each step. Open a step to see
+      ↑ ↓ choose a row
+      return use it from now on
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

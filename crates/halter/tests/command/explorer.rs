@@ -153,7 +153,7 @@ fn no_model_is_offered_an_explorer_without_a_person_or_without_a_sandbox() {
 fn switch_them(halter: &mut OnTerminal, about: &str, then: &str) {
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(12));
+    halter.press(&"\u{1b}[B".repeat(13));
     halter.written.wait_for_a_row(about);
     halter.press("\r");
     halter.written.wait_for_a_row(then);

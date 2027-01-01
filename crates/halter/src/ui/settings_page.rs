@@ -45,12 +45,10 @@ use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
-use crate::ui::layout::{Spacing, View};
+use crate::ui::layout::View;
 use crate::ui::mode_switch::ReadyReviewer;
-use crate::ui::settings::{
-    Bell, OpenPages, StepTitles, bell_name, open_pages_name, spacing_name, step_titles_name,
-};
-use crate::ui::slash_command::{STEP_TITLES, SlashCommand, Then, choices};
+use crate::ui::settings::{Bell, OpenPages, StepTitles, bell_name, open_pages_name};
+use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
@@ -71,6 +69,7 @@ mod server_steps;
 mod servers;
 mod shown_config;
 mod skills;
+mod step_display;
 mod tool_permission;
 mod tool_switch;
 mod web_search;
@@ -116,9 +115,6 @@ const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 
 /// What Esc does to a server that is being reviewed.
 const LEAVE_IT_OFF: &str = "leave it off";
-
-/// The sheet with the choices for who writes the titles. No command has them.
-const STEP_TITLES_SHEET: &str = "step titles";
 
 /// What `e` does.
 const OPEN_THE_FILE: &str = "open policy.toml in your editor";
@@ -406,8 +402,6 @@ pub(crate) struct WaitForModel {
 pub(crate) struct Appearance {
     /// The theme.
     pub(crate) theme: ThemeName,
-    /// The spacing, or none while the window's height decides.
-    pub(crate) spacing: Option<Spacing>,
     /// How much of each step is shown.
     pub(crate) view: View,
     /// Whether the bell rings.
@@ -591,7 +585,9 @@ enum Sheet {
         old_name: String,
         typed: String,
     },
-    /// The three choices of how the screen looks.
+    /// How much of the steps shows, and who writes the titles over them.
+    StepDisplay,
+    /// The theme and the bell.
     Appearance,
     /// The choices of one of them, listed as after this command.
     Look(&'static str),
@@ -720,6 +716,8 @@ enum OnReturn {
         rename: Option<String>,
     },
     Look(SlashCommand),
+    /// The choice that holds already, kept for later sessions too.
+    Keep(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
     /// Nothing, since there is nothing more to choose.
@@ -1084,6 +1082,7 @@ impl SettingsPage {
             | Sheet::KeepDays
             | Sheet::WaitForModel
             | Sheet::Approvals
+            | Sheet::StepDisplay
             | Sheet::Appearance
             | Sheet::Look(_)
             | Sheet::ApiKeys
@@ -1502,7 +1501,7 @@ impl SettingsPage {
                 // A list of choices opens on the one that holds.
                 let current = rows(&sheet, &policy, &self.file, &self.in_force, look)
                     .iter()
-                    .position(|row| matches!(row.then, OnReturn::Stay));
+                    .position(|row| matches!(row.then, OnReturn::Stay | OnReturn::Keep(_)));
                 self.open
                     .push(OpenSheet::new(sheet, current.unwrap_or_default()));
                 self.said = None;
@@ -1542,7 +1541,7 @@ impl SettingsPage {
                 }),
                 None => Asked::ApiKey(api_keys::Ask::Remove { address, name }),
             },
-            Some(OnReturn::Look(command)) => Asked::Look(command),
+            Some(OnReturn::Look(command) | OnReturn::Keep(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
     }
@@ -1575,6 +1574,31 @@ impl SettingsPage {
             _ if self.open.len() == 1 => "close",
             _ => "go back",
         }
+    }
+
+    /// The keys that act on the chosen one of `rows`, each with what it does.
+    fn row_keys(&self, rows: &[Row], names: &KeyNames) -> Vec<KeyHint> {
+        let mut keys = Vec::new();
+        if !rows.is_empty() {
+            keys.push(KeyHint::new("↑ ↓", "choose a row"));
+        }
+        if let Some(row) = rows.get(self.sheet().chosen) {
+            if !matches!(row.then, OnReturn::Stay | OnReturn::Nothing) {
+                keys.push(KeyHint::new(names.send, row.does.clone()));
+            }
+            match &row.removes {
+                Some(Removal::Unreviewed(_)) => {
+                    keys.push(KeyHint::new("x", format!("turn {} off", row.name)));
+                }
+                Some(
+                    Removal::ProjectHost(_) | Removal::SessionHost(_) | Removal::ApiKeyAccount(..),
+                ) => {
+                    keys.push(KeyHint::new("x", "remove it"));
+                }
+                None => {}
+            }
+        }
+        keys
     }
 
     /// The keys that act on the sheet in sight, each with what it does.
@@ -1625,26 +1649,7 @@ impl SettingsPage {
             ];
         }
         let rows = self.rows(look);
-        let mut keys = Vec::new();
-        if !rows.is_empty() {
-            keys.push(KeyHint::new("↑ ↓", "choose a row"));
-        }
-        if let Some(row) = rows.get(self.sheet().chosen) {
-            if !matches!(row.then, OnReturn::Stay | OnReturn::Nothing) {
-                keys.push(KeyHint::new(names.send, row.does.clone()));
-            }
-            match &row.removes {
-                Some(Removal::Unreviewed(_)) => {
-                    keys.push(KeyHint::new("x", format!("turn {} off", row.name)));
-                }
-                Some(
-                    Removal::ProjectHost(_) | Removal::SessionHost(_) | Removal::ApiKeyAccount(..),
-                ) => {
-                    keys.push(KeyHint::new("x", "remove it"));
-                }
-                None => {}
-            }
-        }
+        let mut keys = self.row_keys(&rows, names);
         match &self.sheet().sheet {
             Sheet::OfferingServer(server) => {
                 if server_steps::approved(server, &self.file.servers).is_some() {
@@ -1670,7 +1675,8 @@ impl SettingsPage {
         }
         if !matches!(
             self.sheet().sheet,
-            Sheet::Appearance
+            Sheet::StepDisplay
+                | Sheet::Appearance
                 | Sheet::Look(_)
                 | Sheet::ApiKeys
                 | Sheet::ApiKeysProvider(_)
@@ -1744,6 +1750,10 @@ impl SettingsPage {
         }
         if let Some(lines) = self.account_form_lines(width, room, theme) {
             return lines;
+        }
+        if sheet.sheet == Sheet::StepDisplay {
+            let said = self.said.as_deref();
+            return step_display::lines(look, sheet.chosen, said, width, theme);
         }
         let tables = tables(&sheet.sheet, policy, &self.file, &self.in_force, look);
         let mut lines = vec![sheet.sheet.heading(theme), Line::default()];
@@ -1905,35 +1915,47 @@ fn push_tables(
     width: usize,
     theme: &Theme,
 ) -> usize {
-    let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
     let starts = column_starts(tables);
     let mut chosen_line = lines.len();
-    let mut index = 0;
+    let mut before = 0;
     for (place, table) in tables.iter().enumerate() {
         if place > 0 {
             lines.push(Line::default());
-        }
-        if !table.headings.is_empty() {
-            if place > 0 {
+            if !table.headings.is_empty() {
                 lines.push(Line::default());
             }
-            lines.push(cells(
-                table.headings.iter().copied(),
-                &starts,
-                room,
-                theme.faint,
-                theme.faint,
-            ));
         }
-        for row in &table.rows {
-            let line = cells(row.cells(), &starts, room, theme.text, theme.quiet);
-            if index == chosen {
-                chosen_line = lines.len();
-                lines.push(marked(line, width, theme));
-            } else {
-                lines.push(line);
-            }
-            index += 1;
+        let chosen = chosen.checked_sub(before);
+        let line = push_table(lines, table, chosen, &starts, width, theme);
+        chosen_line = line.unwrap_or(chosen_line);
+        before += table.rows.len();
+    }
+    chosen_line
+}
+
+/// Puts `table` under `lines`, with its columns at `starts`, and gives back which line its row `chosen`
+/// is on, if it has that one.
+fn push_table(
+    lines: &mut Vec<Line<'static>>,
+    table: &Table,
+    chosen: Option<usize>,
+    starts: &[usize],
+    width: usize,
+    theme: &Theme,
+) -> Option<usize> {
+    let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    if !table.headings.is_empty() {
+        let headings = table.headings.iter().copied();
+        lines.push(cells(headings, starts, room, theme.faint, theme.faint));
+    }
+    let mut chosen_line = None;
+    for (index, row) in table.rows.iter().enumerate() {
+        let line = cells(row.cells(), starts, room, theme.text, theme.quiet);
+        if chosen == Some(index) {
+            chosen_line = Some(lines.len());
+            lines.push(marked(line, width, theme));
+        } else {
+            lines.push(line);
         }
     }
     chosen_line
@@ -2057,13 +2079,11 @@ impl Sheet {
             Sheet::KeepDays => "How long to keep checkpoints",
             Sheet::WaitForModel => "How long to wait for a model",
             Sheet::Approvals => "Approvals",
+            Sheet::StepDisplay => "Step display",
             Sheet::Appearance => "Appearance",
             Sheet::Look("/theme") => "Theme",
-            Sheet::Look("/spacing") => "Spacing",
-            Sheet::Look("/bell") => "Bell",
-            Sheet::Look(STEP_TITLES_SHEET) => "Step titles",
             Sheet::Look("/open-pages") => "Open pages in the browser",
-            Sheet::Look(_) => "View",
+            Sheet::Look(_) => "Bell",
             Sheet::ApiKeys => "API keys",
             Sheet::ApiKeysProvider(name) => return format!("API keys / {name}"),
             Sheet::ApiKeysAdd => "Add a key",
@@ -2178,6 +2198,7 @@ fn tables(
             ["Who answers", "policy.toml"],
             approval_rows(policy, in_force),
         )],
+        Sheet::StepDisplay => step_display::tables(look).into(),
         Sheet::Appearance => vec![table(["Setting", "Now"], appearance_rows(look))],
         Sheet::Look(command) => vec![table(["Choice", "What it does"], look_rows(command, look))],
         Sheet::OfferingServer(server) => {
@@ -2228,11 +2249,6 @@ fn settings_rows(
     in_force: &InForce,
     look: Appearance,
 ) -> Vec<Row> {
-    let spacing = look
-        .spacing
-        .map_or("spacing by window height".to_owned(), |spacing| {
-            format!("{} spacing", spacing_name(spacing))
-        });
     let mut rows = vec![
         web_search::settings_row(policy, file.search_problem.as_ref(), in_force),
         note_proposals(policy.extensions.notes.propose, in_force).settings_row(policy, in_force),
@@ -2259,13 +2275,16 @@ fn settings_rows(
             removes: None,
         },
         api_keys::settings_row(&in_force.key_providers, in_force),
+        step_display::settings_row(look),
         Row {
             name: "Appearance".to_owned(),
-            value: format!("{} theme, {spacing}", capitalized(look.theme.name())),
+            value: format!(
+                "{} theme, bell {}",
+                capitalized(look.theme.name()),
+                bell_name(look.bell)
+            ),
             about: vec![
-                "The theme, the spacing, how much of each step you see and the bell. /theme, \
-                 /spacing, /view and /bell change the same settings."
-                    .to_owned(),
+                "The theme and the bell. /theme and /bell change the same settings.".to_owned(),
             ],
             does: "open appearance".to_owned(),
             then: OnReturn::Open(Sheet::Appearance),
@@ -2491,36 +2510,12 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
         more: Vec::new(),
         removes: None,
     };
-    let spacing = look
-        .spacing
-        .map_or("By window height".to_owned(), |spacing| {
-            capitalized(spacing_name(spacing))
-        });
     vec![
         row(
             "Theme",
             capitalized(look.theme.name()),
             "The colours of the screen.",
             "/theme",
-        ),
-        row(
-            "Spacing",
-            spacing,
-            "Whether empty rows part the steps.",
-            "/spacing",
-        ),
-        row(
-            "View",
-            capitalized(look.view.name()),
-            "How much of each step the conversation shows.",
-            "/view",
-        ),
-        row(
-            "Step titles",
-            capitalized(step_titles_name(look.step_titles)),
-            "Who writes the title of each part of the work. A model on this machine or your own \
-             network is never asked for one, since it runs one call at a time.",
-            STEP_TITLES_SHEET,
         ),
         Row {
             does: "choose whether the bell rings".to_owned(),
@@ -2545,24 +2540,17 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
     ]
 }
 
-/// The choices that stand after a command such as `/theme`, or those for who writes the titles.
+/// The choices that stand after a command such as `/theme`.
 fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
-    let choices = match command {
-        STEP_TITLES_SHEET => STEP_TITLES.to_vec(),
-        command => choices(&format!("{command} "), &[]),
-    };
-    choices
+    choices(&format!("{command} "), &[])
         .into_iter()
         .filter_map(|choice| {
             let Then::Run(run) = choice.then else {
                 return None;
             };
             let holds = run == SlashCommand::Theme(look.theme)
-                || run == SlashCommand::View(look.view)
                 || run == SlashCommand::Bell(look.bell)
-                || run == SlashCommand::StepTitles(look.step_titles)
-                || run == SlashCommand::OpenPages(look.open_pages)
-                || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
+                || run == SlashCommand::OpenPages(look.open_pages);
             Some(Row {
                 name: capitalized(&choice.label),
                 value: capitalized(&choice.about),
@@ -3052,7 +3040,6 @@ pub(crate) mod tests {
 
     pub(crate) const LOOK: Appearance = Appearance {
         theme: ThemeName::Dark,
-        spacing: None,
         view: View::Summary,
         bell: Bell::On,
         step_titles: StepTitles::Descriptive,
@@ -3097,7 +3084,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn text(page: &SettingsPage) -> String {
-        let PageLines { lines, .. } = page.lines(LOOK, 100, &DARK);
+        text_with(page, LOOK)
+    }
+
+    fn text_with(page: &SettingsPage, look: Appearance) -> String {
+        let PageLines { lines, .. } = page.lines(look, 100, &DARK);
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
     }
@@ -3450,26 +3441,20 @@ pub(crate) mod tests {
 
     #[test]
     fn the_look_that_holds_is_marked_in_each_list_and_return_on_it_changes_nothing() {
-        let compact = Appearance {
-            spacing: Some(Spacing::Compact),
-            view: View::Full,
+        let quiet = Appearance {
             bell: Bell::Off,
-            step_titles: StepTitles::FileNames,
             open_pages: OpenPages::Off,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
         for (row, above) in [
             (0, SlashCommand::Theme(ThemeName::Auto)),
-            (1, SlashCommand::Spacing(Spacing::Roomy)),
-            (2, SlashCommand::View(View::Steps)),
-            (3, SlashCommand::StepTitles(StepTitles::Descriptive)),
-            (4, SlashCommand::Bell(Bell::On)),
-            (5, SlashCommand::OpenPages(OpenPages::On)),
+            (1, SlashCommand::Bell(Bell::On)),
+            (2, SlashCommand::OpenPages(OpenPages::On)),
         ] {
             let mut page = SettingsPage::new(file(""), in_force());
             choose_row(&mut page, "Appearance");
-            let mut press = |code| page.take_key(code, compact);
+            let mut press = |code| page.take_key(code, quiet);
             press(RETURN);
             for _ in 0..row {
                 press(DOWN);
@@ -3478,6 +3463,56 @@ pub(crate) mod tests {
             assert_eq!(press(RETURN), Asked::Nothing, "{above:?}");
             press(KeyCode::Up);
             assert_eq!(press(RETURN), Asked::Look(above));
+        }
+    }
+
+    #[test]
+    fn the_step_display_marks_what_holds_and_return_uses_a_choice() {
+        let look = Appearance {
+            view: View::Steps,
+            step_titles: StepTitles::FileNames,
+            ..LOOK
+        };
+        let mut page = SettingsPage::new(file(""), in_force());
+        choose_row(&mut page, "Step display");
+        let mut press = |code| page.take_key(code, look);
+        // The sheet opens on the detail level that holds, the second one.
+        press(RETURN);
+        press(KeyCode::Up);
+        let asked = [(); 5].map(|()| {
+            let asked = press(RETURN);
+            press(DOWN);
+            asked
+        });
+        assert_eq!(
+            asked,
+            [
+                Asked::Look(SlashCommand::View(View::Summary)),
+                // A key can have chosen it for this session only.
+                Asked::Look(SlashCommand::View(View::Steps)),
+                Asked::Look(SlashCommand::View(View::Full)),
+                Asked::Look(SlashCommand::StepTitles(StepTitles::Descriptive)),
+                Asked::Nothing,
+            ]
+        );
+        let shown = text_with(&page, look);
+        let marked = shown
+            .lines()
+            .filter(|line| line.trim_end().ends_with("current"));
+        let marked: Vec<_> = marked
+            .filter_map(|line| line.trim_start_matches([' ', '❯']).split("  ").next())
+            .collect();
+        assert_eq!(marked, ["Steps", "File names"]);
+    }
+
+    #[test]
+    fn the_step_display_tells_where_its_first_row_is_and_ends_with_words() {
+        for chosen in 0..5 {
+            let page = step_display::lines(LOOK, chosen, None, 80, &DARK);
+            let first = page.lines[page.first_row].to_string();
+            assert!(first.contains("Summary"), "{chosen}: {first}");
+            let last = page.lines.last().unwrap().to_string();
+            assert!(!last.trim().is_empty(), "{chosen}");
         }
     }
 

@@ -6,9 +6,9 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       API keys        None
-      Appearance      Auto theme, spacing by window height
+      Step display    Summary, descriptive titles
+      Appearance      Auto theme, bell on
       Model outages   Wait 1h
-      Local only      Off
       …
 
       Lets the model propose notes about the project. You keep or discard

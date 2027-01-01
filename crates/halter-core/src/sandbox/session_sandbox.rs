@@ -733,11 +733,11 @@ impl SessionSandbox {
         )
     }
 
-    /// The folder to ask the user about after a command could not write `file`, or none when it is
-    /// never opened. It looks at the disk, which may be slow or gone.
-    pub(crate) fn folder_to_open(&self, file: &Path) -> Option<PathBuf> {
+    /// The folders to ask the user about after a command could not write `files`, each once and without
+    /// those that are never opened. It looks at the disk, which may be slow or gone.
+    pub(crate) fn folders_to_open(&self, files: &[PathBuf]) -> Vec<PathBuf> {
         let closed = self.rules_with_none_opened();
-        self.user_folders().to_open_for(file, &closed)
+        self.user_folders().to_open_for_all(files, &closed)
     }
 
     /// The rules as they are when the user opened no folder.
@@ -773,11 +773,8 @@ impl SessionSandbox {
         let is_there = |folder: &&PathBuf| {
             folder.is_dir() && folder.canonicalize().is_ok_and(|at| at == **folder)
         };
-        let usable = folders
-            .iter()
-            .filter(is_there)
-            .filter(|folder| places.can_open(folder, &closed));
-        let opened: Vec<PathBuf> = usable.cloned().collect();
+        let there = folders.iter().filter(is_there).cloned().collect();
+        let opened = places.that_can_open(there, &closed);
         let rules = opened
             .iter()
             .fold(closed, |rules, folder| rules.opening(folder));
@@ -1286,10 +1283,10 @@ mod tests {
         };
         let access = WorkspaceAccess::Writable;
         let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
-        let offered =
-            ["builds/note", "Desktop/note"].map(|file| sandbox.folder_to_open(&home.join(file)));
+        let files = ["builds/note", "Desktop/note", "Desktop/plan"].map(|file| home.join(file));
+        let offered = sandbox.folders_to_open(&files);
         std::fs::remove_dir_all(&home).unwrap();
-        assert_eq!(offered, [None, Some(home.join("Desktop"))]);
+        assert_eq!(offered, [home.join("Desktop")]);
     }
 
     #[test]

@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::helpers::{asks, helper_results, with_role};
 use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
 use crate::nested_git::with_a_server;
-use crate::support::{while_it_goes_on, within_3_seconds};
+use crate::support::while_it_goes_on;
 
 type Reply = Result<ModelReply, ModelFailure>;
 
@@ -73,7 +73,8 @@ fn write_to(scratch: &Scratch, path: &str) -> String {
 }
 
 /// Sends a message and answers each question about a folder with what `answer` returns for it, until
-/// the prompt has ended. Returns the folders asked about, as they lie in the home folder.
+/// the prompt has ended. Returns the folders asked about, as they lie in the home folder. It waits for
+/// as long as the [`while_it_goes_on`] around each test does.
 async fn prompt(
     scratch: &Scratch,
     session: &mut OpenSessionHandle,
@@ -82,7 +83,7 @@ async fn prompt(
     send(session, Command::Message("go on".to_owned())).await;
     let mut asked = Vec::new();
     loop {
-        let event = within_3_seconds(session.events.recv()).await;
+        let event = session.events.recv().await;
         let Some(Event::Recorded(Line { entry, .. })) = event else {
             assert!(event.is_some(), "the session goes on");
             continue;
@@ -511,7 +512,7 @@ async fn with_checkpoints_by(
         &settings,
         &setup.clock,
     ));
-    let store = within_3_seconds(opened).await.expect("the store opens");
+    let store = opened.await.expect("the store opens");
     setup.checkpoints = CheckpointSetup::On(Box::new(store));
     setup
 }
@@ -623,7 +624,7 @@ async fn a_stop_while_a_new_folder_is_looked_at_has_it_looked_at_again() {
         let look = Duration::from_secs(10);
         send(&session, Command::Message("go on".to_owned())).await;
         loop {
-            let event = within_3_seconds(session.events.recv()).await;
+            let event = session.events.recv().await;
             let Some(Event::Recorded(Line { entry, .. })) = event else {
                 assert!(event.is_some(), "the session goes on");
                 continue;
