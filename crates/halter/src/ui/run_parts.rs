@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use halter_core::attached_files::own_words;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{Entry, Line, ToolStatus};
@@ -13,10 +14,17 @@ use halter_core::part_titles::{TitledPart, parts_by_titles};
 use halter_core::parts::{
     PartFacts, PartSnapshots, changed_by_command, part_facts, parts_by_checks,
 };
+use halter_core::rewind::checkbox_file::{
+    CheckboxFile, ItemAtTheEnd, ItemsAtTheEnd, NamedFiles, TestsAtTick, Tick, named_files,
+    tests_at_tick,
+};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges};
 use halter_core::steps::{Step, Steps};
 
-use crate::ui::end_block::{ResultCommand, ResultFile, ResultLast, WorkResult};
+use crate::ui::end_block::{
+    ResultCommand, ResultFile, ResultItem, ResultItems, ResultLast, ResultList, ResultTick,
+    WorkResult,
+};
 use crate::ui::part_title::{Done, one_row, title_words};
 use crate::ui::read_rows::{ShownReads, reads_among};
 use crate::ui::settings::StepTitles;
@@ -30,7 +38,7 @@ pub(crate) struct RunParts {
     prompts: Vec<WorkOnPrompt>,
     /// How many lines of the branch have been read.
     read: usize,
-    /// Whether the files of a part or a step are being read.
+    /// Whether the files of a part, a step or a prompt are being read.
     is_reading: bool,
     /// What is known of the files that commands changed, by the `seq` of their steps.
     changed: BTreeMap<u64, ChangedByStep>,
@@ -50,12 +58,24 @@ enum ChangedByStep {
 struct WorkOnPrompt {
     /// The `seq` of the line it starts with.
     prompt: u64,
+    /// What the user asked.
+    message: String,
     steps: Steps,
     parts: Vec<Part>,
     /// Whether the prompt has ended.
     is_over: bool,
     /// All of its steps as one part, once it has ended.
     whole: Option<Part>,
+    list: List,
+}
+
+/// What is known of the file with checkboxes that the message of a prompt names.
+#[derive(Debug)]
+enum List {
+    /// So many reads of it have failed.
+    NotRead { failed: usize },
+    /// This, or none when it names none or nobody can tell.
+    Read(Option<CheckboxFile>),
 }
 
 /// What the screen shows of the work on all prompts.
@@ -126,6 +146,14 @@ pub(crate) struct FilesOfStep {
     step: u64,
     /// The snapshots to compare.
     pub(crate) snapshots: PartSnapshots,
+}
+
+/// Where to look for the checkboxes of the prompt that starts with the line `prompt`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListOfPrompt {
+    prompt: u64,
+    /// The files that can have them.
+    pub(crate) files: NamedFiles,
 }
 
 /// A part as the screen shows it.
@@ -220,13 +248,15 @@ impl RunParts {
             work.steps.read_on(path);
         }
         for (at, line) in path.iter().enumerate().skip(self.read) {
-            if let Entry::PromptStarted { .. } = line.entry {
+            if let Entry::PromptStarted { text, .. } = &line.entry {
                 self.prompts.push(WorkOnPrompt {
                     prompt: line.seq,
+                    message: own_words(text).to_owned(),
                     steps: Steps::of_prompt(path, at),
                     parts: Vec::new(),
                     is_over: false,
                     whole: None,
+                    list: List::NotRead { failed: 0 },
                 });
             }
             if let (Entry::PromptEnded { .. }, Some(work)) = (&line.entry, self.prompts.last_mut())
@@ -347,6 +377,55 @@ impl RunParts {
         Some((step, files))
     }
 
+    /// The next prompt whose file with checkboxes is to be read, once its work is over, the newest first.
+    /// None while others are being read and once all are known. The answer goes to `list_read`.
+    pub(crate) fn list_to_read(&mut self) -> Option<ListOfPrompt> {
+        if self.is_reading {
+            return None;
+        }
+        let asks = self.prompts.iter_mut().rev().find_map(|work| {
+            if !work.is_over || matches!(work.list, List::Read(_)) {
+                return None;
+            }
+            let Some(files) = named_files(&work.message, &work.steps) else {
+                work.list = List::Read(None);
+                return None;
+            };
+            Some(ListOfPrompt {
+                prompt: work.prompt,
+                files,
+            })
+        })?;
+        self.is_reading = true;
+        Some(asks)
+    }
+
+    /// Takes in what came of reading the file with the checkboxes `of` a prompt. After a read that failed
+    /// it is asked for again, a few times at most, and then nothing is said of it.
+    pub(crate) fn list_read(
+        &mut self,
+        of: &ListOfPrompt,
+        read: Result<Option<CheckboxFile>, CheckpointFailure>,
+    ) {
+        self.is_reading = false;
+        let Some(work) = self
+            .prompts
+            .iter_mut()
+            .find(|work| work.prompt == of.prompt)
+        else {
+            return;
+        };
+        let failed = match work.list {
+            List::NotRead { failed } => failed + 1,
+            List::Read(_) => 1,
+        };
+        work.list = match read {
+            Ok(list) => List::Read(list),
+            Err(_) if failed < MOST_READS => List::NotRead { failed },
+            Err(_) => List::Read(None),
+        };
+    }
+
     /// The parts whose first step starts with the line `first_step`: one of the parts of a prompt, and
     /// all of its steps when that is the first one.
     fn starting_with(&mut self, first_step: u64) -> impl Iterator<Item = &mut Part> {
@@ -425,7 +504,11 @@ impl RunParts {
                 // The runs of the check after the answer are in sight right above.
                 let told = places.iter().take_while(|place| **place < start).count();
                 let items = places.iter().map(|&place| &items[place]);
-                whole.result(&work.steps, items, told)
+                let list = match &work.list {
+                    List::Read(list) => list.as_ref(),
+                    List::NotRead { .. } => None,
+                };
+                whole.result(&work.steps, items, told, list)
             });
             shown
                 .results
@@ -629,18 +712,21 @@ impl Part {
 
     /// What came of the whole work on a prompt, which is this part with all of its `steps` and their
     /// `items`, or none when it changed nothing and nothing failed. It tells of the commands of the
-    /// first `told` steps.
+    /// first `told` steps, and of the checkboxes in `list` when the prompt has one.
     fn result<'a>(
         &self,
         steps: &Steps,
         items: impl Iterator<Item = &'a Item>,
         told: usize,
+        list: Option<&CheckboxFile>,
     ) -> Option<WorkResult> {
         let all = steps.all();
         let mut changes = self.changes(all, items);
         changes.may_be_more |= self.waits_for_its_files(all);
         let has_changed = !changes.files.is_empty() || changes.more > 0 || changes.may_be_more;
-        let last = last_command(steps).filter(|_| has_changed);
+        let nothing = BTreeSet::new();
+        let only_list = list.map_or(&nothing, |list| &list.only_changed_by);
+        let final_command = last_command(steps, only_list).filter(|_| has_changed);
         let command = |at: usize| ResultCommand {
             command: steps.label_of(&all[at]).unwrap_or_default(),
             result: all[at].result,
@@ -648,19 +734,52 @@ impl Part {
         let not_passed = self.facts.not_passed.iter();
         let not_passed: Vec<_> = not_passed
             .filter(|failure| !failure.fails_again && failure.step < told)
-            .filter(|failure| last != Some(LastCommand::Ran(failure.step)))
+            .filter(|failure| final_command != Some(LastCommand::Ran(failure.step)))
             .map(|failure| command(failure.step))
             .collect();
-        (has_changed || !not_passed.is_empty()).then(|| WorkResult {
+        let list = list.map(|list| shown_list(list, steps));
+        // What changed only in files that the project ignores is not counted as a change.
+        let has_news = list.as_ref().is_some_and(ResultList::has_news);
+        (has_changed || has_news || !not_passed.is_empty()).then(|| WorkResult {
             changed: changes.files,
             more_changed: changes.more,
             may_be_more: changes.may_be_more,
+            list,
             not_passed,
-            last_command: last.and_then(|last| match last {
+            last_command: final_command.and_then(|last| match last {
                 LastCommand::Ran(at) => (at < told).then(|| ResultLast::Ran(command(at))),
                 LastCommand::NoneAfterTheChange => Some(ResultLast::NoneAfterTheChange),
             }),
         })
+    }
+}
+
+/// What became of the checkboxes in `list`, with the tests that `steps` ran before each tick.
+fn shown_list(list: &CheckboxFile, steps: &Steps) -> ResultList {
+    let shown = |item: &ItemAtTheEnd| ResultItem {
+        text: item.text.clone(),
+        tick: match item.tick {
+            Tick::Open => ResultTick::Open,
+            Tick::FromBefore => ResultTick::FromBefore,
+            Tick::SetOutside => ResultTick::SetOutside,
+            Tick::SetBy(step) => match tests_at_tick(steps, step, &list.only_changed_by) {
+                TestsAtTick::Ran(tests) => ResultTick::SetAfterTests {
+                    step,
+                    result: steps.all()[tests].result,
+                },
+                TestsAtTick::NoneAfterTheChange => ResultTick::SetWithoutTests { step },
+            },
+        },
+    };
+    let items = match &list.items {
+        ItemsAtTheEnd::Read(items) => ResultItems::Read(items.iter().map(shown).collect()),
+        ItemsAtTheEnd::Gone => ResultItems::Gone,
+        ItemsAtTheEnd::NotReadable => ResultItems::NotReadable,
+    };
+    ResultList {
+        path: list.path.clone(),
+        items,
+        fewer: list.fewer,
     }
 }
 
@@ -759,6 +878,7 @@ fn most_changed_first(files: &[ChangedFile]) -> Vec<ResultFile> {
 mod tests {
     use std::path::Path;
 
+    use halter_core::attached_files::{Attached, with_attached};
     use halter_core::rewind::part_changes::ChangedLines;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::text::Line as Row;
@@ -1307,6 +1427,160 @@ mod tests {
                 "Last command make docs ✗ exit code 2",
             ]
         );
+    }
+
+    /// The prompt whose list is asked for, once its files are known.
+    fn asked_of_list(state: &mut State) -> Option<ListOfPrompt> {
+        loop {
+            match state.due() {
+                Some(Action::ReadPart(files)) => {
+                    state.part_read(&files, &Ok(Some(changed(&[("a.py", Some((1, 0)))]))));
+                }
+                Some(Action::ReadList(list)) => return Some(list),
+                None => return None,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A session asked to work through a list, whose tests passed before its last step ticked an item.
+    fn worked_through_a_list() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "work through todo.md"));
+        run(&mut state, "python3 make.py", "", 0, Some(["s1", "s2"]));
+        run(
+            &mut state,
+            "pytest",
+            "3 passed in 1s",
+            0,
+            Some(["s2", "s2"]),
+        );
+        run(&mut state, "./tick.sh", "", 0, Some(["s2", "s3"]));
+        state
+    }
+
+    fn list_of(ticks: &[(&str, Tick)]) -> CheckboxFile {
+        let items = ticks.iter().map(|(text, tick)| ItemAtTheEnd {
+            text: (*text).to_owned(),
+            tick: *tick,
+        });
+        CheckboxFile {
+            path: "todo.md".to_owned(),
+            items: ItemsAtTheEnd::Read(items.collect()),
+            fewer: 0,
+            only_changed_by: BTreeSet::from([2]),
+        }
+    }
+
+    #[test]
+    fn a_list_that_the_prompt_names_is_read_once_the_work_is_over_and_shown_at_its_end() {
+        let mut state = worked_through_a_list();
+        assert_eq!(asked_of_list(&mut state), None, "the work goes on");
+        end(&mut state);
+        let of = asked_of_list(&mut state).unwrap();
+        assert_eq!(asked_of_list(&mut state), None, "one at a time");
+        assert_eq!(
+            end_rows(&state).last().unwrap(),
+            "Last command None ran after the last change."
+        );
+
+        let list = list_of(&[
+            ("Write", Tick::SetBy(2)),
+            ("Make", Tick::SetBy(0)),
+            ("Read", Tick::FromBefore),
+            ("Wait", Tick::SetOutside),
+            ("Ship", Tick::Open),
+        ]);
+        state.list_read(&of, Ok(Some(list)));
+
+        assert_eq!(
+            end_rows(&state),
+            [
+                "Changed a.py +1 −0",
+                "todo.md [x] Write when ticked: 3 passed",
+                "[x] Make no test run after the last change",
+                "[x] Read ticked before this prompt",
+                "[x] Wait ticked outside the steps",
+                "[ ] Ship open",
+                "Last command pytest 3 passed",
+            ]
+        );
+        assert_eq!(asked_of_list(&mut state), None, "it is known");
+    }
+
+    #[test]
+    fn a_list_shows_at_the_end_when_the_work_changed_only_that_and_the_project_ignores_it() {
+        for (list, shows) in [
+            (
+                list_of(&[("Write", Tick::SetBy(0)), ("Ship", Tick::Open)]),
+                true,
+            ),
+            (
+                list_of(&[("Write", Tick::FromBefore), ("Ship", Tick::Open)]),
+                false,
+            ),
+            (
+                CheckboxFile {
+                    fewer: 1,
+                    ..list_of(&[("Ship", Tick::Open)])
+                },
+                true,
+            ),
+            (
+                CheckboxFile {
+                    items: ItemsAtTheEnd::Gone,
+                    ..list_of(&[])
+                },
+                true,
+            ),
+        ] {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(prompt_started(1, "00:00.000", "tick off todo.md"));
+            run(&mut state, "./tick.sh", "", 0, Some(["s1", "s2"]));
+            end(&mut state);
+            loop {
+                match state.due() {
+                    Some(Action::ReadPart(files)) => {
+                        state.part_read(&files, &Ok(Some(PartChanges::default())));
+                    }
+                    Some(Action::ReadList(of)) => state.list_read(&of, Ok(Some(list.clone()))),
+                    None => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+            let rows = end_rows(&state).join("\n");
+            assert_eq!(rows.contains("todo.md"), shows, "{list:?}\n{rows}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_only_an_attachment_names_is_no_list_of_the_work() {
+        let attached = Attached {
+            name: "guide.pdf".to_owned(),
+            uri: "file:///home/mia/guide.pdf".to_owned(),
+            text: Some("Work through todo.md first.".to_owned()),
+        };
+        let message = with_attached("fix the dates", &[attached]);
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", &message));
+        run(&mut state, "./tick.sh", "", 0, Some(["s1", "s2"]));
+        end(&mut state);
+        assert_eq!(asked_of_list(&mut state), None);
+    }
+
+    #[test]
+    fn a_failed_read_of_a_list_is_tried_again_a_few_times() {
+        let mut state = worked_through_a_list();
+        end(&mut state);
+        for _ in 0..MOST_READS {
+            let of = asked_of_list(&mut state).unwrap();
+            state.list_read(&of, Err(CheckpointFailure::TimedOut));
+        }
+        assert_eq!(asked_of_list(&mut state), None);
+        assert!(!end_rows(&state).join("").contains("todo.md"));
     }
 
     #[test]

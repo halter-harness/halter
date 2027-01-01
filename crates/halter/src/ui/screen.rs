@@ -2242,6 +2242,8 @@ pub(crate) mod tests {
     use halter_core::receipt::{
         LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
     };
+    use halter_core::rewind::checkbox_file::{CheckboxFile, ItemAtTheEnd, ItemsAtTheEnd, Tick};
+    use halter_core::rewind::part_changes::{ChangedFile, ChangedLines, PartChanges};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use halter_core::shown_page::PageKind;
@@ -4206,6 +4208,85 @@ pub(crate) mod tests {
             state.view = View::Steps;
             let steps = drawn(&mut state, width, height, "00:30.000");
             assert_fixture(&format!("parts-steps-{width}"), &steps);
+        }
+    }
+
+    /// A prompt that is over and worked through the list in `todo.md`. Its tests failed before one step
+    /// ticked two items.
+    fn list_worked_through() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "work through todo.md"));
+        let tests = "python3 -m pytest -q";
+        for (seq, command, snapshots, code, printed) in [
+            (2, "./scripts/blocks.sh", ["s1", "s2"], 0, ""),
+            (4, tests, ["s2", "s2"], 0, "31 passed in 2.40s"),
+            (6, "./scripts/progress.sh", ["s2", "s3"], 0, ""),
+            (8, tests, ["s3", "s3"], 1, "1 failed, 32 passed in 2.50s"),
+            (10, "./scripts/tick.sh 1 2", ["s3", "s4"], 0, ""),
+            (12, "mypy src", ["s4", "s4"], 0, "Success: no issues found"),
+        ] {
+            let call = format!("call-{seq}");
+            let started = json!({
+                "call_id": call, "name": "shell", "input": {"command": command},
+                "before_sha256": null, "after_sha256": null, "workspace_before": snapshots[0]
+            });
+            state.take_event(line(seq, "00:01.000", "tool_call_started", started));
+            let output = format!("exit code {code}\n{printed}\n");
+            let finished = json!({
+                "call_id": call, "status": "completed", "output": output, "exit_code": code,
+                "duration_ms": 200, "bytes_left_out": 0, "workspace_after": snapshots[1]
+            });
+            state.take_event(line(seq + 1, "00:02.000", "tool_call_finished", finished));
+        }
+        let answer = "The first two items are done. The other three are still open.";
+        state.take_event(reply(14, "00:26.000", answer, 0));
+        state.take_event(prompt_ended(15, "00:26.000"));
+        state
+    }
+
+    #[test]
+    fn a_list_that_was_worked_through_shows_each_item_at_the_end() {
+        let file = |path: &str, added, removed| ChangedFile {
+            path: path.to_owned(),
+            lines: Some(ChangedLines { added, removed }),
+        };
+        let changes = PartChanges {
+            files: vec![
+                file("src/importer.py", 22, 9),
+                file("src/progress.py", 31, 0),
+                file("todo.md", 2, 2),
+            ],
+            ..PartChanges::default()
+        };
+        let items = [
+            ("Read large files in blocks of 64 KB", Tick::SetBy(4)),
+            ("Show progress during an import", Tick::SetBy(4)),
+            ("Refuse a file with a bad header", Tick::Open),
+            ("Add the new flags to the README", Tick::Open),
+            ("Raise the version to 1.4", Tick::FromBefore),
+        ];
+        let items = items.map(|(text, tick)| ItemAtTheEnd {
+            text: text.to_owned(),
+            tick,
+        });
+        let list = CheckboxFile {
+            path: "todo.md".to_owned(),
+            items: ItemsAtTheEnd::Read(items.into()),
+            fewer: 0,
+            only_changed_by: [4].into(),
+        };
+        for (width, height) in SIZES {
+            let mut state = list_worked_through();
+            while let Some(action) = state.due() {
+                match action {
+                    Action::ReadPart(of) => state.part_read(&of, &Ok(Some(changes.clone()))),
+                    Action::ReadList(of) => state.list_read(&of, Ok(Some(list.clone()))),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let shown = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("list-at-the-end-{width}"), &shown);
         }
     }
 

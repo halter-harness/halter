@@ -1,6 +1,6 @@
 //! What a sandboxed command may read and write, worked out once when a session starts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::nested_git::WatchedPlaces;
@@ -285,6 +285,16 @@ enum Seen {
     Missing,
 }
 
+/// Where some paths lead, and what a command could change to lead them elsewhere.
+#[derive(Default)]
+pub(crate) struct Ways {
+    /// The place that each path leads to in the end.
+    pub(crate) ends: Vec<PathBuf>,
+    /// The real place of each link on the way, and of each folder that the way goes back out of with
+    /// `..`. Another link there would lead the path elsewhere.
+    pub(crate) turns: HashSet<PathBuf>,
+}
+
 impl Seen {
     fn at(place: &Path) -> Seen {
         if let Ok(target) = place.read_link() {
@@ -465,22 +475,30 @@ impl FileRules {
     /// `path` with its links followed up to the first hidden folder on the way, or up to what is
     /// missing. It takes one step at a time, so that nothing in a hidden folder is looked at.
     pub(crate) fn real_outside_hidden(&self, path: &Path) -> PathBuf {
-        self.real_by_steps(path, &mut HashMap::new())
+        self.real_by_steps(path, &mut HashMap::new(), &mut HashSet::new())
     }
 
-    /// Each of `paths` as [`FileRules::real_outside_hidden`] gives it. Each place on their ways is
-    /// looked at once for all of them: a folder of programs can hold thousands of links, and the
-    /// user waits for this.
-    pub(crate) fn all_real_outside_hidden(
-        &self,
-        paths: impl Iterator<Item = PathBuf>,
-    ) -> impl Iterator<Item = PathBuf> {
+    /// Where `paths` lead, each as [`FileRules::real_outside_hidden`] gives it. Each place on their ways
+    /// is looked at once for all of them: a folder of programs can hold thousands of links, and the user
+    /// waits for this.
+    pub(crate) fn ways_outside_hidden(&self, paths: impl Iterator<Item = PathBuf>) -> Ways {
+        let mut ways = Ways::default();
         let mut seen = HashMap::new();
-        paths.map(move |path| self.real_by_steps(&path, &mut seen))
+        for path in paths {
+            let end = self.real_by_steps(&path, &mut seen, &mut ways.turns);
+            ways.ends.push(end);
+        }
+        ways
     }
 
-    /// As [`FileRules::real_outside_hidden`], with what was `seen` at each place so far.
-    fn real_by_steps(&self, path: &Path, seen: &mut HashMap<PathBuf, Seen>) -> PathBuf {
+    /// As [`FileRules::real_outside_hidden`], with what was `seen` at each place so far. It adds to
+    /// `turns` what [`Ways::turns`] holds.
+    fn real_by_steps(
+        &self,
+        path: &Path,
+        seen: &mut HashMap<PathBuf, Seen>,
+        turns: &mut HashSet<PathBuf>,
+    ) -> PathBuf {
         let mut left = path.to_owned();
         let mut real = PathBuf::new();
         let mut links = 0;
@@ -491,6 +509,7 @@ impl FileRules {
             };
             let after = parts.as_path().to_owned();
             if part == Component::ParentDir {
+                turns.insert(real.clone());
                 real.pop();
                 left = after;
                 continue;
@@ -502,6 +521,7 @@ impl FileRules {
             let there = seen.entry(next).or_insert_with_key(|place| Seen::at(place));
             match there {
                 Seen::Link(target) => {
+                    turns.insert(real.join(part));
                     links += 1;
                     if links > MOST_LINKS {
                         return real.join(part).join(after);
@@ -1843,13 +1863,20 @@ mod tests {
         let way = scratch.join("way");
         std::os::unix::fs::symlink("first", &way).unwrap();
         let rules = rules();
-        let paths = ["a", "b"].map(|name| way.join(name));
+        // The link leads elsewhere by the time of the second path.
+        let paths = ["a", "b"].into_iter().map(|name| {
+            if name == "b" {
+                fs::remove_file(&way).unwrap();
+                std::os::unix::fs::symlink("second", &way).unwrap();
+            }
+            way.join(name)
+        });
 
-        let mut real = rules.all_real_outside_hidden(paths.into_iter());
-        assert_eq!(real.next(), Some(scratch.join("first/a")));
-        fs::remove_file(&way).unwrap();
-        std::os::unix::fs::symlink("second", &way).unwrap();
-        assert_eq!(real.next(), Some(scratch.join("first/b")));
+        let ways = rules.ways_outside_hidden(paths);
+        assert_eq!(
+            ways.ends,
+            ["first/a", "first/b"].map(|end| scratch.join(end))
+        );
         // A look of its own sees what is there now.
         assert_eq!(rules.real_outside_hidden(&way), scratch.join("second"));
         fs::remove_dir_all(scratch).unwrap();

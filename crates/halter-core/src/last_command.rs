@@ -1,5 +1,7 @@
 //! Finds the last command of the work on a prompt that says how the finished work does.
 
+use std::collections::BTreeSet;
+
 use crate::steps::{Outcome, Step, StepKind, Steps};
 
 /// The last command of the work on a prompt, where that ran one or changed a file.
@@ -16,16 +18,19 @@ pub enum LastCommand {
 ///
 /// One that only looks at something does not count, nor one that ran while `git stash` had the work. A
 /// command that changed a file is a change itself, unless it tests, builds or lints, which leaves files of
-/// its own behind. Neither counts what only made a page, which says nothing of the work. Where a snapshot is missing it counts as a command, and as a change when it was cut
-/// off.
+/// its own behind. Neither counts what only made a page, which says nothing of the work. Where a
+/// snapshot is missing it counts as a command, and as a change when it was cut off. What the steps at the
+/// places in `only_changed_list` did counts as neither, since they changed nothing but the list of the
+/// work.
 #[must_use]
-pub fn last_command(steps: &Steps) -> Option<LastCommand> {
+pub fn last_command(steps: &Steps, only_changed_list: &BTreeSet<usize>) -> Option<LastCommand> {
     let newest_first = steps.all().iter().enumerate().rev();
     let is_work = |step: &Step| !steps.only_moved_the_work(step) && !step.only_made_a_page();
     let mut newest_first = newest_first.filter(|(_, step)| is_work(step));
     newest_first.find_map(|(at, step)| {
         if step.changed_a_file() {
-            Some(LastCommand::NoneAfterTheChange)
+            let changed_work = !only_changed_list.contains(&at);
+            changed_work.then_some(LastCommand::NoneAfterTheChange)
         } else {
             says_how_it_went(step).then_some(LastCommand::Ran(at))
         }
