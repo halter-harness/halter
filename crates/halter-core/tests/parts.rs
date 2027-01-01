@@ -516,6 +516,32 @@ fn tests_that_pass_settle_an_earlier_failure_of_a_command_that_is_no_check() {
 }
 
 #[test]
+fn a_step_is_named_by_its_command_without_the_step_into_the_project() {
+    let done = steps(&[
+        passes("cd /home/dev/dates && pytest | tail -3"),
+        edit("dates.py"),
+    ]);
+    let labels: Vec<_> = done.all().iter().map(|step| done.label_of(step)).collect();
+    assert_eq!(labels, [Some("pytest".to_owned()), None]);
+}
+
+#[test]
+fn a_settled_failure_tells_whether_the_same_command_passed() {
+    let done = facts(&[
+        fails("python3 make.py"),
+        fails("pytest tests/a.py"),
+        fails("ruff check"),
+        passes("pytest"),
+        passes("pytest tests/a.py"),
+    ]);
+
+    let settled = done.settled.iter().map(|it| (it.step, it.passed_later));
+    assert_eq!(settled.collect::<Vec<_>>(), [(0, false), (1, true)]);
+    let still: Vec<_> = done.not_passed.iter().map(|it| it.step).collect();
+    assert_eq!(still, [2]);
+}
+
+#[test]
 fn a_run_whose_result_is_not_known_settles_nothing() {
     let hidden = ran("make test | tail -5", 0, "done");
     assert_eq!(not_passed(&[ran("make test", 2, "no"), hidden]), [0]);

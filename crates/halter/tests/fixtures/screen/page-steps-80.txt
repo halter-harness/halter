@@ -9,8 +9,8 @@
    ┃
    │
  ▾ ◐  Looked at bill.pdf, page 1 and 2 more                           4 steps
-   │  ▸ ◫ view bill.pdf, page 1                            ✓ finished in 0.2s ⧉
-   │  ▸ ◫ view bill.pdf, page 2                            ✓ finished in 0.2s ⧉
+   │  ▸ ◫ view bill.pdf, page 1                       sent at 1385x866   0.2s ⧉
+   │  ▸ ◫ view bill.pdf, page 2                       sent at 1385x866   0.2s ⧉
    │  ▸ ▤ Three small models                              document, version 1 ⧉
    │      Opened in your browser.
    │  ▸ ▤ Three small models                              document, version 2 ⧉

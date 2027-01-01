@@ -1,13 +1,13 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
- ❯ $  ruff check src                  ⧉
-   │  ✗ failed with exit code 1
+ ❯ $  ruff check src    ✗ exit code 1 ⧉
    │  src/report.py:3:8: F401 `os` im
    │  ported but unused
  ▸ ▪  Ran python3 scripts/report.py …
  ▸ !  curl https://exampl…  ✗ refused
    │  The user has not allowed examp…
+   ●  The report counts leap days     ⧉
    ┃    Press esc to type
    esc type              cost $0.0164
 --- fills

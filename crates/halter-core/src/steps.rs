@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::bare_command::bare_command;
 use crate::checkpoint_store::difference::SnapshotPair;
+use crate::command_label::command_label;
 use crate::command_result::{CommandResult, CommandVerdict, only_found_nothing};
 use crate::command_walk::walk_command;
 use crate::event::{Entry, Line, ToolStatus};
@@ -149,6 +150,13 @@ impl Steps {
     #[must_use]
     pub fn all(&self) -> &[Step] {
         &self.done
+    }
+
+    /// The command of `step` as short as a person still knows it by, or none when it ran none.
+    #[must_use]
+    pub fn label_of(&self, step: &Step) -> Option<String> {
+        let command = step.command.as_deref()?;
+        Some(command_label(command, &self.workspace))
     }
 
     /// The folder that the commands run in, or an empty text when the record does not name it.

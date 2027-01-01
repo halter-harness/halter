@@ -4,7 +4,7 @@
    │
    ●  The other test needs a server.                                                           ⧉
    │
- ▸ ◈  check make test                                                         ✗ failed after 1.1s ⧉
+ ▸ ◈  check make test                                                        ✗ exit code 2   1.1s ⧉
    │  1 test failed
    │
    │  Changed        not known
@@ -19,7 +19,7 @@
    │
    ●  The server is up.                                                                        ⧉
    │
- ▸ ◈  check make test                                                       ✗ starting after 3.0s ⧉
+ ▸ ◈  check make test                                                           ✗ starting   3.0s ⧉
    │
    ╰─ The check did not run to its end. It took 4s and cost $0.0004.
 
