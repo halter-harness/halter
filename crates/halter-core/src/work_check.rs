@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::check_command::as_run;
 use crate::command_result::only_shows;
 use crate::command_walk::{Call, Walk, WhenItFails, walk_command};
 use crate::project_runner::{
@@ -227,12 +228,24 @@ fn have_one_of(words: &[Word], options: &[&str]) -> bool {
 /// The programs in `command` that try out the work.
 pub(crate) fn work_checks(command: &str) -> WorkChecks {
     let walk = walk_command(command);
+    checks_among(&walk.calls, &walk, command)
+}
+
+/// The programs in `command` that try out the work when it runs with `pipefail`.
+pub(crate) fn work_checks_with_pipefail(command: &str) -> WorkChecks {
+    let walk = walk_command(&as_run(command, true));
+    // The first call is the one that sets the option.
+    checks_among(walk.calls.get(1..).unwrap_or_default(), &walk, command)
+}
+
+/// Those among `calls`, which are of `walk`, the walk through `command`.
+fn checks_among(calls: &[Call], walk: &Walk, command: &str) -> WorkChecks {
     let mut folders: Vec<Word> = Vec::new();
     let mut checks = WorkChecks {
         others_decide: !walk.unreadable.is_empty(),
         ..WorkChecks::default()
     };
-    for call in &walk.calls {
+    for call in calls {
         let decides = call.when_it_fails == WhenItFails::CommandFails;
         match started_program(call) {
             "cd" | "pushd" => {
@@ -244,7 +257,7 @@ pub(crate) fn work_checks(command: &str) -> WorkChecks {
             "export" | "sleep" => {}
             // The first can make the command end at any failure, and the second ends it.
             "set" | "exit" => checks.others_decide = true,
-            _ => match work_check(call, &folders, &walk) {
+            _ => match work_check(call, &folders, walk) {
                 Some(check) => checks.all.push(check),
                 None => checks.others_decide |= decides && !only_shows(call),
             },
