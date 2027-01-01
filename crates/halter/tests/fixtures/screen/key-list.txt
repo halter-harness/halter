@@ -23,8 +23,9 @@
                      allow mode                    drag           select and copy text
       esc esc        rewind, if nothing is typed   ⧉              click it to copy the text
                                                                   beside it
-      While Halter works                           ⌃L             redraw the screen
-                                                   ?              show this list
+                                                   ⌃L             redraw the screen
+      While Halter works                           ?              show this list
+
       return         add a message
       esc esc        stop the run                  Leaving
       ⌃C             stop the run with one press
