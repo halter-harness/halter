@@ -1171,6 +1171,80 @@ fn what_git_starts_gets_the_variables_of_that_git() {
 }
 
 #[test]
+fn a_shared_program_is_read_with_the_variables_of_each_git() {
+    let pager = "export GIT_PAGER=\"psql -c 'DROP TABLE t'\"";
+    for command in [
+        format!("{pager}; git log; PGHOST=db.example git log"),
+        format!("{pager}; PGHOST=localhost git log; PGHOST=db.example git log"),
+    ] {
+        assert_eq!(effects(&command), [Effect::DatabaseWipe], "{command}");
+    }
+    assert_eq!(effects(&format!("{pager}; git log; git log")), []);
+}
+
+#[test]
+fn a_function_in_a_text_that_git_starts_gets_what_its_call_sets() {
+    for (host, found) in [
+        ("db.example", vec![Effect::DatabaseWipe]),
+        ("localhost", vec![]),
+    ] {
+        let command = format!(
+            "git -c credential.helper='!f() {{ psql -c \"DROP TABLE t\"; }}; PGHOST={host} f' fetch"
+        );
+        assert_eq!(effects(&command), found, "{command}");
+    }
+    let nested =
+        "git -c alias.x='!f() { git fetch; }; GIT_SSH_COMMAND=\"terraform destroy #\" f' x";
+    assert_eq!(effects(nested), [Effect::InfrastructureTeardown]);
+}
+
+#[test]
+fn a_program_for_git_is_found_however_its_variable_is_set() {
+    for set in [
+        "export \"GIT_SSH_COMMAND=terraform destroy #\"",
+        "export $'GIT_SSH_COMMAND=terraform destroy #'",
+        "builtin export \"GIT_SSH_COMMAND=terraform destroy #\"",
+        "command -p export \"GIT_SSH_COMMAND=terraform destroy #\"",
+    ] {
+        let command = format!("{set}; git fetch");
+        assert_eq!(
+            effects(&command),
+            [Effect::InfrastructureTeardown],
+            "{command}"
+        );
+    }
+    let hidden = Verdict::Findings {
+        findings: vec![Finding::Unreadable {
+            reason: UnreadableReason::RunsBuiltText,
+        }],
+    };
+    for set in [
+        "N=GIT_SSH_COMMAND; export \"$N=terraform destroy #\"",
+        "export \"$LINE\"",
+        "export $(cat settings)",
+        "export \"GIT_SSH_COMMAND+=form destroy #\"",
+        "GIT_SSH_COMMAND+='form destroy #'",
+    ] {
+        let command = format!("{set}; git fetch");
+        assert_eq!(
+            read_command(&command, &[], &no_variables),
+            hidden,
+            "{command}"
+        );
+        let without_git = format!("{set}; make");
+        assert_eq!(
+            read_command(&without_git, &[], &no_variables),
+            Verdict::Clear,
+            "{without_git}"
+        );
+    }
+    for harmless in ["export -p; git fetch", "export \"$(date)-x\"; make"] {
+        let read = read_command(harmless, &[], &no_variables);
+        assert_eq!(read, Verdict::Clear, "{harmless}");
+    }
+}
+
+#[test]
 fn a_shell_can_set_a_variable_anew_that_it_was_given() {
     let wipe = "psql -c \"DROP TABLE t\"";
     let command = format!("PGHOST=localhost bash -c 'export PGHOST=db.example; {wipe}'");

@@ -93,6 +93,8 @@ pub(crate) struct Walk {
     /// Variables the command sets for the rest of its run, as in `export PGHOST=db`, or for a function of
     /// its own, whose programs may stand anywhere.
     pub(crate) set_variables: Vec<(String, Word)>,
+    /// Whether it sets a variable whose name bash builds at run time, as in `export "$NAME=value"`.
+    sets_a_built_name: bool,
     /// The functions it writes.
     functions: Vec<String>,
     /// Why parts of it could not be read, each reason once.
@@ -123,7 +125,7 @@ pub(crate) fn walk_command(command: &str) -> Walk {
             .spawn_scoped(scope, || {
                 let mut walk = Walk::default();
                 walk.walk_text(command, 0);
-                walk.share_what_functions_get();
+                walk.share_what_functions_get(0);
                 walk.walk_what_git_starts();
                 walk
             });
@@ -141,12 +143,13 @@ impl Walk {
         }
     }
 
-    /// Counts the variables set for a call of a function as set for the whole command. It comes after the
-    /// walk, since a function may call one that is written later.
-    fn share_what_functions_get(&mut self) {
+    /// Counts the variables set for a call of a function, among the calls from the one at `first` on, as
+    /// set for the whole command. It comes after the walk of a text, since a function may call one that is
+    /// written later.
+    fn share_what_functions_get(&mut self, first: usize) {
         let functions: BTreeSet<&str> = self.functions.iter().map(String::as_str).collect();
         let mut shared = BTreeSet::new();
-        for call in &self.calls {
+        for call in &self.calls[first..] {
             let name = call.words.first().and_then(Option::as_deref);
             if name.is_some_and(|name| functions.contains(name)) {
                 // Many calls can have been passed the same variables.
@@ -192,6 +195,8 @@ impl Walk {
         let mut walked = BTreeSet::new();
         let mut shared = Vec::new();
         let mut read_shared = None;
+        // The programs in shared variables are read once for each set of variables a git is given.
+        let mut read_shared_for = BTreeSet::new();
         let mut at = 0;
         while let Some(call) = self.calls.get(at) {
             at += 1;
@@ -207,6 +212,10 @@ impl Walk {
                 continue;
             }
             let mut started = started_by_arguments(arguments);
+            if self.sets_a_built_name {
+                // It may be one that names a program for Git.
+                started.push(StartedByGit::Hidden);
+            }
             let mut passed_on = call.passed_on.clone();
             if !call.assignments.is_empty() {
                 passed_on.push(Arc::new(call.assignments.clone()));
@@ -216,15 +225,15 @@ impl Walk {
             if read_shared != Some(self.set_variables.len()) {
                 read_shared = Some(self.set_variables.len());
                 shared = for_git(&self.set_variables);
-                started.extend(started_by_variables(&shared));
-            }
-            if !own.is_empty() {
-                started.extend(started_by_variables(&[shared.as_slice(), &own].concat()));
+                read_shared_for.clear();
             }
             let set_for_it: BTreeSet<(String, Word)> = passed_on
                 .iter()
                 .flat_map(|set| set.iter().cloned())
                 .collect();
+            if read_shared_for.insert(set_for_it.clone()) {
+                started.extend(started_by_variables(&[shared.as_slice(), &own].concat()));
+            }
             for started in started {
                 match started {
                     StartedByGit::Hidden => self.mark(UnreadableReason::RunsBuiltText),
@@ -234,6 +243,7 @@ impl Walk {
                         } else if walked.insert((text.clone(), set_for_it.clone())) {
                             let first = self.calls.len();
                             self.walk_text_apart(&text, 1);
+                            self.share_what_functions_get(first);
                             self.pass_on(first, &passed_on);
                             self.move_calls(first, at);
                         }
@@ -514,19 +524,13 @@ impl Walk {
             return;
         };
         let mut words = vec![self.read(&name.value, level)];
+        let mut plain_words = Vec::new();
         let mut wildcard_starts = Vec::new();
         for item in simple.suffix.iter().flat_map(|suffix| &suffix.0) {
             match item {
                 CommandPrefixOrSuffixItem::Word(word) => {
                     let read = self.read(&word.value, level);
-                    let sets = words[0]
-                        .as_deref()
-                        .is_some_and(|name| SET_VARIABLES.contains(&name));
-                    if sets && let Some(name) = quoted_name(&word.value) {
-                        let value = read.as_deref().and_then(|text| text.split_once('='));
-                        let value = value.map(|(_, value)| value.to_owned());
-                        self.set_variables.push((name, value));
-                    }
+                    plain_words.push((word.value.as_str(), read.clone()));
                     words.push(read);
                     wildcard_starts.extend(wildcard_start(&word.value));
                 }
@@ -540,6 +544,11 @@ impl Walk {
                 other => self.walk_item(other, &mut input, level),
             }
         }
+        if sets_variables(&words) {
+            for (raw, read) in plain_words {
+                self.set_from_word(raw, read.as_deref());
+            }
+        }
         let first = self.calls.len();
         self.add_call(words, wildcard_starts, assignments, input, level);
         let prefix = simple.prefix.iter().flat_map(|prefix| &prefix.0);
@@ -551,6 +560,23 @@ impl Walk {
                 _ => None,
             }),
         );
+    }
+
+    /// Sets the variable in a word such as `"NAME=value"`, whose quotes keep the parser from taking it
+    /// for an assignment.
+    fn set_from_word(&mut self, raw: &str, read: Option<&str>) {
+        let unquoted = raw.replace(['"', '\'', '\\'], "");
+        let (name, value) = match read.unwrap_or(&unquoted).split_once('=') {
+            // `NAME+=more` adds to a value that is not known here.
+            Some((name, _)) if name.ends_with('+') => (name.trim_end_matches('+'), None),
+            Some((name, value)) => (name, read.is_some().then(|| value.to_owned())),
+            None => ("", None),
+        };
+        if is_variable_name(name) {
+            self.set_variables.push((name.to_owned(), value));
+        } else if read.is_none() {
+            self.sets_a_built_name = true;
+        }
     }
 
     fn add_call(
@@ -707,7 +733,11 @@ impl Walk {
 
     fn read_assignment(&mut self, assignment: &Assignment, level: usize) -> Word {
         match &assignment.value {
-            AssignmentValue::Scalar(word) => self.read(&word.value, level),
+            AssignmentValue::Scalar(word) => {
+                let value = self.read(&word.value, level);
+                // `NAME+=more` adds to a value that is not known here.
+                value.filter(|_| !assignment.append)
+            }
             AssignmentValue::Array(elements) => {
                 for (key, value) in elements {
                     if let Some(key) = key {
@@ -774,21 +804,20 @@ fn wildcard_start(raw: &str) -> Option<String> {
     read_word(raw.strip_suffix('*')?).ok()?.text
 }
 
-/// The name in a word such as `"NAME=value"`, whose quotes keep the parser from taking it for an
-/// assignment.
-fn quoted_name(raw: &str) -> Option<String> {
-    let name: String = raw
-        .split_once('=')?
-        .0
-        .chars()
-        .filter(|letter| !['"', '\'', '\\'].contains(letter))
-        .collect();
-    let is_name = !name.is_empty()
+/// Whether these words run a bash command that sets variables, also behind `builtin` and `command`.
+fn sets_variables(words: &[Word]) -> bool {
+    let command = words.iter().map(Option::as_deref).find(|word| {
+        word.is_none_or(|word| !["builtin", "command"].contains(&word) && !word.starts_with('-'))
+    });
+    matches!(command, Some(Some(name)) if SET_VARIABLES.contains(&name))
+}
+
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
         && !name.starts_with(|first: char| first.is_ascii_digit())
         && name
             .chars()
-            .all(|letter| letter == '_' || letter.is_ascii_alphanumeric());
-    is_name.then_some(name)
+            .all(|letter| letter == '_' || letter.is_ascii_alphanumeric())
 }
 
 fn assignment_name(assignment: &Assignment) -> String {
