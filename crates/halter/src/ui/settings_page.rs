@@ -47,7 +47,9 @@ use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::mode_switch::ReadyReviewer;
-use crate::ui::settings::{Bell, StepTitles, bell_name, spacing_name, step_titles_name};
+use crate::ui::settings::{
+    Bell, OpenPages, StepTitles, bell_name, open_pages_name, spacing_name, step_titles_name,
+};
 use crate::ui::slash_command::{STEP_TITLES, SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
@@ -412,6 +414,8 @@ pub(crate) struct Appearance {
     pub(crate) bell: Bell,
     /// Who writes the titles of the parts of the work.
     pub(crate) step_titles: StepTitles,
+    /// Whether a page opens in the browser by itself.
+    pub(crate) open_pages: OpenPages,
 }
 
 /// What a key asks for.
@@ -2058,6 +2062,7 @@ impl Sheet {
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look("/bell") => "Bell",
             Sheet::Look(STEP_TITLES_SHEET) => "Step titles",
+            Sheet::Look("/open-pages") => "Open pages in the browser",
             Sheet::Look(_) => "View",
             Sheet::ApiKeys => "API keys",
             Sheet::ApiKeysProvider(name) => return format!("API keys / {name}"),
@@ -2527,6 +2532,16 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
                 "/bell",
             )
         },
+        Row {
+            does: "choose whether a new page opens by itself".to_owned(),
+            ..row(
+                "Open pages in the browser",
+                capitalized(open_pages_name(look.open_pages)),
+                "A page opens by itself the first time a session shows it. When this is off, it \
+                 waits for your key.",
+                "/open-pages",
+            )
+        },
     ]
 }
 
@@ -2546,6 +2561,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
                 || run == SlashCommand::View(look.view)
                 || run == SlashCommand::Bell(look.bell)
                 || run == SlashCommand::StepTitles(look.step_titles)
+                || run == SlashCommand::OpenPages(look.open_pages)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(&choice.label),
@@ -3040,6 +3056,7 @@ pub(crate) mod tests {
         view: View::Summary,
         bell: Bell::On,
         step_titles: StepTitles::Descriptive,
+        open_pages: OpenPages::On,
     };
 
     pub(crate) fn at(milliseconds: i64) -> Timestamp {
@@ -3438,6 +3455,7 @@ pub(crate) mod tests {
             view: View::Full,
             bell: Bell::Off,
             step_titles: StepTitles::FileNames,
+            open_pages: OpenPages::Off,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
@@ -3447,6 +3465,7 @@ pub(crate) mod tests {
             (2, SlashCommand::View(View::Steps)),
             (3, SlashCommand::StepTitles(StepTitles::Descriptive)),
             (4, SlashCommand::Bell(Bell::On)),
+            (5, SlashCommand::OpenPages(OpenPages::On)),
         ] {
             let mut page = SettingsPage::new(file(""), in_force());
             choose_row(&mut page, "Appearance");

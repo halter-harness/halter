@@ -7,6 +7,7 @@ mod chosen_row;
 mod helpers;
 mod inspecting;
 mod naming_files;
+mod pages;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -131,13 +132,14 @@ use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::model_wait::ModelWait;
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
+use crate::ui::pages_page::{PagesAsk, PagesPage};
 use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::run_parts::{FilesOfPart, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
-use crate::ui::settings::{Bell, Setting, Settings, StepTitles};
+use crate::ui::settings::{Bell, OpenPages, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
@@ -462,6 +464,8 @@ pub(crate) enum ScreenAction {
     Remember(Setting),
     /// Read or change the user's notes about the project.
     Notes(NotesAsk),
+    /// Show the project's pages, or do something with one.
+    Pages(PagesAsk),
     /// Find the models that the session can change to, or change where the choice is saved.
     Models(ModelsAsk),
     /// Read or change the user's policy file.
@@ -646,6 +650,8 @@ pub(crate) enum Page {
     Report(Box<ReportPage>),
     /// The faults that the last inspection showed.
     Inspection(Box<InspectionPage>),
+    /// The pages of the project.
+    Pages(Box<PagesPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -833,6 +839,8 @@ pub(crate) struct State {
     pub(crate) bell: Bell,
     /// Who writes the titles of the parts of the work.
     pub(crate) step_titles: StepTitles,
+    /// Whether a page opens in the browser by itself.
+    pub(crate) open_pages: OpenPages,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
     /// The model picker while the add-key form stands in its place.
@@ -1084,6 +1092,7 @@ impl State {
             spacing: None,
             bell: Bell::On,
             step_titles: StepTitles::default(),
+            open_pages: OpenPages::On,
             page: None,
             key_picker: None,
             settings_left: None,
@@ -1240,6 +1249,7 @@ impl State {
                 | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_)
+                | Page::Pages(_)
                 | Page::Inspection(_),
             )
             | None
@@ -1264,6 +1274,7 @@ impl State {
                 | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_)
+                | Page::Pages(_)
                 | Page::Inspection(_),
             )
             | None => {}
@@ -2378,6 +2389,7 @@ impl State {
             | Page::Helpers(_)
             | Page::Closing(_)
             | Page::Report(_)
+            | Page::Pages(_)
             | Page::Inspection(_),
         ) = &self.page
             && !control
@@ -2499,6 +2511,7 @@ impl State {
                 None
             }
             Some(Page::Inspection(_)) => self.key_in_inspection(code),
+            Some(Page::Pages(_)) => self.key_in_pages(code),
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
     }
@@ -2594,6 +2607,7 @@ impl State {
                 | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_)
+                | Page::Pages(_)
                 | Page::Inspection(_),
             )
             | None => {
@@ -2935,6 +2949,7 @@ impl State {
             view: self.view,
             bell: self.bell,
             step_titles: self.step_titles,
+            open_pages: self.open_pages,
         }
     }
 
@@ -3796,6 +3811,10 @@ impl State {
                 self.arrange_parts();
                 return Some(Action::TitleParts(titles));
             }
+            SlashCommand::OpenPages(open) => {
+                self.open_pages = open;
+                self.screen_action = Some(ScreenAction::Remember(Setting::OpenPages(open)));
+            }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
@@ -3822,6 +3841,7 @@ impl State {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
+            SlashCommand::Pages => self.ask_of_pages(PagesAsk::Show),
             SlashCommand::Model(name) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             }
@@ -4119,6 +4139,7 @@ impl State {
             spacing: self.spacing,
             bell: self.bell,
             step_titles: self.step_titles,
+            open_pages: self.open_pages,
             colour_support: self.colour_support,
             background: self.background,
             glyphs: self.glyphs,
@@ -4405,6 +4426,10 @@ impl State {
             page.take_paste(text);
             return;
         }
+        if let Some(Page::Pages(page)) = &mut self.page {
+            page.take_paste(text);
+            return;
+        }
         self.chosen_row = None;
         self.command_held = false;
         if std::mem::take(&mut self.send_held) {
@@ -4557,6 +4582,13 @@ impl State {
     /// Takes in what the user is told of something that was not opened.
     pub(crate) fn not_opened(&mut self, why: String) {
         self.note = None;
+        if self.tell_on_pages("It didn't open", &why) {
+            return;
+        }
+        // The conversation keeps all of it, which one row under another page may not show.
+        if self.page.is_some() {
+            self.note = Some(why.clone());
+        }
         self.notice(why);
         self.follow_the_newest();
     }
@@ -4899,6 +4931,7 @@ impl State {
         self.spacing = settings.spacing;
         self.bell = settings.bell.unwrap_or_default();
         self.step_titles = settings.step_titles.unwrap_or_default();
+        self.open_pages = settings.open_pages.unwrap_or_default();
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
@@ -7745,10 +7778,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 16);
+        assert_eq!(choices.len(), 17);
         assert_eq!(chosen, 0);
 
-        for _ in 0..14 {
+        for _ in 0..15 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -7819,6 +7852,31 @@ mod tests {
 
             assert_eq!(state.screen_action, rings, "{ends_at}");
         }
+    }
+
+    #[test]
+    fn new_pages_wait_for_a_key_once_the_user_says_so() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        typed(&mut state, "/open-pages off");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::OpenPages(OpenPages::Off)))
+        );
+        assert_eq!(state.appearance().open_pages, OpenPages::Off);
+    }
+
+    #[test]
+    fn why_a_page_did_not_open_stands_on_the_page_that_is_shown() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let items = state.items.len();
+        state.open_page(Page::Keys);
+        state.not_opened("It is gone.".to_owned());
+        assert_eq!(state.note.as_deref(), Some("It is gone."));
+        // The conversation has all of it, where the next key doesn't clear it.
+        assert_eq!(state.items.len(), items + 1);
     }
 
     #[test]
@@ -8112,6 +8170,7 @@ mod tests {
                 theme: Some(ThemeName::Light),
                 bell: Some(Bell::Off),
                 step_titles: None,
+                open_pages: Some(OpenPages::Off),
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -8121,7 +8180,7 @@ mod tests {
         assert_eq!(state.view, View::Full);
         assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.theme, ThemeName::Light);
-        assert_eq!(state.bell, Bell::Off);
+        assert_eq!((state.bell, state.open_pages), (Bell::Off, OpenPages::Off));
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
 
         state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
@@ -8195,10 +8254,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..16 {
+        for _ in 0..17 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 15);
+        assert_eq!(state.command_list().1, 16);
 
         typed(&mut state, "v");
 
@@ -10770,6 +10829,7 @@ mod tests {
         state.theme = ThemeName::Light;
         state.spacing = Some(Spacing::Compact);
         state.bell = Bell::Off;
+        state.open_pages = OpenPages::Off;
         state.colour_support = ColourSupport::Sixteen;
         state.background = Shade::Light;
         state.glyphs = Glyphs::Plain;
@@ -10793,7 +10853,7 @@ mod tests {
             (next.background, next.glyphs, next.focus, next.clicks),
             (Shade::Light, Glyphs::Plain, Focus::Out, false)
         );
-        assert_eq!(next.bell, Bell::Off);
+        assert_eq!((next.bell, next.open_pages), (Bell::Off, OpenPages::Off));
         assert_eq!((next.items.len(), next.prompt_count()), (0, 0));
         assert!(next.meter.is_none() && next.session_totals.is_none());
         let sent = Some(Action::Send("and the time zones".to_owned()));

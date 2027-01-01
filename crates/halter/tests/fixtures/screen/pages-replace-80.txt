@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Save a copy of Three agents on one task set
+
+      /home/maya/shop/agents.md
+
+      A file is there already. The copy takes its place, and what it holds is
+      gone.
+
+
+
+
+
+
+
+
+
+
+      y   replace the file
+      n   change the path
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

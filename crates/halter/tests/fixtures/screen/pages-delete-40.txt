@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Delete Three agents on one task
+      set?
+
+      Its 2 versions go for good.
+      The file it was made from
+      stays:
+      y delete it   n keep it
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

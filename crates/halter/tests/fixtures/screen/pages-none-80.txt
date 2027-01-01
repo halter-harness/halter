@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Pages
+
+      Ask for a page, a report or a chart, and Halter shows it in your
+      browser and lists it here.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

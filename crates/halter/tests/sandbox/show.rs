@@ -16,7 +16,7 @@ use halter_core::page_store::{PageLimits, PageStore, project_of};
 use halter_core::policy::Policy;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{SessionSetup, start};
-use halter_core::show_tool::{SHOW, asked_for, show_tool};
+use halter_core::show_tool::{NotEdited, PageEditor, SHOW, asked_for, show_tool};
 use halter_core::shown_page::{OpeningPage, PageOpener, PageOpening, ShownPage};
 use serde_json::{Value, json};
 
@@ -68,6 +68,13 @@ impl Pages {
     }
 
     fn tool(&self, setup: &SessionSetup<ManualClock>) -> AddedTool {
+        self.tool_and_editor(setup).0
+    }
+
+    fn tool_and_editor(
+        &self,
+        setup: &SessionSetup<ManualClock>,
+    ) -> (AddedTool, PageEditor<ManualClock>) {
         let sandbox = setup.os_sandbox.as_ref().expect("there is a sandbox");
         let session_folder = self.scratch.sessions().join(SESSION);
         show_tool(
@@ -335,4 +342,87 @@ async fn an_input_that_does_not_fit_is_refused() {
     }
     let input: Value = json!({"path": "a.md"});
     assert_eq!(asked_for(&input), "a.md");
+}
+
+#[tokio::test]
+async fn what_the_user_wrote_becomes_the_file_and_the_newest_version() {
+    let pages = Pages::new(PageOpening::Opened);
+    let setup = pages.scratch.setup(Policy::default());
+    let (_, editor) = pages.tool_and_editor(&setup);
+    pages.write("halter/pages/work/files/a/report.md", "# One\n");
+    let source = pages.scratch.0.join("halter/pages/work/files/a/report.md");
+    assert_eq!(editor.text(&source).await.as_deref(), Ok("# One\n"));
+
+    let kept = editor
+        .replace(&source, Some("# One\n"), "# Two\n")
+        .await
+        .unwrap();
+    assert_eq!(kept.version, 1);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "# Two\n");
+    let content = pages.store.content(&kept.page, 1).unwrap().unwrap();
+    assert!(content.contains("Two"), "{content}");
+    // It opens nothing by itself.
+    assert_eq!(*pages.browser.opened.lock().unwrap(), []);
+
+    // A file that is gone is written again.
+    fs::remove_file(&source).unwrap();
+    assert!(editor.text(&source).await.is_err());
+    let kept = editor.replace(&source, None, "# Three\n").await.unwrap();
+    assert_eq!(kept.version, 2);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "# Three\n");
+}
+
+#[tokio::test]
+async fn what_the_user_wrote_goes_nowhere_that_they_or_a_command_would_not() {
+    let pages = Pages::new(PageOpening::Opened);
+    let setup = pages.scratch.setup(Policy::default());
+    let (_, editor) = pages.tool_and_editor(&setup);
+    let files = pages.scratch.0.join("halter/pages/work/files");
+
+    // Another text came in between, or a file where there was none.
+    let source = files.join("report.md");
+    pages.write("halter/pages/work/files/report.md", "# One, and more\n");
+    for was in [Some("# One\n"), None] {
+        let changed = editor.replace(&source, was, "# Mine\n").await;
+        assert_eq!(changed, Err(NotEdited::Changed), "{was:?}");
+    }
+    assert_eq!(fs::read_to_string(&source).unwrap(), "# One, and more\n");
+
+    // A command put a link there.
+    let mine = files.join("mine.md");
+    pages.write("halter/pages/work/files/mine.md", "# One\n");
+    assert_eq!(editor.keeps_out(&source), None);
+    fs::remove_file(&source).unwrap();
+    symlink(&mine, &source).unwrap();
+    let linked = editor.replace(&source, Some("# One\n"), "# Mine\n").await;
+    let why = editor.keeps_out(&source).unwrap();
+    assert!(why.contains("it is a link"), "{why}");
+    assert_eq!(linked, Err(NotEdited::NotWritten(why.to_owned())));
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "# One\n");
+
+    // No command may write here.
+    let outside = pages.scratch.0.join("halter/pages/work/out.md");
+    let refused = editor.replace(&outside, None, "# Mine\n").await;
+    assert!(
+        matches!(refused, Err(NotEdited::NotWritten(_))),
+        "{refused:?}"
+    );
+    assert!(!outside.exists());
+    assert_eq!(pages.store.pages().unwrap().pages, []);
+}
+
+#[tokio::test]
+async fn a_change_that_can_not_be_shown_is_in_the_file_all_the_same() {
+    let pages = Pages::new(PageOpening::Opened);
+    let setup = pages.scratch.setup(Policy::default());
+    let (_, editor) = pages.tool_and_editor(&setup);
+    pages.write("halter/pages/work/files/report.md", "# One\n");
+    let source = pages.scratch.0.join("halter/pages/work/files/report.md");
+    let text = "# Two\n\n```table\ndata: gone.csv\n```\n";
+    let shown = editor.replace(&source, Some("# One\n"), text).await;
+    let Err(NotEdited::NotShown(why)) = shown else {
+        panic!("it can't be shown: {shown:?}");
+    };
+    assert!(why.contains("gone.csv"), "{why}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), text);
 }
