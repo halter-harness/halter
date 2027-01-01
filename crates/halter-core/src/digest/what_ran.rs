@@ -272,6 +272,11 @@ pub(crate) fn in_workspace(lines: &[&Line], path: &str) -> String {
         Some(Entry::SessionStarted(manifest)) => manifest.workspace.as_str(),
         _ => "",
     };
+    below(workspace, path)
+}
+
+/// `path` as a snapshot of the folder `workspace` names it, where it lies there.
+pub(crate) fn below(workspace: &str, path: &str) -> String {
     let inside = path
         .strip_prefix(workspace)
         .and_then(|rest| rest.strip_prefix('/'))

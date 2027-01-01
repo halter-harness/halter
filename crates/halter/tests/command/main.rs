@@ -53,6 +53,7 @@ mod named_files;
 mod new_folder;
 mod notes;
 mod only_local;
+mod part_changes;
 mod recall_answers;
 mod report;
 mod resume;
