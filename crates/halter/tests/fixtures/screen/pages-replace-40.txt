@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Save a copy of Three agents on
+      one task set
+
+      /home/maya/shop/agents.md
+
+      y replace the file
+      n change the path
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

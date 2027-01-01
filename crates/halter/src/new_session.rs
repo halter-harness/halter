@@ -2,7 +2,6 @@
 //! `halter acp`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
@@ -45,10 +44,9 @@ use crate::reviewer_choice::{hidden_keys, or_one_to_switch_to, reviewer_warnings
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
-use crate::show_setup::show_for_a_new_session;
+use crate::show_setup::{Pages, show_for_a_new_session};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
-use crate::ui::page_browser::PageBrowser;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhoAnswers, about_who_answers, refuses_unreadable};
@@ -67,8 +65,8 @@ pub(crate) struct ReadyToStart {
     pub(crate) profile_file: PathBuf,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
-    /// What opens its pages, when it can show some.
-    pub(crate) pages: Option<Arc<PageBrowser>>,
+    /// What the screen does with its pages, when it can show some.
+    pub(crate) pages: Option<Pages>,
 }
 
 /// Gets a new session in `workspace` ready, or says why it can't start.
@@ -219,8 +217,8 @@ pub(crate) struct Added {
     pub(crate) hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
     pub(crate) notices: Vec<String>,
-    /// What opens the pages that the session shows, when it can show some.
-    pages: Option<Arc<PageBrowser>>,
+    /// What the screen does with the pages that the session shows, when it can show some.
+    pages: Option<Pages>,
 }
 
 impl Added {

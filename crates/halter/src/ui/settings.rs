@@ -1,4 +1,4 @@
-//! The look the user chose and whether the bell rings, kept in `ui.toml` in Halter's home folder so the next session
+//! What the user chose for the screen, kept in `ui.toml` in Halter's home folder so the next session
 //! opens the same way.
 
 use std::fs;
@@ -23,6 +23,18 @@ pub(crate) enum Setting {
     Bell(Bell),
     /// Who writes the titles, from the settings page.
     StepTitles(StepTitles),
+    /// What a new page does, from /open-pages.
+    OpenPages(OpenPages),
+}
+
+/// Whether a page opens in the browser by itself when a session shows it for the first time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OpenPages {
+    /// It opens.
+    #[default]
+    On,
+    /// It waits for the user's key.
+    Off,
 }
 
 /// Whether the terminal's bell rings when Halter waits for the user or a long prompt ends.
@@ -58,6 +70,8 @@ pub(crate) struct Settings {
     pub(crate) bell: Option<Bell>,
     /// Who writes the titles.
     pub(crate) step_titles: Option<StepTitles>,
+    /// Whether a page opens in the browser by itself.
+    pub(crate) open_pages: Option<OpenPages>,
 }
 
 /// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
@@ -88,6 +102,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let bell = known("bell", &BELL_NAMES).map(|index| BELLS[index]);
     let step_titles = known("step_titles", &STEP_TITLES_NAMES).map(|index| STEP_TITLES[index]);
+    let open_pages = known("open_pages", &OPEN_PAGES_NAMES).map(|index| OPEN_PAGES[index]);
     let problem = (!problems.is_empty())
         .then(|| format!("{} is not used: {}", path.display(), problems.join("; ")));
     (
@@ -97,6 +112,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
             theme,
             bell,
             step_titles,
+            open_pages,
         },
         problem,
     )
@@ -116,6 +132,7 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
         Setting::Theme(theme) => ("theme", theme.name()),
         Setting::Bell(bell) => ("bell", bell_name(bell)),
         Setting::StepTitles(titles) => ("step_titles", step_titles_name(titles)),
+        Setting::OpenPages(open) => ("open_pages", open_pages_name(open)),
     };
     table.insert(key.to_owned(), Value::String(name.to_owned()));
     write_whole(path, &table.to_string())
@@ -141,6 +158,15 @@ const BELL_NAMES: [&str; 2] = ["on", "off"];
 
 const STEP_TITLES: [StepTitles; 2] = [StepTitles::Descriptive, StepTitles::FileNames];
 const STEP_TITLES_NAMES: [&str; 2] = ["descriptive", "file names"];
+const OPEN_PAGES: [OpenPages; 2] = [OpenPages::On, OpenPages::Off];
+const OPEN_PAGES_NAMES: [&str; 2] = ["on", "off"];
+
+pub(crate) fn open_pages_name(open: OpenPages) -> &'static str {
+    match open {
+        OpenPages::On => OPEN_PAGES_NAMES[0],
+        OpenPages::Off => OPEN_PAGES_NAMES[1],
+    }
+}
 
 fn older_view(table: &Table) -> Option<View> {
     let name = table.get("view")?.as_str()?;
@@ -244,6 +270,7 @@ mod tests {
         remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
         remember(&path, Setting::Bell(Bell::Off)).unwrap();
         remember(&path, Setting::StepTitles(StepTitles::FileNames)).unwrap();
+        remember(&path, Setting::OpenPages(OpenPages::Off)).unwrap();
 
         assert_eq!(
             read(&path),
@@ -254,6 +281,7 @@ mod tests {
                     theme: Some(ThemeName::Light),
                     bell: Some(Bell::Off),
                     step_titles: Some(StepTitles::FileNames),
+                    open_pages: Some(OpenPages::Off),
                 },
                 None
             )
@@ -306,6 +334,7 @@ mod tests {
                 theme: None,
                 bell: None,
                 step_titles: None,
+                open_pages: None,
             }
         );
         let problem = problem.unwrap();

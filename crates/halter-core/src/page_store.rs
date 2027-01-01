@@ -6,8 +6,9 @@
 //! list says about it. The last is written last, and a version without it doesn't count.
 
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +28,9 @@ pub const PAGES_VARIABLE: &str = "HALTER_PAGES";
 
 /// The folder with the files that browsers open.
 const TO_OPEN: &str = "open";
+
+/// The folder that says for each deleted page which number its last version had.
+const DELETED: &str = "deleted";
 
 /// The most letters of a title that the store keeps.
 pub(crate) const LONGEST_TITLE: usize = 200;
@@ -252,10 +256,104 @@ impl PageStore {
         found(fs::read_to_string(&path)).map_err(|error| about(&path, &error))
     }
 
-    /// Writes `version` of `page` as one file that a browser can open, in place of the one there was
-    /// for this page, and returns where it is. None when that version is not there or was removed.
+    /// The Markdown that `version` of `page` was made from, or none when it is not there or was
+    /// removed.
+    pub fn markdown(&self, page: &str, version: u32) -> io::Result<Option<String>> {
+        if !is_page_name(page) || !self.numbers(page)?.contains(&version) {
+            return Ok(None);
+        }
+        let path = self.file(page, version, "md");
+        found(fs::read_to_string(&path)).map_err(|error| about(&path, &error))
+    }
+
+    /// `version` of `page` as one HTML file that works without Halter, or none when it is not there
+    /// or was removed.
+    pub fn whole_file(&self, page: &str, version: u32) -> io::Result<Option<String>> {
+        let Some(content) = self.content(page, version)? else {
+            return Ok(None);
+        };
+        Ok(Some(page_file(&self.title(page, version)?, &content)))
+    }
+
+    /// Removes `page` with all its versions. The file that it was made from stays. A page that isn't
+    /// there is no failure. When its file is shown again, its versions go on from the last number, so
+    /// a tab that still has the page open gets the new one.
     ///
-    /// Only the user can read the file. It goes when the page has no version left. Two Halters in one
+    /// Two Halters in one project take turns, and `clock` measures the wait. A removal that is cut off
+    /// leaves the page as it was or takes some of its older versions with it, and can be made again.
+    pub async fn delete(&self, page: &str, clock: &impl Clock) -> Result<(), NotKept> {
+        let name = page.to_owned();
+        let remove = move |store: &PageStore| store.remove_page(&name).map(Some);
+        self.in_turn(clock, remove).await.map(|_| ())
+    }
+
+    fn remove_page(&self, page: &str) -> io::Result<()> {
+        if !is_page_name(page) {
+            return Ok(());
+        }
+        let numbers = self.numbers(page)?;
+        if let Some(last) = numbers.last() {
+            make_private_folder(&self.folder.join(DELETED))?;
+            let path = self.deleted(page);
+            let beside = path.with_added_extension(UNFINISHED);
+            replace_private_file(&path, &beside, last.to_string().as_bytes())?;
+        }
+        remove_file(&self.to_reach(page))?;
+        // The oldest go first, so that what a kill leaves is still a page with its newest version.
+        for number in numbers {
+            remove_file(&self.to_open(page, number))?;
+            for ending in ["html", "md", "json"] {
+                remove_file(&self.file(page, number, ending))?;
+            }
+        }
+        let folder = self.kept().join(page);
+        match found(fs::remove_dir(&folder)) {
+            // Something that isn't Halter's lies in it, and an empty page is in no list.
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            removed => removed.map(|_| ()).map_err(|error| about(&folder, &error)),
+        }
+    }
+
+    /// The number of the last version of `page` when the user deleted it, or 0.
+    fn last_deleted(&self, page: &str) -> io::Result<u32> {
+        let number = found(fs::read_to_string(self.deleted(page)))?;
+        // Halter writes the file whole, and a page whose number is lost begins again.
+        Ok(number.and_then(|number| number.parse().ok()).unwrap_or(0))
+    }
+
+    fn deleted(&self, page: &str) -> PathBuf {
+        self.folder.join(DELETED).join(page)
+    }
+
+    /// Writes `text`, which the user wrote for `page`, to a new file of its own that only they can
+    /// read, and returns where it is. A failure leaves no part of it.
+    pub fn put_aside(&self, page: &str, text: &str) -> io::Result<PathBuf> {
+        let folder = self.folder.join("unsaved");
+        make_private_folder(&folder)?;
+        let name = if is_page_name(page) { page } else { "page" };
+        for number in 1..=u32::MAX {
+            let path = folder.join(format!("{name}-{number}.md"));
+            let mut made = OpenOptions::new();
+            match made.write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(mut file) => {
+                    let written = file.write_all(text.as_bytes()).inspect_err(|_| {
+                        // The first failure is the one to report.
+                        let _ = fs::remove_file(&path);
+                    });
+                    written.map_err(|error| about(&path, &error))?;
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(about(&path, &error)),
+            }
+        }
+        Err(about(&folder, &"it is full"))
+    }
+
+    /// Writes `version` of `page` as one file that a browser can open, which no other version changes,
+    /// and returns where it is. None when that version is not there or was removed.
+    ///
+    /// Only the user can read the file. It goes when the version does. Two Halters in one
     /// project take turns, and `clock` measures the wait.
     pub async fn file_to_open(
         &self,
@@ -270,7 +368,8 @@ impl PageStore {
 
     /// Writes a file that sends a browser on to `address`, where `page` is, and returns where the file
     /// is. None when the page has no version. The file is as private as that of
-    /// [`file_to_open`](PageStore::file_to_open), takes its place and waits for its turn as that does.
+    /// [`file_to_open`](PageStore::file_to_open) and waits for its turn as that does. It takes the place
+    /// of the one before it, and goes when the page has no version left.
     pub async fn file_to_reach(
         &self,
         page: &str,
@@ -279,7 +378,9 @@ impl PageStore {
     ) -> Result<Option<PathBuf>, NotKept> {
         let (name, html) = (page.to_owned(), file_that_leads_to(address));
         let write = move |store: &PageStore| match store.newest(&name)? {
-            Some(_) => store.write_to_open(&name, &html).map(Some),
+            Some(_) => store
+                .write_for_a_browser(store.to_reach(&name), &html)
+                .map(Some),
             None => Ok(None),
         };
         self.in_turn(clock, write).await
@@ -306,11 +407,9 @@ impl PageStore {
     }
 
     fn write_file_to_open(&self, page: &str, version: u32) -> io::Result<Option<PathBuf>> {
-        let Some(content) = self.content(page, version)? else {
-            return Ok(None);
-        };
-        let html = page_file(&self.title(page, version)?, &content);
-        self.write_to_open(page, &html).map(Some)
+        let html = self.whole_file(page, version)?;
+        html.map(|html| self.write_for_a_browser(self.to_open(page, version), &html))
+            .transpose()
     }
 
     /// Removes the file that sends a browser to `address`, where `page` is. Another file that took its
@@ -324,7 +423,7 @@ impl PageStore {
         if !is_page_name(page) {
             return Ok(());
         }
-        let (path, html) = (self.to_open(page), file_that_leads_to(address));
+        let (path, html) = (self.to_reach(page), file_that_leads_to(address));
         let remove = move |_: &PageStore| {
             if found(fs::read_to_string(&path))?.is_some_and(|there| there == html) {
                 remove_file(&path)?;
@@ -356,17 +455,22 @@ impl PageStore {
         Ok(note.map_or_else(|| page.to_owned(), |(note, _)| note.title))
     }
 
-    fn write_to_open(&self, page: &str, html: &str) -> io::Result<PathBuf> {
+    fn write_for_a_browser(&self, path: PathBuf, html: &str) -> io::Result<PathBuf> {
         make_private_folder(&self.folder.join(TO_OPEN))?;
-        let path = self.to_open(page);
         let beside = path.with_added_extension(UNFINISHED);
         replace_private_file(&path, &beside, html.as_bytes())?;
         Ok(path)
     }
 
-    /// The file of `page` for a browser.
-    fn to_open(&self, page: &str) -> PathBuf {
+    /// The file that leads a browser to `page`.
+    fn to_reach(&self, page: &str) -> PathBuf {
         self.folder.join(TO_OPEN).join(format!("{page}.html"))
+    }
+
+    /// The file with all of `version` of `page`.
+    fn to_open(&self, page: &str, version: u32) -> PathBuf {
+        let name = format!("{page}-version-{version}.html");
+        self.folder.join(TO_OPEN).join(name)
     }
 
     fn kept(&self) -> PathBuf {
@@ -381,7 +485,8 @@ impl PageStore {
     fn write(&self, page: &NewVersion, now: Timestamp) -> Result<KeptAs, NotKept> {
         self.clear_up()?;
         let name = page_name(&page.source);
-        let version = self.numbers(&name)?.last().map_or(1, |last| last + 1);
+        let last = self.numbers(&name)?.last().copied();
+        let version = last.unwrap_or(0).max(self.last_deleted(&name)?) + 1;
         let bytes = page.markdown.len() as u64 + page.content.len() as u64;
         if let Some(free) = (self.free_space)(&self.folder)
             && (bytes > free || filled(free, free.saturating_sub(bytes)).is_some())
@@ -469,11 +574,12 @@ impl PageStore {
         for ending in ["html", "md"] {
             remove_file(&self.file(page, version, ending))?;
         }
+        remove_file(&self.to_open(page, version))?;
         if self.numbers(page)?.last() != Some(&version) {
             remove_file(&self.file(page, version, "json"))?;
         }
         if self.whole_versions(page, &self.numbers(page)?)?.is_empty() {
-            remove_file(&self.to_open(page))?;
+            remove_file(&self.to_reach(page))?;
         }
         Ok(())
     }

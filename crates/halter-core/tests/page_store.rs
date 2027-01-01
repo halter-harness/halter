@@ -4,7 +4,7 @@
 //! open file for a moment, and a copy of the lock's file keeps the store locked.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -437,6 +437,7 @@ async fn a_name_from_elsewhere_leads_to_no_other_file() {
     let around = format!("../kept/{}", kept.page);
     for name in [around.as_str(), "", ".", "no-such-page"] {
         assert_eq!(store.content(name, 1).unwrap(), None, "{name}");
+        assert_eq!(store.markdown(name, 1).unwrap(), None, "{name}");
     }
     let odd = project
         .keep(&store, page("/work/..é/ü.$(x) y.tar.md", "salt"))
@@ -502,17 +503,17 @@ async fn a_version_becomes_one_private_file_that_a_browser_can_open() {
     let mode = fs::metadata(&first).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 
-    // The next version takes the place of the one before, in the store and for the browser.
+    // A version's file goes with it, and another version has another file.
     project.keep(&store, page("/work/report.md", "two")).await;
+    assert!(!first.exists());
     assert_eq!(
         store.file_to_open(&name, 1, &project.clock).await.unwrap(),
         None
     );
-    assert_eq!(
-        store.file_to_open(&name, 2, &project.clock).await.unwrap(),
-        Some(first.clone())
-    );
-    assert!(fs::read_to_string(&first).unwrap().contains("two"));
+    let second = store.file_to_open(&name, 2, &project.clock).await;
+    let second = second.unwrap().unwrap();
+    assert_ne!(second, first);
+    assert!(fs::read_to_string(&second).unwrap().contains("two"));
     assert_eq!(
         store
             .file_to_open("../kept", 1, &project.clock)
@@ -523,7 +524,7 @@ async fn a_version_becomes_one_private_file_that_a_browser_can_open() {
 }
 
 #[tokio::test]
-async fn the_file_for_the_browser_goes_with_the_last_version_of_its_page() {
+async fn the_files_for_the_browser_go_with_the_last_version_of_their_page() {
     let project = Project::new();
     let store = project.with_limits(5, 59);
     let old = project.keep(&store, page("/work/old.md", "old")).await.page;
@@ -532,9 +533,13 @@ async fn the_file_for_the_browser_goes_with_the_last_version_of_its_page() {
         .await
         .unwrap()
         .unwrap();
+    let address = "http://127.0.0.1:1/open/a";
+    let leads = store.file_to_reach(&old, address, &project.clock).await;
+    let leads = leads.unwrap().unwrap();
+    assert!(opened.exists() && leads.exists() && opened != leads);
     project.keep(&store, page("/work/new.md", "new")).await;
     assert_eq!(store.content(&old, 1).unwrap(), None);
-    assert!(!opened.exists());
+    assert!(!opened.exists() && !leads.exists());
 }
 
 #[tokio::test]
@@ -594,5 +599,118 @@ async fn the_file_that_leads_to_a_page_goes_only_with_the_address_in_it() {
             .await
             .unwrap();
         assert!(!file.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_version_is_read_as_its_markdown_or_as_a_file_that_works_alone() {
+    let project = Project::new();
+    let store = project.store();
+    let kept = project.keep(&store, page("/work/report.md", "tea")).await;
+    let markdown = store.markdown(&kept.page, 1).unwrap();
+    assert_eq!(markdown.as_deref(), Some("# About tea\n"));
+    let html = store.whole_file(&kept.page, 1).unwrap().unwrap();
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("<title>About tea</title>"), "{html}");
+    assert!(html.contains("<h1>About tea</h1>"), "{html}");
+    for (name, version) in [(kept.page.as_str(), 2), ("gone", 1), ("../files", 1)] {
+        assert_eq!(store.markdown(name, version).unwrap(), None, "{name}");
+        assert_eq!(store.whole_file(name, version).unwrap(), None, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_page_is_gone_with_its_versions_and_its_numbers_go_on() {
+    let project = Project::new();
+    let store = project.store();
+    store
+        .delete("report-1a2b3c4d5e6f", &project.clock)
+        .await
+        .unwrap();
+    let other = project.keep(&store, page("/work/other.md", "salt")).await;
+    let mut kept = project.keep(&store, page("/work/report.md", "tea")).await;
+    kept = project
+        .keep(&store, page("/work/report.md", &kept.page))
+        .await;
+    let to_open = store.file_to_open(&kept.page, 2, &project.clock).await;
+    let to_open = to_open.unwrap().unwrap();
+    let address = "http://127.0.0.1:1/open/a";
+    let leads = store.file_to_reach(&kept.page, address, &project.clock);
+    let leads = leads.await.unwrap().unwrap();
+
+    store.delete(&kept.page, &project.clock).await.unwrap();
+    assert!(!project.kept(&kept.page).exists());
+    assert!(!to_open.exists() && !leads.exists());
+    let left: Vec<String> = store
+        .pages()
+        .unwrap()
+        .pages
+        .into_iter()
+        .map(|page| page.name)
+        .collect();
+    assert_eq!(left, [other.page]);
+
+    // A name from elsewhere leads nowhere.
+    fs::create_dir_all(project.folder.join("files")).unwrap();
+    store.delete("../files", &project.clock).await.unwrap();
+    assert!(project.folder.join("files").exists());
+
+    let again = project.keep(&store, page("/work/report.md", "tea")).await;
+    // A tab that still has version 2 open sees that this is another one.
+    assert_eq!(
+        (again.page.as_str(), again.version),
+        (kept.page.as_str(), 3)
+    );
+    // So it is after one more, and after a deletion that was cut off before the last file.
+    let next = project.keep(&store, page("/work/report.md", "milk")).await;
+    assert_eq!(next.version, 4);
+    fs::write(project.folder.join("deleted").join(&kept.page), "4").unwrap();
+    let next = project.keep(&store, page("/work/report.md", "salt")).await;
+    assert_eq!(next.version, 5);
+}
+
+#[tokio::test]
+async fn a_deletion_leaves_what_is_not_halters_and_tells_of_a_folder_that_stays() {
+    let project = Project::new();
+    let store = project.store();
+    let kept = project.keep(&store, page("/work/a.md", "tea")).await;
+    let strange = project.kept(&kept.page).join("notes.txt");
+    fs::write(&strange, "mine").unwrap();
+    store.delete(&kept.page, &project.clock).await.unwrap();
+    assert_eq!(fs::read_to_string(&strange).unwrap(), "mine");
+    assert_eq!(listed(&store), []);
+
+    // A link has no versions of its own, and it is not taken for an empty folder.
+    let elsewhere = project.folder.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let link = project.kept("link-1a2b3c4d5e6f");
+    symlink(&elsewhere, &link).unwrap();
+    let told = store.delete("link-1a2b3c4d5e6f", &project.clock).await;
+    assert!(told.is_err());
+    assert!(elsewhere.exists());
+}
+
+#[tokio::test]
+async fn what_is_put_aside_gets_a_private_file_of_its_own_each_time() {
+    let project = Project::new();
+    let store = project.store();
+    let first = store.put_aside("report-1a2b3c4d5e6f", "mine").unwrap();
+    let second = store.put_aside("report-1a2b3c4d5e6f", "mine too").unwrap();
+    let elsewhere = store.put_aside("../../out", "and this").unwrap();
+    // No disk takes a name this long.
+    let told = store.put_aside(&"n".repeat(300), "nowhere").unwrap_err();
+    assert!(told.to_string().contains("-1.md"), "{told}");
+    for (place, text) in [
+        (&first, "mine"),
+        (&second, "mine too"),
+        (&elsewhere, "and this"),
+    ] {
+        assert_eq!(fs::read_to_string(place).unwrap(), text);
+        let mode = fs::metadata(place).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            place.parent(),
+            Some(project.folder.join("unsaved").as_path())
+        );
     }
 }

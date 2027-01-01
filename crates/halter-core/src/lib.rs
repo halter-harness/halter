@@ -77,6 +77,7 @@ mod job_texts;
 pub mod jobs;
 pub mod judgement;
 pub mod key_address;
+pub mod key_server;
 pub mod key_store;
 pub mod last_command;
 pub mod limits;

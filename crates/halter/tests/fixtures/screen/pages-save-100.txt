@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Save a copy of Three agents on one task set
+
+      ~/agents.html▏
+
+      Version 5 goes to /home/maya/agents.html as one HTML file, which works without Halter.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      return   save it
+      tab      save the Markdown instead
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

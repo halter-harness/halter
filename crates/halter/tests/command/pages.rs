@@ -286,6 +286,67 @@ fn comments_on_a_page_are_the_next_prompt() {
 }
 
 #[test]
+fn the_user_edits_saves_and_deletes_a_page_from_the_list() {
+    let write = "printf '# Three agents\\n\\nWords\\n' > \"$HALTER_PAGES/report.md\"";
+    let show = json!({"path": "$HALTER_PAGES/report.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": write})),
+        tool_call("call_2", "show", &show),
+        text("It is there."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let editor = "sh -c 'echo Mine >> \"$1\"' editor";
+    let (mut halter, opened) = on_a_desktop(&scratch, &[("VISUAL", editor)]);
+    halter.press("/open-pages off\r");
+    halter.press("write a report\r");
+    halter.written.wait_for("It is there.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    // The setting holds from the moment that it is changed.
+    assert!(!opened.exists());
+
+    halter.press("/pages\r");
+    halter
+        .written
+        .wait_for_a_row("save a copy where you want it");
+    halter.press("e");
+    halter
+        .written
+        .wait_for_a_row("The page is at version 2 now.");
+    let project = project(&scratch).unwrap();
+    let source = project.join("files/report.md");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        "# Three agents\n\nWords\nMine\n"
+    );
+
+    halter.press("s");
+    halter.written.wait_for_a_row("save the Markdown instead");
+    halter.press("\r");
+    halter.written.wait_for_a_row("The copy is at ");
+    let copy = scratch.path().join("home/report.html");
+    let copy = fs::read_to_string(copy).unwrap();
+    assert!(copy.contains("Mine"), "{copy}");
+
+    // A file that is gone begins as the newest version that Halter kept.
+    fs::remove_file(&source).unwrap();
+    halter.press("e");
+    halter
+        .written
+        .wait_for_a_row("The page is at version 3 now.");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        "# Three agents\n\nWords\nMine\nMine\n"
+    );
+
+    halter.press("dy");
+    halter.written.wait_for_a_row("The page is deleted.");
+    assert_eq!(fs::read_dir(project.join("kept")).unwrap().count(), 0);
+    assert!(source.exists());
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_run_with_nobody_there_has_no_folder_for_pages() {
     let command = "echo \"[$HALTER_PAGES]\"";
     let server = ModelServer::start(vec![

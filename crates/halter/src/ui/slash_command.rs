@@ -7,7 +7,7 @@ use halter_core::notes::NoteText;
 
 use crate::skill_commands::SkillCommand;
 use crate::ui::layout::{Spacing, View};
-use crate::ui::settings::{Bell, StepTitles};
+use crate::ui::settings::{Bell, OpenPages, StepTitles};
 use crate::ui::theme::ThemeName;
 
 /// A command the writing area runs instead of sending.
@@ -27,8 +27,12 @@ pub(crate) enum SlashCommand {
     Bell(Bell),
     /// Has the titles of the parts of the work written this way.
     StepTitles(StepTitles),
+    /// Has new pages open in the browser by themselves, or wait for the user's key.
+    OpenPages(OpenPages),
     /// Shows the report on the session.
     Report,
+    /// Shows the pages of the project.
+    Pages,
     /// Has an inspector try the work, or shows the faults that it showed last.
     Inspect,
     /// Says what the session's check is, or none when it has none.
@@ -102,7 +106,7 @@ const MODEL: &str = "/model";
 const COMPACT: &str = "/compact";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 16] = [
+static COMMANDS: [Choice; 17] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -132,6 +136,11 @@ static COMMANDS: [Choice; 16] = [
         label: Cow::Borrowed("/report"),
         about: Cow::Borrowed("see what happened in this session and what needs a look"),
         then: Then::Run(SlashCommand::Report),
+    },
+    Choice {
+        label: Cow::Borrowed("/pages"),
+        about: Cow::Borrowed("open, save, edit or delete the project's pages"),
+        then: Then::Run(SlashCommand::Pages),
     },
     Choice {
         label: Cow::Borrowed("/inspect"),
@@ -187,7 +196,7 @@ static COMMANDS: [Choice; 16] = [
 
 /// The commands the list shows once a letter of their names is typed. The settings page leads to each
 /// of them too.
-static TYPED_COMMANDS: [Choice; 5] = [
+static TYPED_COMMANDS: [Choice; 6] = [
     Choice {
         label: Cow::Borrowed("/helpers"),
         about: Cow::Borrowed("see the helpers the model asked, and what each one did"),
@@ -212,6 +221,11 @@ static TYPED_COMMANDS: [Choice; 5] = [
         label: Cow::Borrowed("/bell"),
         about: Cow::Borrowed("choose whether the terminal's bell rings"),
         then: Then::Fill(Cow::Borrowed("/bell ")),
+    },
+    Choice {
+        label: Cow::Borrowed("/open-pages"),
+        about: Cow::Borrowed("choose whether a new page opens in your browser by itself"),
+        then: Then::Fill(Cow::Borrowed("/open-pages ")),
     },
 ];
 
@@ -281,6 +295,20 @@ pub(crate) static STEP_TITLES: [Choice; 2] = [
         label: Cow::Borrowed("file names"),
         about: Cow::Borrowed("Halter names the files and commands, at no cost"),
         then: Then::Run(SlashCommand::StepTitles(StepTitles::FileNames)),
+    },
+];
+
+/// The choices after `/open-pages`.
+static OPEN_PAGES: [Choice; 2] = [
+    Choice {
+        label: Cow::Borrowed("on"),
+        about: Cow::Borrowed("a new page opens in your browser by itself"),
+        then: Then::Run(SlashCommand::OpenPages(OpenPages::On)),
+    },
+    Choice {
+        label: Cow::Borrowed("off"),
+        about: Cow::Borrowed("a new page waits for your key"),
+        then: Then::Run(SlashCommand::OpenPages(OpenPages::Off)),
     },
 ];
 
@@ -404,6 +432,7 @@ fn arguments(name: &str) -> &'static [Choice] {
         "/spacing" => &SPACINGS,
         "/theme" => &THEMES,
         "/bell" => &BELLS,
+        "/open-pages" => &OPEN_PAGES,
         _ => &[],
     }
 }
@@ -506,6 +535,7 @@ mod tests {
                 "/compact",
                 "/diff",
                 "/report",
+                "/pages",
                 "/inspect",
                 "/status",
                 "/jobs",
@@ -683,8 +713,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[15..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[16].about, "skill: Fills in forms.");
+        assert_eq!(last[16..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[17].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");
