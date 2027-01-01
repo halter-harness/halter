@@ -250,7 +250,7 @@ fn change_spans(changes: ShownChanges, theme: &Theme) -> Vec<Span<'static>> {
     match changes {
         ShownChanges::Lines { added, removed } => line_counts(added, removed, theme),
         ShownChanges::AtLeast { added, removed } => {
-            let mut spans = vec![Span::styled("at least ", Style::new().fg(theme.quiet))];
+            let mut spans = vec![at_least(theme)];
             spans.extend(line_counts(added, removed, theme));
             spans
         }
@@ -259,6 +259,11 @@ fn change_spans(changes: ShownChanges, theme: &Theme) -> Vec<Span<'static>> {
             Style::new().fg(theme.quiet),
         )],
     }
+}
+
+/// What stands before the lines that are known to have changed when others can have changed too.
+pub(crate) fn at_least(theme: &Theme) -> Span<'static> {
+    Span::styled("at least ", Style::new().fg(theme.quiet))
 }
 
 /// How many lines were added and removed, as `+2 −1`.

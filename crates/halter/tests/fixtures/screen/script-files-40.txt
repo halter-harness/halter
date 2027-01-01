@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   │     1   def days(year):
+   │     2 −     return 365
+   │     2 +     return 366
+   │     3
+   │     4
+   │     5   def week(day):
+ ▸ $  ./scripts/renam…  ✗ exit code 2 ⧉
+   ┃    Add a message. Halter reads
+   esc esc stop          cost $0.0000
+--- fills
+
+
+
+
+      rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+
+
+
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

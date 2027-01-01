@@ -149,6 +149,16 @@ pub fn part_facts(steps: &Steps, part: Range<usize>) -> PartFacts {
     }
 }
 
+/// The snapshots that tell which files the command of the step at `at` changed. None when it changed
+/// nothing, when one of them is missing and for a step that is no command, such as an edit.
+#[must_use]
+pub fn changed_by_command(steps: &Steps, at: usize) -> Option<PartSnapshots> {
+    let step = &steps.all()[at];
+    steps.ran(step)?;
+    let snapshots = part_snapshots(steps, at..at + 1)?;
+    (!snapshots.around_steps.is_empty()).then_some(snapshots)
+}
+
 /// Whether the step at `at` ran a command that failed with the work in place.
 fn failed_to_work(steps: &Steps, at: usize) -> bool {
     let step = &steps.all()[at];

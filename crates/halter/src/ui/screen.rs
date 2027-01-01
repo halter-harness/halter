@@ -2221,10 +2221,10 @@ pub(crate) mod tests {
     use crate::ui::pages_page::tests::{here, made_up_pages};
     use crate::ui::pages_page::{Copy, Edited, PagesAsk, WayIn};
     use crate::ui::sample::{
-        a_long_conversation, a_run_of_three_parts, call_finished, changed_to, command_started,
-        delta, edit_started, inspection, job_ended, job_exit, job_started, line, own_call_started,
-        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_of,
-        session_started, session_started_in, turn_started, two_faults,
+        a_long_conversation, a_run_of_three_parts, call_finished, changed_files, changed_to,
+        command_started, delta, edit_started, inspection, job_ended, job_exit, job_started, line,
+        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
+        session_of, session_started, session_started_in, turn_started, two_faults,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -4272,6 +4272,66 @@ pub(crate) mod tests {
             state.scrolled_to = Some(0);
             let opened = drawn(&mut state, width, height, "00:30.000");
             assert_fixture(&format!("reads-open-{width}"), &opened);
+        }
+    }
+
+    /// A prompt at work whose first step is a script that changed a file, and whose second one changed
+    /// two and failed.
+    fn two_scripts() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "count leap years right"));
+        let first = "cd /home/dev/dates && python3 - <<'EOF'\nfrom pathlib import Path\n\
+                     path = Path('src/dates.py')\n\
+                     path.write_text(path.read_text().replace('365', '366'))\nEOF";
+        let second = "./scripts/rename.sh days length && make";
+        for (seq, command, snapshots, code) in
+            [(2, first, ["s1", "s2"], 0), (4, second, ["s2", "s3"], 2)]
+        {
+            let call = format!("call-{seq}");
+            let started = json!({
+                "call_id": call, "name": "shell", "input": {"command": command},
+                "before_sha256": null, "after_sha256": null, "workspace_before": snapshots[0]
+            });
+            state.take_event(line(seq, "00:01.000", "tool_call_started", started));
+            let output = format!("exit code {code}\n");
+            let finished = json!({
+                "call_id": call, "status": "completed", "output": output, "exit_code": code,
+                "duration_ms": 200, "bytes_left_out": 0, "workspace_after": snapshots[1]
+            });
+            state.take_event(line(seq + 1, "00:02.000", "tool_call_finished", finished));
+        }
+        state
+    }
+
+    #[test]
+    fn a_script_names_the_file_it_changed_and_opens_to_its_diff() {
+        let text = "def days(year):\n    return 365\n\n\ndef week(day):\n    return day // 7\n";
+        let fixed = text.replace("365", "366");
+        let one = changed_files(&[("src/dates.py", Some(text), Some(&fixed))]);
+        let two = changed_files(&[
+            ("src/dates.py", Some("days\n"), Some("length\n")),
+            ("src/report.py", Some("days\n"), Some("length\n")),
+        ]);
+        for (width, height) in SIZES {
+            let mut state = two_scripts();
+            state.view = View::Steps;
+            // The newest step is read first.
+            let mut read = [&two, &one].into_iter();
+            drawn(&mut state, width, height, "00:05.000");
+            while let Some(action) = state.due() {
+                match action {
+                    Action::ReadPart(files) => state.part_read(&files, &Ok(None)),
+                    Action::ReadStep(files) => {
+                        state.step_read(&files, Ok(read.next().cloned()));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            drawn(&mut state, width, height, "00:05.000");
+            state.items.turn(Heading::Step(1), View::Steps);
+            let opened = drawn(&mut state, width, height, "00:05.000");
+            assert_fixture(&format!("script-files-{width}"), &opened);
         }
     }
 
