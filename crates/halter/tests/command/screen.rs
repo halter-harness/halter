@@ -1148,14 +1148,18 @@ fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
 
 #[test]
 fn a_list_that_the_prompt_names_is_shown_at_the_end_with_what_was_ticked() {
-    let ticks = json!({"command": "printf -- '- [x] Write it\\n- [ ] Ship it\\n' > todo.md"});
+    let tick = "sed 's/\\[ \\] Write/[x] Write/' todo.md > new && mv new todo.md";
+    let ticks = json!({"command": tick});
+    let title = r#"{"new_part_from": 1, "title": "Write it", "line": ""}"#;
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &ticks),
         text("It is written."),
+        text(title),
     ]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
     let list = scratch.workspace().join("todo.md");
-    std::fs::write(list, "- [ ] Write it\n- [ ] Ship it\n").unwrap();
+    std::fs::write(list, "- [x] Plan it\n- [ ] Write it\n- [ ] Ship it\n").unwrap();
+    std::fs::remove_file(scratch.path().join("home/.halter/ui.toml")).unwrap();
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Type what you want done");
     halter.press("work through todo.md\r");
@@ -1164,8 +1168,21 @@ fn a_list_that_the_prompt_names_is_shown_at_the_end_with_what_was_ticked() {
         .written
         .wait_for_a_row("no test run after the last change");
     halter.written.wait_for_a_row("[ ] Ship it");
+    halter.written.wait_for_a_row("▪  Write it");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    // The model that writes the titles gets the open items, and the one that works does not.
+    let asked = server.finish();
+    let asked = asked.iter().map(|request| request.body.to_string());
+    let asked = asked.map(|body| {
+        ["the list in todo.md", "- Write it", "- Plan it"].map(|words| body.contains(words))
+    });
+    let of_the_work = [false; 3];
+    assert_eq!(
+        asked.collect::<Vec<_>>(),
+        [of_the_work, of_the_work, [true, true, false]]
+    );
 }
 
 #[test]

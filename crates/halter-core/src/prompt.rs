@@ -165,6 +165,7 @@ fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::title_request::{TITLE_INSTRUCTIONS, TITLE_LIST_LINE};
     use std::collections::{BTreeMap, BTreeSet};
 
     use jiff::Timestamp;
@@ -273,6 +274,18 @@ mod tests {
         .map(|(name, text)| (name, text.as_bytes().to_vec()))
     }
 
+    /// What the model reads that writes the titles.
+    fn title_texts() -> [(&'static str, Vec<u8>); 2] {
+        [
+            ("Instructions for the title of a part", TITLE_INSTRUCTIONS),
+            (
+                "Line under a list that the task names, for its title",
+                TITLE_LIST_LINE,
+            ),
+        ]
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
+    }
+
     /// The fixed texts the changelog tracks, by the name it gives each, as bytes.
     fn fixed_texts() -> Vec<(&'static str, Vec<u8>)> {
         let mut texts = vec![
@@ -361,10 +374,7 @@ mod tests {
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
         texts.extend(check_texts());
-        texts.push((
-            "Instructions for the title of a part",
-            crate::title_request::TITLE_INSTRUCTIONS.as_bytes().to_vec(),
-        ));
+        texts.extend(title_texts());
         texts
     }
 
