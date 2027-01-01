@@ -521,7 +521,7 @@ fn a_resume_keeps_the_check_and_can_name_another() {
 
     let kept = output(scratch.resume(&[&[SECOND][..], &caps].concat()));
     assert_eq!(kept.status.code(), Some(1), "{}", last_error_line(&kept));
-    let another = ["--check", "true"];
+    let another = ["--check", "test -d ."];
     let changed = output(scratch.resume(&[&[SECOND][..], &caps, &another].concat()));
     let last = last_error_line(&changed);
     assert_eq!(changed.status.code(), Some(0), "{last}");

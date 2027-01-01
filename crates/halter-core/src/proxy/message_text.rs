@@ -1,4 +1,4 @@
-//! Writes the first lines and the body of an HTTP message.
+//! Writes the first lines and the body of an HTTP message, the same way for a request and an answer.
 
 use std::io;
 
@@ -27,13 +27,14 @@ impl MessageText {
         }
     }
 
-    /// Says where the body ends.
+    /// Says where the body ends. A body that ends with the connection needs no word.
     pub(crate) fn length(&mut self, length: BodyLength) {
         match length {
             BodyLength::Bytes(count) => {
                 self.header("Content-Length", count.to_string().as_bytes());
             }
             BodyLength::Chunked => self.header("Transfer-Encoding", b"chunked"),
+            BodyLength::UntilClose => {}
         }
     }
 
@@ -55,7 +56,7 @@ impl BodyLength {
                 chunk.extend_from_slice(b"\r\n");
                 chunk
             }
-            BodyLength::Chunked | BodyLength::Bytes(_) => bytes,
+            BodyLength::Chunked | BodyLength::Bytes(_) | BodyLength::UntilClose => bytes,
         }
     }
 
@@ -63,7 +64,7 @@ impl BodyLength {
     pub(crate) fn end(self) -> &'static [u8] {
         match self {
             BodyLength::Chunked => b"0\r\n\r\n",
-            BodyLength::Bytes(_) => b"",
+            BodyLength::Bytes(_) | BodyLength::UntilClose => b"",
         }
     }
 }

@@ -1132,6 +1132,10 @@
           "description": "The command.",
           "type": "string"
         },
+        "pipefail": {
+          "description": "Whether it runs with bash's `pipefail`, so that it fails when a program in a pipe does.",
+          "type": "boolean"
+        },
         "type": {
           "type": "string",
           "const": "check_started"

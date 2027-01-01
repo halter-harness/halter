@@ -57,7 +57,7 @@ fn running(first: usize, commands: &[String]) -> Vec<Reply> {
 
 /// A project, and a home folder with a few folders of the user's.
 fn scratch() -> Scratch {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().with_path("/usr/bin:/bin");
     for folder in ["Desktop/notes", "Documents", "Library", ".config"] {
         fs::create_dir_all(scratch.0.join("home").join(folder)).expect("the folder is writable");
     }
