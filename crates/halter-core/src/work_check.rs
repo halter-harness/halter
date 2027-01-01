@@ -288,6 +288,7 @@ fn work_check(call: &Call, folders: &[Word], walk: &Walk) -> Option<WorkCheck> {
         variables: walk
             .set_variables
             .iter()
+            .chain(call.passed_on.iter().flat_map(|set| set.iter()))
             .chain(&call.assignments)
             .cloned()
             .collect(),

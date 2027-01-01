@@ -77,6 +77,7 @@ pub mod key_store;
 pub mod limits;
 mod linked_libraries;
 pub mod live_copy;
+pub mod looked_at;
 mod loopback_target;
 mod mach_file;
 pub mod manifest;

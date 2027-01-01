@@ -8,7 +8,6 @@ use crate::meter_line::grouped;
 use crate::ui::checkpoint_words::size;
 use crate::ui::edit_diff::whole_file_diff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
-use crate::ui::layout::View;
 use crate::ui::rewind_receipt::BROUGHT_BACK;
 use crate::ui::step_lines::diff_lines;
 use crate::ui::theme::{Theme, marks};
@@ -136,7 +135,7 @@ pub(crate) fn change_rows(
         }
         (Some(old), Some(new)) => {
             let diff = whole_file_diff(old, new);
-            lines.extend(diff_lines(&diff, View::Full, width, theme));
+            lines.extend(diff_lines(&diff, width, theme));
             counted = Some((diff.added, diff.removed));
         }
         _ => {

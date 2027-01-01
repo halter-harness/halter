@@ -1059,7 +1059,7 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     let mut halter = OnTerminal::start(&scratch);
 
     halter.written.wait_for("Type what you want done");
-    halter.press("/view outline\r");
+    halter.press("/view steps\r");
     // Only the cells that changed are written, so the status line's words come in pieces that
     // differ from one machine to the next. The setting is saved before the screen redraws, so
     // the redraw that follows is the moment to look for the file.
@@ -1070,10 +1070,35 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let kept = std::fs::read_to_string(&ui_toml).unwrap();
-    assert_eq!(kept, "view = \"outline\"\n");
+    assert_eq!(kept, "view = \"steps\"\n");
 
     let mut again = OnTerminal::start(&scratch);
     again.written.wait_for_row(STATUS_ROW, "show more");
+    let (ended, written) = again.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
+    let makes = json!({"command": "printf 'one\\ntwo\\n' > made.txt"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &makes),
+        text("The file is there."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("make a file\r");
+    halter.written.wait_for_a_row("Changed made.txt");
+    halter.written.wait_for_a_row("+2 −0");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    // The session opened again reads the same from its record.
+    let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    again.written.wait_for_a_row("Changed made.txt");
+    again.written.wait_for_a_row("+2 −0");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

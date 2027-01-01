@@ -241,7 +241,7 @@ fn the_picture_on_the_clipboard_goes_with_the_message_and_the_newest_opens_in_th
         .wait_for_a_row("clipboard-3.png   Picture, 1x1, ~1 tokens");
     halter.press("\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
-    halter.written.wait_for_a_row("to open it in your viewer");
+    halter.written.wait_for_a_row("Looked at ");
     halter.press("\u{13}");
     halter
         .written

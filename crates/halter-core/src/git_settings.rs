@@ -6,14 +6,14 @@ use crate::destructive_list::GIT;
 use crate::nested_git::settings::setting_starts_no_program;
 use crate::repository_write::CLONE;
 use crate::tool_arguments::{
-    BOTH_READINGS, ValueOptions, first_positional, option_values, readings,
+    BOTH_READINGS, ValueOptions, abbreviates, first_positional, option_values, readings,
 };
 use crate::wrapper_command::Word;
 
 /// What Git may start because of one setting or variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StartedByGit {
-    /// This text, as a shell command.
+    /// This text, as a shell command. It ends in `"$@"` where Git adds words that nobody knows.
     Text(String),
     /// Something the command's words don't show in full.
     Hidden,
@@ -46,8 +46,22 @@ const PROGRAM_SETTINGS: [&str; 22] = [
     "textconv",
 ];
 
+/// The ones of them that Git starts without a word of its own after them.
+const SETTINGS_WITHOUT_WORDS: [&str; 7] = [
+    "clean",
+    "cmd",
+    "defaultkeycommand",
+    "difffilter",
+    "pager",
+    "process",
+    "smudge",
+];
+
 /// The sections in which every other setting starts nothing.
-const HARMLESS_SECTIONS: [&str; 7] = ["diff", "format", "gc", "http", "log", "pack", "safe"];
+const HARMLESS_SECTIONS: [&str; 16] = [
+    "blame", "column", "commit", "diff", "fetch", "format", "gc", "grep", "http", "log", "pack",
+    "pull", "push", "safe", "stash", "status",
+];
 
 /// The values that lead Git to no file, whatever setting or variable has them.
 const NOWHERE: [&str; 2] = ["", "/dev/null"];
@@ -97,6 +111,9 @@ const INIT: ValueOptions = ValueOptions {
     ],
     single_dash_long: false,
 };
+
+/// What gives the settings of one section to another.
+const RENAME_SECTION: &str = "rename-section";
 
 /// How many variables that Git reads one command may set. The cost of reading them grows with
 /// their number times the number of git calls, and a real command sets a few.
@@ -175,7 +192,12 @@ pub(crate) fn started_by_variables(variables: &[(String, Word)]) -> Vec<StartedB
     for (name, value) in variables {
         let (name, value) = (name.as_str(), value.as_deref());
         if PROGRAM_VARIABLES.contains(&name) {
-            found.push(started(value));
+            let adds_no_word = name.ends_with("PAGER");
+            found.push(if adds_no_word {
+                started(value)
+            } else {
+                started_with_more_words(value)
+            });
         } else if let Some(number) = name.strip_prefix("GIT_CONFIG_KEY_") {
             keys.insert((number, value));
         } else if let Some(number) = name.strip_prefix("GIT_CONFIG_VALUE_") {
@@ -206,7 +228,13 @@ fn allows_commands(protocols: &str) -> bool {
 /// What a `git config` with these `arguments` has a later git start: a setting's name and its
 /// value, or a section that gets another name.
 fn started_by_config(arguments: &[Word]) -> Vec<StartedByGit> {
-    let renames = |word: &str| word.trim_start_matches('-').starts_with("rename-s");
+    // Git takes the start of an option's name for the whole of it.
+    let renames = |word: &str| {
+        word == RENAME_SECTION
+            || word
+                .strip_prefix("--")
+                .is_some_and(|name| abbreviates(name, RENAME_SECTION))
+    };
     if arguments.iter().flatten().any(|word| renames(word)) {
         return vec![StartedByGit::Hidden];
     }
@@ -238,10 +266,23 @@ fn started_by(name: &str, value: Option<&str>) -> Vec<StartedByGit> {
         );
         return vec![StartedByGit::Hidden, text];
     }
-    if section == "pager" || PROGRAM_SETTINGS.contains(&key) {
+    // A trailer's command gets the value of the trailer.
+    let gets_no_words = SETTINGS_WITHOUT_WORDS.contains(&key) && section != "trailer";
+    if section == "pager" || gets_no_words {
         return vec![started(value)];
     }
+    if section == "credential" && key == "helper" {
+        // Git asks it with this word. It adds no other before a helper has answered.
+        return vec![match started(value) {
+            StartedByGit::Text(text) => StartedByGit::Text(format!("{text} get")),
+            StartedByGit::Hidden => StartedByGit::Hidden,
+        }];
+    }
+    if PROGRAM_SETTINGS.contains(&key) {
+        return vec![started_with_more_words(value)];
+    }
     let is_harmless = HARMLESS_SECTIONS.contains(&section)
+        || small == "core.whitespace"
         || (small == "core.hookspath" && value.is_some_and(is_nowhere))
         || setting_starts_no_program(name, value.unwrap_or_default());
     if is_harmless {
@@ -260,4 +301,14 @@ fn started(value: Option<&str>) -> StartedByGit {
     value.map_or(StartedByGit::Hidden, |value| {
         StartedByGit::Text(value.trim_start_matches('!').to_owned())
     })
+}
+
+/// A `value` that Git gives to a shell with words of its own after it, such as a host or a file.
+fn started_with_more_words(value: Option<&str>) -> StartedByGit {
+    match started(value) {
+        StartedByGit::Text(text) if !text.trim().is_empty() => {
+            StartedByGit::Text(format!("{text} \"$@\""))
+        }
+        other => other,
+    }
 }

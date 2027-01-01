@@ -2,7 +2,7 @@
 //! gate finds that command.
 
 use crate::approval::UnreadableReason;
-use crate::tool_arguments::long_name;
+use crate::tool_arguments::{ValueOptions, long_name};
 
 /// A word of a command: its text, or `None` when bash builds it at run time.
 pub(crate) type Word = Option<String>;
@@ -156,6 +156,16 @@ struct Options {
     long_with_value: &'static [&'static str],
     short_without_command: &'static str,
     long_without_command: &'static [&'static str],
+}
+
+/// The options of `program` itself that take a value, when it is a wrapper.
+pub(crate) fn wrapper_options(program: &str) -> Option<ValueOptions> {
+    let options = options(wrapper(program)?);
+    Some(ValueOptions {
+        short: options.short_with_value,
+        long: options.long_with_value,
+        single_dash_long: false,
+    })
 }
 
 const NO_OPTIONS: Options = Options {

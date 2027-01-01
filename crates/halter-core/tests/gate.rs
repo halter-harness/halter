@@ -1038,6 +1038,7 @@ fn a_command_hidden_in_a_setting_of_git_can_t_be_read() {
         "GIT_CONFIG_PARAMETERS=\"'alias.z=!terraform destroy'\" git z",
         "GIT_CONFIG_GLOBAL=/tmp/settings git z",
         "GIT_SSH_COMMAND=\"$HIDDEN\" git fetch",
+        "export \"GIT_SSH_COMMAND=$HIDDEN\"; git fetch",
         "sudo git -c alias.z='!terraform destroy' z",
         "git --attr-source HEAD -c alias.z='!terraform destroy' z",
         "git --new HEAD -c alias.z='!terraform destroy' z",
@@ -1046,6 +1047,7 @@ fn a_command_hidden_in_a_setting_of_git_can_t_be_read() {
         "git clone -c alias.z='!make' https://git.example/a",
         "git config --rename-section old alias",
         "git config rename-section old alias",
+        "git config --ren diff alias",
         "HOME=/tmp/home git z",
         "export XDG_CONFIG_HOME=/tmp/home; git z",
         "f() { git z; }; export GIT_CONFIG_PARAMETERS=a; f",
@@ -1091,6 +1093,10 @@ fn a_program_that_a_setting_of_git_starts_is_read_like_any_other() {
         "export GIT_EXTERNAL_DIFF='terraform destroy'; git diff",
         "f() { git log; }; export GIT_PAGER='terraform destroy'; f",
         "EDITOR='terraform destroy' git commit",
+        "export GIT_PA\"GER=terraform destroy\"; git log",
+        "f() { GIT_PAGER='terraform destroy' g; }; g() { git log; }; f",
+        "export \"GIT_PAGER=terraform destroy\"; git log",
+        "declare -x \"GIT_PAGER=terraform destroy\"; git log",
         "PAGER='terraform destroy' git log",
         "git clone -c core.sshCommand='terraform destroy' ssh://git.example/a b",
         "git clone --config core.sshCommand='terraform destroy' ssh://git.example/a b",
@@ -1111,6 +1117,12 @@ fn a_program_that_a_setting_of_git_starts_is_read_like_any_other() {
         "git -c core.pager=cat log",
         "git -c core.hooksPath=/dev/null commit -m a",
         "git -c core.fsmonitor status",
+        "git -c grep.lineNumber=true grep a",
+        "git -c status.short=true -c column.ui=always status",
+        "git -c core.whitespace=cr-at-eol diff",
+        "git -c credential.helper='!gh auth git-credential' fetch",
+        "GIT_SEQUENCE_EDITOR='sed -i s/a/b/' git rebase -i main",
+        "export \"terraform destroy\" \"a b=c\"; git log",
         "git -c color.ui=always log -c",
         "git log --format=alias.z=b",
         "git config alias.z",
@@ -1143,6 +1155,97 @@ fn a_variable_that_starts_git_again_is_read_once() {
 }
 
 #[test]
+fn what_git_starts_gets_the_variables_of_that_git() {
+    let wipe = "GIT_PAGER=\"psql -c 'DROP TABLE t'\" git log";
+    let wiped = [Effect::DatabaseWipe];
+    assert_eq!(effects(&format!("PGHOST=db.example {wipe}")), wiped);
+    assert_eq!(effects(&format!("PGHOST=localhost {wipe}")), []);
+    // The same text counts again for a git with another host.
+    let both = format!("PGHOST=localhost {wipe}; PGHOST=db.example {wipe}");
+    assert_eq!(effects(&both), wiped);
+    let in_a_shell = format!(
+        "PGHOST=db.example bash -c '{}'",
+        wipe.replace('\'', "'\\''")
+    );
+    assert_eq!(effects(&in_a_shell), wiped);
+}
+
+#[test]
+fn a_shell_can_set_a_variable_anew_that_it_was_given() {
+    let wipe = "psql -c \"DROP TABLE t\"";
+    let command = format!("PGHOST=localhost bash -c 'export PGHOST=db.example; {wipe}'");
+    assert_eq!(effects(&command), [Effect::DatabaseWipe]);
+}
+
+#[test]
+fn a_program_that_git_gives_more_words_has_one_that_can_t_be_read() {
+    let rules = [rule(PolicyRule::Refuse(words("make deploy")))];
+    let unread = Verdict::Findings {
+        findings: vec![Finding::Unreadable {
+            reason: UnreadableReason::WordNotLiteral,
+        }],
+    };
+    for command in [
+        "git -c core.sshCommand=make ls-remote ssh://deploy/x",
+        "GIT_SSH_COMMAND=make git ls-remote ssh://deploy/x",
+        "GIT_EDITOR=make git commit",
+        "git -c diff.external=make diff",
+        "git -c trailer.x.cmd=make commit -m a --trailer 'x: deploy'",
+    ] {
+        let read = read_command(command, &rules, &no_variables);
+        assert_eq!(read, unread, "{command}");
+    }
+    for command in ["GIT_PAGER=make git log", "git -c core.pager=make log"] {
+        let read = read_command(command, &rules, &no_variables);
+        assert_eq!(read, Verdict::Clear, "{command}");
+    }
+}
+
+#[test]
+fn many_variables_for_many_programs_are_read_in_little_time_and_memory() {
+    let sets = "A=1 ".repeat(10_000);
+    let functions = format!("{sets} bash -c 'f() {{ :; }}; {}'", "f;".repeat(10_000));
+    assert_eq!(unreadable(&functions), []);
+    let gits = format!("{sets} bash -c '{}'", "git;".repeat(5_000));
+    assert_eq!(unreadable(&gits), [UnreadableReason::RunsBuiltText]);
+}
+
+#[test]
+fn what_git_starts_stands_right_after_it() {
+    let programs = |command: &str| {
+        let programs = read_programs(command).programs.into_iter();
+        programs
+            .map(|words| words.into_iter().flatten().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        programs("git -c core.pager='a; b' log; c && git -c core.pager=d log; e"),
+        [
+            "git -c core.pager=a; b log",
+            "a",
+            "b",
+            "c",
+            "git -c core.pager=d log",
+            "d",
+            "e"
+        ]
+    );
+}
+
+#[test]
+fn a_command_with_very_many_texts_for_git_can_t_be_read() {
+    let logs = |count: usize| {
+        let logs = (0..count).map(|number| format!("LEVEL={number} GIT_PAGER=cat git log; "));
+        logs.collect::<String>()
+    };
+    assert_eq!(unreadable(&logs(64)), []);
+    assert_eq!(unreadable(&logs(65)), [UnreadableReason::RunsBuiltText]);
+    // Each text has Git start the other one, with one more variable.
+    let in_turns = "GIT_PAGER='A=1 EDITOR=\"B=2 git log\" git commit' git log";
+    assert_eq!(unreadable(in_turns), []);
+}
+
+#[test]
 fn a_command_that_sets_very_many_variables_for_git_can_t_be_read() {
     let sets = |count: usize| {
         let sets = (0..count).map(|number| format!("GIT_CONFIG_KEY_{number}=user.name "));
@@ -1169,6 +1272,155 @@ type RuleCase = (
 );
 
 const RULE_CASES: &[RuleCase] = &[
+    (
+        "sudo npm install",
+        &["sudo npm -g install a", "sudo -u root npm -g install a"],
+        &["sudo npm list install", "sudo -g npm install a"],
+    ),
+    (
+        "sudo docker system prune",
+        &["sudo docker -D system prune"],
+        &["sudo docker -D system df"],
+    ),
+    (
+        "git diff main",
+        &["git diff -C main"],
+        &["git diff -G main"],
+    ),
+    (
+        "git grep -n",
+        &[
+            "git --no-pager grep -c -n word",
+            "git -P grep -c -n word",
+            "git --new a grep -n word",
+        ],
+        &["git --no-pager grep -c word"],
+    ),
+    (
+        "git -c",
+        &["git --no-pager -c a.b=c log", "git --new a -c a.b=c log"],
+        &[
+            "git --no-pager switch -c fix main",
+            "git -p switch -c fix main",
+        ],
+    ),
+    (
+        "git commit --allow-empty",
+        &["git commit --allow-empt"],
+        &["git commit --all -m x"],
+    ),
+    (
+        "git merge --strategy-option",
+        &["git merge --strategy-o ours b"],
+        &["git merge --strategy ours b"],
+    ),
+    (
+        "git push --no-force-with-lease",
+        &["git push --no-force-w"],
+        &["git push --no-force"],
+    ),
+    (
+        "wget -r",
+        &["wget -r https://a.example", "wget -qr https://a.example"],
+        &["wget -Oreport.txt https://a.example"],
+    ),
+    (
+        "psql -c",
+        &["psql -qc a"],
+        &["psql -hclient.example", "psql -U -c"],
+    ),
+    (
+        "ruby -e",
+        &["ruby -Clib -e a", "ruby -C lib -e a", "ruby -wC lib -e a"],
+        &[
+            "ruby -Clib app.rb -e production",
+            "ruby -C lib app.rb -e production",
+        ],
+    ),
+    (
+        "git commit -n",
+        &[
+            "git commit -m a -n",
+            "git commit -uno -n -m a",
+            "git commit -S -n -m a",
+            "git commit --author a -n",
+        ],
+        &[
+            "git commit -m '- add notes'",
+            "git commit -uno -m a",
+            "git commit -Skeyname -m a",
+            "git commit -t -n",
+            "git commit --message -n",
+        ],
+    ),
+    (
+        "git commit --amend",
+        &["git commit -m a --amend"],
+        &["git commit -m --amend"],
+    ),
+    (
+        "git checkout -f",
+        &["git checkout -f -b fix", "git checkout -fb fix"],
+        &["git checkout -bfix", "git checkout -b -f"],
+    ),
+    (
+        "git grep -n",
+        &["git grep -c -n word", "git grep -cn word"],
+        &["git grep -e -n"],
+    ),
+    (
+        "git -c",
+        &["git -c a.b=c log", "git -P -c a.b=c log"],
+        &[
+            "git switch -c fix",
+            "git grep -c word",
+            "git commit -c HEAD",
+        ],
+    ),
+    (
+        "git -C",
+        &["git -C /srv log", "git -C/srv log"],
+        &["git commit -C HEAD"],
+    ),
+    (
+        "git -n",
+        &["git commit -n", "git clean -n"],
+        &["git commit -m a"],
+    ),
+    (
+        "git fetch --prune-tags",
+        &["git fetch --prune-tags", "git fetch --prune-t"],
+        &["git fetch --prune"],
+    ),
+    (
+        "git push --force-with-lease",
+        &["git push --force-w"],
+        &["git push --force"],
+    ),
+    ("git push --force", &["git push --forc"], &[]),
+    (
+        "kill -9",
+        &["kill -9 42", "kill -9 -- -42"],
+        &["kill -19 42", "kill -TERM -9123"],
+    ),
+    (
+        "terraform apply -auto-approve",
+        &["terraform apply -auto-approve"],
+        &["terraform apply -auto-approve=false"],
+    ),
+    (
+        "sudo -i",
+        &["sudo -i", "sudo -uadmin -i"],
+        &["sudo -uadmin ls", "sudo -u -i ls"],
+    ),
+    (
+        "sudo terraform apply -auto-approve",
+        &[
+            "sudo terraform apply -auto-approve",
+            "sudo -u root terraform apply -auto-approve",
+        ],
+        &["sudo terraform apply"],
+    ),
     (
         "terraform destroy",
         &[

@@ -60,6 +60,14 @@ pub struct PartSnapshots {
     pub(crate) has_other_steps: bool,
 }
 
+impl PartSnapshots {
+    /// Whether no step of the part can have changed a file, so that there is nothing to read.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_none() && self.edits.is_empty()
+    }
+}
+
 /// A file that the edit tool wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PartEdit {

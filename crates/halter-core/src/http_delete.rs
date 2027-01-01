@@ -54,8 +54,8 @@ const CURL_ELSEWHERE: &[&str] = &[
     "socks5-hostname",
 ];
 
-const WGET: ValueOptions = ValueOptions {
-    short: "OoUeaPit",
+pub(crate) const WGET: ValueOptions = ValueOptions {
+    short: "ABDIOPQRTUXaeiltow",
     long: &[
         "method",
         "header",
@@ -75,7 +75,7 @@ const WGET: ValueOptions = ValueOptions {
     single_dash_long: false,
 };
 
-const HTTPIE: ValueOptions = ValueOptions {
+pub(crate) const HTTPIE: ValueOptions = ValueOptions {
     short: "aAops",
     long: &[
         "auth",

@@ -136,8 +136,7 @@ fn grouped(number: u64) -> String {
 mod tests {
     use super::*;
     use crate::ui::glyphs::Glyphs;
-    use crate::ui::item_lines::conversation_lines;
-    use crate::ui::layout::View;
+    use crate::ui::layout::{Heading, View};
     use crate::ui::sample::{prompt_ended, prompt_started, session_started, turn_started};
     use crate::ui::theme::DARK;
 
@@ -246,21 +245,22 @@ mod tests {
 
         let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
 
-        let on_screen: Vec<String> = conversation_lines(
-            &state.items,
-            Activity::Idle,
-            Timestamp::UNIX_EPOCH,
-            100,
-            Layout {
-                view: View::Folded,
+        let look = ItemLook {
+            width: 100,
+            layout: Layout {
+                view: View::default(),
                 spacing: Spacing::Roomy,
                 picture_hint: None,
             },
-            &DARK,
-        )
-        .iter()
-        .map(|line| line.to_string().trim_end().to_owned())
-        .collect();
+            theme: DARK,
+        };
+        let shown = state
+            .items
+            .printed_lines(Activity::Idle, Timestamp::UNIX_EPOCH, &look);
+        let on_screen: Vec<String> = shown
+            .iter()
+            .map(|line| line.to_string().trim_end().to_owned())
+            .collect();
         let printed: Vec<String> = without_escapes(&print)
             .lines()
             .take(on_screen.len())
@@ -337,39 +337,35 @@ mod tests {
             ))
         };
         assert!(!print(&state).contains("test month_04"));
-        state.items.turn(step, View::Folded);
+        state.items.turn(Heading::Part(1), state.view);
+        state.items.turn(Heading::Step(step), state.view);
         assert_eq!(print(&state).matches("test month_04").count(), 1);
     }
 
     #[test]
     fn the_print_follows_the_view_the_screen_showed_last() {
-        let mut state = ended_session();
+        let mut state = State::new();
+        for event in crate::ui::sample::session_of(2) {
+            state.take_event(event);
+        }
         let session = Session {
             id: "0193f2a1-0000-7000-8000-00005e551017",
             resume_command: "halter resume 0193f2a1 \"...\"",
         };
-        let folded = without_escapes(&exit_print(
-            &state,
-            &session,
-            Timestamp::UNIX_EPOCH,
-            100,
-            &DARK,
-        ));
+        let print = |state: &State| {
+            without_escapes(&exit_print(
+                state,
+                &session,
+                Timestamp::UNIX_EPOCH,
+                100,
+                &DARK,
+            ))
+        };
+        let summary = print(&state);
+        state.view = View::Full;
+        let full = print(&state);
 
-        state.view = View::Outline;
-        let outline = without_escapes(&exit_print(
-            &state,
-            &session,
-            Timestamp::UNIX_EPOCH,
-            100,
-            &DARK,
-        ));
-
-        // The outline's band is one row, where the folded view pads it above and below.
-        assert!(
-            outline.lines().count() < folded.lines().count(),
-            "{outline}"
-        );
-        assert!(outline.contains("fix the failing date test"), "{outline}");
+        assert!(!summary.contains("test month_04"), "{summary}");
+        assert!(full.contains("test month_04"), "{full}");
     }
 }
