@@ -87,6 +87,7 @@ pub(crate) mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
+mod step_display_example;
 mod step_files;
 pub(crate) mod step_lines;
 mod step_row;

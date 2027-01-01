@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Step display
+
+      Detail level   Now
+   ❯  Summary        current
+      Steps
+      Full output
+
+      One title for each part of the work. Open a title to see its steps.
+
+      How it looks
+   ▪  Find why the date test fails        ✗ 1 failed, passed later    2 steps
+   ▪  Check the length of the month               +1 −1   8 passed    2 steps
+
+
+      Step titles    Now
+
+      ↑ ↓      choose a row
+      return   use it from now on
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

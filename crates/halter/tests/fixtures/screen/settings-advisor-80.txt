@@ -2,8 +2,8 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      API keys        None
-      Appearance      Auto theme, spacing by window height
+      Step display    Summary, descriptive titles
+      Appearance      Auto theme, bell on
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off
