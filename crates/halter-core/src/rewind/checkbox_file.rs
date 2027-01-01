@@ -172,10 +172,10 @@ pub async fn checkbox_file(
     sandbox: Option<&SessionSandbox>,
     clock: &impl Clock,
 ) -> Result<Option<CheckboxFile>, CheckpointFailure> {
-    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
     let Some(jobs) = checkpoints.jobs() else {
         return Ok(None);
     };
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
     let store = Store {
         jobs,
         mask: &mask,
@@ -185,6 +185,29 @@ pub async fn checkbox_file(
     read.map_err(|failure| masked_failure(failure, &mask))
 }
 
+/// The list that [`checkbox_file`] tells of as `jobs` have it from before the work: its path and the words
+/// of its items that were open, with what `mask` knows hidden in both. None when no file named is one and
+/// when no item was open.
+pub(crate) async fn list_before(
+    named: &NamedFiles,
+    jobs: &StoreJobs,
+    mask: &Mask,
+    clock: &impl Clock,
+) -> Result<Option<(String, Vec<String>)>, CheckpointFailure> {
+    let found = Store { jobs, mask, clock }.find(named).await?;
+    Ok(found.and_then(|found| {
+        let open = words_of_the_open(found.items)?;
+        Some((mask.text(&found.path.to_string()), open))
+    }))
+}
+
+/// The words of those `items` that are not ticked, or none when all are.
+fn words_of_the_open(items: Vec<CheckboxItem>) -> Option<Vec<String>> {
+    let open = items.into_iter().filter(|item| !item.is_ticked);
+    let open: Vec<String> = open.map(|item| item.text).collect();
+    (!open.is_empty()).then_some(open)
+}
+
 /// A checkpoint store to read.
 struct Store<'a, C> {
     jobs: &'a StoreJobs,
@@ -192,8 +215,19 @@ struct Store<'a, C> {
     clock: &'a C,
 }
 
+/// The list of the work in the snapshots at both ends of it.
+struct FoundList {
+    path: WorkspacePath,
+    /// Its items before the work.
+    items: Vec<CheckboxItem>,
+    /// The id of what it held after the work, or none when the snapshot has no such file.
+    at_end: Option<String>,
+}
+
 impl<C: Clock> Store<'_, C> {
-    async fn read(&self, named: &NamedFiles) -> Result<Option<CheckboxFile>, CheckpointFailure> {
+    /// The first of the files `named` that had enough items before the work, or none when none had and
+    /// when the store no longer has the snapshots.
+    async fn find(&self, named: &NamedFiles) -> Result<Option<FoundList>, CheckpointFailure> {
         let SnapshotPair { before, after } = &named.ends;
         let paths = self.spellings(before, &named.paths).await?;
         let snapshots = [before.clone(), after.clone()];
@@ -201,43 +235,49 @@ impl<C: Clock> Store<'_, C> {
         let Ok([Some(at_start), Some(at_end)]) = <[_; 2]>::try_from(held.await?) else {
             return Ok(None);
         };
-        let lists = self
+        let mut lists = self
             .items(at_start.iter().flatten().cloned().collect())
             .await?;
-        let found = at_start.iter().position(|id| {
-            let items = id.as_ref().and_then(|id| lists.get(id));
-            items.is_some_and(|items| items.len() >= LEAST_ITEMS)
+        let held = paths.into_iter().zip(at_start).zip(at_end);
+        let mut found = held.filter_map(|((path, at_start), at_end)| {
+            let items = lists.remove(&at_start?)?;
+            (items.len() >= LEAST_ITEMS).then_some(FoundList {
+                path,
+                items,
+                at_end,
+            })
         });
-        let Some((at, at_start)) = found.and_then(|at| Some((at, at_start[at].clone()?))) else {
+        Ok(found.next())
+    }
+
+    async fn read(&self, named: &NamedFiles) -> Result<Option<CheckboxFile>, CheckpointFailure> {
+        let Some(found) = self.find(named).await? else {
             return Ok(None);
         };
-        let Some(changes) = self.changes(&paths[at], &named.around_steps).await? else {
+        let Some(changes) = self.changes(&found.path, &named.around_steps).await? else {
             return Ok(None);
         };
-        let at_end = at_end[at].as_ref();
-        let mut ids = BTreeSet::from([at_start.clone()]);
-        ids.extend(at_end.cloned());
+        let mut ids: BTreeSet<String> = found.at_end.iter().cloned().collect();
         for change in &changes.by_steps {
             ids.extend(change.ids.iter().flatten().cloned());
         }
         let lists = self.items(ids).await?;
-        let (items, fewer) = match at_end.and_then(|id| lists.get(id)) {
+        let (items, fewer) = match found.at_end.as_ref().and_then(|id| lists.get(id)) {
             Some(items) => {
                 let ends = items.iter().map(|item| ItemAtTheEnd {
                     text: item.text.clone(),
-                    tick: tick_of(item, &changes.by_steps, &lists, &at_start),
+                    tick: tick_of(item, &changes.by_steps, &lists, &found.items),
                 });
-                let before = lists.get(&at_start).map_or(0, Vec::len);
-                let fewer = before.saturating_sub(items.len());
+                let fewer = found.items.len().saturating_sub(items.len());
                 (ItemsAtTheEnd::Read(ends.collect()), fewer)
             }
-            None if at_end.is_none() && self.is_gone(&paths[at], &named.ends).await? => {
+            None if found.at_end.is_none() && self.is_gone(&found.path, &named.ends).await? => {
                 (ItemsAtTheEnd::Gone, 0)
             }
             None => (ItemsAtTheEnd::NotReadable, 0),
         };
         Ok(Some(CheckboxFile {
-            path: self.mask.text(&paths[at].to_string()),
+            path: self.mask.text(&found.path.to_string()),
             items,
             fewer,
             only_changed_by: changes.only_changed_by,
@@ -395,9 +435,14 @@ fn leaves_out_a_change(
         || !found.nested_repositories.is_empty()
 }
 
-/// Since when `item` of the list at the end has a tick, by the `changes` of that list. The one at the
-/// start has the id `at_start`.
-fn tick_of(item: &CheckboxItem, changes: &[ListChange], lists: &Lists, at_start: &str) -> Tick {
+/// Since when `item` of the list at the end has a tick, by the `changes` of that list. At the start it was
+/// `at_start`.
+fn tick_of(
+    item: &CheckboxItem,
+    changes: &[ListChange],
+    lists: &Lists,
+    at_start: &[CheckboxItem],
+) -> Tick {
     if !item.is_ticked {
         return Tick::Open;
     }
@@ -417,7 +462,6 @@ fn tick_of(item: &CheckboxItem, changes: &[ListChange], lists: &Lists, at_start:
             Some(_) | None => return Tick::SetBy(change.step),
         }
     }
-    let at_start = lists.get(at_start).map_or(&[][..], Vec::as_slice);
     match place_of(ticked, at_start) {
         Some(at) if at_start[at].is_ticked => Tick::FromBefore,
         Some(_) | None => Tick::SetOutside,
@@ -508,5 +552,13 @@ mod tests {
         assert_eq!([0, 1, 2].map(was), ["Plan", "Write", "Test"].map(Some));
         let longer = checkbox_items("- [ ] Plan\n- [ ] Ask\n- [ ] Write\n");
         assert_eq!(before_the_change(1, &before, &longer), None);
+    }
+
+    #[test]
+    fn a_title_is_told_only_the_items_that_were_open() {
+        let open = |text| words_of_the_open(checkbox_items(text));
+        let some_open = open("- [x] Plan it\n- [ ] Write it\n- [X] Ask\n- [ ] Ship it\n");
+        assert_eq!(some_open.unwrap(), ["Write it", "Ship it"]);
+        assert_eq!(open("- [x] Plan it\n- [x] Write it\n"), None);
     }
 }
