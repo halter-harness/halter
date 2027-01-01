@@ -9,6 +9,7 @@ use crate::database_wipe::CallText;
 use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list, verb_rules_out};
 use crate::granted_words::{as_written, keeps_its_variables, with_granted_words};
 use crate::policy::{PolicyRule, SourcedRule};
+use crate::rule_match::matches_rule;
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
 
@@ -210,15 +211,23 @@ struct MatchedRule {
     from: String,
 }
 
-/// The first rule of the kind whose words the call starts with, as written or behind any of
-/// its wrappers. The program is compared by its name, so `/usr/bin/npm publish` matches
-/// `["npm", "publish"]`.
+/// The first rule of the kind that names the call, as written or behind any of its wrappers.
 fn matching_rule(call: &Call, rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
-    let mut stages = call.wrapped.iter().chain([&call.words]);
-    stages.find_map(|words| rule_for(words, rules, kind))
+    let stages: Vec<&Vec<Word>> = call.wrapped.iter().chain([&call.words]).collect();
+    stages.iter().enumerate().find_map(|(at, words)| {
+        let started = stages.get(at + 1).filter(|next| words.ends_with(next));
+        rule_for(words, started.map_or(0, |next| next.len()), rules, kind)
+    })
 }
 
-fn rule_for(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
+/// The first rule of the kind that names the call of `words`, the last `handed_on` of which are
+/// another command's.
+fn rule_for(
+    words: &[Word],
+    handed_on: usize,
+    rules: &[SourcedRule],
+    kind: Rule,
+) -> Option<MatchedRule> {
     rules.iter().find_map(|sourced| {
         let rule_words = match (&sourced.rule, kind) {
             (PolicyRule::Ask(words), Rule::Ask) | (PolicyRule::Refuse(words), Rule::Refuse) => {
@@ -232,30 +241,11 @@ fn rule_for(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<Matched
                 _,
             ) => return None,
         };
-        starts_with(words, rule_words).then(|| MatchedRule {
+        matches_rule(words, handed_on, rule_words).then(|| MatchedRule {
             words: rule_words.clone(),
             from: sourced.from.display().to_string(),
         })
     })
-}
-
-fn starts_with(words: &[Word], rule: &[String]) -> bool {
-    if rule.is_empty() || words.len() < rule.len() {
-        return false;
-    }
-    rule.iter()
-        .zip(words)
-        .enumerate()
-        .all(|(index, (expected, word))| {
-            word.as_deref().is_some_and(|word| {
-                let word = if index == 0 && !expected.contains('/') {
-                    program_name(word)
-                } else {
-                    word
-                };
-                word == expected
-            })
-        })
 }
 
 /// The programs the list names, and the first word of each ask and refuse rule.
@@ -309,7 +299,7 @@ fn passes_words_on(words: &[Word], watched: &[&str]) -> bool {
 }
 
 /// The values a variable may hold when the call starts: the call's own setting, or every value
-/// the command sets it to and the environment's.
+/// that the command or what starts the call sets it to, and the environment's.
 fn variable_values(
     call: &Call,
     set_variables: &[(String, Word)],
@@ -319,8 +309,10 @@ fn variable_values(
     if let Some((_, value)) = call.assignments.iter().rev().find(|(set, _)| set == name) {
         return vec![value.clone()];
     }
+    let passed_on = call.passed_on.iter().flat_map(|set| set.iter());
     let mut values: Vec<Word> = set_variables
         .iter()
+        .chain(passed_on)
         .filter(|(set, _)| set == name)
         .map(|(_, value)| value.clone())
         .collect();

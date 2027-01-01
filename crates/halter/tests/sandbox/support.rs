@@ -100,6 +100,7 @@ impl Scratch {
 
     pub(crate) fn rules(&self) -> FileRules {
         FileRules {
+            pages: None,
             workspace: self.path("work"),
             workspace_access: WorkspaceAccess::Writable,
             temp: self.path("temp"),

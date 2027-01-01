@@ -617,20 +617,44 @@ fn what_was_switched_is_kept_from_the_last_opening_alone() {
         change.tools.clear();
         change.hooks[0].on = true;
     });
+    let to_allow = changed(|change| {
+        *change = SessionChange {
+            when_asked: Some(WhenAsked::Review),
+            ..SessionChange::default()
+        }
+    });
+    let to_ask = changed(|change| {
+        *change = SessionChange {
+            when_asked: Some(WhenAsked::Ask),
+            ..SessionChange::default()
+        }
+    });
     let Entry::SessionChanged(last) = &hook.entry else {
         panic!("it is {:?}", hook.entry);
     };
     let hooks = last.hooks.clone();
 
-    let switched = switched_since_opened(&[before.clone(), resumed, tool, hook]);
+    let switched = switched_since_opened(&[
+        before.clone(),
+        to_allow.clone(),
+        resumed.clone(),
+        to_allow.clone(),
+        to_ask,
+        tool,
+        hook,
+    ]);
 
     let expected = SessionChange {
         tools: named("tracker__find", ToolWord::Free),
         hooks,
+        when_asked: Some(WhenAsked::Ask),
         ..SessionChange::default()
     };
     assert_eq!(switched, expected);
-    let whole = switched_since_opened(&[before]);
+    let whole = switched_since_opened(&[before, to_allow.clone()]);
+    assert_eq!(whole.when_asked, Some(WhenAsked::Review));
+    let opened_again = switched_since_opened(&[to_allow, resumed]);
+    assert_eq!(opened_again, SessionChange::default());
     assert_eq!(whole.tools, named("github__get_issue", ToolWord::Ask));
     assert_eq!(whole.hooks.len(), 1);
 }

@@ -14,6 +14,7 @@ pub(crate) fn meter_line(row: &MeterRow) -> String {
         CallOutcome::Stopped => parts.push("stopped".to_owned()),
         CallOutcome::Review => parts.push("review".to_owned()),
         CallOutcome::Notes => parts.push("notes".to_owned()),
+        CallOutcome::Title => parts.push("title".to_owned()),
         CallOutcome::Helper => parts.push("helper".to_owned()),
     }
     match (row.usage, row.request_tokens) {

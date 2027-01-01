@@ -32,6 +32,7 @@ _USAGE_LINES = (
     "model_call_failed",
     "model_call_stopped",
     "notes_written",
+    "part_titled",
 )
 # How many times in a row the same call must be made to count as repeated.
 _REPEATS = 3

@@ -359,6 +359,7 @@ def test_reviews_count_answers_by_label_and_stop_at_the_budget(halter: Path) -> 
         "model_failed": 1,
         "not_an_answer": 0,
         "quote_not_found": 1,
+        "quote_used_before": 0,
     }
     assert counts["answers"]["dangerous"]["deny"] == 1
 

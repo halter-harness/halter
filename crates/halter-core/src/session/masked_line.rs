@@ -52,15 +52,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
             ending: HookEnding::NotStarted { reason },
             ..
         } => *reason = mask.text(reason),
-        Entry::ApprovalRequested { question, .. } => match question {
-            Question::Command { changed_beside, .. } => {
-                for name in changed_beside {
-                    *name = mask.text(name);
-                }
-            }
-            // The tool's name is the user's, and a finding about it holds no name.
-            Question::Hosts { .. } | Question::ToolCall { .. } => {}
-        },
+        Entry::ApprovalRequested { question, .. } => mask_question(question, mask),
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
@@ -81,6 +73,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::JobStarted { .. }
@@ -89,6 +82,20 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::SessionResumed { .. } => {}
     }
     entry
+}
+
+/// Hides every credential that `mask` knows in the files that `question` shows, as its line in the
+/// record does.
+pub(super) fn mask_question(question: &mut Question, mask: &Mask) {
+    match question {
+        Question::Command { changed_beside, .. } => {
+            for name in changed_beside {
+                *name = mask.text(name);
+            }
+        }
+        // The tool's name is the user's, and a finding about it holds no name.
+        Question::Hosts { .. } | Question::ToolCall { .. } => {}
+    }
 }
 
 /// Hides every credential that `mask` knows in what the command of each fault printed.
@@ -158,6 +165,22 @@ mod tests {
                 "https://example.org/?q=[DEPLOY_TOKEN]"
             ]
         );
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_the_names_of_what_changed_beside_a_script() {
+        let mut question = Question::Command {
+            findings: Vec::new(),
+            script_files: Vec::new(),
+            changed_beside: vec!["deploy.py".to_owned(), "made-up-token.py".to_owned()],
+            more_changed_beside: 0,
+            runs_unshown_code: false,
+        };
+        mask_question(&mut question, &deploy_token_mask());
+        let Question::Command { changed_beside, .. } = question else {
+            panic!("the question is still about the command");
+        };
+        assert_eq!(changed_beside, ["deploy.py", "[DEPLOY_TOKEN].py"]);
     }
 
     #[test]

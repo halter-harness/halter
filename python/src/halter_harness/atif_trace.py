@@ -193,9 +193,9 @@ class _TraceBuilder:
         else:
             if kind == "helper_started":
                 self._add_helper(line)
-            # context_cleared, notes_written, the check's runs, the start and end of a job or a
-            # helper, what an inspection showed, session_resumed, checkpoint_failed and any line a
-            # later Halter adds go on the next step as they are.
+            # context_cleared, notes_written, part_titled, the check's runs, the start and end of a
+            # job or a helper, what an inspection showed, session_resumed, checkpoint_failed and any
+            # line a later Halter adds go on the next step as they are.
             self.waiting.append(_without_position(line))
 
     def finish(self) -> Trajectory:

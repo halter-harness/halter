@@ -16,6 +16,16 @@ pub fn job_result<'a>(
     job: u32,
     exit_code: i32,
 ) -> Option<CommandResult> {
+    let (command, printed) = job_output(lines, job)?;
+    Some(CommandResult::new(command, exit_code, &printed))
+}
+
+/// The command of the job with the number `job` and what the results in `lines` show of its output, or
+/// none when they don't hold its start.
+pub(crate) fn job_output<'a>(
+    lines: impl IntoIterator<Item = &'a Line>,
+    job: u32,
+) -> Option<(&'a str, String)> {
     let mut started = None;
     let mut calls: BTreeSet<&str> = BTreeSet::new();
     let mut printed = String::new();
@@ -25,7 +35,7 @@ pub fn job_result<'a>(
                 job: number,
                 command,
                 ..
-            } if *number == job => started = Some(command),
+            } if *number == job => started = Some(command.as_str()),
             Entry::ToolCallStarted { call_id, name, .. } if name == "job" => {
                 calls.insert(call_id);
             }
@@ -42,5 +52,5 @@ pub fn job_result<'a>(
             _ => {}
         }
     }
-    Some(CommandResult::new(started?, exit_code, &printed))
+    Some((started?, printed))
 }

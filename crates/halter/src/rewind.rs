@@ -143,6 +143,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
     let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, os_sandbox.as_ref());
     warn_of_no_checkpoints(warning);
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         // No turn runs.
         limits: Limits {
             max_turns: 0,

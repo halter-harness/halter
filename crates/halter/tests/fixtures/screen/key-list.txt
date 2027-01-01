@@ -6,8 +6,8 @@
 
       Writing                                      Reading
 
-      return         send your prompt              ⌃O             show more or less of each
-      ⌃J             start a new line                             step
+      return         send your prompt              ⌃O             show more or less of the
+      ⌃J             start a new line                             work
       ⇧return        start a new line, if your     ▸              click to open or close just
                      terminal supports it                         that step
       ↑ ↓            recall an earlier prompt      trackpad       scroll
@@ -18,21 +18,21 @@
       ⌃V             add the picture on the        return         read the digest, if nothing
                      clipboard                                    is typed
       tab            complete a command or a       ⌃Y             copy the latest reply
-                     file's name                   ⌃S             open the newest picture
-      esc esc        rewind, if nothing is typed   drag           select and copy text
-                                                   ⧉              click it to copy the text
+                     file's name                   ⌃S             open the newest picture or
+      ⇧tab           switch between ask and                       page
+                     allow mode                    drag           select and copy text
+      esc esc        rewind, if nothing is typed   ⧉              click it to copy the text
                                                                   beside it
-      While Halter works                           ⌃L             redraw the screen
-                                                   ?              show this list
-      return         add a message
-      esc esc        stop the run
-      ⌃C             stop the run with one press   Leaving
+                                                   ⌃L             redraw the screen
+      While Halter works                           ?              show this list
 
+      return         add a message
+      esc esc        stop the run                  Leaving
+      ⌃C             stop the run with one press
                                                    ⌃D             quit, if nothing is typed
                                                    ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
-
 
 
    esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041

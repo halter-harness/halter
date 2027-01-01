@@ -1,12 +1,13 @@
 
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
-   !  Sent the output of the check back to the model.
    │
    ●  The other test needs a server.                                                           ⧉
    │
- ▸ ◈  check make test                                                                             ⧉
-   │  ✗ failed with exit code 2 after 1.1s
+ ▸ ◈  check make test                                                         ✗ failed after 1.1s ⧉
+   │  1 test failed
+   │
+   │  Changed        not known
    │
    ╰─ The check still fails. It took 17s and cost $0.0035.
 
@@ -18,8 +19,7 @@
    │
    ●  The server is up.                                                                        ⧉
    │
- ▸ ◈  check make test                                                                             ⧉
-   │  ✗ starting after 3.0s
+ ▸ ◈  check make test                                                       ✗ starting after 3.0s ⧉
    │
    ╰─ The check did not run to its end. It took 4s and cost $0.0004.
 
@@ -41,10 +41,10 @@
 
 
 
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 
 

@@ -174,7 +174,7 @@ fn a_dropped_file_goes_with_the_message_and_one_that_is_elsewhere_is_told_of() {
 
 /// A folder with programs that stand in for the ones of the desktop, on either system: the clipboard
 /// holds the red picture, and what is opened in the viewer is named in the file `opened`.
-fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
+pub(crate) fn desktop(scratch: &Scratch) -> (PathBuf, PathBuf) {
     let (folder, opened) = (scratch.path().join("bin"), scratch.path().join("opened"));
     fs::create_dir(&folder).unwrap();
     let mut hex = String::new();
@@ -241,7 +241,7 @@ fn the_picture_on_the_clipboard_goes_with_the_message_and_the_newest_opens_in_th
         .wait_for_a_row("clipboard-3.png   Picture, 1x1, ~1 tokens");
     halter.press("\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
-    halter.written.wait_for_a_row("to open it in your viewer");
+    halter.written.wait_for_a_row("Looked at ");
     halter.press("\u{13}");
     halter
         .written

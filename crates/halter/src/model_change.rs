@@ -26,14 +26,14 @@ use crate::price_list;
 use crate::resume::recorded_sandbox;
 use crate::run::utc_day;
 use crate::sandbox_choice::setting_of;
-use crate::when_asked_choice::WhenAskedChoice;
+use crate::when_asked_choice::WhoAnswers;
 
 /// How Halter opens the session again after the change.
 pub(crate) struct OpensWith<'a> {
     /// The names of the credentials its commands get.
     pub(crate) granted: &'a [String],
     /// The flag `--when-asked`.
-    pub(crate) when_asked: Option<WhenAskedChoice>,
+    pub(crate) when_asked: Option<WhoAnswers>,
     /// Whether the session has a cost cap, which needs prices.
     pub(crate) has_cost_cap: bool,
 }

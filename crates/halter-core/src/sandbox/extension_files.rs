@@ -145,6 +145,7 @@ pub(crate) fn extension_files(
         Some(WorkspaceAccess::ReadOnly) | None => Vec::new(),
     };
     let rules = FileRules {
+        pages: None,
         workspace: access.map_or(temp, |_| &session.workspace).to_owned(),
         workspace_access: access.unwrap_or(WorkspaceAccess::Writable),
         temp: temp.to_owned(),
@@ -395,6 +396,7 @@ mod tests {
 
         fn rules(&self) -> FileRules {
             FileRules {
+                pages: None,
                 workspace: self.path("work"),
                 workspace_access: WorkspaceAccess::Writable,
                 temp: self.path(".halter/temp/s1"),

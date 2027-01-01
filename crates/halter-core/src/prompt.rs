@@ -186,6 +186,7 @@ mod tests {
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
+    use crate::earlier_no::REFUSED_BEFORE;
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
@@ -205,7 +206,7 @@ mod tests {
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
-    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
+    use crate::refused_hosts::{ALLOWED_HOSTS_LINE, HOSTS_REFUSED_BEFORE_LINE, REFUSED_HOSTS_LINE};
     use crate::reply_reminder::{CUT_OFF_REPLY_TEXT, EMPTY_REPLY_TEXT, TYPED_CALL_TEXT};
     use crate::reviewer::{ATTACHED_NAMES, REVIEWER_INSTRUCTIONS};
     use crate::rewind::message::{
@@ -349,23 +350,32 @@ mod tests {
         ]);
         texts.extend(reply_reminders());
         texts.extend(rewind_messages());
-        texts.extend([
-            (
-                "Line naming refused hosts",
-                REFUSED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line naming hosts the user allowed",
-                ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
-            ),
-        ]);
+        texts.extend(host_lines());
         texts.extend(blocked_file_lines());
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
         texts.extend(check_texts());
+        texts.push((
+            "Instructions for the title of a part",
+            crate::title_request::TITLE_INSTRUCTIONS.as_bytes().to_vec(),
+        ));
         texts
+    }
+
+    /// The lines about the hosts that a command could or could not reach.
+    fn host_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Line naming refused hosts", REFUSED_HOSTS_LINE),
+            ("Line naming hosts the user allowed", ALLOWED_HOSTS_LINE),
+            (
+                "Line naming hosts the user refused before",
+                HOSTS_REFUSED_BEFORE_LINE,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, line)| (name, line.as_bytes().to_vec()))
     }
 
     /// The lines about files that the sandbox closed to a command.
@@ -672,6 +682,10 @@ mod tests {
                 bytes(vec![crate::view_tool::spec()]),
             ),
             (
+                "Spec of the tool that shows a page to the user",
+                bytes(vec![crate::show_tool::spec()]),
+            ),
+            (
                 "Spec of the tool that asks an explorer",
                 bytes(vec![crate::explorer::spec()]),
             ),
@@ -762,6 +776,10 @@ mod tests {
             (
                 "Refusal by the user",
                 REFUSED_BY_THE_USER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a call the user refused before",
+                REFUSED_BEFORE.as_bytes().to_vec(),
             ),
             (
                 "Refusal by the reviewer",
@@ -866,7 +884,9 @@ mod tests {
                 prompt.len()
             );
         }
-        for specs in [tool_specs(SandboxSetting::Os), tool_specs_with_jobs()] {
+        let mut with_pages = tool_specs_with_jobs();
+        with_pages.push(crate::show_tool::spec());
+        for specs in [tool_specs(SandboxSetting::Os), with_pages] {
             let specs = serde_json::to_vec(&specs).unwrap();
             assert!(
                 specs.len() <= 4 * 1024,

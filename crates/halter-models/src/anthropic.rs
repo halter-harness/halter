@@ -34,7 +34,7 @@ pub(crate) const API_VERSION: &str = "2026-10-21";
 /// the record does not describe.
 ///
 /// A failure's text never holds the API key, even when the server quotes it back.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnthropicModel {
     client: reqwest::Client,
     url: Url,

@@ -85,6 +85,7 @@ impl ReviewPlace {
             profile: &self.profile,
             workspace_access: WorkspaceAccess::Writable,
             may_have_skills: false,
+            may_have_pages: false,
             // A review shows nothing of what a command answers, so nothing is hidden for it.
             credentials: &Credentials::default(),
         };

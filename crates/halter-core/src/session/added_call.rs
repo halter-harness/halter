@@ -31,7 +31,7 @@ use crate::notes::proposal;
 use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
-use crate::sha256::sha256_hex;
+use crate::shown_page::ShownPage;
 use crate::tool::ToolSpec;
 use crate::tool::shell::{Ending, KeptAnswer, TimeLimit};
 use crate::tool_findings::tool_findings;
@@ -49,6 +49,7 @@ pub(super) struct SavedAnswer {
     pub(super) outside_text: bool,
     pub(super) addresses: Vec<String>,
     pub(super) pictures: Vec<SavedPicture>,
+    pub(super) page: Option<Box<ShownPage>>,
 }
 
 impl SavedAnswer {
@@ -73,6 +74,7 @@ impl SavedAnswer {
             outside_text: self.outside_text,
             addresses: self.addresses,
             pictures: self.pictures,
+            page: self.page,
         }
     }
 }
@@ -159,7 +161,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let lasted = self.since(began);
         let answered = matches!(
             answer.ending,
-            CallEnding::Answered { .. } | CallEnding::Viewed(_)
+            CallEnding::Answered { .. } | CallEnding::Viewed(_) | CallEnding::Shown { .. }
         );
         if asked_to_stop && answered {
             // It ended before the cancel reached it, so the cancel is for the next step.
@@ -229,7 +231,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
             Some(
-                OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
+                OwnTool::ProposeNote
+                | OwnTool::View
+                | OwnTool::Show
+                | OwnTool::Helper
+                | OwnTool::ReportFinding,
             )
             | None => tool_findings(word, &tool.spec.name, input, lines),
         }
@@ -277,15 +283,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let PersonAt::PerhapsEditor(_) = self.person {
             return false;
         }
-        match self.gate.when_asked {
+        match self.when_asked() {
             WhenAsked::Ask => true,
-            WhenAsked::Review => {
-                let review = self.review.as_ref();
-                review.is_some_and(|review| match review.reviewer.fallback {
-                    Fallback::Person => true,
-                    Fallback::Wait | Fallback::Refuse => false,
-                })
-            }
+            WhenAsked::Review => self.fallback() == Some(Fallback::Person),
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         }
     }
@@ -302,20 +302,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
-        let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
-        self.write(Entry::ApprovalRequested {
-            call_id: call_id.to_owned(),
-            input_sha256: sha256_hex(&input_bytes),
-            question: Question::ToolCall {
-                name: tool.spec.name.clone(),
-                server: tool.server.clone(),
-                findings: findings.clone(),
-            },
-        })
-        .await?;
+        let question = Question::ToolCall {
+            name: tool.spec.name.clone(),
+            server: tool.server.clone(),
+            findings: findings.clone(),
+        };
+        // A switch of who answers that came meanwhile counts for this question.
+        self.write_arrived().await?;
+        if !self.write_question(call_id, input, question).await? {
+            return Ok(Answer::Refused(None));
+        }
         let asked_at = self.clock.now();
         let spent = self.prompt_time();
-        let decided = match self.gate.when_asked {
+        let decided = match self.when_asked() {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
             WhenAsked::Wait => {
@@ -346,8 +345,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         seq: u64,
     ) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
+        let mut page = None;
         let (status, mut text) = match answer.ending {
             CallEnding::Viewed(viewed) => return self.keep_viewed(*viewed, seq),
+            CallEnding::Shown { text, page: shown } => {
+                let title = self.mask.text(&shown.title);
+                page = Some(Box::new(ShownPage { title, ..*shown }));
+                (ToolStatus::Completed, text)
+            }
             CallEnding::Answered { text, is_error } => {
                 let status = if is_error {
                     ToolStatus::Failed
@@ -388,6 +393,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             outside_text: answer.outside_text,
             addresses: answer.addresses,
             pictures: Vec::new(),
+            page,
         }
     }
 
@@ -437,7 +443,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            Some(OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding) | None => None,
+            Some(OwnTool::View | OwnTool::Show | OwnTool::Helper | OwnTool::ReportFinding)
+            | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -593,7 +600,7 @@ const NOW_TO_ASK: &str = "the user has just set this tool to ask before each cal
 /// Adds `line` to what the model reads of a call that ended so.
 fn add_line(ending: &mut CallEnding, line: &str) {
     let text = match ending {
-        CallEnding::Answered { text, .. } => text,
+        CallEnding::Answered { text, .. } | CallEnding::Shown { text, .. } => text,
         CallEnding::NotSent { why } | CallEnding::NoAnswer { why } => why,
         // Only Halter's own tool opens a file for the model.
         CallEnding::Viewed(_) => return,

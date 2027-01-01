@@ -556,6 +556,12 @@ fn review_answers_are_written_under_answer() {
             },
             json!({"answer": "none", "reason": "quote_not_found"}),
         ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::QuoteUsedBefore,
+            },
+            json!({"answer": "none", "reason": "quote_used_before"}),
+        ),
     ] {
         match answer {
             ReviewAnswer::Allow
@@ -566,7 +572,8 @@ fn review_answers_are_written_under_answer() {
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
                     | NoAnswerReason::Dropped
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => {}
         }
         assert_eq!(written(&answer), expected);
@@ -587,6 +594,7 @@ fn decisions_and_who_decided_have_their_written_names() {
     for (decided_by, name) in [
         (DecidedBy::Person, "person"),
         (DecidedBy::Editor, "editor"),
+        (DecidedBy::Unanswered, "unanswered"),
         (DecidedBy::Reviewer, "reviewer"),
         (DecidedBy::RefuseSetting, "refuse_setting"),
         (DecidedBy::AllowSetting, "allow_setting"),
@@ -596,6 +604,7 @@ fn decisions_and_who_decided_have_their_written_names() {
         match decided_by {
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
