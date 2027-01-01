@@ -10,7 +10,7 @@ use crate::ui::end_block::WorkResult;
 use crate::ui::item_lines::{ItemLook, rail_row};
 use crate::ui::layout::{Detail, Heading, Spacing, View};
 use crate::ui::part_title::WIDE_FROM;
-use crate::ui::run_parts::{ShownFailure, ShownPart, ShownWork};
+use crate::ui::run_parts::{FailureNow, ShownFailure, ShownPart, ShownWork};
 use crate::ui::state::Item;
 use crate::ui::theme::Theme;
 
@@ -46,7 +46,7 @@ pub(crate) struct Shape<'a> {
     pub(crate) is_inset: bool,
     /// Whether it shows what is in it.
     pub(crate) detail: Detail,
-    /// What is known of its command when that failed and nothing since has settled it.
+    /// What is known of its command when that failed.
     pub(crate) failure: Option<&'a ShownFailure>,
     /// Whether the newest output shows while its command runs.
     pub(crate) shows_live: bool,
@@ -209,7 +209,7 @@ impl<'a> Arranged<'a> {
             gap: Gap::rail_if(is_shown && is_parted, look),
             is_inset: look.width >= WIDE_FROM,
             detail,
-            failure: part.not_passed.get(&index),
+            failure: part.failures.get(&index),
             shows_live: is_open,
             result: None,
         }
@@ -247,8 +247,8 @@ impl<'a> Arranged<'a> {
 /// nothing came after it that could settle it.
 fn failed_alone(item: &Item) -> Option<&'static ShownFailure> {
     const ONCE: &ShownFailure = &ShownFailure {
-        times: 1,
         result: None,
+        now: FailureNow::Stands { times: 1 },
     };
     let Item::Command { end: Some(end), .. } = item else {
         return None;

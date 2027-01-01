@@ -35,14 +35,14 @@ use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::helpers_page::HelpersPage;
 use crate::ui::inspection_page::InspectionPage;
 use crate::ui::item_lines::{
-    ItemLook, MARGIN, TEXT_START, display_width, dollars, duration, most_columns, pieces, plain,
-    wrap,
+    ItemLook, MARGIN, ShownHeading, TEXT_START, display_width, dollars, duration, most_columns,
+    pieces, plain, wrap,
 };
 use crate::ui::items::RowsInSight;
 use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
-use crate::ui::layout::{Detail, Layout, PictureHint, Spacing, View};
+use crate::ui::layout::{Detail, Layout, PictureHint, Spacing};
 use crate::ui::listed_helpers::role_name;
 use crate::ui::mode_switch::who_answers_now;
 use crate::ui::model_facts::{ModelFacts, price_of_a_cache_miss};
@@ -253,23 +253,20 @@ fn draw_everything(
         Some(PictureRow { row, picture })
     });
     state.set_picture_rows(picture_rows.collect());
+    let chosen = state.chosen_row();
     let mut headings = Vec::new();
-    if state.clicks {
-        for heading in sight.headings {
-            if let Some(row) = shown_row(conversation, 0, heading.row) {
-                let arrow = match heading.detail {
-                    Detail::Open => "▾",
-                    Detail::Closed => "▸",
-                };
-                let column = heading.column;
-                buffer.set_string(column, row, arrow, Style::new().fg(theme.faint));
-                headings.push(HeadingRow {
-                    row,
-                    column,
-                    opens: heading.opens,
-                });
-            }
+    for heading in sight.headings {
+        if let Some(row) = shown_row(conversation, 0, heading.row) {
+            draw_arrow(buffer, row, &heading, chosen == Some(heading.opens), theme);
+            headings.push(HeadingRow {
+                row,
+                column: heading.column,
+                opens: heading.opens,
+            });
         }
+    }
+    if !state.clicks {
+        headings.clear();
     }
     state.set_heading_rows(headings);
     note_drawn(state, bar_seen_since, now);
@@ -277,6 +274,27 @@ fn draw_everything(
     let status = status_line(state, facts, now, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
+}
+
+/// Draws the arrow of `heading` on the screen's row `row`, or the mark of the row that is chosen.
+fn draw_arrow(
+    buffer: &mut Buffer,
+    row: u16,
+    heading: &ShownHeading,
+    is_chosen: bool,
+    theme: &Theme,
+) {
+    let (arrow, style) = match heading.detail {
+        _ if is_chosen => {
+            let line = Rect::new(0, row, buffer.area.width, 1);
+            buffer.set_style(line, Style::new().bg(theme.chosen_fill));
+            let bold = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
+            (marks::CHOSEN, bold)
+        }
+        Detail::Open => ("▾", Style::new().fg(theme.faint)),
+        Detail::Closed => ("▸", Style::new().fg(theme.faint)),
+    };
+    buffer.set_string(heading.column, row, arrow, style);
 }
 
 /// The rows of the conversation, or of the start page before there is one, that a place of `width`
@@ -1475,6 +1493,8 @@ fn draw_writing(
         // A question waits for the user: red for a command the gate stopped, green for hosts
         // the proxy refused.
         _ if let Some(question) = &state.question => question_colour(question, theme),
+        // The keys go to the conversation.
+        _ if state.chosen_row().is_some() => theme.rail,
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
@@ -1528,7 +1548,12 @@ fn draw_writing(
         put_in_writing_area(buffer, text, lines);
         return;
     }
-    let cursor = cursor_style(theme);
+    // No cursor shows while the keys go to the conversation.
+    let cursor = if state.chosen_row().is_some() {
+        fill
+    } else {
+        cursor_style(theme)
+    };
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
         buffer.set_string(text.x, text.y, " ", cursor);
@@ -1567,10 +1592,18 @@ fn cursor_style(theme: &Theme) -> Style {
 /// What an empty writing area says where its width has room for all of it.
 const NEW_PROMPT: &str = "Type what you want done, or @ to add a file";
 const NEXT_PROMPT: &str = "Type what you want done next, or @ to add a file";
+const BACK_TO_TYPING: &str = "Press esc to go back to typing";
 
 /// What an empty writing area of `width` columns is for at this moment.
 fn placeholder(state: &State, width: usize) -> &'static str {
     let fits = |words: &str| display_width(words) < width;
+    if state.chosen_row().is_some() {
+        return if fits(BACK_TO_TYPING) {
+            BACK_TO_TYPING
+        } else {
+            "Press esc to type"
+        };
+    }
     match (state.activity, state.has_conversation()) {
         (Activity::Idle | Activity::CutOff, false) if fits(NEW_PROMPT) => NEW_PROMPT,
         (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
@@ -1673,6 +1706,32 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     hints
 }
 
+/// The keys for the chosen row, where `detail` says whether it is open. The way out comes first, so
+/// that it always has room.
+fn keys_at_a_row(detail: Detail, keys: &KeyNames) -> [KeyHint; 4] {
+    let opens = match detail {
+        Detail::Closed => "open",
+        Detail::Open => "close",
+    };
+    [
+        KeyHint::new(keys.escape, "type"),
+        KeyHint::new(keys.send, opens),
+        KeyHint::new("↑ ↓", "choose"),
+        KeyHint::new("c", "copy"),
+    ]
+}
+
+/// The keys that open parts of the conversation, once there is something to open.
+fn opening_keys(state: &State, keys: &KeyNames) -> Vec<KeyHint> {
+    if state.items.headings().next().is_none() {
+        return Vec::new();
+    }
+    vec![
+        KeyHint::new("tab", "open"),
+        KeyHint::new(keys.view, "detail"),
+    ]
+}
+
 /// What the left of the status line has at `now`, where all of the line is `width` columns wide.
 fn status_words(
     state: &State,
@@ -1693,6 +1752,7 @@ fn status_words(
         }
     };
     let escape = |does: &str| KeyHint::new(keys.escape, does);
+    let opening = opening_keys(state, keys);
     if state.quit_armed {
         return StatusWords::Said(format!("Press {} again to quit.", keys.stop));
     }
@@ -1725,6 +1785,10 @@ fn status_words(
         keys
     } else if let Some(page) = &state.page {
         page_keys(page, state.page_fits, keys)
+    } else if let Some(chosen) = state.chosen_row() {
+        let stop = state.runs().then(stop);
+        let at_the_row = keys_at_a_row(state.items.detail_of(chosen, state.view), keys);
+        stop.into_iter().chain(at_the_row).collect()
     } else if state.file_list().is_some_and(|(rows, _)| !rows.is_empty()) {
         vec![KeyHint::new("↑ ↓", "choose"), send("add"), escape("close")]
     } else if !state.command_list().0.is_empty() {
@@ -1732,19 +1796,11 @@ fn status_words(
     } else if state.typing_command() {
         vec![send("run"), escape("clear")]
     } else if state.scrolled_to.is_some() {
-        vec![KeyHint::new(keys.newest, "go to the newest line")]
+        let newest = KeyHint::new(keys.newest, "go to the newest line");
+        let stop = state.runs().then(stop);
+        stop.into_iter().chain([newest]).collect()
     } else if let Some(wait) = &state.model_wait {
         return StatusWords::Said(wait.words(now, &facts.time_zone, keys, width));
-    } else if state.view != View::default() {
-        let view = match state.view {
-            View::Full => "show less",
-            View::Summary | View::Steps => "show more",
-        };
-        let then = match state.activity {
-            Activity::Idle | Activity::CutOff => scroll(),
-            Activity::Waiting(..) | Activity::Working => stop(),
-        };
-        vec![KeyHint::new(keys.view, view), then, all_keys()]
     } else if let Some(progress) = state.storing {
         return StatusWords::Said(format!(
             "Saving your files: {} of {} so far.",
@@ -1757,12 +1813,15 @@ fn status_words(
             Activity::Idle if state.waits_for_notes() => {
                 vec![escape("stay with this model"), all_keys()]
             }
-            Activity::Idle => vec![
-                send(or_read("send")),
-                all_keys(),
-                KeyHint::new("/", "commands"),
-                KeyHint::new(keys.new_line, "new line"),
-            ],
+            Activity::Idle => {
+                let commands = KeyHint::new("/", "commands");
+                let rest = [
+                    all_keys(),
+                    commands,
+                    KeyHint::new(keys.new_line, "new line"),
+                ];
+                [vec![send(or_read("send"))], opening, rest.to_vec()].concat()
+            }
             Activity::Waiting(..) | Activity::Working if let Some(calls) = state.inspecting => {
                 let noun = if calls == 1 { "call" } else { "calls" };
                 let stops = format!("{} twice", keys.escape);
@@ -1776,7 +1835,8 @@ fn status_words(
                 });
             }
             Activity::Waiting(..) | Activity::Working => {
-                vec![stop(), send(or_read("add a message")), all_keys()]
+                let rest = vec![send(or_read("add a message")), all_keys()];
+                [vec![stop()], opening, rest].concat()
             }
         }
     })
@@ -2127,6 +2187,7 @@ pub(crate) mod tests {
     use crate::ui::glyphs::Glyphs;
     use crate::ui::item_lines::tests::LAID_OUT;
     use crate::ui::key_names::MAC;
+    use crate::ui::layout::View;
     use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::model_page::BesideTheAdvisor;
     use crate::ui::named_files::{Answer, NamedFile};
@@ -3788,7 +3849,7 @@ pub(crate) mod tests {
     #[test]
     fn reflow_between_press_and_release_does_not_open_a_different_step() {
         let mut state = steps_that_print(&[
-            ("alpha", "ALPHA-FIRST\nALPHA-SECOND"),
+            ("alpha", "ALPHA-FIRST\nALPHA-SECOND\nALPHA-THIRD"),
             ("bravo", "BRAVO-DETAIL"),
             ("charlie", "CHARLIE-DETAIL"),
             ("delta", "DELTA-DETAIL"),
@@ -3945,8 +4006,8 @@ pub(crate) mod tests {
         let reflowed = screen(&mut state);
         assert_eq!(
             state.top_line(),
-            top + 3,
-            "three Alpha rows opened above the window"
+            top + 2,
+            "two Alpha rows opened above the window"
         );
         assert_eq!(
             reflowed.lines().nth(usize::from(HEADER_ROWS)),
@@ -3987,7 +4048,7 @@ pub(crate) mod tests {
         let screen = |state: &mut State| text(&drawn(state, 80, 24, "00:07.000"));
         screen(&mut state);
         let bravo = state.items.first_row(2).unwrap();
-        state.scrolled_to = Some(bravo);
+        state.scrolled_to = Some(bravo - 1);
         let open = screen(&mut state);
         let at = row_with(&open, "▾ $ printf bravo");
         click_step(&mut state, (7, at), 100);
@@ -3998,7 +4059,7 @@ pub(crate) mod tests {
         assert_eq!(scrolled.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
         assert!(state.time_passed(at_ms(700)));
         let closed = screen(&mut state);
-        assert_eq!(state.top_line(), top - 2);
+        assert_eq!(state.top_line(), top - 1);
         assert_eq!(closed.lines().nth(usize::from(HEADER_ROWS)), Some("   │"));
     }
 
@@ -4079,11 +4140,6 @@ pub(crate) mod tests {
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
         assert_fixture("run-steps", &buffer);
-        let drawn_text = text(&buffer);
-        assert!(
-            drawn_text.contains("⌃O show more   fn↑ fn↓ scroll   ? all keys"),
-            "{drawn_text}"
-        );
     }
 
     /// The run of three parts, over and with a last reply.
@@ -4139,17 +4195,66 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_full_view_says_how_to_show_less() {
+    fn the_keys_that_open_and_change_the_view_are_listed_in_every_view() {
         let folder = Folder::new("full");
         let mut state = finished_run(&folder);
-        state.take_key(control('o'));
-        state.take_key(control('o'));
+        for _ in 0..3 {
+            let rest = text(&drawn(&mut state, 100, 38, "00:50.000"));
+            assert!(
+                rest.contains("return send   tab open   ⌃O detail"),
+                "{rest}"
+            );
+            state.take_key(control('o'));
+        }
+    }
 
-        let drawn_text = text(&drawn(&mut state, 100, 38, "00:50.000"));
+    #[test]
+    fn a_chosen_row_is_marked_and_opens_with_its_keys_at_the_foot() {
+        for (width, height) in SIZES {
+            let mut state = three_parts();
+            drawn(&mut state, width, height, "00:24.000");
+            state.take_key(key(KeyCode::Tab));
+            let first = drawn(&mut state, width, height, "00:24.000");
+            assert_fixture(&format!("row-chosen-at-work-{width}"), &first);
+            let bar = row_with(&text(&first), "Press esc");
+            assert_eq!(first[(3, bar)].fg, DARK.rail, "the keys are not there");
 
+            let mut state = three_parts_done();
+            drawn(&mut state, width, height, "00:30.000");
+            state.take_key(key(KeyCode::Tab));
+            state.take_key(key(KeyCode::Up));
+            state.take_key(key(KeyCode::Up));
+            state.take_key(key(KeyCode::Enter));
+            let opened = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("row-chosen-open-{width}"), &opened);
+        }
+    }
+
+    #[test]
+    fn with_no_mouse_the_arrows_still_show_what_the_keys_open() {
+        let mut state = three_parts();
+        state.clicks = false;
+        let screen = drawn(&mut state, 100, 30, "00:24.000");
+        let drawn_text = text(&screen);
+        let arrows = drawn_text.lines().filter(|row| row.contains('▸'));
+        assert_eq!(arrows.count(), state.items.headings().count());
+        click_step(
+            &mut state,
+            (1, row_with(&drawn_text, "Changed dates.py")),
+            0,
+        );
+        assert_eq!(text(&drawn(&mut state, 100, 30, "00:24.000")), drawn_text);
+    }
+
+    #[test]
+    fn a_scrolled_up_window_still_lists_the_stop_key_while_halter_works() {
+        let mut state = three_parts();
+        drawn(&mut state, 100, 12, "00:24.000");
+        state.take_key(key(KeyCode::PageUp));
+        let screen = text(&drawn(&mut state, 100, 12, "00:24.000"));
         assert!(
-            drawn_text.contains("⌃O show less   fn↑ fn↓ scroll   ? all keys"),
-            "{drawn_text}"
+            screen.contains("esc esc stop   fn→ go to the newest line"),
+            "{screen}"
         );
     }
 
@@ -4272,7 +4377,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_notice_mark_is_amber_and_a_command_mark_teal() {
+    fn a_notice_and_a_message_have_an_amber_mark_and_a_command_a_teal_one() {
         let mut state = State::new();
         for event in [
             session_started(),
@@ -4284,6 +4389,13 @@ pub(crate) mod tests {
                 "model_call_stopped",
                 json!({"turn": 1, "attempt": 1, "usage": null, "cost_usd": null}),
             ),
+            line(
+                4,
+                "00:02.500",
+                "user_message",
+                json!({"prompt": 1, "text": "keep the old file name"}),
+            ),
+            turn_started(5, "00:02.600"),
         ] {
             state.take_event(event);
         }
@@ -4298,6 +4410,7 @@ pub(crate) mod tests {
         };
         assert_eq!(colour_at(&buffer, 8, row_of(8, "$")).0, DARK.teal);
         assert_eq!(colour_at(&buffer, 3, row_of(3, "!")).0, DARK.amber);
+        assert_eq!(colour_at(&buffer, 3, row_of(3, "↳")).0, DARK.amber);
     }
 
     fn typed(state: &mut State, text: &str) {

@@ -3,13 +3,13 @@
 
    ┃  ◫  bar.png    sent at 1385x…
  ▾ ◐  Looked at bill.pdf, page 1 and…
- ▸ ◫  view bill.…  ✓ finished in 0.2s ⧉
- ▸ ◫  view bill.…  ✓ finished in 0.2s ⧉
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
+ ▸ ◫  view bill.pd…  sent at 1385x866 ⧉
    │  Click it or press ⌃S to open it
    │  in your viewer
    ┆  waiting for the model, 2s
    ┃    Add a message. Halter reads
-   ⌃O show more          cost $0.0000
+   esc esc stop          cost $0.0000
 --- fills
 
 

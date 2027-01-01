@@ -3,12 +3,14 @@
 
 mod arriving_files;
 mod background_jobs;
+mod chosen_row;
 mod helpers;
 mod inspecting;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::command_label::command_label;
 use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
@@ -171,6 +174,8 @@ pub(crate) enum Item {
         seq: u64,
         /// The command as the model wrote it. For another tool its name and its input.
         command: String,
+        /// The same as short as a person still knows it by.
+        label: String,
         /// When it started, for the counter while it runs.
         started: Timestamp,
         /// The newest output while it runs, up to a few kilobytes.
@@ -795,6 +800,8 @@ pub(crate) struct State {
     pub(crate) scrolled_to: Option<usize>,
     // The conversation's lines and the rows it had at the last draw, which scrolling counts in.
     last_view: ConversationView,
+    /// The row of the conversation that the keys go to, or none while they go to the writing area.
+    chosen_row: Option<Heading>,
     /// How much of each step the conversation shows.
     pub(crate) view: View,
     /// The theme the user chose.
@@ -1054,6 +1061,7 @@ impl State {
             store: Ok(None),
             scrolled_to: None,
             last_view: ConversationView::default(),
+            chosen_row: None,
             view: View::default(),
             theme: ThemeName::default(),
             colour_support: ColourSupport::default(),
@@ -1576,6 +1584,7 @@ impl State {
         self.is_compacted = false;
         self.items.clear();
         self.hide_heading_rows();
+        self.chosen_row = None;
         self.keep_step_in_sight = None;
         self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
@@ -1853,6 +1862,7 @@ impl State {
             call_id: CHECK_STEP.to_owned(),
             seq,
             command: format!("{CHECK_START}{command}"),
+            label: format!("{CHECK_START}{}", self.label_of(command)),
             started: at,
             live: String::new(),
             end: None,
@@ -2078,32 +2088,53 @@ impl State {
                     end: None,
                 }
             }
-            _ => Item::Command {
-                mark: match name {
-                    "shell" => marks::COMMAND,
-                    VIEW => marks::PICTURE,
-                    SHOW => marks::PAGE,
-                    _ => marks::TOOL,
-                },
-                call_id: call_id.to_owned(),
-                seq,
-                command: match name {
-                    "shell" => text("command"),
-                    "job" => {
-                        job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
-                    }
-                    PROPOSE_NOTE => format!("{name} {}", text("text")),
-                    EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
-                    VIEW => format!("{name} {}", asked_for(input)),
-                    SHOW => format!("{name} {}", show_tool::asked_for(input)),
-                    _ => format!("{name} {input}"),
-                },
-                started: at,
-                live: String::new(),
-                end: None,
-            },
+            _ => self.command_item(seq, at, call_id, name, input),
         };
         self.items.push(item);
+    }
+
+    /// The step of a call to any other tool than the edit.
+    fn command_item(
+        &self,
+        seq: u64,
+        at: Timestamp,
+        call_id: &str,
+        name: &str,
+        input: &Value,
+    ) -> Item {
+        let text = |field: &str| input[field].as_str().unwrap_or_default();
+        let command = match name {
+            "shell" => text("command").to_owned(),
+            "job" => job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
+            PROPOSE_NOTE => format!("{name} {}", text("text")),
+            EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
+            VIEW => format!("{name} {}", asked_for(input)),
+            SHOW => format!("{name} {}", show_tool::asked_for(input)),
+            _ => format!("{name} {input}"),
+        };
+        Item::Command {
+            mark: match name {
+                "shell" => marks::COMMAND,
+                VIEW => marks::PICTURE,
+                SHOW => marks::PAGE,
+                _ => marks::TOOL,
+            },
+            call_id: call_id.to_owned(),
+            seq,
+            label: match name {
+                "shell" => self.label_of(&command),
+                _ => command.clone(),
+            },
+            command,
+            started: at,
+            live: String::new(),
+            end: None,
+        }
+    }
+
+    /// The shell command `command` as short as a person still knows it by.
+    fn label_of(&self, command: &str) -> String {
+        command_label(command, &self.workspace.to_string_lossy())
     }
 
     /// Takes in that a tool call ended.
@@ -2242,7 +2273,7 @@ impl State {
     }
 
     /// Whether a prompt runs, so it can be stopped and takes messages.
-    fn runs(&self) -> bool {
+    pub(crate) fn runs(&self) -> bool {
         match self.activity {
             Activity::Idle | Activity::CutOff => false,
             Activity::Waiting(..) | Activity::Working => true,
@@ -2351,6 +2382,9 @@ impl State {
             if !passes_the_cut_off_bar(key.code, control) {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
+        }
+        if let ControlFlow::Break(asked) = self.key_at_a_row(key) {
+            return asked;
         }
         if key.code == KeyCode::Esc && self.picked_once_notes_are_written.take().is_some() {
             self.not_replaced("you stopped its notes for the next one.");
@@ -3237,6 +3271,7 @@ impl State {
                 self.run_typed(&text, &choices)
             }
             KeyCode::Tab if typed_command => self.complete(&text, &choices),
+            KeyCode::Tab => self.choose_a_row(),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
                 None
@@ -3258,10 +3293,7 @@ impl State {
                 self.screen_action = Some(ScreenAction::Pager);
                 None
             }
-            KeyCode::Char('y') if control => {
-                self.copy_latest_reply();
-                None
-            }
+            KeyCode::Char('y') if control => self.copy_latest_reply(),
             KeyCode::Char('v') if control => self.paste_picture(),
             KeyCode::Char('s') if control => self.open_newest(),
             KeyCode::Char('o') if control => {
@@ -3355,6 +3387,7 @@ impl State {
             asked.while_jobs_run()
         });
         self.page = None;
+        self.chosen_row = None;
         self.drop_key_picker();
         if self.waits_for_the_user(record, question) {
             self.ring();
@@ -4324,6 +4357,7 @@ impl State {
             page.take_paste(text);
             return;
         }
+        self.chosen_row = None;
         self.command_held = false;
         if std::mem::take(&mut self.send_held) {
             // It said that the message goes by itself.
@@ -4480,7 +4514,7 @@ impl State {
     }
 
     /// Asks the screen to copy Halter's latest reply, when there is one.
-    fn copy_latest_reply(&mut self) {
+    fn copy_latest_reply(&mut self) -> Option<Action> {
         let latest = self.items.iter().rev().find_map(|item| {
             if let Item::Reply { text } = item {
                 Some(text.clone())
@@ -4492,6 +4526,7 @@ impl State {
             self.screen_action = Some(ScreenAction::Copy(text));
             self.note = Some("Sent the latest reply to the clipboard.".to_owned());
         }
+        None
     }
 
     /// Esc while Halter works asks for a second press, and the second press stops it. Esc at
@@ -6242,7 +6277,7 @@ mod tests {
             (
                 "completed",
                 "The MCP server tracker answered:\nopen",
-                "✓ finished in 0.0s",
+                " 0.0s",
             ),
             (
                 "failed",

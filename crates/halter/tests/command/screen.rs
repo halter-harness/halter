@@ -128,7 +128,18 @@ impl Written {
 
     /// Waits as `wait_for` does, or until `done` holds.
     pub(crate) fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        self.wait_for_seen(wanted, |seen| written_or_shown(seen, wanted) || done());
+        let mut last_wrote = Instant::now();
+        while !(written_or_shown(&self.seen, wanted) || done()) {
+            // What `done` looks at can come true while halter writes nothing.
+            if self.read_within(50) {
+                last_wrote = Instant::now();
+            }
+            assert!(
+                last_wrote.elapsed() < Duration::from_secs(3),
+                "halter did not get to {wanted:?} within 3 seconds: {:?}",
+                self.text()
+            );
+        }
     }
 
     /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written
@@ -1054,7 +1065,10 @@ fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
 
 #[test]
 fn a_view_chosen_with_a_command_opens_the_next_session() {
-    let server = ModelServer::start(vec![]);
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "make"})),
+        text("It is built."),
+    ]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
 
@@ -1073,7 +1087,9 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 
     let mut again = OnTerminal::start(&scratch);
-    again.written.wait_for_row(STATUS_ROW, "show more");
+    again.written.wait_for("Type what you want done");
+    again.press("build it\r");
+    again.written.wait_for_a_row("▾ ✗  Ran make");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

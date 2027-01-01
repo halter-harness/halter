@@ -210,6 +210,7 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         notices,
         profile_file: _,
         credentials: _,
+        pages: _,
     } = ready_to_start(&args.session, workspace, args.who_answers.given(), person)?;
     let folder = setup.sessions_dir.join(&setup.session_id);
     Ok(Ready {
@@ -267,6 +268,7 @@ fn ready_again(
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
             caps: &args.session.caps,
+            page_browser: None,
         },
     )?;
     let mut notices = ready.start_notices();
@@ -284,6 +286,7 @@ fn ready_again(
         flag: _,
         extension_notices: _,
         credentials: _,
+        pages: _,
     } = ready;
     let folder = sessions_dir.join(&id);
     Ok(Ready {

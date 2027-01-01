@@ -1,7 +1,8 @@
 //! Finds the script files a shell command runs, by the words it is written with, so that a
 //! question about the command can show them and an answer can be tied to their bytes.
 
-use crate::command_walk::walk_command;
+use crate::command_walk::{Call, walk_command};
+use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
 
 /// The shells whose first file argument is a script they run.
@@ -137,6 +138,33 @@ struct InterpreterOptions {
     runs_unshown: &'static [&'static str],
     /// Options that start the interpreter in another folder.
     moves: &'static [&'static str],
+}
+
+/// Whether `call` starts a shell or an interpreter with code of several lines that stands in the command
+/// itself: as the value of an option such as `-c`, or as its input where no word names a file or a module.
+pub(crate) fn runs_lines_of_the_command(call: &Call) -> bool {
+    let Some((Some(program), arguments)) = call.words.split_first() else {
+        return false;
+    };
+    let program = program_name(program);
+    let Some(options) = interpreter_options(program) else {
+        return false;
+    };
+    match first_file(arguments, &options) {
+        Files::Code => arguments.iter().flatten().any(|word| word.contains('\n')),
+        Files::Unshown => {
+            matches!(call.input, CallInput::Text(_))
+                && !(is_python(program) && may_name_a_module(arguments))
+        }
+        Files::Named(_) | Files::Moved => false,
+    }
+}
+
+/// Whether one of the options that Python's `arguments` begin with can be `-m`.
+fn may_name_a_module(arguments: &[Word]) -> bool {
+    let words = arguments.iter().map(|word| word.as_deref().unwrap_or(""));
+    let mut options = words.take_while(|word| word.starts_with('-'));
+    options.any(|option| !option.starts_with("--") && option.contains('m'))
 }
 
 /// The options of `program` when it is a shell or an interpreter that runs a file it is given.
