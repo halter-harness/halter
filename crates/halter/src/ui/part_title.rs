@@ -141,7 +141,7 @@ fn used(mark: &str, words: &str) -> String {
 }
 
 /// The first line of `text` that holds something, safe to draw.
-fn one_row(text: &str) -> String {
+pub(crate) fn one_row(text: &str) -> String {
     let first = text.lines().find(|line| !line.trim().is_empty());
     plain(first.unwrap_or_default().trim())
 }

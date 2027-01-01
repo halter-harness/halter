@@ -7,10 +7,12 @@ use std::ops::Range;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::last_command::{LastCommand, last_command};
 use halter_core::parts::{PartFacts, PartSnapshots, part_facts, parts_by_checks};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges};
 use halter_core::steps::{Step, Steps};
 
+use crate::ui::end_block::{ResultCommand, ResultFile, ResultLast, WorkResult};
 use crate::ui::part_title::{Done, title_words};
 use crate::ui::state::Item;
 use crate::ui::theme::marks;
@@ -32,6 +34,19 @@ struct WorkOnPrompt {
     prompt: u64,
     steps: Steps,
     parts: Vec<Part>,
+    /// Whether the prompt has ended.
+    is_over: bool,
+    /// All of its steps as one part, once it has ended.
+    whole: Option<Part>,
+}
+
+/// What the screen shows of the work on all prompts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ShownWork {
+    /// The parts, in the order of their items.
+    pub(crate) parts: Vec<ShownPart>,
+    /// What came of the work on each prompt that has ended, by the item that says so.
+    pub(crate) results: BTreeMap<usize, WorkResult>,
 }
 
 /// One part of the work.
@@ -144,7 +159,13 @@ impl RunParts {
                     prompt: line.seq,
                     steps: Steps::of_prompt(path, at),
                     parts: Vec::new(),
+                    is_over: false,
+                    whole: None,
                 });
+            }
+            if let (Entry::PromptEnded { .. }, Some(work)) = (&line.entry, self.prompts.last_mut())
+            {
+                work.is_over = true;
             }
         }
         self.read = path.len();
@@ -162,7 +183,7 @@ impl RunParts {
         let works = self.prompts.iter_mut().rev();
         let mut parts = works.flat_map(|work| {
             let steps = work.steps.all();
-            let parts = work.parts.iter_mut().rev();
+            let parts = work.whole.iter_mut().chain(work.parts.iter_mut().rev());
             parts.map(|part| (steps[part.steps.start].seq, part))
         });
         let asks = parts.find_map(|(first_step, part)| {
@@ -170,14 +191,19 @@ impl RunParts {
             if snapshots.is_empty() || part.asked.as_ref() == Some(snapshots) {
                 return None;
             }
-            part.asked = Some(snapshots.clone());
             Some(FilesOfPart {
                 first_step,
                 snapshots: snapshots.clone(),
             })
-        });
-        self.is_reading = asks.is_some();
-        asks
+        })?;
+        // The only part of a prompt and all of its steps ask for the same.
+        for part in self.starting_with(asks.first_step) {
+            if part.facts.snapshots.as_ref() == Some(&asks.snapshots) {
+                part.asked = Some(asks.snapshots.clone());
+            }
+        }
+        self.is_reading = true;
+        Some(asks)
     }
 
     /// Takes in what came of reading the files `of` a part, or none when nobody can tell. After a read
@@ -185,28 +211,35 @@ impl RunParts {
     pub(crate) fn files_read(
         &mut self,
         of: &FilesOfPart,
-        read: Result<Option<PartChanges>, CheckpointFailure>,
+        read: &Result<Option<PartChanges>, CheckpointFailure>,
     ) {
         self.is_reading = false;
-        for work in &mut self.prompts {
-            let steps = work.steps.all();
-            let mut parts = work.parts.iter_mut();
-            if let Some(part) = parts.find(|part| steps[part.steps.start].seq == of.first_step) {
+        for part in self.starting_with(of.first_step) {
+            if part.asked.as_ref() == Some(&of.snapshots) {
                 part.files_read(read);
-                return;
             }
         }
     }
 
-    /// The parts as the screen shows them among `items`, in their order. `item_of` finds the item that a
-    /// line brought, and `works` is whether Halter works now.
+    /// The parts whose first step starts with the line `first_step`: one of the parts of a prompt, and
+    /// all of its steps when that is the first one.
+    fn starting_with(&mut self, first_step: u64) -> impl Iterator<Item = &mut Part> {
+        self.prompts.iter_mut().flat_map(move |work| {
+            let steps = work.steps.all();
+            let parts = work.whole.iter_mut().chain(&mut work.parts);
+            parts.filter(move |part| steps[part.steps.start].seq == first_step)
+        })
+    }
+
+    /// The work as the screen shows it among `items`. `item_of` finds the item that a line brought, and
+    /// `works` is whether Halter works now.
     pub(crate) fn shown(
         &self,
         items: &[Item],
         item_of: impl Fn(u64) -> Option<usize>,
         works: bool,
-    ) -> Vec<ShownPart> {
-        let mut shown = Vec::new();
+    ) -> ShownWork {
+        let mut shown = ShownWork::default();
         for work in &self.prompts {
             let Some(prompt) = item_of(work.prompt) else {
                 continue;
@@ -243,9 +276,26 @@ impl RunParts {
                 };
                 let is_live = works && is_last && !has_ended();
                 let range = start..last + 1;
-                shown.push(part.shown(steps, &places, range, items, is_live));
+                shown
+                    .parts
+                    .push(part.shown(steps, &places, range, items, is_live));
                 start = last + 1;
             }
+            let of_the_prompt = items[prompt + 1..].iter();
+            let end = of_the_prompt
+                .take_while(|item| !matches!(item, Item::Prompt { .. }))
+                .position(|item| matches!(item, Item::End { .. }));
+            let result = work.whole.as_ref().and_then(|whole| {
+                let steps = work.steps.all().iter();
+                let places: Vec<_> = steps.filter_map(|step| item_of(step.seq)).collect();
+                // The runs of the check after the answer are in sight right above.
+                let told = places.iter().take_while(|place| **place < start).count();
+                let items = places.iter().map(|&place| &items[place]);
+                whole.result(&work.steps, items, told)
+            });
+            shown
+                .results
+                .extend(end.map(|end| prompt + 1 + end).zip(result));
         }
         shown
     }
@@ -254,31 +304,55 @@ impl RunParts {
 impl WorkOnPrompt {
     /// Parts the steps again and works out the facts of each part.
     fn part_again(&mut self) {
+        let all = 0..self.steps.all().len();
+        let whole = (self.is_over && !all.is_empty()).then_some(all);
+        let mut before = self.whole.take().into_iter().collect();
+        self.whole = whole.map(|all| Part::again(&self.steps, all, &mut before));
         let mut before = std::mem::take(&mut self.parts);
-        let parts = parts_by_checks(self.steps.all()).into_iter().map(|steps| {
-            let same = before.iter().position(|it| it.steps.start == steps.start);
-            let (asked, failed_reads, files) = match same.map(|at| before.swap_remove(at)) {
-                Some(part) => (part.asked, part.failed_reads, part.files),
-                None => (None, 0, Files::NotRead),
-            };
-            Part {
-                facts: part_facts(&self.steps, steps.clone()),
-                steps,
-                asked,
-                failed_reads,
-                files,
-            }
-        });
+        let parts = parts_by_checks(self.steps.all()).into_iter();
+        let parts = parts.map(|steps| Part::again(&self.steps, steps, &mut before));
         self.parts = parts.collect();
+        if let Some(whole) = &mut self.whole {
+            whole.take_over(&self.parts);
+        }
     }
 }
 
 impl Part {
-    fn files_read(&mut self, read: Result<Option<PartChanges>, CheckpointFailure>) {
+    /// The part with the steps `part` of `all`. What is known of its files comes from the one of `before`
+    /// that starts with the same step, which is taken out.
+    fn again(all: &Steps, part: Range<usize>, before: &mut Vec<Part>) -> Part {
+        let same = before.iter().position(|it| it.steps.start == part.start);
+        let (asked, failed_reads, files) = match same.map(|at| before.swap_remove(at)) {
+            Some(part) => (part.asked, part.failed_reads, part.files),
+            None => (None, 0, Files::NotRead),
+        };
+        Part {
+            facts: part_facts(all, part.clone()),
+            steps: part,
+            asked,
+            failed_reads,
+            files,
+        }
+    }
+
+    /// Takes what is known of its files from the one of `parts` that was asked for with the same snapshots,
+    /// as the only part of a prompt was.
+    fn take_over(&mut self, parts: &[Part]) {
+        let snapshots = self.facts.snapshots.as_ref();
+        let is_same = |part: &&Part| part.asked.is_some() && part.asked.as_ref() == snapshots;
+        if let Some(part) = parts.iter().find(is_same) {
+            self.asked.clone_from(&part.asked);
+            self.failed_reads = part.failed_reads;
+            self.files = part.files.clone();
+        }
+    }
+
+    fn files_read(&mut self, read: &Result<Option<PartChanges>, CheckpointFailure>) {
         match read {
             Ok(changes) => {
                 self.failed_reads = 0;
-                self.files = changes.map_or(Files::NotKnown, Files::Read);
+                self.files = changes.clone().map_or(Files::NotKnown, Files::Read);
             }
             Err(_) if self.failed_reads + 1 < MOST_READS => {
                 self.failed_reads += 1;
@@ -313,31 +387,8 @@ impl Part {
         items: &[Item],
         is_live: bool,
     ) -> ShownPart {
-        let can_be_lost = steps.iter().any(Step::may_change_files);
-        let files = match self.facts.snapshots {
-            Some(_) => self.files.clone(),
-            // A step that only looks at something has no snapshot to miss.
-            None if can_be_lost => Files::NotKnown,
-            None => Files::NotRead,
-        };
         let own = places.iter().map(|&place| &items[place]);
-        let (edited, edited_lines) = edits(own.clone());
-        let (names, more, lines) = match &files {
-            Files::Read(read) => {
-                let hides_some = read.may_be_more || read.more > 0;
-                let lines = counted(&read.files);
-                let lines = match lines {
-                    Some((added, removed)) if hides_some => {
-                        Some(ShownChanges::AtLeast { added, removed })
-                    }
-                    Some((added, removed)) => Some(ShownChanges::Lines { added, removed }),
-                    None => hides_some.then_some(ShownChanges::NotKnown),
-                };
-                (names_of(&read.files), read.more, lines)
-            }
-            Files::NotKnown if can_be_lost => (edited, 0, Some(ShownChanges::NotKnown)),
-            Files::NotRead | Files::NotKnown => (edited, 0, edited_lines),
-        };
+        let changes = self.changes(steps, own.clone());
         let not_passed: BTreeMap<_, _> = self
             .facts
             .not_passed
@@ -357,8 +408,8 @@ impl Part {
             |place: &usize| not_passed.contains_key(place) || stays_in_sight(&items[*place]);
         ShownPart {
             title: title_words(&Done {
-                changed: names,
-                more_changed: more,
+                changed: changes.files.iter().map(|file| file.path.clone()).collect(),
+                more_changed: changes.more,
                 steps,
                 items: own.collect(),
             }),
@@ -369,7 +420,7 @@ impl Part {
             } else {
                 Standing::NotPassed
             },
-            changes: lines,
+            changes: changes.lines(),
             tests: self.facts.last_test_run.and_then(|run| {
                 let result = steps[run.step - self.steps.start].result?;
                 result.tests.is_some().then_some(ShownTests {
@@ -381,6 +432,94 @@ impl Part {
             in_sight: range.clone().filter(stays).collect(),
             not_passed,
             items: range,
+        }
+    }
+
+    /// What is known of the files that the part with its `steps` and their `items` changed.
+    fn changes<'a>(&self, steps: &[Step], items: impl Iterator<Item = &'a Item>) -> KnownChanges {
+        // A step that only looks at something has no snapshot to miss.
+        let can_be_lost = steps.iter().any(Step::may_change_files);
+        match (&self.facts.snapshots, &self.files) {
+            (Some(_), Files::Read(read)) => KnownChanges {
+                files: most_changed_first(&read.files),
+                more: read.more,
+                may_be_more: read.may_be_more,
+            },
+            (snapshots, files) => KnownChanges {
+                files: edited_files(items),
+                more: 0,
+                may_be_more: can_be_lost && (snapshots.is_none() || *files == Files::NotKnown),
+            },
+        }
+    }
+
+    /// Whether the snapshots show that one of its `steps` changed files and nobody has looked at which.
+    fn waits_for_its_files(&self, steps: &[Step]) -> bool {
+        let snapshots = self.facts.snapshots.as_ref();
+        self.files == Files::NotRead
+            && snapshots.is_some_and(|snapshots| !snapshots.is_empty())
+            && steps.iter().any(Step::may_change_files)
+    }
+
+    /// What came of the whole work on a prompt, which is this part with all of its `steps` and their
+    /// `items`, or none when it changed nothing and nothing failed. It tells of the commands of the
+    /// first `told` steps.
+    fn result<'a>(
+        &self,
+        steps: &Steps,
+        items: impl Iterator<Item = &'a Item>,
+        told: usize,
+    ) -> Option<WorkResult> {
+        let all = steps.all();
+        let mut changes = self.changes(all, items);
+        changes.may_be_more |= self.waits_for_its_files(all);
+        let has_changed = !changes.files.is_empty() || changes.more > 0 || changes.may_be_more;
+        let last = last_command(steps).filter(|_| has_changed);
+        let command = |at: usize| ResultCommand {
+            command: all[at].command.clone().unwrap_or_default(),
+            result: all[at].result,
+        };
+        let not_passed = self.facts.not_passed.iter();
+        let not_passed: Vec<_> = not_passed
+            .filter(|failure| !failure.fails_again && failure.step < told)
+            .filter(|failure| last != Some(LastCommand::Ran(failure.step)))
+            .map(|failure| command(failure.step))
+            .collect();
+        (has_changed || !not_passed.is_empty()).then(|| WorkResult {
+            changed: changes.files,
+            more_changed: changes.more,
+            may_be_more: changes.may_be_more,
+            not_passed,
+            last_command: last.and_then(|last| match last {
+                LastCommand::Ran(at) => (at < told).then(|| ResultLast::Ran(command(at))),
+                LastCommand::NoneAfterTheChange => Some(ResultLast::NoneAfterTheChange),
+            }),
+        })
+    }
+}
+
+/// What is known of the files that some steps changed.
+struct KnownChanges {
+    /// The files, the one that changed most first.
+    files: Vec<ResultFile>,
+    /// How many more there are.
+    more: u64,
+    /// Whether others can have changed too.
+    may_be_more: bool,
+}
+
+impl KnownChanges {
+    /// The lines that changed, or none when no file did that has a count.
+    fn lines(&self) -> Option<ShownChanges> {
+        let lines = self.files.iter().filter_map(|file| file.lines);
+        let sum = lines.reduce(|sum, lines| (sum.0 + lines.0, sum.1 + lines.1));
+        let is_part_of_it = self.may_be_more || self.more > 0;
+        match sum {
+            Some((added, removed)) if is_part_of_it => {
+                Some(ShownChanges::AtLeast { added, removed })
+            }
+            Some((added, removed)) => Some(ShownChanges::Lines { added, removed }),
+            None => is_part_of_it.then_some(ShownChanges::NotKnown),
         }
     }
 }
@@ -409,42 +548,44 @@ fn stays_in_sight(item: &Item) -> bool {
     }
 }
 
-/// The names of the files that the edits among `items` changed, each once, with the lines of them all.
-fn edits<'a>(items: impl Iterator<Item = &'a Item>) -> (Vec<String>, Option<ShownChanges>) {
-    let mut names: Vec<String> = Vec::new();
-    let mut lines = None;
+/// The files that the edits among `items` changed, each once with the lines of all its edits.
+fn edited_files<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<ResultFile> {
+    let mut files: Vec<ResultFile> = Vec::new();
     for item in items {
-        if let Item::Edit {
+        let Item::Edit {
             path,
             diff: Some(diff),
             ..
         } = item
-        {
-            if !names.contains(path) {
-                names.push(path.clone());
-            }
-            let (added, removed) = lines.unwrap_or_default();
-            lines = Some((added + diff.added, removed + diff.removed));
+        else {
+            continue;
+        };
+        let (mut added, mut removed) = (diff.added, diff.removed);
+        let before = files.iter().position(|file| file.path == *path);
+        if let Some((more_added, more_removed)) = before.and_then(|at| files[at].lines) {
+            added += more_added;
+            removed += more_removed;
+        }
+        let file = ResultFile {
+            path: path.clone(),
+            lines: Some((added, removed)),
+        };
+        match before {
+            Some(at) => files[at] = file,
+            None => files.push(file),
         }
     }
-    let lines = lines.map(|(added, removed)| ShownChanges::Lines { added, removed });
-    (names, lines)
+    files
 }
 
-/// The paths of `files`, the one that changed most first.
-fn names_of(files: &[ChangedFile]) -> Vec<String> {
-    let mut files: Vec<_> = files.iter().collect();
-    let changed = |file: &ChangedFile| file.lines.map_or(0, |lines| lines.added + lines.removed);
-    files.sort_by_key(|file| std::cmp::Reverse(changed(file)));
-    files.into_iter().map(|file| file.path.clone()).collect()
-}
-
-/// The lines added to and removed from all `files` that have a count, or none when none has.
-fn counted(files: &[ChangedFile]) -> Option<(usize, usize)> {
-    let lines = files.iter().filter_map(|file| file.lines);
-    lines
-        .map(|lines| (lines.added, lines.removed))
-        .reduce(|sum, lines| (sum.0 + lines.0, sum.1 + lines.1))
+fn most_changed_first(files: &[ChangedFile]) -> Vec<ResultFile> {
+    let files = files.iter().map(|file| ResultFile {
+        path: file.path.clone(),
+        lines: file.lines.map(|lines| (lines.added, lines.removed)),
+    });
+    let mut files: Vec<_> = files.collect();
+    files.sort_by_key(|file| std::cmp::Reverse(file.lines.map_or(0, |lines| lines.0 + lines.1)));
+    files
 }
 
 #[cfg(test)]
@@ -457,8 +598,8 @@ mod tests {
     use crate::ui::item_lines::ItemLook;
     use crate::ui::layout::{Layout, Spacing, View};
     use crate::ui::sample::{
-        call_finished, command_started, line, own_call_started, prompt_ended, prompt_started,
-        reply, session_started, turn_started,
+        call_finished, command_started, edit_started, line, own_call_started, prompt_ended,
+        prompt_started, reply, session_started, turn_started,
     };
     use crate::ui::state::{Action, State};
     use crate::ui::theme::DARK;
@@ -650,7 +791,7 @@ mod tests {
                 "{failed_before} reads have failed"
             );
             let files = asked(&mut state).expect("the files are asked for again");
-            state.part_read(&files, Err(CheckpointFailure::TimedOut));
+            state.part_read(&files, &Err(CheckpointFailure::TimedOut));
         }
 
         assert_eq!(asked(&mut state), None, "three reads are enough");
@@ -755,7 +896,7 @@ mod tests {
         assert_eq!(rows(&state)[0], "◐ Ran python3 make.py and 1 more 2 steps");
 
         let files = [("a.py", Some((1, 0))), ("b.py", Some((4, 2)))];
-        state.part_read(&first, Ok(Some(changed(&files))));
+        state.part_read(&first, &Ok(Some(changed(&files))));
         assert_eq!(rows(&state)[0], "◐ Changed b.py and a.py +5 −2 2 steps");
 
         let second = asked(&mut state).expect("the part has gained a step");
@@ -765,7 +906,7 @@ mod tests {
             ("logo.png", None),
             ("b.py", Some((4, 2))),
         ];
-        state.part_read(&second, Ok(Some(changed(&files))));
+        state.part_read(&second, &Ok(Some(changed(&files))));
         assert_eq!(rows(&state)[0], "◐ Changed b.py and 2 more +5 −2 2 steps");
         assert_eq!(asked(&mut state), None, "nothing has changed since");
     }
@@ -784,10 +925,13 @@ mod tests {
         run(&mut state, "python3 more.py", "", 0, Some(["s3", "s4"]));
         end(&mut state);
 
+        let whole = asked(&mut state).unwrap();
+        let all = [("new.py", Some((3, 0))), ("old.py", Some((1, 1)))];
+        state.part_read(&whole, &Ok(Some(changed(&all))));
         let newest = asked(&mut state).unwrap();
-        state.part_read(&newest, Ok(Some(changed(&[("new.py", Some((3, 0)))]))));
+        state.part_read(&newest, &Ok(Some(changed(&[("new.py", Some((3, 0)))]))));
         let oldest = asked(&mut state).unwrap();
-        state.part_read(&oldest, Ok(Some(changed(&[("old.py", Some((1, 1)))]))));
+        state.part_read(&oldest, &Ok(Some(changed(&[("old.py", Some((1, 1)))]))));
 
         assert_eq!(
             rows(&state)[..2],
@@ -812,7 +956,7 @@ mod tests {
         );
         let first = asked(&mut state).unwrap();
         let files = changed(&[("made.py", Some((3, 0)))]);
-        state.part_read(&first, Ok(Some(files)));
+        state.part_read(&first, &Ok(Some(files)));
         run(&mut state, "python3 more.py", "", 0, Some(["s3", "s4"]));
         run(&mut state, "python3 last.py", "", 0, Some(["s4", "s5"]));
 
@@ -834,7 +978,7 @@ mod tests {
             run(&mut state, "python3 make.py", "", 0, Some(["s1", "s2"]));
             let files = asked(&mut state).unwrap();
             let read = changed(&[("a.py", Some((4, 4))), ("b.py", Some(other))]);
-            state.part_read(&files, Ok(Some(read)));
+            state.part_read(&files, &Ok(Some(read)));
             let row = rows(&state).remove(0);
             assert!(row.contains(&format!("Changed {title} ")), "{row}");
         }
@@ -856,7 +1000,7 @@ mod tests {
         state.take_event(line(3, "00:02.000", "tool_call_finished", finished));
         let files = asked(&mut state).unwrap();
 
-        state.part_read(&files, Ok(None));
+        state.part_read(&files, &Ok(None));
 
         assert_eq!(rows(&state)[0], "◐ Changed dates.py +1 −1 1 step");
     }
@@ -877,7 +1021,7 @@ mod tests {
         end(&mut state);
         let files = asked(&mut state).unwrap();
         assert_eq!(rows(&state)[0], "▪ Ran python3 make.py 1 step");
-        state.part_read(&files, Ok(None));
+        state.part_read(&files, &Ok(None));
         assert_eq!(
             rows(&state)[0],
             "▪ Ran python3 make.py changes not known 1 step"
@@ -888,7 +1032,7 @@ mod tests {
             may_be_more: true,
             ..PartChanges::default()
         };
-        state.part_read(&files, Ok(Some(part_of_it)));
+        state.part_read(&files, &Ok(Some(part_of_it)));
         assert_eq!(
             rows(&state)[0],
             "▪ Ran python3 make.py changes not known 1 step"
@@ -898,17 +1042,160 @@ mod tests {
             more: 7,
             ..changed(&[("a.py", Some((1, 0)))])
         };
-        state.part_read(&files, Ok(Some(first_of_many)));
+        state.part_read(&files, &Ok(Some(first_of_many)));
         assert_eq!(
             rows(&state)[0],
             "▪ Changed a.py and 7 more at least +1 −0 1 step"
         );
-        state.part_read(&files, Ok(Some(PartChanges::default())));
+        state.part_read(&files, &Ok(Some(PartChanges::default())));
         assert_eq!(rows(&state)[0], "▪ Ran python3 make.py 1 step");
 
         let mut state = at_work();
         run(&mut state, "cat notes.txt", "a note", 0, None);
         end(&mut state);
         assert_eq!(rows(&state)[0], "▪ Read notes.txt 1 step");
+    }
+    /// The rows between the last title or reply and the line that says the prompt is over.
+    fn end_rows(state: &State) -> Vec<String> {
+        let rows = rows(state).into_iter();
+        let rows = rows.filter_map(|row| row.strip_prefix("│ ").map(str::to_owned));
+        rows.collect()
+    }
+
+    #[test]
+    fn the_end_of_a_prompt_with_one_part_tells_what_is_known_of_that_part() {
+        let mut state = at_work();
+        run(&mut state, "python3 make.py", "", 0, Some(["s1", "s2"]));
+        run(&mut state, "make docs", "no rule", 2, Some(["s2", "s2"]));
+        let files = asked(&mut state).unwrap();
+        let read = changed(&[("a.py", Some((1, 0))), ("b.py", Some((9, 2)))]);
+        state.part_read(&files, &Ok(Some(read)));
+        end(&mut state);
+
+        assert_eq!(asked(&mut state), None, "its only part is all of it");
+        assert_eq!(rows(&state)[0], "✗ Changed b.py and a.py +10 −2 2 steps");
+        assert_eq!(
+            end_rows(&state)[2..],
+            [
+                "Changed b.py +9 −2",
+                "a.py +1 −0",
+                "Last command make docs ✗ failed with exit code 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_files_of_the_whole_work_show_in_the_frame_after_they_were_read() {
+        let mut state = at_work();
+        for snapshots in [["s1", "s2"], ["s2", "s3"]] {
+            run(&mut state, "python3 make.py", "", 0, Some(snapshots));
+            let none = [snapshots[1]; 2];
+            run(&mut state, "pytest", "2 passed in 0.1s", 0, Some(none));
+        }
+        while let Some(part) = asked(&mut state) {
+            state.part_read(&part, &Ok(Some(PartChanges::default())));
+        }
+        end(&mut state);
+        let look = ItemLook {
+            width: 100,
+            layout: Layout {
+                view: View::Summary,
+                spacing: Spacing::Compact,
+                picture_hint: None,
+            },
+            theme: DARK,
+        };
+        let now = "2027-01-10T09:00:03Z".parse().unwrap();
+        let frame = |state: &mut State| {
+            let sight = state.conversation_in_sight(20, now, &look);
+            let rows = sight.lines.iter().map(ToString::to_string);
+            rows.collect::<String>()
+        };
+        assert!(frame(&mut state).contains("not known"));
+
+        let whole = asked(&mut state).unwrap();
+        state.part_read(&whole, &Ok(Some(changed(&[("made.py", Some((1, 0)))]))));
+
+        let shown = frame(&mut state);
+        assert!(
+            shown.contains("made.py") && shown.contains("+1 −0"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_end_says_that_files_are_not_known_until_the_store_has_been_read() {
+        let mut state = at_work();
+        run(&mut state, "python3 make.py", "", 0, Some(["s1", "s2"]));
+        run(
+            &mut state,
+            "pytest",
+            "2 passed in 0.1s",
+            0,
+            Some(["s2", "s2"]),
+        );
+        let first = asked(&mut state).unwrap();
+        state.part_read(&first, &Ok(Some(changed(&[("a.py", Some((1, 0)))]))));
+        run(&mut state, "python3 more.py", "", 0, Some(["s2", "s3"]));
+        end(&mut state);
+        let none_ran = "Last command None ran after the last change.";
+        assert_eq!(end_rows(&state), ["Changed not known", none_ran]);
+
+        let whole = asked(&mut state).expect("the prompt is over");
+        assert_eq!(end_rows(&state), ["Changed not known", none_ran]);
+        let files = [("a.py", Some((1, 0))), ("b.py", Some((9, 2)))];
+        state.part_read(&whole, &Ok(Some(changed(&files))));
+        let changed = ["Changed b.py +9 −2", "a.py +1 −0"];
+        assert_eq!(end_rows(&state), [changed[0], changed[1], none_ran]);
+    }
+
+    #[test]
+    fn a_failure_shows_at_the_end_though_nothing_changed_and_a_run_that_looked_has_no_end_block() {
+        let mut state = at_work();
+        run(&mut state, "cargo build", "no", 101, None);
+        run(&mut state, "cargo build", "no", 101, None);
+        end(&mut state);
+        assert_eq!(
+            end_rows(&state)[2..],
+            ["Not passed cargo build ✗ failed with exit code 101"]
+        );
+
+        let mut state = at_work();
+        run(&mut state, "cat notes.txt", "a note", 0, None);
+        end(&mut state);
+        assert_eq!(end_rows(&state), [""; 0]);
+    }
+
+    #[test]
+    fn a_check_after_the_answer_is_not_told_again_at_the_end() {
+        let mut state = at_work();
+        run(&mut state, "python3 make.py", "", 0, None);
+        state.take_event(reply(4, "00:10.000", "It is made.", 0));
+        check(&mut state, 2, "one test failed");
+        end(&mut state);
+        assert_eq!(end_rows(&state), ["one test failed", "Changed not known"]);
+    }
+
+    #[test]
+    fn edits_of_one_file_count_together() {
+        let mut state = at_work();
+        for (id, old, new) in [("one", "a\n", "b\n"), ("two", "c\n", "d\ne\n")] {
+            let seq = next_line(&state);
+            let input = json!({"path": "src/a.py", "old_text": old, "new_text": new});
+            state.take_event(edit_started(seq, "00:01.000", id, &input, (Some("0"), "1")));
+            let edited = "Edited src/a.py.";
+            let ended = (seq + 1, "00:01.000", id, "completed", edited);
+            state.take_event(call_finished(
+                ended.0, ended.1, ended.2, ended.3, ended.4, None, None,
+            ));
+        }
+        end(&mut state);
+        assert_eq!(
+            end_rows(&state),
+            [
+                "Changed src/a.py +3 −2",
+                "Last command None ran after the last change.",
+            ]
+        );
     }
 }

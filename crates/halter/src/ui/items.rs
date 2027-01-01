@@ -13,7 +13,7 @@ use crate::ui::item_lines::{
 };
 use crate::ui::item_shape::{Arranged, Turned};
 use crate::ui::layout::{Detail, Heading, View};
-use crate::ui::run_parts::ShownPart;
+use crate::ui::run_parts::ShownWork;
 use crate::ui::state::{Activity, Item, newest_picture};
 
 /// The items of a conversation, oldest first. They read as a slice. Only the methods here change
@@ -21,8 +21,8 @@ use crate::ui::state::{Activity, Item, newest_picture};
 #[derive(Debug, Default)]
 pub(crate) struct Items {
     all: Vec<Item>,
-    /// The parts of the work that they make.
-    parts: Vec<ShownPart>,
+    /// The parts that they make, and what came of the work on each prompt.
+    work: ShownWork,
     /// What the user opened or closed by itself.
     turned: Turned,
     /// What the rows below were laid out for, or none before the first frame.
@@ -97,13 +97,17 @@ impl Items {
         &mut self.all[index]
     }
 
-    /// Takes these as the parts that the items make.
-    pub(crate) fn set_parts(&mut self, parts: Vec<ShownPart>) {
-        let same = self.parts.iter().zip(&parts);
+    /// Takes this as what the items make.
+    pub(crate) fn set_work(&mut self, work: ShownWork) {
+        let same = self.work.parts.iter().zip(&work.parts);
         let same = same.take_while(|(before, after)| before == after).count();
-        let changed = [self.parts.get(same), parts.get(same)];
+        let changed = [self.work.parts.get(same), work.parts.get(same)];
         let first = changed.iter().flatten().map(|part| part.items.start).min();
-        let before = std::mem::replace(&mut self.parts, parts);
+        let ends = self.work.results.keys().chain(work.results.keys());
+        let has_changed = |at: &usize| self.work.results.get(at) != work.results.get(at);
+        let ends = ends.copied().filter(has_changed);
+        self.stale.extend(ends.filter(|at| *at < self.places.len()));
+        let before = std::mem::replace(&mut self.work, work);
         if let Some(first) = first {
             self.mark_reshaped(first, &before, &self.turned.clone());
         }
@@ -113,8 +117,8 @@ impl Items {
     pub(crate) fn turn(&mut self, heading: Heading, view: View) -> Detail {
         let before = self.turned.clone();
         self.turned.turn(heading);
-        let parts = self.parts.clone();
-        self.mark_reshaped(heading.item(), &parts, &before);
+        let work = self.work.clone();
+        self.mark_reshaped(heading.item(), &work, &before);
         self.turned.detail_of(heading, view)
     }
 
@@ -128,24 +132,24 @@ impl Items {
     /// Puts back what the user opened or closed by itself, as when the whole view changes.
     pub(crate) fn reset_turns(&mut self) {
         let before = std::mem::take(&mut self.turned);
-        let parts = self.parts.clone();
-        self.mark_reshaped(0, &parts, &before);
+        let work = self.work.clone();
+        self.mark_reshaped(0, &work, &before);
     }
 
-    /// Marks each item from `first` on that is drawn in another shape than it was with these `parts`
+    /// Marks each item from `first` on that is drawn in another shape than it was with this `work`
     /// and with this `turned`.
-    fn mark_reshaped(&mut self, first: usize, parts: &[ShownPart], turned: &Turned) {
+    fn mark_reshaped(&mut self, first: usize, work: &ShownWork, turned: &Turned) {
         let Some(look) = &self.look else {
             return;
         };
         let before = Arranged {
             items: &self.all,
-            parts,
+            work,
             turned,
         };
         let after = Arranged {
             items: &self.all,
-            parts: &self.parts,
+            work: &self.work,
             turned: &self.turned,
         };
         let reshaped = (first..self.places.len())
@@ -156,7 +160,7 @@ impl Items {
     fn arranged(&self) -> Arranged<'_> {
         Arranged {
             items: &self.all,
-            parts: &self.parts,
+            work: &self.work,
             turned: &self.turned,
         }
     }
@@ -462,7 +466,7 @@ mod tests {
         let rows = items.lay_out(activity, now(), look);
         let mut new = Items {
             all: items.to_vec(),
-            parts: items.parts.clone(),
+            work: items.work.clone(),
             turned: items.turned.clone(),
             ..Items::default()
         };
@@ -565,7 +569,12 @@ mod tests {
                 &format!("event {step}"),
             );
             // Parts and steps all over the conversation are opened and closed again.
-            let turned = state.items.parts.get(step % 7).filter(|_| step % 3 == 0);
+            let turned = state
+                .items
+                .work
+                .parts
+                .get(step % 7)
+                .filter(|_| step % 3 == 0);
             if let Some(start) = turned.map(|part| part.items.start) {
                 state.items.turn(Heading::Part(start), View::Summary);
                 state.items.turn(Heading::Step(start + 1), View::Summary);
@@ -655,7 +664,7 @@ mod tests {
         }
         let look = look(80, View::Summary);
         let closed = state.items.printed_lines(Activity::Idle, now(), &look);
-        let start = state.items.parts[0].items.start;
+        let start = state.items.work.parts[0].items.start;
         state.items.turn(Heading::Part(start), View::Summary);
 
         let opened = state.items.printed_lines(Activity::Idle, now(), &look);
