@@ -1,8 +1,12 @@
 //! Reads which files a command shows and what it searches for.
 
+use std::path::Path;
+
 use crate::command_result::only_shows;
 use crate::command_walk::{Call, walk_command};
+use crate::reading_only::only_reads;
 use crate::tool_arguments::{UnknownOption, ValueOptions, option_values, positionals};
+use crate::workspace_loss::without_dots;
 use crate::wrapper_command::{Word, program_name};
 
 /// What a command that only shows something looks at.
@@ -12,6 +16,11 @@ pub struct LookedAt {
     pub files: Vec<String>,
     /// What it searches files for, each once.
     pub searches: Vec<String>,
+    /// Whether it looks outside the project.
+    pub(crate) is_elsewhere: bool,
+    /// Whether it may do more than read, as with a script or an option that can start a program, or steps
+    /// into another folder, which its names then start from.
+    pub(crate) may_do_more: bool,
 }
 
 /// What people write to drop output or to join errors to it. None of it writes a file.
@@ -110,17 +119,22 @@ const NONE: ValueOptions = ValueOptions {
     single_dash_long: false,
 };
 
-/// What `command` looks at, or none when it can do anything else than show something. One that only
-/// lists folders or shows the history looks at nothing that is named here.
-pub(crate) fn looked_at(command: &str) -> Option<LookedAt> {
+/// What `command`, which runs in the folder `workspace`, looks at, or none when it can do anything else
+/// than show something. One that only lists folders or shows the history looks at nothing that is named
+/// here.
+pub(crate) fn looked_at(command: &str, workspace: &str) -> Option<LookedAt> {
     let walk = walk_command(command);
     let shows = |call: &Call| only_shows(call) && !starts(call, "tee");
     if walk.calls.is_empty() || may_write_a_file(command) || !walk.calls.iter().all(shows) {
         return None;
     }
-    let mut looked_at = LookedAt::default();
+    let mut looked_at = LookedAt {
+        may_do_more: !only_reads(&walk),
+        ..LookedAt::default()
+    };
     for call in &walk.calls {
         let (files, searches) = named(&call.words);
+        looked_at.is_elsewhere |= names_a_place_outside(call, &files, &searches, workspace);
         add(&mut looked_at.files, files);
         add(&mut looked_at.searches, searches);
     }
@@ -130,6 +144,25 @@ pub(crate) fn looked_at(command: &str) -> Option<LookedAt> {
 fn starts(call: &Call, program: &str) -> bool {
     let first = call.words.first().and_then(Option::as_deref);
     first.map(program_name) == Some(program)
+}
+
+/// Whether a word of `call` leads out of `workspace`. What it searches for is no place, nor is a script
+/// for `sed`, which can begin with a slash too.
+fn names_a_place_outside(
+    call: &Call,
+    files: &[String],
+    searches: &[String],
+    workspace: &str,
+) -> bool {
+    let leads_out = |word: &String| {
+        let path = without_dots(&Path::new(workspace).join(word));
+        word.starts_with('~') || !path.starts_with(workspace)
+    };
+    if starts(call, "sed") {
+        return files.iter().any(leads_out);
+    }
+    let mut words = call.words.iter().skip(1).flatten();
+    words.any(|word| !searches.contains(word) && leads_out(word))
 }
 
 /// Whether `command` has a `>` that can lead to a file. One in quotes counts too.
@@ -239,7 +272,7 @@ mod tests {
             ("ls -la && git log --oneline | head -5", vec![], vec![]),
             ("for f in *.py; do cat \"$f\"; done", vec![], vec![]),
         ] {
-            let found = looked_at(command).unwrap_or_else(|| panic!("{command}"));
+            let found = looked_at(command, "/work/dates").unwrap_or_else(|| panic!("{command}"));
             assert_eq!(found.files, files, "{command}");
             assert_eq!(found.searches, searches, "{command}");
         }
@@ -256,7 +289,7 @@ mod tests {
             "sed -i s/a/b/ a.py",
             "echo done >> log.txt 2>&1",
         ] {
-            assert_eq!(looked_at(command), None, "{command}");
+            assert_eq!(looked_at(command, "/work/dates"), None, "{command}");
         }
     }
 }

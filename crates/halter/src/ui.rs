@@ -60,6 +60,7 @@ mod pager;
 mod part_answers;
 mod part_title;
 mod picture_viewer;
+mod read_rows;
 mod reply_table;
 mod reply_text;
 mod report_page;
