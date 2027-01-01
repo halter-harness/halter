@@ -20,10 +20,10 @@ jobs:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
     runs-on: ${{ inputs.runner }}
-    # An Intel Mac needs about 35 minutes to build and run the Rust tests, and about 25 more for all
-    # that comes after them. Apple silicon ones differ: the same check took 13 minutes on one and more
+    # An Intel Mac took 77 minutes: 41 to build and run the Rust tests, and 36 for all that comes
+    # after them. Apple silicon ones differ: the same check took 13 minutes on one and more
     # than 25 on another.
-    timeout-minutes: 80
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
