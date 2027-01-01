@@ -6,6 +6,7 @@
 
 mod below_paths;
 pub mod changed_files;
+pub(crate) mod contents_at;
 pub mod difference;
 mod fast_import;
 mod file_ledger;

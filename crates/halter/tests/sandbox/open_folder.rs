@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use crate::helpers::{asks, helper_results, with_role};
 use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::nested_git::with_a_server;
-use crate::support::while_it_goes_on;
+use crate::support::{while_it_goes_on, within_3_seconds};
 
 type Reply = Result<ModelReply, ModelFailure>;
 
@@ -85,28 +85,72 @@ async fn prompt(
     let mut asked = Vec::new();
     loop {
         let event = session.events.recv().await;
-        let Some(Event::Recorded(Line { entry, .. })) = event else {
-            assert!(event.is_some(), "the session goes on");
-            continue;
-        };
-        match entry {
-            Entry::ApprovalRequested {
-                call_id,
-                question: Question::Folder { folder },
-                ..
-            } => {
-                let home = at_home(scratch, "").display().to_string();
-                let folder = folder.strip_prefix(&home).unwrap_or(&folder).to_owned();
-                let decision = answer(&folder);
-                asked.push(folder);
-                send(session, Command::Decide { call_id, decision }).await;
-            }
-            Entry::PromptEnded { end, .. } => {
-                assert_eq!(end, EndReason::Completed);
+        if takes(event, scratch, session, &answer, &mut asked).await {
+            return asked;
+        }
+    }
+}
+
+/// As [`prompt`], with `looking` beside it, which looks again and again for what the session does.
+/// Each event has to come within 3 seconds, since [`while_it_goes_on`] can't end such work.
+async fn prompt_beside(
+    looking: impl Future<Output = ()>,
+    scratch: &Scratch,
+    session: &mut OpenSessionHandle,
+    answer: impl Fn(&str) -> Decision,
+) -> Vec<String> {
+    let prompt = async {
+        send(session, Command::Message("go on".to_owned())).await;
+        let mut asked = Vec::new();
+        loop {
+            let event = within_3_seconds(session.events.recv()).await;
+            if takes(event, scratch, session, &answer, &mut asked).await {
                 return asked;
             }
-            _ => {}
         }
+    };
+    // The prompt can end without what is looked for, and the test then says what is missing.
+    let looking = async {
+        looking.await;
+        std::future::pending().await
+    };
+    tokio::select! {
+        asked = prompt => asked,
+        asked = looking => asked,
+    }
+}
+
+/// Answers the question in `event` when it is one about a folder, and adds that to `asked`. Returns
+/// whether the prompt has ended.
+async fn takes(
+    event: Option<Event>,
+    scratch: &Scratch,
+    session: &OpenSessionHandle,
+    answer: &impl Fn(&str) -> Decision,
+    asked: &mut Vec<String>,
+) -> bool {
+    let event = event.expect("the session goes on");
+    let Event::Recorded(Line { entry, .. }) = event else {
+        return false;
+    };
+    match entry {
+        Entry::ApprovalRequested {
+            call_id,
+            question: Question::Folder { folder },
+            ..
+        } => {
+            let home = at_home(scratch, "").display().to_string();
+            let folder = folder.strip_prefix(&home).unwrap_or(&folder).to_owned();
+            let decision = answer(&folder);
+            asked.push(folder);
+            send(session, Command::Decide { call_id, decision }).await;
+            false
+        }
+        Entry::PromptEnded { end, .. } => {
+            assert_eq!(end, EndReason::Completed);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -335,7 +379,7 @@ async fn a_folder_is_not_opened_while_a_job_runs() {
             }
             clock.advance_through_sleep(Duration::from_secs(5)).await;
         };
-        let (asked, ()) = tokio::join!(prompt(&scratch, &mut session, yes), wait_passes);
+        let asked = prompt_beside(wait_passes, &scratch, &mut session, yes).await;
         let last = outputs(&scratch).pop().unwrap();
         // The word for it that comes with a copy opens nothing yet either.
         let desktop = at_home(&scratch, "Desktop").display().to_string();
@@ -645,7 +689,7 @@ async fn a_stop_while_a_new_folder_is_looked_at_has_it_looked_at_again() {
             }
         }
         let too_long = clock.advance_through_sleep(look);
-        tokio::join!(prompt(&scratch, &mut session, no), too_long);
+        prompt_beside(too_long, &scratch, &mut session, no).await;
         close(session).await;
         assert!(!at_home(&scratch, "Desktop/b").exists());
     })
@@ -685,7 +729,7 @@ async fn a_folder_that_gets_too_slow_is_closed_and_what_a_command_planted_there_
             }
             clock.advance_through_sleep(Duration::from_secs(60)).await;
         };
-        tokio::join!(prompt(&scratch, &mut session, no), too_long);
+        prompt_beside(too_long, &scratch, &mut session, no).await;
         prompt(&scratch, &mut session, no).await;
         close(session).await;
 
@@ -722,7 +766,7 @@ async fn a_rewind_past_the_yes_stops_a_job_that_writes_there_before_the_folder_c
             }
             clock.advance_through_sleep(Duration::from_secs(5)).await;
         };
-        tokio::join!(prompt(&scratch, &mut session, yes), wait_passes);
+        prompt_beside(wait_passes, &scratch, &mut session, yes).await;
         let to = RewindTo {
             target: 0,
             kind: RewindKind::Conversation,

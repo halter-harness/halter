@@ -40,6 +40,7 @@ use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::request_estimate::conversation_tokens;
+use halter_core::rewind::checkbox_file::CheckboxFile;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind::part_changes::PartChanges;
 use halter_core::saved_model::Saved;
@@ -104,7 +105,7 @@ use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
 use crate::ui::page_server::SentComments;
-use crate::ui::run_parts::{FilesOfPart, FilesOfStep};
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep, ListOfPrompt};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings::Setting;
@@ -221,6 +222,13 @@ pub(crate) enum News {
         /// What it changed, or none when nobody can tell or that is no file.
         read: Result<Option<StepFiles>, CheckpointFailure>,
     },
+    /// The file with the checkboxes of a prompt was read.
+    ListRead {
+        /// The prompt.
+        of: ListOfPrompt,
+        /// What became of them, or none when nobody can tell or there are none.
+        read: Result<Option<CheckboxFile>, CheckpointFailure>,
+    },
     /// The session was asked to end from outside the screen, as by a signal.
     SessionEnds,
     /// The user sent comments from a page in their browser.
@@ -282,6 +290,7 @@ pub(crate) fn run_screen(
                         News::Opened(Err(why)) => state.not_opened(why),
                         News::PartRead { of, read } => state.part_read(&of, &read),
                         News::StepRead { of, read } => state.step_read(&of, read),
+                        News::ListRead { of, read } => state.list_read(&of, read),
                         News::Comments(sent) => {
                             if state.is_held() {
                                 // A local model's server may have started since.

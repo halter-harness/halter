@@ -1147,6 +1147,28 @@ fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
 }
 
 #[test]
+fn a_list_that_the_prompt_names_is_shown_at_the_end_with_what_was_ticked() {
+    let ticks = json!({"command": "printf -- '- [x] Write it\\n- [ ] Ship it\\n' > todo.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &ticks),
+        text("It is written."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let list = scratch.workspace().join("todo.md");
+    std::fs::write(list, "- [ ] Write it\n- [ ] Ship it\n").unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("work through todo.md\r");
+    halter.written.wait_for_a_row("[x] Write it");
+    halter
+        .written
+        .wait_for_a_row("no test run after the last change");
+    halter.written.wait_for_a_row("[ ] Ship it");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn the_model_writes_the_title_of_a_part_in_a_request_of_its_own() {
     let touches = json!({"command": "touch made.txt"});
     let title = r#"{"new_part_from": 1, "title": "Start the list", "line": "It is empty."}"#;
