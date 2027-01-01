@@ -11,6 +11,7 @@ const HIDDEN: &str = "[API key]";
 ///
 /// A server can quote the request back in an error, and a failure's text goes into the session
 /// record and onto the screen.
+#[derive(Clone)]
 pub(crate) struct ApiKey(String);
 
 impl ApiKey {

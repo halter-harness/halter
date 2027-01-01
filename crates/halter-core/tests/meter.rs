@@ -496,6 +496,19 @@ impl Record {
         });
     }
 
+    fn title(&mut self, usage: Option<Usage>, cost_usd: Option<f64>) {
+        self.push(Entry::PartTitled {
+            model: "example-model-1".to_owned(),
+            through_seq: 1,
+            new_part_from: None,
+            title: "Mend the dates".to_owned(),
+            so_far: String::new(),
+            usage,
+            cost_usd,
+            failure: None,
+        });
+    }
+
     fn review(&mut self, usage: Usage, cost_usd: Option<f64>) {
         self.push(Entry::ApprovalReviewed {
             call_id: "call_1".to_owned(),
@@ -607,6 +620,33 @@ fn a_call_for_notes_gets_its_own_row_and_the_compaction_after_it_explains_a_cold
             after_clear: true,
         })
     );
+}
+
+#[test]
+fn a_call_for_a_title_has_its_cost_and_no_share_of_the_window_or_of_what_the_meter_shows() {
+    let mut record = Record::new(Some(16_000));
+    record.turn(1);
+    record.reply(1, Some(usage(4_000, 4_000, 0, 50)), Some(0.5));
+    record.title(Some(usage(900, 100, 0, 20)), Some(0.25));
+
+    let rows = record.rows();
+    assert_eq!(rows[1].outcome, CallOutcome::Title);
+    assert_eq!((rows[1].prompt, rows[1].turn), (1, 1));
+    assert_eq!(rows[1].request_tokens, Some(1_000));
+    assert_eq!(rows[1].session_cost_usd, Some(0.75));
+    assert_eq!(rows[1].window_share, None);
+
+    let now = meter_now(&record.lines).expect("there was a call");
+    assert_eq!(now.outcome, CallOutcome::Reply);
+    assert_eq!(now.window_share, Some(0.5));
+    assert_eq!(now.session_cost_usd, Some(0.75));
+
+    record.turn(2);
+    record.reply(2, Some(usage(100, 8_000, 0, 50)), Some(0.125));
+    let rows = record.rows();
+    assert_eq!(rows[2].cold, None);
+    let now = meter_now(&record.lines).expect("there was a call");
+    assert_eq!((now.turn, now.session_cost_usd), (2, Some(0.875)));
 }
 
 #[test]

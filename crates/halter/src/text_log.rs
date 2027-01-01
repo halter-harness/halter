@@ -6,7 +6,7 @@ use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer
 use halter_core::command_result::CommandResult;
 use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
-    ToolStatus, Totals,
+    TitleFailure, ToolStatus, Totals,
 };
 use halter_core::helper_run::HelperOutcome;
 use halter_core::inspection::{Broken, Fault, left_changed};
@@ -81,12 +81,9 @@ pub(crate) fn render(lines: &[Line], line: &Line) -> Option<String> {
         Entry::PicturesCleared { pictures, .. } => {
             format!("old pictures cleared: {pictures}. The model can open each again\n")
         }
-        Entry::PicturesMissing { files } => format!(
-            "saved pictures gone or changed: {}. The model gets a line that says so in their \
-             place\n",
-            files.join(", ")
-        ),
+        Entry::PicturesMissing { files } => pictures_missing(files),
         Entry::NotesWritten { model, failure, .. } => notes_written(model, failure.as_ref()),
+        Entry::PartTitled { title, failure, .. } => part_titled(title, failure.as_ref()),
         Entry::Compacted {
             digest,
             calls,
@@ -341,6 +338,14 @@ fn session_started(manifest: &Manifest) -> String {
     )
 }
 
+/// Which saved pictures the model can't be sent again.
+fn pictures_missing(files: &[String]) -> String {
+    format!(
+        "saved pictures gone or changed: {}. The model gets a line that says so in their place\n",
+        files.join(", ")
+    )
+}
+
 /// Who wrote notes for the turns that leave the model's view, or why there are none.
 fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
     let why = match failure {
@@ -352,6 +357,18 @@ fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
         Some(NotesFailure::NoText) => "the model wrote none".to_owned(),
     };
     format!("no notes: {why}\n")
+}
+
+fn part_titled(title: &str, failure: Option<&TitleFailure>) -> String {
+    let why = match failure {
+        None => return format!("title for the newest steps: {}\n", shown(title)),
+        Some(TitleFailure::ModelError { failure }) => {
+            format!("the model call failed: {}", shown(&failure.to_string()))
+        }
+        Some(TitleFailure::Stopped) => "the model call was stopped".to_owned(),
+        Some(TitleFailure::NotUsable) => "the model gave none that can be used".to_owned(),
+    };
+    format!("no title for the newest steps: {why}\n")
 }
 
 fn session_changed(change: &SessionChange) -> String {
@@ -1280,6 +1297,7 @@ mod tests {
                     line.entry,
                     Entry::SessionChanged(_)
                         | Entry::NotesWritten { .. }
+                        | Entry::PartTitled { .. }
                         | Entry::Compacted { .. }
                         | Entry::CheckStarted { .. }
                         | Entry::CheckFinished { .. }
@@ -1308,6 +1326,37 @@ mod tests {
              check: make test\n  timed_out\n  | starting\n\
              check taken away\n"
         );
+    }
+
+    #[test]
+    fn the_log_tells_of_each_title_or_why_there_is_none() {
+        for (failure, told) in [
+            (
+                serde_json::json!(null),
+                "title for the newest steps: Mend\\u{1b}it\n",
+            ),
+            (
+                serde_json::json!({"reason": "not_usable"}),
+                "no title for the newest steps: the model gave none that can be used\n",
+            ),
+            (
+                serde_json::json!({"reason": "stopped"}),
+                "no title for the newest steps: the model call was stopped\n",
+            ),
+            (
+                serde_json::json!({"reason": "model_error", "failure": {"kind": "overloaded"}}),
+                "no title for the newest steps: the model call failed: the provider is \
+                 overloaded\n",
+            ),
+        ] {
+            let line = serde_json::json!({
+                "seq": 9, "parent": 8, "ts": "2027-01-15T09:00:00Z", "type": "part_titled",
+                "model": "example-model-1", "through_seq": 7, "title": "Mend\u{1b}it", "so_far": "",
+                "usage": null, "cost_usd": null, "failure": failure
+            });
+            let line = serde_json::from_value(line).unwrap();
+            assert_eq!(render(&[], &line).as_deref(), Some(told));
+        }
     }
 
     #[test]

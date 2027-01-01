@@ -520,6 +520,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::HelperEnded { .. }
         | Entry::PromptEnded { .. } => false,

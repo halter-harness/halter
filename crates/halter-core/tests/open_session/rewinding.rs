@@ -7,7 +7,7 @@ use halter_core::rewind_targets::{TargetPlace, rewind_targets};
 
 use super::*;
 
-fn conversation(target: u64) -> RewindTo {
+pub(super) fn conversation(target: u64) -> RewindTo {
     RewindTo {
         target,
         kind: RewindKind::Conversation,
@@ -16,7 +16,7 @@ fn conversation(target: u64) -> RewindTo {
 }
 
 /// The line before the prompt with this number.
-fn before_prompt(lines: &[Line], number: u32) -> u64 {
+pub(super) fn before_prompt(lines: &[Line], number: u32) -> u64 {
     rewind_targets(lines)
         .expect("the record is new enough")
         .into_iter()
@@ -28,7 +28,7 @@ fn before_prompt(lines: &[Line], number: u32) -> u64 {
 }
 
 impl Opened {
-    async fn prompt(&mut self, text: &str) -> EndReason {
+    pub(super) async fn prompt(&mut self, text: &str) -> EndReason {
         self.send(Command::Message(text.to_owned())).await;
         self.prompt_end().await
     }
@@ -51,7 +51,7 @@ impl Opened {
         }
     }
 
-    async fn rewound(&mut self) {
+    pub(super) async fn rewound(&mut self) {
         self.until(|entry| matches!(entry, Entry::Rewound { .. }))
             .await;
     }

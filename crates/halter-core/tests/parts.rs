@@ -1,5 +1,8 @@
 //! Tests for the parts of the work on a prompt and what the record says of each.
 
+#[path = "parts/titles.rs"]
+mod titles;
+
 use std::ops::Range;
 
 use halter_core::checkpoints::CheckpointsOff;

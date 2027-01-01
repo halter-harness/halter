@@ -8,6 +8,8 @@ mod notes_for_change;
 mod pictures;
 #[path = "open_session/rewinding.rs"]
 mod rewinding;
+#[path = "open_session/titling.rs"]
+mod titling;
 
 use std::fs;
 use std::future::Future;

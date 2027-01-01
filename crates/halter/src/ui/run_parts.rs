@@ -8,12 +8,14 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::last_command::{LastCommand, last_command};
+use halter_core::part_titles::{TitledPart, parts_by_titles};
 use halter_core::parts::{PartFacts, PartSnapshots, part_facts, parts_by_checks};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges};
 use halter_core::steps::{Step, Steps};
 
 use crate::ui::end_block::{ResultCommand, ResultFile, ResultLast, WorkResult};
-use crate::ui::part_title::{Done, title_words};
+use crate::ui::part_title::{Done, one_row, title_words};
+use crate::ui::settings::StepTitles;
 use crate::ui::state::Item;
 use crate::ui::theme::marks;
 
@@ -54,6 +56,8 @@ pub(crate) struct ShownWork {
 struct Part {
     /// Its places among the steps.
     steps: Range<usize>,
+    /// The title that the model wrote, or none when Halter is to name it.
+    title: Option<String>,
     facts: PartFacts,
     /// What the files that it changed were last asked for with.
     asked: Option<PartSnapshots>,
@@ -147,9 +151,10 @@ pub(crate) struct ShownFailure {
 }
 
 impl RunParts {
-    /// Reads the lines that `path`, the branch that the session is on, has gained since the last time.
-    /// After a rewind it is another branch, which a new `RunParts` is to read.
-    pub(crate) fn read_on(&mut self, path: &[&Line]) {
+    /// Reads the lines that `path`, the branch that the session is on, has gained since the last time,
+    /// and parts the work with the titles that `titles` says. After a rewind it is another branch, which
+    /// a new `RunParts` is to read.
+    pub(crate) fn read_on(&mut self, path: &[&Line], titles: StepTitles) {
         for work in &mut self.prompts {
             work.steps.read_on(path);
         }
@@ -170,7 +175,7 @@ impl RunParts {
         }
         self.read = path.len();
         for work in &mut self.prompts {
-            work.part_again();
+            work.part_again(path, titles);
         }
     }
 
@@ -303,14 +308,22 @@ impl RunParts {
 
 impl WorkOnPrompt {
     /// Parts the steps again and works out the facts of each part.
-    fn part_again(&mut self) {
+    fn part_again(&mut self, path: &[&Line], titles: StepTitles) {
+        let untitled = |steps| TitledPart { steps, title: None };
         let all = 0..self.steps.all().len();
-        let whole = (self.is_over && !all.is_empty()).then_some(all);
+        let whole = (self.is_over && !all.is_empty()).then(|| untitled(all));
         let mut before = self.whole.take().into_iter().collect();
         self.whole = whole.map(|all| Part::again(&self.steps, all, &mut before));
         let mut before = std::mem::take(&mut self.parts);
-        let parts = parts_by_checks(self.steps.all()).into_iter();
-        let parts = parts.map(|steps| Part::again(&self.steps, steps, &mut before));
+        let parts = match titles {
+            StepTitles::Descriptive => parts_by_titles(path, &self.steps),
+            StepTitles::FileNames => {
+                let parts = parts_by_checks(self.steps.all()).into_iter();
+                parts.map(untitled).collect()
+            }
+        };
+        let parts = parts.into_iter();
+        let parts = parts.map(|part| Part::again(&self.steps, part, &mut before));
         self.parts = parts.collect();
         if let Some(whole) = &mut self.whole {
             whole.take_over(&self.parts);
@@ -321,15 +334,20 @@ impl WorkOnPrompt {
 impl Part {
     /// The part with the steps `part` of `all`. What is known of its files comes from the one of `before`
     /// that starts with the same step, which is taken out.
-    fn again(all: &Steps, part: Range<usize>, before: &mut Vec<Part>) -> Part {
-        let same = before.iter().position(|it| it.steps.start == part.start);
-        let (asked, failed_reads, files) = match same.map(|at| before.swap_remove(at)) {
+    fn again(all: &Steps, part: TitledPart, before: &mut Vec<Part>) -> Part {
+        let first = part.steps.start;
+        let same = before.iter().position(|it| it.steps.start == first);
+        let same = same.map(|at| before.swap_remove(at));
+        // A new title can give its last steps to the part after it, with what they changed.
+        let same = same.filter(|before| before.steps.end <= part.steps.end);
+        let (asked, failed_reads, files) = match same {
             Some(part) => (part.asked, part.failed_reads, part.files),
             None => (None, 0, Files::NotRead),
         };
         Part {
-            facts: part_facts(all, part.clone()),
-            steps: part,
+            facts: part_facts(all, part.steps.clone()),
+            steps: part.steps,
+            title: part.title,
             asked,
             failed_reads,
             files,
@@ -372,6 +390,7 @@ impl Part {
         Part {
             facts: part_facts(all, steps.clone()),
             steps,
+            title: self.title.clone(),
             asked: None,
             failed_reads: 0,
             files: self.files.clone(),
@@ -406,13 +425,16 @@ impl Part {
             .collect();
         let stays =
             |place: &usize| not_passed.contains_key(place) || stays_in_sight(&items[*place]);
-        ShownPart {
-            title: title_words(&Done {
+        let halters_own = || {
+            title_words(&Done {
                 changed: changes.files.iter().map(|file| file.path.clone()).collect(),
                 more_changed: changes.more,
                 steps,
                 items: own.collect(),
-            }),
+            })
+        };
+        ShownPart {
+            title: self.title.as_deref().map_or_else(halters_own, one_row),
             standing: if is_live {
                 Standing::Live
             } else if self.facts.not_passed.is_empty() {
@@ -1223,6 +1245,75 @@ mod tests {
             [
                 "Changed src/a.py +3 −2",
                 "Last command None ran after the last change.",
+            ]
+        );
+    }
+
+    /// The line about a call for a title that was told of every step so far. A part begins with the step
+    /// whose line is `from`.
+    fn title_written(state: &mut State, from: Option<u64>, title: &str) {
+        let mut written = json!({
+            "model": "example-model-1", "through_seq": next_line(state) - 2, "title": title,
+            "so_far": "It was the month.", "usage": null, "cost_usd": null, "failure": null
+        });
+        if let Some(from) = from {
+            written["new_part_from"] = json!(from);
+        }
+        let seq = next_line(state);
+        state.take_event(line(seq, "00:09.000", "part_titled", written));
+    }
+
+    #[test]
+    fn a_part_that_loses_its_changes_to_the_next_one_shows_none_of_them() {
+        let mut state = at_work();
+        run(&mut state, "cat dates.py", "a", 0, Some(["s1", "s1"]));
+        title_written(&mut state, Some(2), "Look for the month");
+        let changes = next_line(&state);
+        run(&mut state, "python3 mend.py", "", 0, Some(["s1", "s2"]));
+        let files = asked(&mut state).unwrap();
+        state.part_read(&files, &Ok(Some(changed(&[("dates.py", Some((4, 1)))]))));
+        assert_eq!(rows(&state), ["◐ Look for the month +4 −1 2 steps"]);
+
+        title_written(&mut state, Some(changes), "Correct the month");
+        let files = asked(&mut state).unwrap();
+        state.part_read(&files, &Ok(Some(changed(&[("dates.py", Some((4, 1)))]))));
+        assert_eq!(
+            rows(&state),
+            [
+                "▪ Look for the month 1 step",
+                "◐ Correct the month +4 −1 1 step"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_part_has_the_title_that_the_model_wrote_and_halters_own_until_then() {
+        let mut state = at_work();
+        run(&mut state, "make dates", "", 0, None);
+        run(&mut state, "make months", "", 0, None);
+        assert_eq!(
+            rows(&state),
+            ["◐ Ran make dates and 1 more changes not known 2 steps"]
+        );
+
+        title_written(&mut state, Some(2), "Correct the month");
+        assert_eq!(
+            rows(&state),
+            ["◐ Correct the month changes not known 2 steps"]
+        );
+        run(&mut state, "make years", "", 0, None);
+        assert_eq!(
+            rows(&state),
+            ["◐ Correct the month changes not known 3 steps"]
+        );
+
+        title_written(&mut state, Some(7), "Correct the year");
+        end(&mut state);
+        assert_eq!(
+            rows(&state)[..2],
+            [
+                "▪ Correct the month changes not known 2 steps",
+                "▪ Correct the year changes not known 1 step"
             ]
         );
     }

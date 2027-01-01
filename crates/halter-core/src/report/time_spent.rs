@@ -194,6 +194,7 @@ fn after(line: &Line, doing: Doing, has_open_call: bool) -> Doing {
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
+        | Entry::PartTitled { .. }
         | Entry::Compacted { .. }
         | Entry::JobStarted { .. }
         | Entry::GitChecked { .. }

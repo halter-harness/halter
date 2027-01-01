@@ -22,6 +22,7 @@ _USAGE_LINES = (
     "model_call_failed",
     "model_call_stopped",
     "notes_written",
+    "part_titled",
 )
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 

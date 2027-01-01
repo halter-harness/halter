@@ -18,12 +18,13 @@ from halter_harness.atif_trace import read_record as read_lines
 from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 # The lines that carry the usage of one model call: a reply, a call that failed after it spent
-# tokens, and a call stopped part way.
+# tokens, a call stopped part way, and the calls for notes and for a title.
 _USAGE_LINES = (
     "assistant_message",
     "model_call_failed",
     "model_call_stopped",
     "notes_written",
+    "part_titled",
 )
 # The line that carries the usage of one review: a question put to the reviewer model, which may
 # be another model at other prices.
