@@ -12,6 +12,7 @@ use brush_parser::ast::{
 use brush_parser::{Parser, ParserOptions, Token};
 
 use crate::approval::UnreadableReason;
+use crate::command_result::only_shows;
 use crate::git_settings::{
     StartedByGit, is_read_by_git, started_by_arguments, started_by_variables,
 };
@@ -85,6 +86,20 @@ pub(crate) enum WhenItFails {
     CanGoUnseen,
 }
 
+/// What a shell's pipes without `pipefail` do with the exit codes of the programs in them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Pipes {
+    /// Whether all that reads from one of them only passes on what it is given, as `tail` does.
+    pub(crate) some_pass_on: bool,
+    /// Whether something else reads from one of them, as `grep` and `head` do.
+    pub(crate) some_do_more: bool,
+    /// The last program of one that only passes on, where that hides more than that there was nothing
+    /// to show.
+    pub(crate) hides_a_failure: Option<String>,
+    /// The same of a shell that this one starts. What is set here does not reach it.
+    pub(crate) hides_one_in_another_shell: Option<String>,
+}
+
 /// Everything the walk found in a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Walk {
@@ -102,6 +117,8 @@ pub(crate) struct Walk {
     /// Whether a part of it can be left out though all that ran worked, as after `||` and in a loop or a
     /// condition.
     pub(crate) can_leave_parts_out: bool,
+    /// Its own pipes.
+    pub(crate) pipes: Pipes,
     /// Whether `pipefail` is set where the walk is.
     pipefail: bool,
 }
@@ -114,25 +131,28 @@ const WALK_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// Walks a whole command, on a thread of its own with a stack large enough for any command the
 /// bounds let through. A panic in the parser ends the walk with the command unread.
 pub(crate) fn walk_command(command: &str) -> Walk {
-    let unread = || Walk {
+    let walked = on_a_large_stack(|| {
+        let mut walk = Walk::default();
+        walk.walk_text(command, 0);
+        walk.share_what_functions_get(0);
+        walk.walk_what_git_starts();
+        walk
+    });
+    walked.unwrap_or_else(|| Walk {
         unreadable: vec![UnreadableReason::DoesNotParse],
         ..Walk::default()
-    };
+    })
+}
+
+/// Runs `read` on a thread of its own with a stack large enough for what [`parse`] gives. Returns
+/// none when it panicked or no thread could start.
+pub(crate) fn on_a_large_stack<T: Send>(read: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|scope| {
-        let walker = std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name("command-walk".to_owned())
             .stack_size(WALK_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let mut walk = Walk::default();
-                walk.walk_text(command, 0);
-                walk.share_what_functions_get(0);
-                walk.walk_what_git_starts();
-                walk
-            });
-        match walker {
-            Ok(walker) => walker.join().unwrap_or_else(|_| unread()),
-            Err(_) => unread(),
-        }
+            .spawn_scoped(scope, read);
+        reader.ok()?.join().ok()
     })
 }
 
@@ -312,9 +332,22 @@ impl Walk {
     /// Walks `text` like a list that [`Self::walk_apart`] walks.
     fn walk_text_apart(&mut self, text: &str, level: usize) {
         let (first, pipefail) = (self.calls.len(), self.pipefail);
-        self.walk_text(text, level);
+        self.walk_with_pipes_apart(|walker| walker.walk_text(text, level));
         self.can_go_unseen(first);
         self.pipefail = pipefail;
+    }
+
+    fn walk_process_substitution(&mut self, list: &CompoundList, level: usize) {
+        self.walk_with_pipes_apart(|walker| walker.walk_apart(list, &CallInput::Inherited, level));
+    }
+
+    /// Calls `walk` for a substitution. Its exit code counts at most in `log=$(make | tail)`, so its
+    /// pipes say nothing of those around it.
+    fn walk_with_pipes_apart(&mut self, walk: impl FnOnce(&mut Self)) {
+        let around = std::mem::take(&mut self.pipes);
+        walk(self);
+        let inside = std::mem::replace(&mut self.pipes, around);
+        self.pipes.some_pass_on |= inside.some_pass_on && !inside.some_do_more;
     }
 
     fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
@@ -361,6 +394,9 @@ impl Walk {
         }
         self.note_the_pipe(&parts, pipefail);
         if parts.len() > 1 {
+            if !pipefail {
+                self.note_the_readers(pipeline, &parts);
+            }
             // Each part ran in a shell of its own.
             self.pipefail = pipefail;
         }
@@ -391,6 +427,33 @@ impl Walk {
             }
             end_is_cut |= cuts_the_end;
             end_of_part = *start;
+        }
+    }
+
+    /// Notes what reads from the pipe of `pipeline`, whose parts have their calls from `parts` on.
+    fn note_the_readers(&mut self, pipeline: &Pipeline, parts: &[usize]) {
+        let ends = parts[1..].iter().copied().chain([self.calls.len()]);
+        let mut calls = parts.iter().zip(ends).map(|(start, end)| *start..end);
+        let first = calls.next().unwrap_or_default();
+        let mut last_reader = "";
+        for (command, calls) in pipeline.seq[1..].iter().zip(calls) {
+            let calls = &self.calls[calls];
+            // Those before the last call of a simple command are in its substitutions.
+            let readers = match command {
+                Command::Simple(_) => &calls[calls.len().saturating_sub(1)..],
+                Command::Compound(..) | Command::Function(_) => calls,
+            };
+            let passes_on =
+                |call: &Call| PROGRAMS_THAT_KEEP_THE_END.contains(&started_program(call));
+            if readers.is_empty() || !readers.iter().all(passes_on) {
+                self.pipes.some_do_more = true;
+                return;
+            }
+            last_reader = readers.last().map_or("", started_program);
+        }
+        self.pipes.some_pass_on = true;
+        if !self.calls[first].iter().all(only_shows) {
+            self.pipes.hides_a_failure = Some(last_reader.to_owned());
         }
     }
 
@@ -629,7 +692,13 @@ impl Walk {
             Some(ShellScript::Written(script)) => {
                 let outside = self.pipefail;
                 self.pipefail = sets_pipefail(&words) == Some(true);
+                let own = std::mem::take(&mut self.pipes);
                 self.walk_text(&script, level + 1);
+                let other = std::mem::replace(&mut self.pipes, own);
+                let hides = other.hides_a_failure.or(other.hides_one_in_another_shell);
+                if hides.is_some() {
+                    self.pipes.hides_one_in_another_shell = hides;
+                }
                 self.pipefail = outside;
             }
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
@@ -678,7 +747,7 @@ impl Walk {
                 self.walk_redirect(redirect, input, level);
             }
             CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                self.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                self.walk_process_substitution(&subshell.list, level);
             }
             CommandPrefixOrSuffixItem::Word(word)
             | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
@@ -701,7 +770,7 @@ impl Walk {
                         self.read(&word.value, level);
                     }
                     IoFileRedirectTarget::ProcessSubstitution(_, subshell) => {
-                        self.walk_apart(&subshell.list, &CallInput::Inherited, level);
+                        self.walk_process_substitution(&subshell.list, level);
                     }
                     IoFileRedirectTarget::Fd(_) => {}
                 }
@@ -828,7 +897,7 @@ fn assignment_name(assignment: &Assignment) -> String {
 }
 
 /// Parses one piece of command text, after the checks that keep the parser's stack bounded.
-fn parse(text: &str) -> Result<Program, UnreadableReason> {
+pub(crate) fn parse(text: &str) -> Result<Program, UnreadableReason> {
     if text.len() > LONGEST_COMMAND {
         return Err(UnreadableReason::TooLong);
     }

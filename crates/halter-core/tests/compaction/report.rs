@@ -2,7 +2,7 @@
 
 use halter_core::approval::DecidedBy;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::command_result::CommandResult;
+use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::event::{EndReason, Entry, Line, NotesFailure, ToolStatus};
 use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
@@ -855,6 +855,32 @@ fn the_check_of_a_prompt_is_told_by_its_counts_too() {
 
         let ended = ended(EndReason::Completed, Some(said));
         assert_eq!(told.asked[0].sent_as, ended, "{command}: {output}");
+    }
+}
+
+#[test]
+fn a_check_that_ran_with_pipefail_is_known_to_have_passed() {
+    for (pipefail, said, verdict) in [
+        (true, CheckSaid::Passed, CommandVerdict::Passed),
+        (false, CheckSaid::NotKnown, CommandVerdict::NotKnown),
+    ] {
+        let mut record = Record::new();
+        record.prompt("fix it");
+        record.says("Done.");
+        let started = json!({"command": "make | tail", "pipefail": pipefail});
+        record.add("check_started", started);
+        let finished = json!({"status": "completed", "output": "exit code 0", "exit_code": 0,
+            "duration_ms": 5, "bytes_left_out": 0});
+        record.add("check_finished", finished);
+        record.end_prompt();
+
+        let told = session_report(&record.lines, None);
+
+        let ended = ended(EndReason::Completed, Some(said));
+        assert_eq!(told.asked[0].sent_as, ended, "{pipefail}");
+        let run = &told.check.unwrap().runs[0];
+        assert_eq!(run.command, "make | tail");
+        assert_eq!(run.result.unwrap().verdict, verdict, "{pipefail}");
     }
 }
 
