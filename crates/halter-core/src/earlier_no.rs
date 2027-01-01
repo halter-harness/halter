@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::approval::{DecidedBy, Decision, Question};
+use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::event::{Entry, Line};
 
 /// The result of a call that the user refused before, word for word.
@@ -88,6 +88,26 @@ pub(crate) fn without_refused_hosts(
         .partition(|host| !refused.contains(&without_port(host)))
 }
 
+/// Whether the user's last answer about `folder` in the session of `lines` was to keep it closed. As
+/// with a host, a rewind takes that back no more than it does a yes given later. They can also open it
+/// beside another question.
+pub(crate) fn was_kept_closed(lines: &[Line], folder: &str) -> bool {
+    let answers = answered_by_a_person(lines).filter_map(|answered| match answered.question {
+        Question::Folder { folder: asked } => {
+            (asked == folder).then_some((answered.seq, answered.decision))
+        }
+        Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => None,
+    });
+    let Some((no, Decision::Refused)) = answers.last() else {
+        return false;
+    };
+    let opens = |line: &Line| match &line.entry {
+        Entry::SessionChanged(change) => change.opened_folder.as_deref() == Some(folder),
+        _ => false,
+    };
+    !lines.iter().any(|line| line.seq > no && opens(line))
+}
+
 /// The name or address of `host` in small letters, without a port.
 fn without_port(host: &str) -> String {
     let name = match host.rsplit_once(':') {
@@ -118,8 +138,20 @@ pub(crate) fn was_just_refused(lines: &[Line], input_sha256: &str, question: &Qu
         Some(answered.seq) > wrote
             && answered.decision == Decision::Refused
             && answered.input_sha256 == input_sha256
-            && answered.question == question
+            && is_the_same(answered.question, question)
     })
+}
+
+/// Whether two questions about the same input ask the same. Whether a copy's folder could be opened
+/// instead changes with what runs meanwhile, and nothing about the copy.
+fn is_the_same(one: &Question, other: &Question) -> bool {
+    let about_a_copy = |question: &Question| match question {
+        Question::ToolCall { findings, .. } => {
+            matches!(**findings, [Finding::CopiesOut { .. }])
+        }
+        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => false,
+    };
+    one == other || about_a_copy(one) && about_a_copy(other)
 }
 
 #[cfg(test)]
@@ -127,7 +159,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::*;
-    use crate::approval::Finding;
+    use crate::event::SessionChange;
 
     fn recorded(entries: Vec<Entry>) -> Vec<Line> {
         let entries = entries.into_iter().zip(0..);
@@ -237,6 +269,34 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_opened_beside_another_question_is_no_longer_kept_closed() {
+        let folder = "/home/user/Desktop";
+        let opens = |folder: &str| {
+            Entry::SessionChanged(Box::new(SessionChange {
+                opened_folder: Some(folder.to_owned()),
+                ..SessionChange::default()
+            }))
+        };
+        let no = || {
+            let folder = folder.to_owned();
+            answered(
+                Question::Folder { folder },
+                Decision::Refused,
+                DecidedBy::Person,
+            )
+        };
+        let is_closed =
+            |entries: Vec<Entry>| was_kept_closed(&recorded(entries), "/home/user/Desktop");
+        assert!(is_closed(no().into()));
+        assert!(!is_closed(
+            no().into_iter().chain([opens(folder)]).collect()
+        ));
+        let other = opens("/home/user/Documents");
+        assert!(is_closed(no().into_iter().chain([other]).collect()));
+        assert!(is_closed([opens(folder)].into_iter().chain(no()).collect()));
+    }
+
+    #[test]
     fn a_refused_call_is_the_same_until_the_user_writes_or_anything_of_it_changes() {
         let asked = || call(Finding::ToolAsks);
         let no = || answered(asked(), Decision::Refused, DecidedBy::Person);
@@ -276,5 +336,24 @@ mod tests {
             &same,
             &asked()
         ));
+    }
+
+    #[test]
+    fn a_refused_copy_is_the_same_whether_or_not_its_folder_could_be_opened_instead() {
+        let copy = |opens: Option<&str>| {
+            call(Finding::CopiesOut {
+                opens: opens.map(str::to_owned),
+            })
+        };
+        let no = answered(
+            copy(Some("/home/user/Desktop")),
+            Decision::Refused,
+            DecidedBy::Person,
+        );
+        let lines = recorded(no.into());
+        let same = "a".repeat(64);
+        assert!(was_just_refused(&lines, &same, &copy(None)));
+        assert!(!was_just_refused(&lines, &"b".repeat(64), &copy(None)));
+        assert!(!was_just_refused(&lines, &same, &call(Finding::ToolAsks)));
     }
 }

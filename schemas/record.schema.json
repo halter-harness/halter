@@ -3556,6 +3556,10 @@
             "finding": {
               "type": "string",
               "const": "copies_out"
+            },
+            "opens": {
+              "description": "The folder that the user could open to commands instead, or none when it is never opened.",
+              "type": "string"
             }
           },
           "required": [
@@ -5439,6 +5443,24 @@
           ]
         },
         {
+          "description": "Whether to let commands write in a folder outside the project for the rest of the session,\nsince one named a file there that it could not write. Asked after the command ended and before\nits result is written.",
+          "type": "object",
+          "properties": {
+            "folder": {
+              "description": "The folder's path, which goes through no link.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "folder"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
+          ]
+        },
+        {
           "description": "Whether to make a call to a tool beyond the shell and the edit tool. Asked before the\ncall starts.",
           "type": "object",
           "properties": {
@@ -5886,7 +5908,7 @@
       ]
     },
     "SessionChange": {
-      "description": "What the user changed in an open session. Each part holds until a later change gives it again,\nwhatever a rewind takes back.",
+      "description": "What the user changed in an open session. Each part but the opened folder holds until a later\nchange gives it again, whatever a rewind takes back.",
       "type": "object",
       "properties": {
         "check": {
@@ -5910,6 +5932,10 @@
         "more_tools": {
           "description": "The tools that the model is offered from here on beside those it had, which stay for the\nrest of the session.",
           "$ref": "#/$defs/MoreTools"
+        },
+        "opened_folder": {
+          "description": "The folder outside the project that the user opened to commands while they were asked about a\ncopy into it. It counts like a yes to a question about the folder, so a rewind takes it back.",
+          "type": "string"
         },
         "profile": {
           "description": "The profile the session goes by from its next request on, or none when it stays the same.\nLine 0 keeps the one the session began with.",

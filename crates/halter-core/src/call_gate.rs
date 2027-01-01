@@ -404,7 +404,7 @@ fn finding_phrase(finding: &Finding) -> String {
         }
         Finding::SearchNotChosen => return FINDING_PHRASES[20].to_owned(),
         Finding::AddressNotGiven => return FINDING_PHRASES[21].to_owned(),
-        Finding::CopiesOut => return FINDING_PHRASES[23].to_owned(),
+        Finding::CopiesOut { .. } => return FINDING_PHRASES[23].to_owned(),
         Finding::RepeatsUnanswered { started_at } => {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
@@ -452,7 +452,7 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         | Finding::ToolAsksAfterOutsideText
         | Finding::SearchNotChosen
         | Finding::AddressNotGiven
-        | Finding::CopiesOut
+        | Finding::CopiesOut { .. }
         | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
@@ -1036,7 +1036,7 @@ mod tests {
             effect: Effect::LocalHistoryLoss,
             words,
         }));
-        said.push(finding_phrase(&Finding::CopiesOut));
+        said.push(finding_phrase(&Finding::CopiesOut { opens: None }));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {

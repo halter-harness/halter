@@ -54,7 +54,7 @@ fn runs(id: &str, command: &str) -> Reply {
     calls(id, "shell", json!({"command": command}))
 }
 
-fn asks(id: &str) -> Reply {
+pub(crate) fn asks(id: &str) -> Reply {
     calls(id, "explore", json!({"question": "What is here?"}))
 }
 
@@ -70,7 +70,7 @@ fn with_helper(setup: SessionSetup<ManualClock>, script: Vec<Reply>) -> SessionS
 }
 
 /// The same with a helper of this `role`.
-fn with_role(
+pub(crate) fn with_role(
     role: HelperRole,
     setup: SessionSetup<ManualClock>,
     script: Vec<Reply>,
@@ -107,9 +107,9 @@ async fn run(setup: SessionSetup<ManualClock>, script: Vec<Reply>, hosts: usize)
     session.finish().await.expect("the session ends cleanly");
 }
 
-struct CallResult {
+pub(crate) struct CallResult {
     status: ToolStatus,
-    output: String,
+    pub(crate) output: String,
     network: NetworkUse,
 }
 
@@ -138,7 +138,7 @@ fn results(lines: Vec<Line>) -> Vec<CallResult> {
 }
 
 /// The results of the calls that the session's first helper made.
-fn helper_results(scratch: &Scratch) -> Vec<CallResult> {
+pub(crate) fn helper_results(scratch: &Scratch) -> Vec<CallResult> {
     let folder = scratch.sessions().join(SESSION).join("helpers");
     results(read_lines(&folder, "1").expect("the helper has a record"))
 }

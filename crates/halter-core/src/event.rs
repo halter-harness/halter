@@ -93,8 +93,8 @@ pub struct Line {
     pub entry: Entry,
 }
 
-/// What the user changed in an open session. Each part holds until a later change gives it again,
-/// whatever a rewind takes back.
+/// What the user changed in an open session. Each part but the opened folder holds until a later
+/// change gives it again, whatever a rewind takes back.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionChange {
     /// The policy's `public_hosts` as the session goes by them now, or none when they are as
@@ -107,6 +107,12 @@ pub struct SessionChange {
     /// it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts_taken_back: Vec<String>,
+    /// The folder outside the project that the user opened to commands while they were asked about a
+    /// copy into it. It counts like a yes to a question about the folder, so a rewind takes it back.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub opened_folder: Option<String>,
     /// The MCP servers that the user switched on (`true`) or off (`false`), by name. The model
     /// keeps the tools of one that is off, and each call to them is refused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

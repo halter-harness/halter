@@ -32,9 +32,11 @@ use crate::job_texts::{
 };
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
+use crate::open_folders::CLOSED_AS_TOO_SLOW_LINE;
 use crate::refused_hosts::{hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
 use crate::tool::job_output::Found;
+use crate::tool::shell::is_a_slow_look;
 use crate::when_asked::WhenAsked;
 
 /// The tool that a start goes through the gate and the hooks as.
@@ -235,6 +237,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn repositories_to_close(
         &mut self,
     ) -> Result<Result<Vec<PathBuf>, String>, SessionError> {
+        self.open_recorded_folders().await?;
         let look = self.shell.look_before_a_job(&self.clock);
         let looked = unless_cancelled(
             look,
@@ -244,9 +247,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await?;
-        Ok(looked.unwrap_or_else(|| {
+        let Some(looked) = looked else {
             self.inbox.cancel_waiting = true;
-            Err("the prompt was cancelled".to_owned())
+            return Ok(Err("the prompt was cancelled".to_owned()));
+        };
+        Ok(looked.map_err(|why| {
+            if is_a_slow_look(&why) && self.close_as_too_slow() {
+                format!("{why}. {CLOSED_AS_TOO_SLOW_LINE}")
+            } else {
+                why
+            }
         }))
     }
 
@@ -553,7 +563,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let mut text = refused_hosts_line(&refused);
         let hosts = hosts_to_ask_about(&refused);
-        if !goes_on || hosts.is_empty() || !self.asks_about_hosts() {
+        if !goes_on || hosts.is_empty() || !self.asks_about_what_is_closed() {
             return Ok((Some(text), false));
         }
         let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
@@ -590,7 +600,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match self.when_asked() {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
-                let seen = match self.script_files(gated.command).await {
+                let seen = match self.script_files(gated.command).await? {
                     Ok(seen) => seen,
                     Err(problem) => {
                         let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);

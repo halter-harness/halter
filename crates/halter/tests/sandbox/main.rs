@@ -35,6 +35,7 @@ mod nested_git;
 mod new_folder;
 #[path = "../../../halter-core/tests/fixtures/on_a_thread.rs"]
 mod on_a_thread;
+mod open_folder;
 mod reader;
 mod restore;
 mod rewind_on_a_copy;

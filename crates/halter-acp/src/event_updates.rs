@@ -16,6 +16,7 @@ use halter_core::inspection::left_changed;
 use halter_core::job_input::{JOB, ports_of_a_start};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
+use halter_core::open_folders::recorded_open_folders;
 use halter_core::page_comments::commented_page;
 use halter_core::picture::SavedPicture;
 use halter_core::session::{Event, recorded_allowed_hosts};
@@ -98,6 +99,10 @@ pub(crate) struct EventUpdates {
     left_open: Option<(String, Question)>,
     /// The background jobs that run.
     jobs_running: BTreeSet<u32>,
+    /// The folders the user has opened to commands since the session began.
+    folders_opened: Vec<String>,
+    /// The folder of the question that waits for an answer, if it is about one.
+    folder_asked: Option<String>,
     /// The hosts of the question that waits for an answer, if it is about hosts.
     hosts_asked: Vec<String>,
     /// The calls of the last reply that have not ended, in the order that they run in. A provider
@@ -144,6 +149,8 @@ impl EventUpdates {
             boundary_at_start: None,
             boundary: None,
             hosts_allowed: Vec::new(),
+            folders_opened: Vec::new(),
+            folder_asked: None,
             left_open: None,
             jobs_running: BTreeSet::new(),
             hosts_asked: Vec::new(),
@@ -164,6 +171,7 @@ impl EventUpdates {
         self.jobs_running.clear();
         // What the user took back stays so on every branch of the record.
         self.hosts_allowed = recorded_allowed_hosts(lines);
+        self.folders_opened = recorded_open_folders(lines);
         // The process that runs the session says in its own line what commands reach, and a
         // rewind it finished first leaves that line behind on another branch.
         let resumed = lines.iter().rev().find_map(|line| match &line.entry {
@@ -178,11 +186,11 @@ impl EventUpdates {
 
     /// Decides whether the question the session stopped on is asked again, once a message
     /// carries its prompt on, and returns what the user should know of it. None when it stopped
-    /// on no question, or on one about hosts, which the session asks again when a command
-    /// reaches them. `certain_person` says that nothing in the editor answers by itself.
+    /// on no question, or on one about hosts or a folder, which the session asks again when a command
+    /// wants them. `certain_person` says that nothing in the editor answers by itself.
     pub(crate) fn settle_left_open(&mut self, certain_person: bool) -> Option<&'static str> {
         let (call_id, question) = self.left_open.take()?;
-        if let Question::Hosts { .. } = question {
+        if let Question::Hosts { .. } | Question::Folder { .. } = question {
             return None;
         }
         match self.when_asked {
@@ -502,17 +510,26 @@ impl EventUpdates {
     fn asked(&mut self, call_id: String, question: Question) -> Option<Told> {
         self.hosts_asked = match &question {
             Question::Hosts { hosts } => hosts.clone(),
-            Question::Command { .. } | Question::ToolCall { .. } => Vec::new(),
+            Question::Command { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {
+                Vec::new()
+            }
+        };
+        self.folder_asked = match &question {
+            Question::Folder { folder } => Some(folder.clone()),
+            Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => None,
         };
         self.question(call_id, question)
     }
 
     /// Takes in the answer to the last question.
     fn decided(&mut self, decision: Decision, decided_by: DecidedBy) -> Told {
-        // Commands reach an allowed host from here on, so later questions say so.
+        // Commands reach an allowed host and an opened folder from here on, so later questions say
+        // so.
         let hosts = std::mem::take(&mut self.hosts_asked);
+        let folder = self.folder_asked.take();
         if decision == Decision::Allowed {
             self.hosts_allowed.extend(hosts);
+            self.folders_opened.extend(folder);
         }
         Told::Decided {
             in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
@@ -526,6 +543,7 @@ impl EventUpdates {
         if let Some(boundary) = &mut boundary {
             let allowed = &mut boundary.allowed_hosts;
             allowed.extend_from_slice(&self.hosts_allowed);
+            boundary.writable.extend_from_slice(&self.folders_opened);
         }
         (self.when_asked == WhenAsked::Ask).then(|| {
             let (called_with, job_ports) = self
@@ -1374,6 +1392,48 @@ mod tests {
         }
     }
 
+    fn about_a_folder() -> Question {
+        Question::Folder {
+            folder: "/home/user/Desktop".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_folder_the_user_opened_is_named_in_what_later_questions_say_commands_write() {
+        let written = |told: &[Told]| {
+            let [Told::Question(asked)] = told else {
+                panic!("the editor is asked: {told:?}");
+            };
+            asked.boundary.as_ref().unwrap().writable.clone()
+        };
+        for (decision, folders) in [
+            (Decision::Allowed, &["/home/user/Desktop"][..]),
+            (Decision::Refused, &[]),
+        ] {
+            let new = || {
+                let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+                updates.boundary = Some(boundary("a.example"));
+                updates.boundary_at_start = updates.boundary.clone();
+                updates
+            };
+            let answers = [requested("call_1", about_a_folder()), decided(decision)];
+
+            let mut updates = new();
+            for entry in answers.clone() {
+                updates.of(recorded(entry));
+            }
+            let told = updates.of(recorded(requested("call_2", about_a_command())));
+            assert_eq!(written(&told), folders, "{decision:?}");
+
+            let mut opened_again = new();
+            let lines = (0..).zip(answers).map(|(seq, entry)| line(seq, entry));
+            let lines: Vec<_> = lines.collect();
+            opened_again.catch_up(&lines);
+            let told = opened_again.of(recorded(requested("call_2", about_a_command())));
+            assert_eq!(written(&told), folders, "{decision:?}");
+        }
+    }
+
     fn resumed(boundary: Option<Box<Boundary>>) -> Entry {
         let entry = json!({
             "type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
@@ -1474,6 +1534,7 @@ mod tests {
         assert_eq!(left_open(about_a_command(), ask, false), again);
         assert_eq!(left_open(about_the_search(), ask, true), again);
         assert_eq!(left_open(about_a_host(), ask, true), (None, false));
+        assert_eq!(left_open(about_a_folder(), ask, true), (None, false));
         for (question, when_asked, part) in [
             (about_the_search(), ask, "only a person can answer"),
             (about_a_command(), WhenAsked::Allow, "The answer is yes"),

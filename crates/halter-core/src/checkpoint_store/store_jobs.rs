@@ -1,6 +1,6 @@
 //! Starts the process that works on a checkpoint store, and reads its answer.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -91,6 +91,11 @@ impl From<JobFailure> for CheckpointFailure {
 }
 
 impl StoreJobs {
+    /// The git program that keeps the store.
+    pub(crate) fn git(&self) -> &Path {
+        &self.paths.git
+    }
+
     /// The jobs on the store in `paths`, run in `place`.
     pub fn new(place: StorePlace, paths: StorePaths) -> StoreJobs {
         StoreJobs {

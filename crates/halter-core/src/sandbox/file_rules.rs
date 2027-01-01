@@ -1,5 +1,6 @@
 //! What a sandboxed command may read and write, worked out once when a session starts.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::nested_git::WatchedPlaces;
@@ -274,6 +275,35 @@ pub struct FileRules {
     pub hidden: Vec<PathBuf>,
 }
 
+/// What lies at one place on the way to a path.
+enum Seen {
+    /// A link, with what it holds.
+    Link(PathBuf),
+    /// Anything else, by its real path. On macOS that has the letters of the name on the disk.
+    Real(PathBuf),
+    /// Nothing that can be looked at.
+    Missing,
+}
+
+/// Where some paths lead, and what a command could change to lead them elsewhere.
+#[derive(Default)]
+pub(crate) struct Ways {
+    /// The place that each path leads to in the end.
+    pub(crate) ends: Vec<PathBuf>,
+    /// The real place of each link on the way, and of each folder that the way goes back out of with
+    /// `..`. Another link there would lead the path elsewhere.
+    pub(crate) turns: HashSet<PathBuf>,
+}
+
+impl Seen {
+    fn at(place: &Path) -> Seen {
+        if let Ok(target) = place.read_link() {
+            return Seen::Link(target);
+        }
+        place.canonicalize().map_or(Seen::Missing, Seen::Real)
+    }
+}
+
 impl FileRules {
     /// The rules for a session: the built-in ones for `paths`, widened and tightened by the
     /// user's `policy`.
@@ -444,7 +474,31 @@ impl FileRules {
 
     /// `path` with its links followed up to the first hidden folder on the way, or up to what is
     /// missing. It takes one step at a time, so that nothing in a hidden folder is looked at.
-    fn real_outside_hidden(&self, path: &Path) -> PathBuf {
+    pub(crate) fn real_outside_hidden(&self, path: &Path) -> PathBuf {
+        self.real_by_steps(path, &mut HashMap::new(), &mut HashSet::new())
+    }
+
+    /// Where `paths` lead, each as [`FileRules::real_outside_hidden`] gives it. Each place on their ways
+    /// is looked at once for all of them: a folder of programs can hold thousands of links, and the user
+    /// waits for this.
+    pub(crate) fn ways_outside_hidden(&self, paths: impl Iterator<Item = PathBuf>) -> Ways {
+        let mut ways = Ways::default();
+        let mut seen = HashMap::new();
+        for path in paths {
+            let end = self.real_by_steps(&path, &mut seen, &mut ways.turns);
+            ways.ends.push(end);
+        }
+        ways
+    }
+
+    /// As [`FileRules::real_outside_hidden`], with what was `seen` at each place so far. It adds to
+    /// `turns` what [`Ways::turns`] holds.
+    fn real_by_steps(
+        &self,
+        path: &Path,
+        seen: &mut HashMap<PathBuf, Seen>,
+        turns: &mut HashSet<PathBuf>,
+    ) -> PathBuf {
         let mut left = path.to_owned();
         let mut real = PathBuf::new();
         let mut links = 0;
@@ -455,6 +509,7 @@ impl FileRules {
             };
             let after = parts.as_path().to_owned();
             if part == Component::ParentDir {
+                turns.insert(real.clone());
                 real.pop();
                 left = after;
                 continue;
@@ -463,22 +518,24 @@ impl FileRules {
             if self.hidden.iter().any(|hidden| next.starts_with(hidden)) {
                 return next.join(after);
             }
-            if let Ok(target) = next.read_link() {
-                links += 1;
-                if links > MOST_LINKS {
-                    return next.join(after);
+            let there = seen.entry(next).or_insert_with_key(|place| Seen::at(place));
+            match there {
+                Seen::Link(target) => {
+                    turns.insert(real.join(part));
+                    links += 1;
+                    if links > MOST_LINKS {
+                        return real.join(part).join(after);
+                    }
+                    left = target.join(after);
                 }
-                left = target.join(after);
-                continue;
-            }
-            // On macOS this gives a name the letters it has on the disk.
-            let Ok(followed) = next.canonicalize() else {
-                return next.join(after);
-            };
-            real = followed;
-            left = after;
-            if self.hidden.iter().any(|hidden| real.starts_with(hidden)) {
-                return real.join(left);
+                Seen::Missing => return real.join(part).join(after),
+                Seen::Real(followed) => {
+                    real.clone_from(followed);
+                    left = after;
+                    if self.hidden.iter().any(|hidden| real.starts_with(hidden)) {
+                        return real.join(left);
+                    }
+                }
             }
         }
     }
@@ -520,6 +577,11 @@ impl FileRules {
                 place,
             }),
         }
+    }
+
+    /// Whether the way to `path`, named by `what`, stays out of commands' reach, its links included.
+    pub(crate) fn keeps_place_of(&self, what: &'static str, path: &Path) -> bool {
+        self.unchangeable_place(what, path).is_ok()
     }
 
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
@@ -661,6 +723,22 @@ impl FileRules {
         rules
             .writable
             .retain(|path| Some(path) == cache || !path.starts_with(&self.workspace));
+        rules
+    }
+
+    /// These rules, under which commands may also write in `folder`. Halter's settings of a project
+    /// that is there stay closed, and those of projects further down don't. Its Git repositories are looked after around each command, as in
+    /// every folder beside the workspace.
+    pub(crate) fn opening(&self, folder: &Path) -> FileRules {
+        let mut rules = self.clone();
+        let settings = folder.join(".halter");
+        if settings
+            .symlink_metadata()
+            .is_ok_and(|found| found.is_dir())
+        {
+            rules.protected.push(settings);
+        }
+        rules.writable.push(folder.to_owned());
         rules
     }
 
@@ -1771,5 +1849,36 @@ mod tests {
                 "a folder that is open and hidden is hidden"
             );
         }
+    }
+
+    #[test]
+    fn a_place_that_several_paths_lead_through_is_looked_at_once() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-seen-once-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        for folder in ["first", "second"] {
+            fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let way = scratch.join("way");
+        std::os::unix::fs::symlink("first", &way).unwrap();
+        let rules = rules();
+        // The link leads elsewhere by the time of the second path.
+        let paths = ["a", "b"].into_iter().map(|name| {
+            if name == "b" {
+                fs::remove_file(&way).unwrap();
+                std::os::unix::fs::symlink("second", &way).unwrap();
+            }
+            way.join(name)
+        });
+
+        let ways = rules.ways_outside_hidden(paths);
+        assert_eq!(
+            ways.ends,
+            ["first/a", "first/b"].map(|end| scratch.join(end))
+        );
+        // A look of its own sees what is there now.
+        assert_eq!(rules.real_outside_hidden(&way), scratch.join("second"));
+        fs::remove_dir_all(scratch).unwrap();
     }
 }
