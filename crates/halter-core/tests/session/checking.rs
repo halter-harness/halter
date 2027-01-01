@@ -317,7 +317,12 @@ fn exits_with_the_code(readers: &str) -> String {
 
 #[tokio::test]
 async fn a_failure_that_only_tail_tee_or_cat_read_goes_back_to_the_model() {
-    for readers in ["tail -1", "cat", "tee log | tail -1"] {
+    for readers in [
+        "tail -1",
+        "cat",
+        "tee log | tail -1",
+        "tail -n $(echo 1 | head -1)",
+    ] {
         let check = exits_with_the_code(readers);
         let scratch = Scratch::new();
         std::fs::write(scratch.workspace().join("code"), "3").unwrap();

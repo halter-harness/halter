@@ -8,8 +8,9 @@ use brush_parser::ast::{
     CompoundListItem, Pipeline, SeparatorOperator, SimpleCommand, SourceLocation,
 };
 
-use crate::command_walk::{PipeReaders, on_a_large_stack, parse, walk_command};
+use crate::command_walk::{Pipes, on_a_large_stack, parse, walk_command};
 use crate::project_runner::started_program;
+use crate::work_check::work_checks;
 
 /// Programs that exit with 0 whatever they are given.
 const ALWAYS_WORK: [&str; 3] = [":", "echo", "true"];
@@ -22,50 +23,76 @@ const CHANGE_THE_END: [&str; 9] = [
     ".", "eval", "exec", "exit", "return", "set", "shopt", "source", "trap",
 ];
 
-/// Why a check says nothing of the work: it exits with 0 whatever happens.
+/// Why a command is no use as a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CannotFail {
-    /// The last command in it, which always works, as `head -5` in `pytest | head -5`.
-    pub last: String,
-    /// The check without what hides a failure, as `pytest`, or none when nothing is left of it.
-    pub instead: Option<String>,
+pub enum CheckFault {
+    /// It exits with 0 whatever happens.
+    NeverFails {
+        /// The last command in it, which always works, as `head -5` in `pytest | head -5`.
+        last: String,
+        /// The check without what hides a failure, as `pytest`, or none when Halter can't tell which
+        /// part is the one that checks.
+        instead: Option<String>,
+    },
+    /// A pipe in it hides whether a program failed, where Halter can't set `pipefail` for it.
+    HidesAFailure {
+        /// The program at the end of that pipe, as `tail`.
+        reader: String,
+    },
 }
 
-/// Why `command` can never fail as a check, or none when it can or when Halter can't tell.
+/// What is wrong with `command` as a check, or none when it is fine or when Halter can't tell.
 #[must_use]
-pub fn cannot_fail(command: &str) -> Option<CannotFail> {
+pub fn check_fault(command: &str) -> Option<CheckFault> {
     let walk = walk_command(command);
     let changes_the_end = walk
         .calls
         .iter()
         .any(|call| CHANGE_THE_END.contains(&started_program(call)));
-    if changes_the_end {
-        return None;
-    }
-    let pipefail = walk.pipe_readers == PipeReaders::PassOn;
+    let never_fails = (!changes_the_end)
+        .then(|| never_fails(command, needs_pipefail_for(&walk.pipes)))
+        .flatten();
+    never_fails.or_else(|| {
+        let Pipes {
+            some_do_more,
+            hides_a_failure,
+            hides_one_in_another_shell,
+            ..
+        } = walk.pipes;
+        let reader = hides_a_failure
+            .filter(|_| some_do_more)
+            .or(hides_one_in_another_shell)?;
+        Some(CheckFault::HidesAFailure { reader })
+    })
+}
+
+/// That `command` can never fail when it runs with or without `pipefail`, or none when it can.
+fn never_fails(command: &str, pipefail: bool) -> Option<CheckFault> {
     let (last, instead) = on_a_large_stack(|| {
         let mut lists = parse(command).ok()?.complete_commands;
         if !list_always_works(lists.last()?, pipefail) {
             return None;
         }
-        let last = command[start_of_last_command(&lists)?..].trim_end_matches(is_between_commands);
+        let last = without_separators(&command[start_of_last_command(&lists)?..]);
         let mut left = command;
         while lists
             .last()
             .is_some_and(|list| list_always_works(list, pipefail))
         {
-            left = &command[..take_last_part(&mut lists)?];
+            let Some(start) = take_last_part(&mut lists, command) else {
+                return Some((last, None));
+            };
+            left = &command[..start];
         }
-        let left = left.trim_end_matches(is_between_commands);
-        // Without the pipe it is of no use.
-        let left = left.strip_suffix("2>&1").unwrap_or(left).trim_end();
-        Some((last, left))
+        Some((last, Some(without_separators(left))))
     })??;
-    let can_be_named = !instead.is_empty() && !instead.contains('\n');
-    Some(CannotFail {
+    // Without the pipe it is of no use.
+    let instead = instead.map(|left| left.strip_suffix("2>&1").unwrap_or(left).trim_end());
+    let can_be_given =
+        |left: &&str| !left.is_empty() && !left.contains('\n') && check_fault(left).is_none();
+    Some(CheckFault::NeverFails {
         last: last.to_owned(),
-        // What is left can have other pipes, and then `pipefail` is another matter too.
-        instead: (can_be_named && cannot_fail(instead).is_none()).then(|| instead.to_owned()),
+        instead: instead.filter(can_be_given).map(str::to_owned),
     })
 }
 
@@ -74,7 +101,11 @@ pub fn cannot_fail(command: &str) -> Option<CannotFail> {
 /// code would be lost. Any other reader can be what checks, as in `curl ... | grep -q ok`, and with
 /// `pipefail` one that stops reading early, such as `head`, fails the program before it.
 pub(crate) fn needs_pipefail(command: &str) -> bool {
-    walk_command(command).pipe_readers == PipeReaders::PassOn
+    needs_pipefail_for(&walk_command(command).pipes)
+}
+
+fn needs_pipefail_for(pipes: &Pipes) -> bool {
+    pipes.some_pass_on && !pipes.some_do_more
 }
 
 /// What bash is given for the check `command`, which runs with or without `pipefail`.
@@ -88,9 +119,19 @@ pub fn as_run(command: &str, pipefail: bool) -> Cow<'_, str> {
     }
 }
 
-/// Whether `letter` can stand between two commands.
-fn is_between_commands(letter: char) -> bool {
-    letter.is_whitespace() || matches!(letter, '|' | '&' | ';')
+/// `text` without what stands between two commands at its end.
+fn without_separators(text: &str) -> &str {
+    let mut left = text;
+    while let Some(before) =
+        left.strip_suffix(|letter: char| letter.is_whitespace() || "|&;".contains(letter))
+    {
+        // `find` ends in `\;`, which is a word of its own.
+        if before.ends_with('\\') {
+            break;
+        }
+        left = before;
+    }
+    left
 }
 
 fn list_always_works(list: &CompoundList, pipefail: bool) -> bool {
@@ -189,28 +230,39 @@ fn start_of_last_command(lists: &[CompoundList]) -> Option<usize> {
     start_of(last_pipeline(list).seq.last()?)
 }
 
-/// Takes what always works off the end of `lists`: what reads from the last pipe, or else the last
-/// command. Returns where that starts.
-fn take_last_part(lists: &mut Vec<CompoundList>) -> Option<usize> {
+/// Takes what always works off the end of `lists`, which were read from `command`: what reads from the
+/// last pipe, or else the last command. Returns where that starts, or none when it can hold the
+/// program that checks.
+fn take_last_part(lists: &mut Vec<CompoundList>, command: &str) -> Option<usize> {
     let list = lists.last_mut()?;
     let CompoundListItem(and_or, _) = list.0.last_mut()?;
     let pipeline = match and_or.additional.last_mut() {
         Some(AndOr::And(pipeline) | AndOr::Or(pipeline)) => pipeline,
         None => &mut and_or.first,
     };
-    if pipeline.seq.len() > 1 {
-        let start = start_of(&pipeline.seq[1]);
+    if let [first, readers @ ..] = pipeline.seq.as_slice()
+        && let Some(reader) = readers.first()
+    {
+        let start = start_of(reader)?;
+        // In `curl ... | jq -e .ok | head` it is a program in the middle that checks.
+        let only_read = readers
+            .iter()
+            .all(|reader| command_always_works(reader, true, false));
+        let first = without_separators(&command[start_of(first)?..start]);
+        if !only_read && work_checks(first).all.is_empty() {
+            return None;
+        }
         pipeline.seq.truncate(1);
-        return start;
+        return Some(start);
     }
-    let start = start_of(pipeline.seq.first()?);
+    let start = start_of(pipeline.seq.first()?)?;
     if and_or.additional.pop().is_none() {
         list.0.pop();
         if list.0.is_empty() {
             lists.pop();
         }
     }
-    start
+    Some(start)
 }
 
 fn last_pipeline(list: &AndOrList) -> &Pipeline {
@@ -219,4 +271,23 @@ fn last_pipeline(list: &AndOrList) -> &Pipeline {
 
 fn start_of(command: &Command) -> Option<usize> {
     Some(command.location()?.start.byte_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_gets_pipefail_for_the_pipes_whose_exit_code_counts() {
+        for (check, pipefail) in [
+            ("make test | tail", true),
+            ("log=$(make test | tail)", true),
+            ("log=$(make test | head)", false),
+            ("log=$(make test | tail; make list | head)", false),
+            ("bash -c 'make test | tail'", false),
+            ("make test", false),
+        ] {
+            assert_eq!(needs_pipefail(check), pipefail, "{check}");
+        }
+    }
 }

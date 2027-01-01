@@ -1,6 +1,6 @@
-//! Checks that can never fail are told from those that can.
+//! A check that can never fail or that hides a failure is told from one that can fail.
 
-use halter_core::check_command::{CannotFail, cannot_fail};
+use halter_core::check_command::{CheckFault, check_fault};
 
 /// The last command in each check that always works, and what can be given instead.
 #[test]
@@ -45,6 +45,20 @@ fn a_check_that_ends_well_whatever_happens_is_told_with_what_to_give_instead() {
         ("{ pytest; true; }", "{ pytest; true; }", None),
         ("true", "true", None),
         ("echo tested | tail", "tail", None),
+        // `find` takes the `\;` at its end.
+        (
+            r"find . -exec ./try {} \; || true",
+            "true",
+            Some(r"find . -exec ./try {} \;"),
+        ),
+        // What is taken out may be what checks.
+        ("curl -s localhost | jq -e .ok | head -1", "head -1", None),
+        ("git diff | grep TODO | wc -l", "wc -l", None),
+        (
+            "curl -s localhost | tail | head -1",
+            "head -1",
+            Some("curl -s localhost"),
+        ),
         // What is left would take two lines.
         ("make a\nmake b; echo done", "echo done", None),
         (
@@ -54,11 +68,31 @@ fn a_check_that_ends_well_whatever_happens_is_told_with_what_to_give_instead() {
         ),
     ];
     for (check, last, instead) in cases {
-        let why = CannotFail {
+        let why = CheckFault::NeverFails {
             last: last.to_owned(),
             instead: instead.map(str::to_owned),
         };
-        assert_eq!(cannot_fail(check), Some(why), "{check}");
+        assert_eq!(check_fault(check), Some(why), "{check}");
+    }
+}
+
+/// The reader at the end of the pipe that hides it, where Halter can't set `pipefail` for that pipe.
+#[test]
+fn a_check_with_a_pipe_that_goes_on_hiding_a_failure_is_told_by_what_reads_from_it() {
+    let cases = [
+        ("bash -c 'pytest | tail -5'", "tail"),
+        ("cd api && sh -c 'pytest | tee log'", "tee"),
+        ("bash -c \"sh -c 'pytest | cat'\"", "cat"),
+        ("bash -c 'pytest | tee log | tail -5; true'", "tail"),
+        // With `pipefail` for all of it, `curl` would fail when `grep` stops reading early.
+        ("pytest | tail -5 && curl -s localhost | grep -q ok", "tail"),
+        ("curl -s localhost | grep -q ok && pytest | tee log", "tee"),
+    ];
+    for (check, reader) in cases {
+        let why = CheckFault::HidesAFailure {
+            reader: reader.to_owned(),
+        };
+        assert_eq!(check_fault(check), Some(why), "{check}");
     }
 }
 
@@ -68,6 +102,16 @@ fn a_check_that_can_fail_or_that_halter_cannot_tell_of_is_let_through() {
         "make test",
         "pytest | tail -5",
         "pytest | tee log | tail -3",
+        "pytest | tee log-$(date +%s)",
+        "pytest | tail -n $(nproc)",
+        "pytest -n $(nproc | head -1) | tail -5",
+        "test \"$(make port | tail -1)\" = 80 && curl -s localhost | grep -q ok",
+        "diff <(make list | tail -5) list && curl -s localhost | grep -q ok",
+        "cat log | tail -1 && curl -s localhost | grep -q ok",
+        "set -o pipefail; pytest | tail -5 && curl -s localhost | grep -q ok",
+        "bash -o pipefail -c 'pytest | tail -5'",
+        "bash -c 'curl -s localhost | grep -q ok'",
+        "bash -c 'cat log | tail -5'",
         "mypy . | tail -1 && pytest | tail -1",
         "pytest | grep passed",
         "curl -s localhost:8000 | grep -q ok",
@@ -101,6 +145,6 @@ fn a_check_that_can_fail_or_that_halter_cannot_tell_of_is_let_through() {
         "",
     ];
     for check in checks {
-        assert_eq!(cannot_fail(check), None, "{check}");
+        assert_eq!(check_fault(check), None, "{check}");
     }
 }

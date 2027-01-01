@@ -840,6 +840,11 @@ fn a_check_that_tells_nothing_is_refused_before_anything_starts() {
             "make test | head",
             "it can never fail, since `head` exits with 0 whatever happens. Give `make test` instead",
         ),
+        (
+            "bash -c 'make test | tail'",
+            "its pipe into `tail` hides whether the program before it failed. Give the check \
+             without that pipe",
+        ),
     ] {
         let scratch = Scratch::new("http://localhost:9/v1");
         let run = output(scratch.run(TASK, &["--check", check]));

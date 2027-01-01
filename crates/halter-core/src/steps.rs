@@ -14,7 +14,7 @@ use crate::job_result::job_output;
 use crate::looked_at::{LookedAt, looked_at};
 use crate::page_store::PAGES_VARIABLE;
 use crate::tool_call::{Checked, check};
-use crate::work_check::{WorkCheck, WorkChecks, work_checks};
+use crate::work_check::{WorkCheck, WorkChecks, work_checks, work_checks_with_pipefail};
 use crate::wrapper_command::program_name;
 
 /// One step of the work on a prompt: a tool call, or a run of the user's check. A command that runs in
@@ -240,13 +240,14 @@ impl Steps {
                 workspace_before,
             } => {
                 self.open_check = Some((self.done.len(), *pipefail));
-                let checks = work_checks(bare_command(command, &self.workspace));
-                self.done.push(Step {
-                    command: Some(command.clone()),
-                    around: Around::Before(workspace_before.clone()),
-                    work_was_away: self.work_is_away || puts_work_away(command, &self.workspace),
-                    ..Step::new(line.seq, StepKind::Checks(checks))
-                });
+                let bare = bare_command(command, &self.workspace);
+                let checks = if *pipefail {
+                    work_checks_with_pipefail(bare)
+                } else {
+                    work_checks(bare)
+                };
+                let around = Around::Before(workspace_before.clone());
+                self.check_started(line.seq, command, checks, around);
             }
             Entry::CheckFinished {
                 status,
@@ -281,6 +282,16 @@ impl Steps {
             }
             _ => {}
         }
+    }
+
+    /// Notes that the user's check `command`, which holds `checks`, started in the line `seq`.
+    fn check_started(&mut self, seq: u64, command: &str, checks: WorkChecks, around: Around) {
+        self.done.push(Step {
+            command: Some(command.to_owned()),
+            around,
+            work_was_away: self.work_is_away || puts_work_away(command, &self.workspace),
+            ..Step::new(seq, StepKind::Checks(checks))
+        });
     }
 
     /// Notes that the step at `at` started the job with the number `job`, which runs `command`.
