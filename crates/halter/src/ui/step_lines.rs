@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::command_words::{failure_words, result_words};
 use crate::skill_page::in_one_row;
+use crate::ui::comment_rows::{Writer, prompt_rows};
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, display_width, duration, pieces, plain, rail_row, wrap,
@@ -210,9 +211,14 @@ pub(crate) fn message_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let words = wrap(&plain(text), text_width(width))
-        .into_iter()
-        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))]);
+    let words = prompt_rows(text, text_width(width)).into_iter();
+    let words = words.map(|(writer, words)| {
+        let colour = match writer {
+            Writer::User => theme.text,
+            Writer::Other => theme.quiet,
+        };
+        vec![Span::styled(words, Style::new().fg(colour))]
+    });
     let files = sent_rows(files, text_width(width))
         .into_iter()
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.quiet))]);
@@ -911,6 +917,7 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: output.to_owned(),
+            bytes_left_out: 0,
             result: (status == ToolStatus::Completed)
                 .then_some(exit_code)
                 .flatten()

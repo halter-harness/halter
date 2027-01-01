@@ -101,6 +101,7 @@ use crate::ui::mode_switch::{switch_mode, who_answers_now};
 use crate::ui::model_facts::price_of_a_cache_miss;
 use crate::ui::model_page::{BesideTheAdvisor, ModelPage};
 use crate::ui::named_files::Answer;
+use crate::ui::page_server::SentComments;
 use crate::ui::run_parts::FilesOfPart;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
@@ -207,6 +208,10 @@ pub(crate) enum News {
         /// What it changed, or none when nobody can tell.
         read: Result<Option<PartChanges>, CheckpointFailure>,
     },
+    /// The session was asked to end from outside the screen, as by a signal.
+    SessionEnds,
+    /// The user sent comments from a page in their browser.
+    Comments(SentComments),
     /// The project is on this branch now, or on none.
     BranchSwitched(Option<String>),
 }
@@ -263,6 +268,14 @@ pub(crate) fn run_screen(
                         News::Opened(Ok(())) => {}
                         News::Opened(Err(why)) => state.not_opened(why),
                         News::PartRead { of, read } => state.part_read(&of, &read),
+                        News::Comments(sent) => {
+                            if state.is_held() {
+                                // A local model's server may have started since.
+                                look_at_its_model(&in_force_now(state, facts, handover), state);
+                            }
+                            take_comments(state, sent, actions);
+                        }
+                        News::SessionEnds => state.session_ends(),
                         News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;
@@ -596,6 +609,30 @@ fn add_model_key(state: &mut State, facts: &Facts, handover: &Handover, provider
     }
 }
 
+/// What a page is told when the session has too much to take in, or has just ended.
+const BUSY: &str = "Halter is busy. Try again.";
+
+/// Sends on the comments that came from a page, and tells the page whether they are on their way.
+fn take_comments(state: &mut State, sent: SentComments, actions: &Sender<Action>) {
+    let SentComments { comments, taken } = sent;
+    let place = match state.keeps_comments_out() {
+        Some(why) => Err(why),
+        None => actions.try_reserve().map_err(|_| BUSY.to_owned()),
+    };
+    let place = match place {
+        Ok(place) => place,
+        Err(why) => {
+            // The page can be closed by now.
+            let _ = taken.send(Err(why));
+            return;
+        }
+    };
+    // A page that was told that nobody answered still has them, and the user can send them again.
+    if taken.send(Ok(())).is_ok() {
+        place.send(state.comments_came(&comments));
+    }
+}
+
 /// Stores the key that its provider has answered about, when it takes it, and shows that
 /// provider's models. When something else came onto the screen meanwhile, a note says what became
 /// of the key. Returns whether the screen changed.
@@ -746,12 +783,7 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
-    if model_came(&in_force, state) {
-        state.takes_new_key();
-    } else {
-        // What held it back can have been that its first line was not here yet.
-        state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
-    }
+    look_at_its_model(&in_force, state);
     let (choices, problem) = models_here(
         &handover.runtime,
         state.lines(),
@@ -1982,6 +2014,16 @@ fn why_this_one_waits(
     }
 }
 
+/// Looks again at what keeps the session from its model, and has it open again when that has come.
+fn look_at_its_model(in_force: &InForce, state: &mut State) {
+    if model_came(in_force, state) {
+        state.takes_new_key();
+    } else {
+        // What held it back can have been that its first line was not here yet.
+        state.still_held(why_this_one_waits(in_force.only_local, in_force, state));
+    }
+}
+
 /// Whether the key or the local model that the session had to open without is there by now, as when
 /// another Halter saved the key.
 fn model_came(in_force: &InForce, state: &State) -> bool {
@@ -2429,6 +2471,8 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::pty::openpty;
+
+    use halter_core::page_comments::{PageComment, PageComments};
 
     use super::*;
     use crate::hooks::ReadHook;
@@ -3105,6 +3149,85 @@ mod tests {
         let sent = state.looked_again(None);
         assert_eq!(sent, Some(Action::Send("a".to_owned())));
         assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn a_page_hears_that_its_comments_are_taken_before_they_go_to_the_session() {
+        let comments = PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: None,
+                words: "Shorter.".to_owned(),
+            }],
+        };
+        let mut state = State::new();
+        state.take_event(session_started());
+        let (actions, mut sent) = tokio::sync::mpsc::channel(1);
+        let mut take = |state: &mut State, still_waits: bool| {
+            let (taken, mut answer) = tokio::sync::oneshot::channel();
+            if !still_waits {
+                answer.close();
+            }
+            let comments = comments.clone();
+            take_comments(state, SentComments { comments, taken }, &actions);
+            (answer.try_recv().ok(), sent.try_recv().ok())
+        };
+        // The page was told that nobody answered, so the user can send them again.
+        assert_eq!(take(&mut state, false), (None, None));
+        assert_eq!(state.activity, Activity::Idle);
+
+        let prompt = Action::Send(comments.prompt());
+        assert_eq!(take(&mut state, true), (Some(Ok(())), Some(prompt)));
+        assert_eq!(state.activity, Activity::Working);
+
+        state.session_ends();
+        let (answer, action) = take(&mut state, true);
+        assert!(answer.unwrap().unwrap_err().contains("closing"));
+        assert_eq!(action, None);
+    }
+
+    #[test]
+    fn a_look_at_the_model_lets_comments_in_and_leaves_what_the_user_types() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.hold_prompts(Some(HeldPrompts::NotLocal {
+            why: "no server answers on port 8000".to_owned(),
+        }));
+        state.screen_action = None;
+        state.take_key(KeyEvent::from(KeyCode::Char('a')));
+        assert!(state.keeps_comments_out().is_some());
+        assert!(state.is_held());
+
+        look_at_its_model(&in_force(), &mut state);
+        assert!(!state.is_held());
+        assert_eq!(state.keeps_comments_out(), None);
+        assert_eq!(state.activity, Activity::Idle);
+        let sent = state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+    }
+
+    #[test]
+    fn comments_stay_on_their_page_when_the_session_has_no_room_for_them() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let (actions, mut sent) = tokio::sync::mpsc::channel(1);
+        actions.blocking_send(Action::Cancel).unwrap();
+        for ends in [false, true] {
+            if ends {
+                sent.close();
+            }
+            let (taken, mut answer) = tokio::sync::oneshot::channel();
+            let comments = PageComments {
+                title: "Report".to_owned(),
+                version: 1,
+                comments: Vec::new(),
+            };
+            take_comments(&mut state, SentComments { comments, taken }, &actions);
+            let why = answer.try_recv().unwrap().unwrap_err();
+            assert!(why.contains("Try again."), "{why}");
+            assert_eq!(state.activity, Activity::Idle);
+        }
     }
 
     #[test]

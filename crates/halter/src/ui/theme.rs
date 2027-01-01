@@ -229,6 +229,8 @@ pub(crate) mod marks {
     pub(crate) const PICTURE: &str = "◫";
     /// A page, which the user was shown.
     pub(crate) const PAGE: &str = "▤";
+    /// Commands that only looked at the project, which share a row.
+    pub(crate) const READS: &str = "≡";
     /// A file edit.
     pub(crate) const EDIT: &str = "±";
     /// A notice from Halter itself, and a tool call that never ran.

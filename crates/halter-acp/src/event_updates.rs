@@ -16,6 +16,7 @@ use halter_core::inspection::left_changed;
 use halter_core::job_input::{JOB, ports_of_a_start};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
+use halter_core::page_comments::commented_page;
 use halter_core::picture::SavedPicture;
 use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
@@ -580,12 +581,15 @@ impl EventUpdates {
 }
 
 /// The user's own words in the prompt or message `text`, which the line `seq` holds, with the
-/// names of what they attached and the pictures the model got.
+/// names of what they attached, what their comments are on and the pictures the model got.
 fn user_message(seq: u64, text: &str, files: &[MessageFile]) -> Told {
     let attached = attached_list(text);
     let mut words = own_words(text).to_owned();
     if !attached.is_empty() {
         words = format!("{words}\n\n{}", attached.join("\n"));
+    }
+    if let Some(page) = commented_page(text) {
+        words = format!("{words}\n\n{page}");
     }
     let id = MessageId::new(format!("user.{seq}"));
     let chunk = ContentChunk::new(words.into()).message_id(id);
@@ -718,9 +722,30 @@ mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model::{Provider, ProviderContent};
     use halter_core::nested_git::{GitFinding, GitFindings};
+    use halter_core::page_comments::{PageComment, PageComments};
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_editor_shows_what_the_comments_of_a_prompt_are_on() {
+        let all = PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: Some("The gap grew".to_owned()),
+                words: "Say when.".to_owned(),
+            }],
+        };
+        let told = user_message(3, &all.prompt(), &[]);
+        let (Told::WithPictures { update, .. } | Told::Update(update)) = told else {
+            panic!("a message is an update");
+        };
+        let SessionUpdate::UserMessageChunk(chunk) = *update else {
+            panic!("it is a message of the user's");
+        };
+        assert_eq!(chunk.content, all.prompt().into());
+    }
 
     fn recorded(entry: Entry) -> Event {
         Event::Recorded(line(1, entry))

@@ -375,7 +375,9 @@ Ask for a report, a document or a chart, and Halter shows it as a page in your b
 
 A page opens by itself the first time a session shows it. A change shows up in the open page, which stays where you had scrolled to. When you have closed the page, `ctrl+s` opens it again. Over SSH, where no browser can open, `ctrl+s` says where the page is.
 
-The browser gets the page from Halter itself, at an address on your own machine that works while the session is open. A browser gets in only with a one-time code from Halter, so another website can't read it. The page loads nothing from the internet, HTML in the document shows as text, and the only script is Halter's own, which looks for a new version. An address you click opens as usual. Halter keeps the last 20 versions of each page and at most 200 MB for a project, in `~/.halter/pages`. The model's own files for new pages are there too, so a later session can go on with them.
+To ask for changes, select some text and press `Comment`, or press `Comment on the page`. The comments wait on the page until you send them. Then they are your next prompt, with what each one is on, and what you were typing in the terminal stays there. While they wait, the page stays at the version they are about.
+
+The browser gets the page from Halter itself, at an address on your own machine that works while the session is open. A browser gets in only with a one-time code from Halter, so another website can't read it. The page loads nothing from the internet, HTML in the document shows as text, and the only script is Halter's own, which looks for new versions and sends your comments. An address you click opens as usual. Halter keeps the last 20 versions of each page and at most 200 MB for a project, in `~/.halter/pages`. The model's own files for new pages are there too, so a later session can go on with them.
 
 Only a session in the terminal UI with the `os` sandbox has the tool. A browser that is installed as a snap can't read files in hidden folders such as `~/.halter`, where Halter puts the file that leads the browser to the page. No page opens there, and `ctrl+s` says that no browser came.
 

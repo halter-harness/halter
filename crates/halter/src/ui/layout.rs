@@ -57,6 +57,8 @@ impl Detail {
 pub(crate) enum Heading {
     /// The title of the part of the work that starts with this item.
     Part(usize),
+    /// The row that commands which only looked at the project share, of which this item is the first.
+    Reads(usize),
     /// The step that is this item.
     Step(usize),
 }
@@ -65,7 +67,7 @@ impl Heading {
     /// The index of its item in the conversation.
     pub(crate) fn item(self) -> usize {
         match self {
-            Heading::Part(item) | Heading::Step(item) => item,
+            Heading::Part(item) | Heading::Reads(item) | Heading::Step(item) => item,
         }
     }
 }

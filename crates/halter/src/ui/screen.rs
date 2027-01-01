@@ -28,6 +28,7 @@ use crate::text_log::shown;
 use crate::ui::cache_time::CacheTime;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
+use crate::ui::comment_rows::in_one_line;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
@@ -1642,7 +1643,7 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
             ]));
             break;
         }
-        let first_line = plain(message.text.lines().next().unwrap_or_default());
+        let first_line = in_one_line(&message.text);
         let room = width.saturating_sub(TEXT_START + MARGIN + display_width(when) + 2);
         let text = cut(&first_line, room.max(1));
         let gap =
@@ -2192,7 +2193,7 @@ pub(crate) mod tests {
     use crate::ui::glyphs::Glyphs;
     use crate::ui::item_lines::tests::LAID_OUT;
     use crate::ui::key_names::MAC;
-    use crate::ui::layout::View;
+    use crate::ui::layout::{Heading, View};
     use crate::ui::listed_helpers::tests::a_record_with_helpers;
     use crate::ui::model_page::BesideTheAdvisor;
     use crate::ui::named_files::{Answer, NamedFile};
@@ -2218,6 +2219,7 @@ pub(crate) mod tests {
     use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
+    use halter_core::page_comments::{PageComment, PageComments};
     use halter_core::peak_hours::{PeakHours, TimeOfDay};
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -3834,7 +3836,7 @@ pub(crate) mod tests {
                 seq,
                 "00:01.000",
                 name,
-                &format!("printf {name}"),
+                &format!("make {name}"),
             ));
             state.take_event(call_finished(
                 seq + 1,
@@ -3862,13 +3864,13 @@ pub(crate) mod tests {
         ]);
         let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
         let before = screen(&mut state);
-        click_step(&mut state, (7, row_with(&before, "$ printf alpha")), 0);
-        let (arrow, at) = arrow_at(&before, "printf echo");
+        click_step(&mut state, (7, row_with(&before, "$ make alpha")), 0);
+        let (arrow, at) = arrow_at(&before, "make echo");
         let left = MouseButton::Left;
         state.take_mouse(mouse(MouseEventKind::Down(left), arrow, at), at_ms(510));
         assert!(state.time_passed(at_ms(530)));
         let shifted = screen(&mut state);
-        assert_eq!(row_with(&shifted, "printf bravo"), at, "{shifted}");
+        assert_eq!(row_with(&shifted, "make bravo"), at, "{shifted}");
         state.take_mouse(mouse(MouseEventKind::Up(left), arrow, at), at_ms(540));
         let after = screen(&mut state);
         assert!(after.contains("ALPHA-FIRST"), "{after}");
@@ -3883,13 +3885,13 @@ pub(crate) mod tests {
         let mut state = three_steps();
         let screen = |state: &mut State| text(&drawn(state, 40, 12, "00:04.000"));
         let before = screen(&mut state);
-        let row = row_with(&before, "printf charlie");
+        let row = row_with(&before, "make charlie");
         click_step(&mut state, (7, row), 0);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
         assert!(state.time_passed(at_ms(600)));
         let opened = screen(&mut state);
         assert!(
-            opened.contains("▾ $  printf charlie") && opened.contains("CHARLIE-DETAIL"),
+            opened.contains("▾ $  make charlie") && opened.contains("CHARLIE-DETAIL"),
             "{opened}"
         );
         assert!(!opened.contains("BRAVO-DETAIL"), "{opened}");
@@ -4000,13 +4002,13 @@ pub(crate) mod tests {
         let bravo = state.items.first_row(2).unwrap();
         state.scrolled_to = Some(bravo - 2);
         let start = screen(&mut state);
-        let row = row_with(&start, "$  printf alpha");
+        let row = row_with(&start, "$  make alpha");
         click_step(&mut state, (7, row), 0);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(100));
         let scrolled = screen(&mut state);
         let top = state.top_line();
         assert_eq!(top, bravo + 1);
-        assert!(!scrolled.contains("$  printf alpha"), "{scrolled}");
+        assert!(!scrolled.contains("$  make alpha"), "{scrolled}");
         assert!(state.time_passed(at_ms(600)));
         let reflowed = screen(&mut state);
         assert_eq!(
@@ -4028,9 +4030,9 @@ pub(crate) mod tests {
         let bravo = state.items.first_row(2).unwrap();
         state.scrolled_to = Some(bravo - 2);
         let start = screen(&mut state);
-        click_step(&mut state, arrow_at(&start, "printf bravo"), 0);
+        click_step(&mut state, arrow_at(&start, "make bravo"), 0);
         let open = screen(&mut state);
-        let row = row_with(&open, "▾ $  printf bravo");
+        let row = row_with(&open, "▾ $  make bravo");
         click_step(&mut state, (7, row), 100);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, row), at_ms(200));
         let scrolled = screen(&mut state);
@@ -4055,7 +4057,7 @@ pub(crate) mod tests {
         let bravo = state.items.first_row(2).unwrap();
         state.scrolled_to = Some(bravo - 1);
         let open = screen(&mut state);
-        let at = row_with(&open, "▾ $ printf bravo");
+        let at = row_with(&open, "▾ $ make bravo");
         click_step(&mut state, (7, at), 100);
         state.take_mouse(mouse(MouseEventKind::ScrollDown, 7, at), at_ms(200));
         let scrolled = screen(&mut state);
@@ -4073,7 +4075,7 @@ pub(crate) mod tests {
         let mut state = three_steps();
         let screen = |state: &mut State| text(&drawn(state, 80, 22, "00:04.000"));
         let steps = screen(&mut state);
-        click_step(&mut state, arrow_at(&steps, "printf bravo"), 0);
+        click_step(&mut state, arrow_at(&steps, "make bravo"), 0);
         let one = screen(&mut state);
         assert_eq!(state.view, View::Steps);
         assert!(
@@ -4086,7 +4088,7 @@ pub(crate) mod tests {
             full.contains("BRAVO-DETAIL") && full.contains("CHARLIE-DETAIL"),
             "{full}"
         );
-        click_step(&mut state, arrow_at(&full, "printf bravo"), 100);
+        click_step(&mut state, arrow_at(&full, "make bravo"), 100);
         let two = screen(&mut state);
         assert_eq!(state.view, View::Full);
         assert!(
@@ -4232,6 +4234,21 @@ pub(crate) mod tests {
             state.take_key(key(KeyCode::Enter));
             let opened = drawn(&mut state, width, height, "00:30.000");
             assert_fixture(&format!("row-chosen-open-{width}"), &opened);
+        }
+    }
+
+    #[test]
+    fn commands_that_only_looked_share_a_row_which_opens_to_each_of_them() {
+        for (width, height) in SIZES {
+            let mut state = three_parts_done();
+            state.view = View::Steps;
+            drawn(&mut state, width, height, "00:30.000");
+            state.items.turn(Heading::Reads(2), View::Steps);
+            state.items.turn(Heading::Step(2), View::Steps);
+            drawn(&mut state, width, height, "00:30.000");
+            state.scrolled_to = Some(0);
+            let opened = drawn(&mut state, width, height, "00:30.000");
+            assert_fixture(&format!("reads-open-{width}"), &opened);
         }
     }
 
@@ -7890,6 +7907,34 @@ pub(crate) mod tests {
         for (width, height) in SIZES {
             let buffer = drawn(&mut with_a_page(), width, height, "00:05.000");
             assert_fixture(&format!("page-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn comments_on_a_page_stand_under_what_they_are_on_in_every_size() {
+        let comments = |all: &[(Option<&str>, &str)]| {
+            let comments = all.iter().map(|(quote, words)| PageComment {
+                quote: quote.map(str::to_owned),
+                words: (*words).to_owned(),
+            });
+            PageComments {
+                title: "Three agents".to_owned(),
+                version: 1,
+                comments: comments.collect(),
+            }
+        };
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            let first = comments(&[
+                (Some("After that the gap grew"), "Say which day."),
+                (None, "Put the table before the chart, since I print this."),
+            ]);
+            state.take_event(prompt_started(1, "00:00.000", &first.prompt()));
+            state.take_event(turn_started(2, "00:00.010"));
+            let second = comments(&[(None, "Make it shorter.")]);
+            state.comments_came(&second);
+            let buffer = drawn(&mut state, width, height, "00:01.000");
+            assert_fixture(&format!("page-comments-{width}"), &buffer);
         }
     }
 

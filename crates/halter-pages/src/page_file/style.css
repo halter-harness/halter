@@ -95,16 +95,7 @@ summary { color: var(--soft); font-size: .88em; cursor: pointer; margin-top: .4r
 blockquote { margin: 0 0 1rem; padding: .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
 .footnote-definition { position: relative; padding-left: 1.6rem; font-size: .9em; }
 .footnote-definition-label { position: absolute; left: 0; }
-[data-part="closed"] {
-  position: fixed;
-  inset: auto 0 0;
-  padding: .7rem 1.5rem;
-  border-top: 1px solid var(--line);
-  background: var(--wash);
-  text-align: center;
-}
 @media print {
-  [data-part="closed"] { display: none; }
   /* Browsers leave colours out of a print unless a page asks for them. */
   figure { print-color-adjust: exact; break-inside: avoid; }
   details:not([open]) { display: none; }

@@ -352,7 +352,7 @@ impl Steps {
 fn called(seq: u64, name: &str, input: &serde_json::Value, workspace: &str) -> Step {
     match check(name, input) {
         Checked::Shell { command, .. } => Step {
-            looked_at: looked_at(bare_command(&command, workspace)),
+            looked_at: looked_at(bare_command(&command, workspace), workspace),
             names_the_pages: command.contains(PAGES_VARIABLE),
             command: Some(command.clone()),
             ..Step::new(seq, kind_of(bare_command(&command, workspace)))
@@ -432,6 +432,17 @@ impl Step {
             was_cut_off: false,
             names_the_pages: false,
         }
+    }
+
+    /// Whether its command has done nothing but show or search what the project holds, without a failure,
+    /// as far as its words and the snapshots around it tell. A search that found nothing counts.
+    #[must_use]
+    pub fn only_looked(&self) -> bool {
+        let looked_at = self.looked_at.as_ref();
+        self.ended.is_some()
+            && self.outcome == Outcome::Passed
+            && !self.changed_a_file()
+            && looked_at.is_some_and(|looked_at| !looked_at.is_elsewhere && !looked_at.may_do_more)
     }
 
     /// Whether its command works on the project, as far as its words tell: it does not only look at

@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use crate::called_skill::words_of_a_call;
+use crate::page_comments::{page_comments, words_of_comments};
 use crate::rewind::message::quoted;
 
 /// The name of the tag around the part of a prompt that is not the user's own words.
@@ -81,7 +82,7 @@ pub(crate) fn tag_not_closed_in(name: &str, inside: &str) -> String {
 }
 
 /// The part of a prompt's text that the user wrote. What a user is held to have asked for is
-/// looked for here, since an attached file or a skill can hold anybody's words.
+/// looked for here, since an attached file, a skill or a page can hold anybody's words.
 ///
 /// A user who writes text of the same form themselves loses the words after it, never the
 /// reverse.
@@ -90,6 +91,7 @@ pub fn own_words(text: &str) -> &str {
     split_at_attached(text)
         .map(|(words, _)| words)
         .or_else(|| words_of_a_call(text))
+        .or_else(|| words_of_comments(text))
         .unwrap_or(text)
 }
 
@@ -117,9 +119,13 @@ pub fn without_called_skill(text: &str) -> &str {
 /// The user's words of a prompt for them to change and send again, without what was attached.
 ///
 /// Each number that named a file says that the file is gone. A bare `[1]` would name nothing, or
-/// a file that came with another prompt.
+/// a file that came with another prompt. A comment on a page says that it was one, without the text
+/// of the page.
 #[must_use]
 pub fn words_to_send_again(text: &str) -> String {
+    if let Some(comments) = page_comments(text) {
+        return comments.words_alone();
+    }
     let attached = attached_list(text).len();
     (1..=attached).fold(own_words(text).to_owned(), |words, number| {
         words.replace(

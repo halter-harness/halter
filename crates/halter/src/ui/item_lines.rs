@@ -13,11 +13,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
+use crate::ui::comment_rows::{Writer, prompt_rows};
 use crate::ui::end_block::end_block;
 use crate::ui::failure_reason::failure_reason;
-use crate::ui::item_shape::{Gap, Shape};
+use crate::ui::item_shape::{Gap, Shape, ShownReadsRow, StepPlace};
 use crate::ui::layout::{Detail, Heading, Layout, Spacing};
 use crate::ui::part_title::title_row;
+use crate::ui::read_rows::{COMMAND_INSET, command_row_in_reads, further_in, reads_row};
 use crate::ui::reply_text::reply_rows;
 use crate::ui::state::{
     Activity, CHECK_START, Item, SentFile, StepEnd, newest_picture, seconds_between,
@@ -149,21 +151,53 @@ pub(crate) fn item_rows(
         rows.lines
             .push(title_row(title.part, look.width, &look.theme));
     }
+    if let Some(reads) = &shape.reads {
+        let gap = reads.gap.rows(&look.theme);
+        if shape.title.is_none() {
+            rows.above = gap.len();
+        }
+        rows.lines.extend(gap);
+        rows.add_step(row_of_reads(index, reads, shape, look), shape, &look.theme);
+    }
     if !shape.is_shown {
         return rows;
     }
     let gap = shape.gap.rows(&look.theme);
-    if shape.title.is_none() {
+    if shape.title.is_none() && shape.reads.is_none() {
         rows.above = gap.len();
     }
     rows.lines.extend(gap);
     let own = own_rows(item, index, shape, is_newest_to_open, unended, look);
-    rows.add(if shape.is_inset {
-        own.set_in(&look.theme)
-    } else {
-        own
-    });
+    rows.add_step(own, shape, &look.theme);
     rows
+}
+
+/// The columns that a step in this `shape` has, with those on its left and its right.
+fn step_width(shape: &Shape<'_>, look: &ItemLook) -> usize {
+    if shape.is_inset {
+        look.width - INSET
+    } else {
+        look.width
+    }
+}
+
+/// The row that the item at `index` shares with the commands after it.
+fn row_of_reads(
+    index: usize,
+    reads: &ShownReadsRow<'_>,
+    shape: &Shape<'_>,
+    look: &ItemLook,
+) -> ItemRows {
+    ItemRows {
+        lines: vec![reads_row(reads.reads, step_width(shape, look), &look.theme)],
+        headings: vec![ShownHeading {
+            row: 0,
+            column: ARROW_COLUMN,
+            opens: Heading::Reads(index),
+            detail: reads.detail,
+        }],
+        ..ItemRows::default()
+    }
 }
 
 /// The column of the arrow beside a title, and beside a step that no title holds.
@@ -173,6 +207,15 @@ pub(crate) const ARROW_COLUMN: u16 = 1;
 pub(crate) const INSET: usize = 4;
 
 impl ItemRows {
+    /// Puts the rows of a `step` in this `shape` below these.
+    fn add_step(&mut self, step: ItemRows, shape: &Shape<'_>, theme: &Theme) {
+        self.add(if shape.is_inset {
+            step.set_in(theme)
+        } else {
+            step
+        });
+    }
+
     /// Puts the rows of `more` below these.
     fn add(&mut self, more: ItemRows) {
         let below = self.lines.len();
@@ -205,14 +248,23 @@ impl ItemRows {
             *column += INSET;
         }
         for heading in &mut self.headings {
-            heading.column = INSET_ARROW_COLUMN;
+            heading.column = match heading.column {
+                ARROW_COLUMN => INSET_ARROW_COLUMN,
+                _ => INSET_READ_ARROW_COLUMN,
+            };
         }
         self
     }
 }
 
+/// The column of the arrow beside a command that shares a row with others, where no title is above it.
+const READ_ARROW_COLUMN: u16 = 6;
+
 /// The column of the arrow beside a step that stands further in than a title.
 const INSET_ARROW_COLUMN: u16 = 6;
+
+/// The column of the arrow beside a command that shares a row with others, under a title.
+const INSET_READ_ARROW_COLUMN: u16 = 10;
 
 /// `line`, which starts with the margin, a mark or the rail and two spaces, moved further in with the
 /// rail in the place where its mark was.
@@ -242,15 +294,9 @@ fn own_rows(
     look: &ItemLook,
 ) -> ItemRows {
     let ItemLook {
-        width: whole_width,
-        layout,
-        ref theme,
+        layout, ref theme, ..
     } = *look;
-    let width = if shape.is_inset {
-        whole_width - INSET
-    } else {
-        whole_width
-    };
+    let width = step_width(shape, look);
     let mut copies = Vec::new();
     if let Some((text, what, row)) = copy_of(item, layout) {
         copies.push(Copyable {
@@ -283,7 +329,10 @@ fn own_rows(
     let heading = match item {
         Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => Some(ShownHeading {
             row: 0,
-            column: ARROW_COLUMN,
+            column: match shape.place {
+                StepPlace::OnItsOwn => ARROW_COLUMN,
+                StepPlace::UnderReads => READ_ARROW_COLUMN,
+            },
             opens: Heading::Step(index),
             detail: shape.detail,
         }),
@@ -452,6 +501,9 @@ fn step_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    if shape.place == StepPlace::UnderReads {
+        return lines_in_reads(item, shape.detail, width, theme);
+    }
     let row = match item {
         Item::Command {
             mark,
@@ -487,6 +539,20 @@ fn step_lines(
     let mut lines = vec![row];
     lines.extend(below);
     lines
+}
+
+/// The row of a command that shares one with others, and its output when it is open.
+fn lines_in_reads(item: &Item, detail: Detail, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let Item::Command { label, end, .. } = item else {
+        return Vec::new();
+    };
+    let row = command_row_in_reads(label, end.as_ref(), width, theme);
+    let below = match detail {
+        Detail::Open => below_an_open_step(item, &row, width.saturating_sub(COMMAND_INSET), theme),
+        Detail::Closed => Vec::new(),
+    };
+    let below = below.into_iter().map(further_in);
+    [row].into_iter().chain(below).collect()
 }
 
 /// What stays in sight below the row of a step that is closed: the newest output of a command that runs,
@@ -600,14 +666,14 @@ fn band(
 ) -> Vec<Line<'static>> {
     let padding = usize::from(spacing.padding());
     let mut lines = vec![band_row(String::new(), width, theme); padding];
-    lines.extend(
-        wrap(&plain(text), band_words_width(width))
-            .into_iter()
-            .map(|words| band_row(words, width, theme)),
-    );
+    let quiet = Style::new().fg(theme.quiet);
+    let rows = prompt_rows(text, band_words_width(width)).into_iter();
+    lines.extend(rows.map(|(writer, words)| match writer {
+        Writer::User => band_row(words, width, theme),
+        Writer::Other => styled_band_row(words, quiet, width, theme),
+    }));
     if !files.is_empty() {
         lines.extend(vec![band_row(String::new(), width, theme); padding]);
-        let quiet = Style::new().fg(theme.quiet);
         lines.extend(
             sent_rows(files, band_words_width(width))
                 .into_iter()
@@ -978,6 +1044,8 @@ pub(crate) mod tests {
     fn a_window_with_no_column_beside_the_text_has_no_copy_icon() {
         let shape = Shape {
             title: None,
+            reads: None,
+            place: StepPlace::OnItsOwn,
             is_shown: true,
             gap: Gap::None,
             is_inset: false,
