@@ -23,6 +23,7 @@ use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::{Credit, PromptFacts};
+use crate::page_store::PAGES_VARIABLE;
 use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerWorkspace};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
@@ -224,6 +225,10 @@ impl SessionSandbox {
             let variable = (SKILLS_VARIABLE.into(), resolved(skills).into_os_string());
             environment.passed.push(variable);
         }
+        if let Some(pages) = &rules.pages {
+            let variable = (PAGES_VARIABLE.into(), pages.clone().into_os_string());
+            environment.passed.push(variable);
+        }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
         let file_reader = FileReader::sandboxed(program.clone());
@@ -400,6 +405,11 @@ impl SessionSandbox {
     /// it starts.
     pub fn has_a_place_for_skills(&self) -> bool {
         self.passed_value(SKILLS_VARIABLE).is_some()
+    }
+
+    /// The folder where commands write the files of pages, when the session shows any.
+    pub fn pages_folder(&self) -> Option<&Path> {
+        self.rules.pages.as_deref()
     }
 
     /// Whether commands are kept from reading `path`.
@@ -628,11 +638,14 @@ impl SessionSandbox {
         let own = session.join(helper_folder(helper));
         let mut sandbox = self.clone();
         sandbox.grants = Grants::default();
+        // Only the session shows pages.
+        sandbox = sandbox.holding_back(&[PAGES_VARIABLE.to_owned()]);
         (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
             (self.rules.for_job(), SharedLook::default())
         } else {
             (self.rules.read_only(), self.explorers_git_look.clone())
         };
+        sandbox.rules.pages = None;
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
         readable.push(own.join(OUTPUTS_FOLDER));
@@ -645,7 +658,7 @@ impl SessionSandbox {
             Launcher::Seatbelt(seatbelt) => {
                 let (proxy, port) = self.proxy.another_on_port()?;
                 sandbox.proxy = Arc::new(proxy);
-                sandbox.environment = self.environment.clone().through_proxy(port);
+                sandbox.environment = sandbox.environment.through_proxy(port);
                 let network = Network {
                     proxy_port: Some(port),
                     loopback: self.loopback == LoopbackPorts::Open,
@@ -1045,6 +1058,7 @@ mod tests {
 
     fn paths() -> SessionPaths {
         SessionPaths {
+            pages: None,
             workspace: PathBuf::from("/no-such-root/work"),
             temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
             cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),

@@ -129,6 +129,7 @@ impl Scratch {
 
     fn sandbox_with(&self, access: WorkspaceAccess) -> SessionSandbox {
         let paths = SessionPaths {
+            pages: None,
             workspace: self.path("workspace"),
             temp: self.path("halter/temp"),
             cache: self.path("halter/cache"),

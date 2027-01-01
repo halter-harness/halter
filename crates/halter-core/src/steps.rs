@@ -9,6 +9,7 @@ use crate::command_walk::walk_command;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_result::job_output;
+use crate::looked_at::{LookedAt, looked_at};
 use crate::tool_call::{Checked, check};
 use crate::work_check::{WorkCheck, WorkChecks, work_checks};
 use crate::wrapper_command::program_name;
@@ -27,6 +28,8 @@ pub struct Step {
     pub command: Option<String>,
     /// How that went, or none when it did not run to its end.
     pub result: Option<CommandResult>,
+    /// What its command looks at, or none when it can do more than show something.
+    pub looked_at: Option<LookedAt>,
     pub(crate) kind: StepKind,
     pub(crate) outcome: Outcome,
     /// The path that it gave the edit tool, while that runs and once it wrote the file.
@@ -34,6 +37,8 @@ pub struct Step {
     pub(crate) around: Around,
     /// Whether `git stash` had put work away while it ran, so that it says nothing of the work.
     pub(crate) work_was_away: bool,
+    /// Whether it was stopped part way, so that nobody knows how far it came.
+    pub(crate) was_cut_off: bool,
 }
 
 /// What a step does for the work.
@@ -74,14 +79,14 @@ pub(crate) enum Around {
     Missing,
 }
 
-/// The steps of one prompt, read from the record as it grows.
+/// The steps of one prompt, read from the lines of the branch that the session is on, as they grow.
 ///
-/// They are the same whether the record is read at once or line by line.
+/// They are the same whether the lines are read at once or one by one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Steps {
     done: Vec<Step>,
     workspace: String,
-    /// How many lines of the record have been read.
+    /// How many lines have been read.
     read: usize,
     /// Whether a later prompt has begun.
     is_over: bool,
@@ -105,11 +110,11 @@ struct Job {
 }
 
 impl Steps {
-    /// The steps of the prompt whose first line is the one at `prompt_started` in `record`, the whole
-    /// record so far.
+    /// The steps of the prompt whose first line is the one at `prompt_started` in `path`, which is the
+    /// [`active_path`](crate::active_path::active_path) of the record so far.
     #[must_use]
-    pub fn of_prompt(record: &[Line], prompt_started: usize) -> Steps {
-        let workspace = record.first().map_or("", |line| match &line.entry {
+    pub fn of_prompt(path: &[&Line], prompt_started: usize) -> Steps {
+        let workspace = path.first().map_or("", |line| match &line.entry {
             Entry::SessionStarted(manifest) => manifest.workspace.as_str(),
             _ => "",
         });
@@ -123,16 +128,17 @@ impl Steps {
             open_check: None,
             work_is_away: false,
         };
-        steps.read_on(record);
+        steps.read_on(path);
         steps
     }
 
-    /// Reads the lines that `record` has gained since it was last read. Those of a later prompt add no
-    /// step, and only the end of a background job of this one still changes something.
-    pub fn read_on(&mut self, record: &[Line]) {
-        while let Some(line) = record.get(self.read) {
+    /// Reads the lines that `path` has gained since it was last read. Those of a later prompt add no
+    /// step, and only the end of a background job of this one still changes something. After a rewind
+    /// the path is another one, and its steps are to be read anew.
+    pub fn read_on(&mut self, path: &[&Line]) {
+        while let Some(line) = path.get(self.read) {
             self.read += 1;
-            self.take(line, &record[..self.read]);
+            self.take(line, &path[..self.read]);
         }
     }
 
@@ -153,7 +159,14 @@ impl Steps {
         Some(bare_command(command, &self.workspace))
     }
 
-    fn take(&mut self, line: &Line, so_far: &[Line]) {
+    /// Whether `step` only put the work away with `git stash` or brought it back, which changes files and
+    /// leaves the work as it was.
+    pub(crate) fn only_moved_the_work(&self, step: &Step) -> bool {
+        let moves = |command: &String| !stashes(command, &self.workspace).is_empty();
+        step.work_was_away && step.command.as_ref().is_some_and(moves)
+    }
+
+    fn take(&mut self, line: &Line, so_far: &[&Line]) {
         if let Entry::ToolCallFinished { output, .. } = &line.entry {
             self.read_what_a_job_printed(output, so_far);
         }
@@ -202,9 +215,7 @@ impl Steps {
                 // What a later process found can be the doing of anyone meanwhile.
                 let after = workspace_after.as_deref().filter(|_| !closed_late);
                 step.around.end(after);
-                if *status != ToolStatus::Completed {
-                    step.edited = None;
-                }
+                step.ended_with(*status);
                 // The end of a job is a line of its own.
                 if !starts_a_job {
                     step.command_ended(*status, *exit_code, output);
@@ -273,7 +284,7 @@ impl Steps {
     }
 
     /// Notes how the job with the number `job` ended, when a step of this prompt started it.
-    fn job_ended(&mut self, job: u32, ending: &JobEnding, so_far: &[Line]) {
+    fn job_ended(&mut self, job: u32, ending: &JobEnding, so_far: &[&Line]) {
         let Some(ended) = self.jobs.get_mut(&job) else {
             return;
         };
@@ -284,7 +295,7 @@ impl Steps {
         } = ending
         {
             ended.exit_code = Some(*exit_code);
-            step.job_exited(*exit_code, job_output(so_far, job));
+            step.job_exited(*exit_code, job_output(so_far.iter().copied(), job));
         } else {
             step.outcome = without_an_exit_code(ending);
         }
@@ -292,7 +303,7 @@ impl Steps {
 
     /// Judges a job that has ended again when `output`, the newest result in `so_far`, shows more of
     /// what it printed. The call that waits for a job ends after the job does.
-    fn read_what_a_job_printed(&mut self, output: &str, so_far: &[Line]) {
+    fn read_what_a_job_printed(&mut self, output: &str, so_far: &[&Line]) {
         let number = output.strip_prefix("Job ").and_then(|rest| {
             let (number, _) = rest.split_once(" (")?;
             number.parse::<u32>().ok()
@@ -301,7 +312,7 @@ impl Steps {
             return;
         };
         if let Some(exit_code) = job.exit_code {
-            self.done[job.step].job_exited(exit_code, job_output(so_far, *number));
+            self.done[job.step].job_exited(exit_code, job_output(so_far.iter().copied(), *number));
         }
     }
 
@@ -330,6 +341,7 @@ impl Steps {
 fn called(seq: u64, name: &str, input: &serde_json::Value, workspace: &str) -> Step {
     match check(name, input) {
         Checked::Shell { command, .. } => Step {
+            looked_at: looked_at(bare_command(&command, workspace)),
             command: Some(command.clone()),
             ..Step::new(seq, kind_of(bare_command(&command, workspace)))
         },
@@ -398,12 +410,50 @@ impl Step {
             ended: None,
             command: None,
             result: None,
+            looked_at: None,
             kind,
             outcome: Outcome::NotKnown,
             edited: None,
             around: Around::NotNeeded,
             work_was_away: false,
+            was_cut_off: false,
         }
+    }
+
+    /// Whether its command works on the project, as far as its words tell: it does not only look at
+    /// something, and tries nothing out. Of the edits only those count that were cut off, since the
+    /// others say themselves what they changed.
+    #[must_use]
+    pub fn may_change_files(&self) -> bool {
+        match self.kind {
+            StepKind::Edits => self.was_cut_off,
+            StepKind::Works => self.command.is_some() && self.looked_at.is_none(),
+            StepKind::Checks(_) | StepKind::AboutAJob => false,
+        }
+    }
+
+    /// Whether it changed a file, or was cut off and nobody can tell. What checks leave behind does not
+    /// count.
+    pub(crate) fn changed_a_file(&self) -> bool {
+        let made_its_edit = self.ended.is_some() && self.edited.is_some();
+        match (&self.kind, &self.around) {
+            (StepKind::Edits | StepKind::Works, Around::Both(around)) => {
+                made_its_edit || around.before != around.after
+            }
+            (StepKind::Edits | StepKind::Works, Around::Missing) => {
+                made_its_edit || (self.was_cut_off && self.looked_at.is_none())
+            }
+            (StepKind::Edits | StepKind::Works, Around::NotNeeded | Around::Before(_)) => {
+                made_its_edit
+            }
+            (StepKind::Checks(_) | StepKind::AboutAJob, _) => false,
+        }
+    }
+
+    /// Whether it is a search that found nothing, which ends with the exit code of a failure.
+    pub(crate) fn found_nothing(&self) -> bool {
+        let verdict = self.result.map(|result| result.verdict);
+        self.outcome == Outcome::Passed && verdict == Some(CommandVerdict::Failed)
     }
 
     /// The programs in it that try out the work.
@@ -452,6 +502,14 @@ impl Step {
     /// Whether it proves that tests passed.
     pub(crate) fn passed_tests(&self) -> bool {
         self.outcome == Outcome::Passed && self.result.is_some_and(|result| result.tests.is_some())
+    }
+
+    /// Notes whether its call came to its end.
+    fn ended_with(&mut self, status: ToolStatus) {
+        self.was_cut_off = matches!(status, ToolStatus::Cancelled | ToolStatus::Unknown);
+        if status != ToolStatus::Completed {
+            self.edited = None;
+        }
     }
 
     /// Notes how the step's command went, if it has one.

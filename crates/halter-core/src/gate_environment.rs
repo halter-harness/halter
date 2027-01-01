@@ -53,6 +53,7 @@ mod tests {
     /// `PGHOST` and `DATABASE_URL`.
     fn sandbox_passing_pghost() -> SessionSandbox {
         let paths = SessionPaths {
+            pages: None,
             workspace: PathBuf::from("/no-such-root/work"),
             temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
             cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),

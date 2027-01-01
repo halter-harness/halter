@@ -210,6 +210,39 @@ async fn an_explorer_can_change_nothing_in_the_workspace() {
 }
 
 #[tokio::test]
+async fn a_helper_has_no_folder_for_pages_and_its_session_has_one() {
+    while_it_goes_on(async {
+        for role in [HelperRole::Explorer, HelperRole::Inspector] {
+            let scratch = Scratch::new();
+            let folder = scratch.0.join("halter/pages/work/files");
+            let write = |name: &str| {
+                let file = folder.join(name);
+                format!(
+                    "echo \"[$HALTER_PAGES]\"; echo x 2>&1 > '{}'",
+                    file.display()
+                )
+            };
+            let setup = with_role(
+                role,
+                scratch.setup(Policy::default()),
+                vec![runs("h1", &write("helper.md")), done()],
+            );
+
+            let script = vec![runs("call_1", &write("own.md")), asks("call_2"), done()];
+            run(setup, script, 0).await;
+
+            let own = &results(scratch.lines())[0].output;
+            assert!(own.contains(&format!("[{}]", folder.display())), "{own}");
+            let helper = &helper_results(&scratch)[0].output;
+            assert!(helper.contains("[]\n"), "{role:?}: {helper}");
+            assert!(folder.join("own.md").is_file());
+            assert!(!folder.join("helper.md").exists(), "{role:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn no_command_gets_the_key_of_a_helpers_model_that_the_policy_passes_on() {
     Box::pin(while_it_goes_on(async {
         // Cargo sets this one for each test.

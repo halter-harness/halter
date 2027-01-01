@@ -55,6 +55,7 @@ use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::part_changes::PartChanges;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
@@ -112,7 +113,7 @@ use crate::ui::item_lines::{ItemLook, plain, token_count};
 use crate::ui::items::{Items, RowsInSight};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
-use crate::ui::layout::{Spacing, View};
+use crate::ui::layout::{Detail, Heading, Spacing, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
@@ -125,6 +126,7 @@ use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
+use crate::ui::run_parts::{FilesOfPart, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Bell, Setting, Settings};
 use crate::ui::settings_page::{
@@ -194,6 +196,8 @@ pub(crate) enum Item {
         input: String,
         /// Why it didn't run.
         reason: String,
+        /// How the record says it ended.
+        status: ToolStatus,
     },
     /// Something Halter itself has to say, such as a failed model call.
     Notice {
@@ -356,6 +360,8 @@ pub(crate) enum Action {
     },
     /// Open this picture in the user's viewer.
     OpenPicture(SavedPicture),
+    /// Read which files a part of the work changed.
+    ReadPart(FilesOfPart),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -562,17 +568,16 @@ pub(crate) struct PictureRow {
     pub(crate) picture: SavedPicture,
 }
 
-/// A step heading on the screen, with the item it opens or closes.
+/// A row on the screen that a click opens or closes, as a title and a step have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StepRow {
-    /// The heading's row in the terminal window.
+pub(crate) struct HeadingRow {
+    /// The row in the terminal window.
     pub(crate) row: u16,
-    /// The item's index in the conversation.
-    pub(crate) item: usize,
+    /// The column of its arrow.
+    pub(crate) column: u16,
+    /// What it opens.
+    pub(crate) opens: Heading,
 }
-
-/// The left gutter column used for the disclosure arrow.
-pub(crate) const DISCLOSURE_COLUMN: u16 = 1;
 
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
 /// says. One that doesn't report it is taken to have it.
@@ -836,10 +841,10 @@ pub(crate) struct State {
     // The picture that was clicked and when, until a second click can no longer follow.
     clicked_picture: Option<(SavedPicture, Timestamp)>,
     // Each heading waits for a possible double-click to select its text.
-    clicked_steps: VecDeque<(usize, Timestamp)>,
-    // The screen rows that open steps, as last drawn.
-    step_rows: Vec<StepRow>,
-    // An item's index and the signed offset from its heading to the viewport top after reflow.
+    clicked_headings: VecDeque<(Heading, Timestamp)>,
+    // The screen rows that open something, as last drawn.
+    heading_rows: Vec<HeadingRow>,
+    // An item's index and the signed offset from its first row to the viewport top after reflow.
     keep_step_in_sight: Option<(usize, isize)>,
     // The screen rows of each picture at the last draw.
     picture_rows: Vec<PictureRow>,
@@ -848,6 +853,8 @@ pub(crate) struct State {
     // Each line of the record that the conversation shows, by its `seq`, with the newest item once it
     // was shown.
     newest_items: Vec<(u64, usize)>,
+    // The parts of the work, as the lines of the record make them.
+    run_parts: RunParts,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
     copy_rows: Vec<CopyRow>,
     /// The text the user selected with the mouse, shown highlighted until the next key, click
@@ -856,7 +863,7 @@ pub(crate) struct State {
     // Whether the left button went down off a copy icon and is still down, so a drag selects.
     dragging: bool,
     // The last left press, with when it came and how many came at that spot in quick turn.
-    last_press: Option<(Spot, Timestamp, u8, Option<usize>)>,
+    last_press: Option<(Spot, Timestamp, u8, Option<Heading>)>,
     // The screen's text at the last draw, which a selection is read from.
     screen_text: ScreenText,
     // The conversation's top line and the screen's size at the last draw, which a selection
@@ -1062,12 +1069,13 @@ impl State {
             asked: VecDeque::new(),
             now: Timestamp::UNIX_EPOCH,
             clicked_picture: None,
-            clicked_steps: VecDeque::new(),
-            step_rows: Vec::new(),
+            clicked_headings: VecDeque::new(),
+            heading_rows: Vec::new(),
             keep_step_in_sight: None,
             picture_rows: Vec::new(),
             has_viewer: false,
             newest_items: Vec::new(),
+            run_parts: RunParts::default(),
             copy_rows: Vec::new(),
             selection: None,
             dragging: false,
@@ -1297,6 +1305,31 @@ impl State {
             self.activity = Activity::CutOff;
             self.model_wait = None;
         }
+        self.run_parts = RunParts::default();
+        self.run_parts.read_on(&path);
+        self.arrange_parts();
+    }
+
+    /// Puts the items into the parts of the work they belong to.
+    fn arrange_parts(&mut self) {
+        let item_of = |seq: u64| {
+            let found = self
+                .newest_items
+                .binary_search_by_key(&seq, |(line, _)| *line);
+            found.ok().map(|at| self.newest_items[at].1)
+        };
+        let work = self.run_parts.shown(&self.items, item_of, self.runs());
+        self.items.set_work(work);
+    }
+
+    /// Takes in which files a part of the work changed, or none when nobody can tell.
+    pub(crate) fn part_read(
+        &mut self,
+        of: &FilesOfPart,
+        read: &Result<Option<PartChanges>, CheckpointFailure>,
+    ) {
+        self.run_parts.files_read(of, read);
+        self.arrange_parts();
     }
 
     /// The prompt that `path` ends in the middle of, waiting on `question` if that is open. The
@@ -1465,7 +1498,9 @@ impl State {
                 | Entry::SessionResumed { .. }
         );
         lines.push(line);
+        self.run_parts.read_on(&active_path(&lines));
         self.lines = lines;
+        self.arrange_parts();
         if changes_what_runs {
             self.count_what_runs();
         }
@@ -1520,7 +1555,7 @@ impl State {
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
         self.is_compacted = false;
         self.items.clear();
-        self.hide_step_rows();
+        self.hide_heading_rows();
         self.keep_step_in_sight = None;
         self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
@@ -2163,6 +2198,7 @@ impl State {
                 name: call.map_or_default(|call| call.name.clone()),
                 input: call.map_or_default(|call| call.input.clone()),
                 reason: ended.output,
+                status: ended.status,
             },
         };
         self.items.push(item);
@@ -2403,6 +2439,9 @@ impl State {
         let shown = after.checked_sub(1).map(|index| self.newest_items[index]);
         self.page = None;
         self.keep_at_top = shown.map(|(_, item)| item);
+        if let Some((_, item)) = shown {
+            self.items.open_part_around(item, self.view);
+        }
         if shown.is_none_or(|(line, _)| line != seq) {
             self.note = Some(
                 "A rewind took this out of the conversation. It stood after what is at the top now."
@@ -3795,6 +3834,9 @@ impl State {
         {
             return Some(Action::Compact(asked.keep.clone()));
         }
+        if let Some(files) = self.run_parts.files_to_read() {
+            return Some(Action::ReadPart(files));
+        }
         if self.leaving || !self.can_open_again() {
             return None;
         }
@@ -4004,7 +4046,7 @@ impl State {
     fn change_view(&mut self, view: View) {
         self.view = view;
         self.items.reset_turns();
-        self.clicked_steps.clear();
+        self.clicked_headings.clear();
         self.keep_step_in_sight = None;
         self.keep_at_top = self.scrolled_to.map(|top| self.items.item_at(top));
     }
@@ -4017,13 +4059,14 @@ impl State {
     /// A left press at `spot` at `now`: on a copy icon it copies, and elsewhere it starts a
     /// selection, or picks the word or the row when it is the second or third in quick turn.
     fn press(&mut self, spot: Spot, now: Timestamp) {
-        let step = self.step_at(spot.row).map(|step| step.item);
-        let arrow = spot.column == DISCLOSURE_COLUMN && step.is_some();
+        let below = self.heading_at(spot.row);
+        let heading = below.map(|heading| heading.opens);
+        let arrow = below.is_some_and(|heading| heading.column == spot.column);
         let presses = match self.last_press {
-            Some((at, then, presses, earlier_step))
+            Some((at, then, presses, earlier))
                 if !arrow
                     && at == spot
-                    && step == earlier_step
+                    && heading == earlier
                     && now.duration_since(then) <= QUICK_TURN
                     && then <= now =>
             {
@@ -4031,12 +4074,13 @@ impl State {
             }
             _ => 1,
         };
-        self.last_press = Some((spot, now, presses, step));
-        // A second press at the same word selects it instead of opening the step under it.
+        self.last_press = Some((spot, now, presses, heading));
+        // A second press at the same word selects it instead of opening what stands there.
         if (arrow || presses > 1)
-            && let Some(item) = step
+            && let Some(heading) = heading
         {
-            self.clicked_steps.retain(|(clicked, _)| *clicked != item);
+            self.clicked_headings
+                .retain(|(clicked, _)| *clicked != heading);
         }
         self.clicked_picture = None;
         self.dragging = false;
@@ -4232,82 +4276,85 @@ impl State {
         self.picture_rows = picture_rows;
     }
 
-    /// Takes in the screen rows where a click opens a step.
-    pub(crate) fn set_step_rows(&mut self, rows: Vec<StepRow>) {
+    /// Takes in the screen rows where a click opens something.
+    pub(crate) fn set_heading_rows(&mut self, rows: Vec<HeadingRow>) {
         if self.dragging
             && let Some((spot, _, _, pressed)) = self.last_press
             && pressed
                 != rows
                     .iter()
-                    .find(|step| step.row == spot.row)
-                    .map(|step| step.item)
+                    .find(|heading| heading.row == spot.row)
+                    .map(|heading| heading.opens)
         {
             // A reflow may have put a different step underneath the pointer since mouse-down.
             self.dragging = false;
             self.selection = None;
             self.last_press = None;
         }
-        self.step_rows = rows;
+        self.heading_rows = rows;
     }
 
     /// Removes targets when the conversation is hidden for a page or rewind.
-    pub(crate) fn hide_step_rows(&mut self) {
-        self.set_step_rows(Vec::new());
-        self.clicked_steps.clear();
+    pub(crate) fn hide_heading_rows(&mut self) {
+        self.set_heading_rows(Vec::new());
+        self.clicked_headings.clear();
     }
 
-    fn step_at(&self, row: u16) -> Option<StepRow> {
-        self.step_rows.iter().find(|step| step.row == row).copied()
+    fn heading_at(&self, row: u16) -> Option<HeadingRow> {
+        let mut headings = self.heading_rows.iter();
+        headings.find(|heading| heading.row == row).copied()
     }
 
     /// The disclosure arrow acts immediately. Clicking the heading waits to see if the user
     /// wants to select a word. On a picture step, the rest of the row still opens the viewer.
     fn click_at(&mut self, spot: Spot, now: Timestamp) {
-        let step = self.step_at(spot.row);
-        if spot.column == DISCLOSURE_COLUMN
-            && let Some(step) = step
-        {
-            self.turn_step(step.item);
+        let heading = self.heading_at(spot.row);
+        if let Some(heading) = heading.filter(|heading| heading.column == spot.column) {
+            self.turn(heading.opens);
             return;
         }
         if self.has_viewer
             && let Some(shown) = self.picture_rows.iter().find(|shown| shown.row == spot.row)
         {
             self.clicked_picture = Some((shown.picture.clone(), now));
-        } else if let Some(step) = step {
-            self.clicked_steps.push_back((step.item, now));
+        } else if let Some(heading) = heading {
+            self.clicked_headings.push_back((heading.opens, now));
         }
     }
 
-    fn turn_step(&mut self, item: usize) {
-        let Some(first) = self.items.first_row(item) else {
+    /// Opens or closes what `heading` stands over, and keeps the heading where it is on the screen.
+    fn turn(&mut self, heading: Heading) {
+        let item = heading.item();
+        let (Some(row), Some(first)) = (self.items.row_of(heading), self.items.first_row(item))
+        else {
             return;
         };
         let top = self.top_line();
-        let view = self.items.turn(item, self.view);
-        // A deferred heading click still opens the step if the reader scrolls away first.
+        let anchor = self.items.containing_row(top);
+        let within = self.items.first_row(anchor).map_or(0, |first| {
+            top.cast_signed().saturating_sub(first.cast_signed())
+        });
+        let detail = self.items.turn(heading, self.view);
+        // A deferred click still opens it if the reader scrolls away first.
         // Do not pull the window back to it, or shift the text the reader just scrolled to.
-        if first < top {
+        if row < top {
             if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
-                let anchor = self.items.containing_row(top);
-                let within = self.items.first_row(anchor).map_or(0, |first| {
-                    top.cast_signed().saturating_sub(first.cast_signed())
-                });
                 self.keep_step_in_sight = Some((anchor, within));
             }
             return;
         }
-        let offset = first - top;
+        let offset = row - top;
         if offset >= self.last_view.rows {
             return;
         }
-        let offset = if view == View::Full {
-            // Leave at least one row of detail on screen even when opening the last step.
+        let offset = if detail == Detail::Open {
+            // Leave at least one row of detail on screen even when opening the last one.
             offset.min(self.last_view.rows.saturating_sub(3))
         } else {
             offset
         };
-        self.keep_step_in_sight = Some((item, offset.cast_signed().saturating_neg()));
+        let below_first = (row - first).cast_signed();
+        self.keep_step_in_sight = Some((item, below_first - offset.cast_signed()));
     }
 
     /// Takes in what time has passed and handles a single click after its selection window.
@@ -4316,12 +4363,12 @@ impl State {
         let is_over = |then: Timestamp| now.duration_since(then) > QUICK_TURN || now < then;
         let mut changed = false;
         while self
-            .clicked_steps
+            .clicked_headings
             .front()
             .is_some_and(|(_, then)| is_over(*then))
         {
-            if let Some((item, _)) = self.clicked_steps.pop_front() {
-                self.turn_step(item);
+            if let Some((heading, _)) = self.clicked_headings.pop_front() {
+                self.turn(heading);
                 changed = true;
             }
         }
@@ -5873,6 +5920,7 @@ mod tests {
     /// A session with four long commands, which shows ten rows.
     fn four_long_commands() -> State {
         let mut state = State::new();
+        state.view = View::Steps;
         for event in crate::ui::sample::session_of(4) {
             state.take_event(event);
         }
@@ -5933,7 +5981,7 @@ mod tests {
         // The prompt, a reply, a command and a reply come before it.
         let second_command = 4;
         let start = state.items.first_row(second_command).unwrap();
-        state.scrolled_to = Some(start + 2);
+        state.scrolled_to = Some(start);
 
         state.take_key(control('o'));
         show_ten_rows(&mut state);
@@ -6117,7 +6165,7 @@ mod tests {
                 Some(10),
             );
             state.take_event(ended);
-            for view in [View::Outline, View::Folded, View::Full] {
+            for view in [View::Steps, View::Full] {
                 let layout = Layout {
                     view,
                     spacing: Spacing::Compact,
@@ -6129,7 +6177,7 @@ mod tests {
                 assert_eq!(copied.text, "tracker look {\"issue\":12}");
                 let shown: Vec<_> = shown.lines.iter().map(ToString::to_string).collect();
                 let shown = shown.join("\n");
-                assert!(shown.contains("◇  tracker look {\"issue\":12}"), "{shown}");
+                assert!(shown.contains("◇ tracker look {\"issue\":1"), "{shown}");
                 assert!(shown.contains(result), "{shown}");
             }
         }
@@ -6295,6 +6343,7 @@ mod tests {
                 name: "read_file".to_owned(),
                 input: r#"{"path":"a.txt"}"#.to_owned(),
                 reason: "there is no tool called read_file".to_owned(),
+                status: ToolStatus::Rejected,
             })
         );
     }
@@ -7016,7 +7065,7 @@ mod tests {
             assert_eq!(end.passed, verdict == CheckSaid::Passed);
             assert_eq!(end.output, "2 of 9 tests ran");
             let layout = Layout {
-                view: View::Folded,
+                view: View::Steps,
                 spacing: Spacing::Compact,
                 picture_hint: None,
             };
@@ -7324,12 +7373,12 @@ mod tests {
     #[test]
     fn a_view_or_spacing_from_a_command_is_kept_for_the_next_session() {
         let mut state = State::new();
-        typed(&mut state, "/view outline");
+        typed(&mut state, "/view steps");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
         assert_eq!(
             state.screen_action.take(),
-            Some(ScreenAction::Remember(Setting::View(View::Outline)))
+            Some(ScreenAction::Remember(Setting::View(View::Steps)))
         );
 
         typed(&mut state, "/spacing compact");
@@ -7605,7 +7654,7 @@ mod tests {
         let mut state = State::new();
         state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
 
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.view, View::Steps);
         assert_eq!(state.screen_action, None);
     }
 
@@ -7720,7 +7769,7 @@ mod tests {
         assert_eq!(state.text(), "/view ");
         let (listed, _) = state.command_list();
         let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
-        assert_eq!(labels, ["outline", "folded", "full"]);
+        assert_eq!(labels, ["summary", "steps", "full"]);
 
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
@@ -7737,9 +7786,9 @@ mod tests {
         state.take_key(press(KeyCode::Enter));
         assert_eq!(state.spacing, Some(Spacing::Compact));
 
-        typed(&mut state, "/view outline");
+        typed(&mut state, "/view steps");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
     }
 
     #[test]
@@ -10064,6 +10113,41 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_the_report_opens_the_part_that_its_step_is_closed_away_in() {
+        let mut state = State::new();
+        for event in crate::ui::sample::a_run_of_three_parts() {
+            state.take_event(event);
+        }
+        let layout = Layout {
+            view: View::Summary,
+            spacing: Spacing::Compact,
+            picture_hint: None,
+        };
+        let mut shown = |at: Option<u64>| {
+            if let Some(seq) = at {
+                state.open_conversation_at(seq);
+            }
+            let rows = all_rows(&mut state, layout);
+            rows.lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let closed = shown(None);
+        let has = |rows: &[String], words: &str| rows.iter().any(|row| row.contains(words));
+        assert!(!has(&closed, "$ cat src/report.py"), "{closed:#?}");
+
+        let open = shown(Some(6));
+        assert!(has(&open, "$ cat src/report.py"), "{open:#?}");
+        assert!(!has(&open, "± src/dates.py"), "the other parts stay closed");
+        // Asked for again, it stays open.
+        assert_eq!(shown(Some(6)), open);
+        // This one is in sight without the rest of its part.
+        let same = shown(Some(18));
+        assert_eq!(same, open);
+    }
+
+    #[test]
     fn a_prompt_of_more_than_ten_minutes_has_a_short_report_below_it() {
         let after = |ended: &str| {
             let mut state = State::new();
@@ -10149,7 +10233,7 @@ mod tests {
     fn the_next_session_keeps_the_look_and_what_was_written_and_begins_empty() {
         let mut state = starting_new();
         state.sent = vec!["fix the dates".to_owned()];
-        state.view = View::Outline;
+        state.view = View::Steps;
         state.theme = ThemeName::Light;
         state.spacing = Some(Spacing::Compact);
         state.bell = Bell::Off;
@@ -10166,7 +10250,7 @@ mod tests {
         assert_eq!(
             (next.view, next.theme, next.spacing, next.colour_support),
             (
-                View::Outline,
+                View::Steps,
                 ThemeName::Light,
                 Some(Spacing::Compact),
                 ColourSupport::Sixteen
@@ -10805,7 +10889,7 @@ mod tests {
             Some("There is no picture to open yet.")
         );
         state.take_key(control('o'));
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.view, View::Steps);
         state.take_key(control('t'));
         assert_eq!(state.screen_action, Some(ScreenAction::Pager));
         state.take_key(press(KeyCode::Char('?')));

@@ -359,6 +359,13 @@ pub enum Command {
         /// Run it once, or don't run it.
         decision: Decision,
     },
+    /// Refuse the call of the open question about the call with this id this one time, since the person
+    /// closed it or their editor could not ask it. They may be asked the same again. It is dropped where
+    /// an answer would be.
+    LeaveUnanswered {
+        /// The call the question is about.
+        call_id: String,
+    },
     /// Take the older turns out of the model's view before its next turn, however far under its limit
     /// the session is. A `compacted` line answers it. With no older turn to take out by then, nothing
     /// happens. One that comes while a prompt runs acts in that prompt, and else in the next one of
@@ -2234,12 +2241,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed: _,
                 },
-                Some(decision),
+                Some(PersonsAnswer(decision)),
             ) => Asked::AnsweredOnResume {
                 findings,
                 script_files,
                 asked_at,
-                decided: (decision, self.answered_by()),
+                decided: self.decided(decision),
             },
             (asked, _) => asked,
         }
@@ -2699,7 +2706,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await?
             {
                 Reviewed::Answer(answer) => answer,
-                Reviewed::ByPerson(decision) => return Ok((decision, self.answered_by())),
+                Reviewed::ByPerson(decision) => return Ok(self.decided(decision)),
                 Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
             },
         };
@@ -2960,18 +2967,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Whom an answer that the client sent is recorded as.
-    fn answered_by(&self) -> DecidedBy {
-        match self.person.editor() {
+    /// The decision that the client sent, or a no when the person gave none, with whom the record names
+    /// for it.
+    fn decided(&self, decision: Option<Decision>) -> (Decision, DecidedBy) {
+        let by = match self.person.editor() {
             Some(_) => DecidedBy::Editor,
             None => DecidedBy::Person,
-        }
+        };
+        decision.map_or((Decision::Refused, DecidedBy::Unanswered), |decision| {
+            (decision, by)
+        })
     }
 
     /// The editor to name beside an answer from `decided_by`.
     fn editor_behind(&self, decided_by: DecidedBy) -> Option<String> {
         let editor = self.person.editor().map(str::to_owned);
-        editor.filter(|_| decided_by == DecidedBy::Editor)
+        editor.filter(|_| [DecidedBy::Editor, DecidedBy::Unanswered].contains(&decided_by))
     }
 
     /// Waits for the client's answer to the question about `call_id`. A message that comes
@@ -2993,7 +3004,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Some(Arrival::Line(entry)) => self.log.write_now(&self.clock, entry)?,
                     Some(Arrival::Decide { call_id: answered, decision }) => {
                         if answered == call_id {
-                            return Ok((decision, self.answered_by()));
+                            return Ok(self.decided(decision));
                         }
                     }
                 },
@@ -3127,6 +3138,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             DecidedBy::Cancel => true,
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
@@ -4185,8 +4197,11 @@ struct AskedToCompact {
 struct OpenQuestion {
     call_id: String,
     // The first answer that came.
-    answer: Option<Decision>,
+    answer: Option<PersonsAnswer>,
 }
+
+/// What the person answered, or none when they closed the question without an answer.
+struct PersonsAnswer(Option<Decision>);
 
 impl OpenQuestion {
     fn unanswered(call_id: String) -> OpenQuestion {
@@ -4215,7 +4230,8 @@ enum Arrival {
     Message(KeptMessage),
     Decide {
         call_id: String,
-        decision: Decision,
+        /// None when the person gave no answer.
+        decision: Option<Decision>,
     },
     /// The line of a setting that the person changed, or of a job that ended.
     Line(Entry),
@@ -4426,7 +4442,7 @@ enum Reviewed {
     /// The reviewer's answer, or its lack of one.
     Answer(ReviewAnswer),
     /// The person answered the question while the review ran.
-    ByPerson(Decision),
+    ByPerson(Option<Decision>),
     /// The prompt was stopped while the review ran.
     Cancelled,
 }
@@ -4520,7 +4536,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     if let Some(question) = &mut self.open_question
                         && question.call_id == call_id
                     {
-                        question.answer.get_or_insert(decision);
+                        question.answer.get_or_insert(PersonsAnswer(decision));
                     }
                 }
                 None => {}
@@ -4588,7 +4604,12 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::Compact { keep }) => {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                 }
-                Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
+                Some(
+                    Command::Cancel
+                    | Command::CarryOn
+                    | Command::Decide { .. }
+                    | Command::LeaveUnanswered { .. },
+                ) => {}
                 Some(Command::Close) | None => return None,
             }
         }
@@ -4624,6 +4645,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 // opened again has no job, since none outlives its process.
                 Some(
                     Command::Decide { .. }
+                    | Command::LeaveUnanswered { .. }
                     | Command::WriteNotesFor(_)
                     | Command::Inspect(_)
                     | Command::StopJob(_),
@@ -4671,7 +4693,14 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 self.jobs.stop_for_the_user(job);
                 None
             }
-            Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
+            Command::Decide { call_id, decision } => Some(Arrival::Decide {
+                call_id,
+                decision: Some(decision),
+            }),
+            Command::LeaveUnanswered { call_id } => Some(Arrival::Decide {
+                call_id,
+                decision: None,
+            }),
             Command::Change(change) => Some(Arrival::Line(changed(change))),
         }
     }

@@ -220,13 +220,24 @@ pub(crate) fn before_the_script<'words>(
                     code = 1;
                     false
                 }
-                Packed::GivesCode | Packed::TakesNext | Packed::Moves => true,
+                Packed::TakesNext => true,
+                Packed::GivesCode | Packed::Moves => is_apart(letters, &options),
                 Packed::RunsUnshown | Packed::Done => false,
             }
         };
         at += if value_may_follow { 2 } else { 1 };
     }
     Some(&arguments[..(at + code).min(arguments.len())])
+}
+
+/// Whether the first of `letters` that gives code or a folder is the last one, so that the code or the
+/// folder is the next word.
+fn is_apart(letters: &str, options: &InterpreterOptions) -> bool {
+    let takes_one = |letter: char| {
+        let mut all = options.gives_code.iter().chain(options.moves);
+        all.any(|option| option.len() == 2 && option.ends_with(letter))
+    };
+    letters.find(takes_one) == letters.char_indices().last().map(|(at, _)| at)
 }
 
 /// What an interpreter's `arguments` name: the first file after its options, and the word

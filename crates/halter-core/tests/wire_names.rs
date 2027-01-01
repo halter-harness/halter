@@ -587,6 +587,7 @@ fn decisions_and_who_decided_have_their_written_names() {
     for (decided_by, name) in [
         (DecidedBy::Person, "person"),
         (DecidedBy::Editor, "editor"),
+        (DecidedBy::Unanswered, "unanswered"),
         (DecidedBy::Reviewer, "reviewer"),
         (DecidedBy::RefuseSetting, "refuse_setting"),
         (DecidedBy::AllowSetting, "allow_setting"),
@@ -596,6 +597,7 @@ fn decisions_and_who_decided_have_their_written_names() {
         match decided_by {
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting

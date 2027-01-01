@@ -54,7 +54,8 @@ fn answered_by_a_person(lines: &[Line]) -> impl Iterator<Item = Answered<'_>> {
 fn is_a_person(decided_by: DecidedBy) -> bool {
     match decided_by {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
-        DecidedBy::Reviewer
+        DecidedBy::Unanswered
+        | DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
         | DecidedBy::Cancel => false,
@@ -226,6 +227,7 @@ mod tests {
             ["a.example"]
         );
         for by in [
+            DecidedBy::Unanswered,
             DecidedBy::Cancel,
             DecidedBy::RefuseSetting,
             DecidedBy::Reviewer,

@@ -6,8 +6,8 @@
 
       Writing                                      Reading
 
-      return         send your prompt              ⌃O             show more or less of each
-      ⌃J             start a new line                             step
+      return         send your prompt              ⌃O             show more or less of the
+      ⌃J             start a new line                             work
       ⇧return        start a new line, if your     ▸              click to open or close just
                      terminal supports it                         that step
       ↑ ↓            recall an earlier prompt      trackpad       scroll

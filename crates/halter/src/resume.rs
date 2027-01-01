@@ -10,6 +10,7 @@ use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
 use halter_core::extensions::OfferedSkill;
 use halter_core::manifest::Manifest;
+use halter_core::page_store::PAGES_VARIABLE;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
@@ -434,6 +435,13 @@ pub(crate) fn prepare(
     // The profile was read when the session began. Its usual place is kept out of the writable
     // folders all the same, since the next session reads it.
     let profile = profile_path(None).map_err(Outcome::CannotRun)?;
+    // As the session began, when its model can have been told of a folder and been given none.
+    let was_given = |variable: &str| {
+        manifest.boundary.as_ref().is_some_and(|boundary| {
+            let mut passed = boundary.environment.passed.iter();
+            passed.any(|name| name == variable)
+        })
+    };
     let places = SandboxPlaces {
         workspace: Path::new(&manifest.workspace),
         sessions_dir,
@@ -445,11 +453,8 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|boundary| boundary.read_only),
         ),
-        // As the session began, when it can have had a place for skills and been given none.
-        may_have_skills: manifest.boundary.as_ref().is_some_and(|boundary| {
-            let mut passed = boundary.environment.passed.iter();
-            passed.any(|name| name == SKILLS_VARIABLE)
-        }),
+        may_have_skills: was_given(SKILLS_VARIABLE),
+        may_have_pages: was_given(PAGES_VARIABLE),
         credentials,
     };
     if setting == SandboxSetting::Os {

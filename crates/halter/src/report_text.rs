@@ -603,6 +603,7 @@ fn refuser(by: Option<RefusedBy>) -> &'static str {
             // An allow never refuses, but the record can say so.
             DecidedBy::AllowSetting => "the allow setting",
             DecidedBy::Cancel => "a cancel",
+            DecidedBy::Unanswered => "no answer",
         },
     }
 }

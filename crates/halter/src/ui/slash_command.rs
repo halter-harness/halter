@@ -193,7 +193,7 @@ static TYPED_COMMANDS: [Choice; 5] = [
     },
     Choice {
         label: Cow::Borrowed("/view"),
-        about: Cow::Borrowed("choose how much of each step to show"),
+        about: Cow::Borrowed("choose how much of the work to show"),
         then: Then::Fill(Cow::Borrowed("/view ")),
     },
     Choice {
@@ -221,14 +221,14 @@ const OTHER_NAMES: [(&str, &str); 3] =
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
     Choice {
-        label: Cow::Borrowed("outline"),
-        about: Cow::Borrowed("one line for each step"),
-        then: Then::Run(SlashCommand::View(View::Outline)),
+        label: Cow::Borrowed("summary"),
+        about: Cow::Borrowed("a title for each part of the work"),
+        then: Then::Run(SlashCommand::View(View::Summary)),
     },
     Choice {
-        label: Cow::Borrowed("folded"),
-        about: Cow::Borrowed("each step and its result, with details closed"),
-        then: Then::Run(SlashCommand::View(View::Folded)),
+        label: Cow::Borrowed("steps"),
+        about: Cow::Borrowed("the titles, with one row for each step"),
+        then: Then::Run(SlashCommand::View(View::Steps)),
     },
     Choice {
         label: Cow::Borrowed("full"),
@@ -540,8 +540,8 @@ mod tests {
 
     #[test]
     fn a_command_and_a_space_list_its_choices() {
-        assert_eq!(labels("/view "), ["outline", "folded", "full"]);
-        assert_eq!(labels("/view f"), ["folded", "full"]);
+        assert_eq!(labels("/view "), ["summary", "steps", "full"]);
+        assert_eq!(labels("/view s"), ["summary", "steps"]);
         assert_eq!(labels("/spacing c"), ["compact"]);
         assert_eq!(labels("/bell o"), ["on", "off"]);
     }
@@ -558,8 +558,8 @@ mod tests {
     #[test]
     fn a_whole_command_is_read_with_its_choice() {
         assert_eq!(
-            parse("/view outline", &[]),
-            Ok(SlashCommand::View(View::Outline))
+            parse("/view steps", &[]),
+            Ok(SlashCommand::View(View::Steps))
         );
         assert_eq!(
             parse("/view  full ", &[]),
@@ -637,7 +637,7 @@ mod tests {
         );
         assert_eq!(
             parse("/view sideways", &[]),
-            Err("/view takes outline, folded or full".to_owned())
+            Err("/view takes summary, steps or full".to_owned())
         );
         assert_eq!(
             parse("/spacing", &[]),

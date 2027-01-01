@@ -5,10 +5,11 @@ use std::ops::Range;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::event::Line;
+use halter_core::last_command::{LastCommand, last_command};
 use halter_core::parts::{NotPassed, PartFacts, part_facts, parts_by_checks};
 use halter_core::rewind::part_changes::{ChangedFile, PartChanges, part_changes};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::steps::Steps;
+use halter_core::steps::{Step, Steps};
 use serde_json::{Value, json};
 
 /// Where the record's session works.
@@ -31,7 +32,7 @@ fn record(steps: &[Vec<Value>]) -> Vec<Line> {
 }
 
 fn steps(steps: &[Vec<Value>]) -> Steps {
-    Steps::of_prompt(&record(steps), 1)
+    Steps::of_prompt(&record(steps).iter().collect::<Vec<_>>(), 1)
 }
 
 fn call(name: &str, input: &Value, finished: Value) -> Vec<Value> {
@@ -393,6 +394,8 @@ fn a_failed_check_is_settled_by_one_that_tries_as_much() {
         ("CI=1 pytest", "CI=1 pytest -q", true),
         ("env CI=1 pytest", "CI=1 pytest -q", true),
         ("export CI=1; pytest", "pytest", false),
+        ("CI=1 sh make.sh && pytest", "pytest", true),
+        ("CI=1 sh -c pytest", "pytest", false),
         ("pushd web && pytest", "pytest", false),
         ("pushd web && pytest", "cd web && pytest -q", true),
         ("pushd web; popd; pytest", "pytest", false),
@@ -669,6 +672,13 @@ fn the_work_is_away_until_git_brings_it_back() {
             vec![git("git stash"), git("git stash apply"), passes("pytest")],
             true,
         ),
+        (
+            vec![
+                ran("git -c alias.s='!git stash' s && git stash pop", 0, saved),
+                passes("pytest"),
+            ],
+            true,
+        ),
         (vec![git("git stash list"), passes("pytest")], true),
         (vec![git("git status"), passes("pytest")], true),
     ] {
@@ -890,6 +900,7 @@ fn reading_line_by_line_gives_the_same_steps() {
         check_run("./ci.sh", 1),
     ];
     let record = record(&done);
+    let record: Vec<&Line> = record.iter().collect();
     let mut read = Steps::of_prompt(&record[..2], 1);
     for lines in 3..=record.len() {
         read.read_on(&record[..lines]);
@@ -960,6 +971,9 @@ fn a_step_that_runs_or_can_change_nothing_needs_no_snapshot() {
     view[0]["cannot_write_workspace"] = json!(true);
     let done = [view, running];
     assert_eq!(changes_without_a_store(&done), Some(PartChanges::default()));
+    let is_empty = |done: &[Vec<Value>]| facts(done).snapshots.unwrap().is_empty();
+    assert!(is_empty(&done));
+    assert!(!is_empty(&[around(passes("pytest"), "1", "2")]));
 }
 
 #[test]
@@ -979,4 +993,126 @@ fn a_file_that_the_edit_tool_wrote_out_of_sight_of_the_snapshots_is_named() {
     };
     let changes = changes_without_a_store(&done).unwrap();
     assert_eq!(changes.files, [file("/tmp/notes.txt"), file("big.csv")]);
+}
+
+#[test]
+fn a_command_that_only_looks_or_tries_the_work_out_is_not_one_that_may_change_files() {
+    let done = [
+        passes("python3 make.py"),
+        passes("cd /home/dev/dates && cat notes.txt | head -5"),
+        passes("ls -la"),
+        passes("pytest"),
+        edit("a.py"),
+    ];
+    let steps = steps(&done);
+    let may_change: Vec<bool> = steps.all().iter().map(Step::may_change_files).collect();
+    assert_eq!(may_change, [true, false, false, false, false]);
+    let looked_at = steps.all()[1].looked_at.as_ref().unwrap();
+    assert_eq!(looked_at.files, ["notes.txt"]);
+    assert_eq!(steps.all()[0].looked_at, None);
+}
+
+#[test]
+fn the_last_command_is_the_newest_one_that_ran_with_every_change_made() {
+    let works = |command: &str, before: &str, after: &str| around(passes(command), before, after);
+    let later_failed = || ended("make docs", "timed_out");
+    let looks = || passes("cat a.py");
+    for (done, last) in [
+        (vec![], None),
+        (vec![looks()], None),
+        (vec![edit("a.py")], Some(LastCommand::NoneAfterTheChange)),
+        (
+            vec![edit("a.py"), passes("pytest"), looks()],
+            Some(LastCommand::Ran(1)),
+        ),
+        (
+            vec![passes("pytest"), edit("a.py"), looks()],
+            Some(LastCommand::NoneAfterTheChange),
+        ),
+        (
+            vec![passes("pytest"), works("python3 make.py", "1", "2")],
+            Some(LastCommand::NoneAfterTheChange),
+        ),
+        (
+            vec![passes("pytest"), works("python3 make.py", "1", "1")],
+            Some(LastCommand::Ran(1)),
+        ),
+        // Without the snapshots nobody can tell that it changed something.
+        (
+            vec![passes("pytest"), passes("python3 make.py")],
+            Some(LastCommand::Ran(1)),
+        ),
+        // Tests leave caches behind.
+        (vec![works("pytest", "1", "2")], Some(LastCommand::Ran(0))),
+        (
+            vec![edit("a.py"), later_failed()],
+            Some(LastCommand::Ran(1)),
+        ),
+        (
+            vec![edit("a.py"), passes("pytest"), passes("git stash")],
+            Some(LastCommand::Ran(1)),
+        ),
+        // The command with a `>` in quotes could do more than look, for all that Halter can tell.
+        (
+            vec![edit("a.py"), passes("pytest"), ran("grep '->' a.py", 1, "")],
+            Some(LastCommand::Ran(1)),
+        ),
+    ] {
+        assert_eq!(last_command(&steps(&done)), last, "{done:?}");
+    }
+}
+
+#[test]
+fn an_edit_while_the_work_is_put_away_is_a_change_and_moving_the_work_is_none() {
+    let stash = || around(passes("git stash"), "1", "0");
+    let pop = || around(passes("git stash pop"), "0", "1");
+    let moved = [passes("pytest"), stash(), pop()];
+    assert_eq!(last_command(&steps(&moved)), Some(LastCommand::Ran(0)));
+    let tested_without = [passes("pytest"), stash(), passes("pytest -x"), pop()];
+    let last = last_command(&steps(&tested_without));
+    assert_eq!(last, Some(LastCommand::Ran(0)), "the work was away");
+    let builds = || around(passes("python3 make.py"), "0", "2");
+    for change in [edit("b.py"), builds()] {
+        let done = [passes("pytest"), stash(), change, pop()];
+        let last = last_command(&steps(&done));
+        assert_eq!(last, Some(LastCommand::NoneAfterTheChange), "{done:?}");
+    }
+}
+
+#[test]
+fn a_change_that_was_cut_off_counts_unless_the_snapshots_show_that_nothing_changed() {
+    let cut_off = |mut step: Vec<Value>, status: &str| {
+        step[1]["status"] = json!(status);
+        step[1]["exit_code"] = json!(null);
+        step
+    };
+    let command = || passes("python3 make.py");
+    for (step, is_a_change) in [
+        (cut_off(edit("b.py"), "unknown"), true),
+        (cut_off(edit("b.py"), "cancelled"), true),
+        (cut_off(command(), "unknown"), true),
+        (cut_off(around(command(), "1", "2"), "cancelled"), true),
+        (cut_off(around(edit("b.py"), "1", "2"), "unknown"), true),
+        (cut_off(around(command(), "1", "1"), "cancelled"), false),
+        (cut_off(around(edit("b.py"), "1", "1"), "cancelled"), false),
+        (cut_off(passes("cat a.py"), "cancelled"), false),
+        (cut_off(passes("pytest"), "cancelled"), false),
+        (cut_off(edit("b.py"), "rejected"), false),
+    ] {
+        let done = [edit("a.py"), passes("pytest"), step];
+        let last = if is_a_change {
+            LastCommand::NoneAfterTheChange
+        } else {
+            LastCommand::Ran(1)
+        };
+        assert_eq!(last_command(&steps(&done)), Some(last), "{done:?}");
+    }
+}
+
+#[test]
+fn an_edit_that_failed_is_no_change() {
+    let mut failed_edit = edit("a.py");
+    failed_edit[1]["status"] = json!("failed");
+    let done = [passes("pytest"), failed_edit];
+    assert_eq!(last_command(&steps(&done)), Some(LastCommand::Ran(0)));
 }

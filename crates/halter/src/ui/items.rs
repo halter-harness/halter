@@ -9,10 +9,11 @@ use jiff::Timestamp;
 use ratatui::text::Line;
 
 use crate::ui::item_lines::{
-    Copyable, ItemLook, ItemRows, conversation_with, item_rows, newest_with_a_picture, unended,
-    waiting_rows,
+    Copyable, ItemLook, ItemRows, ShownHeading, item_rows, unended, waiting_rows,
 };
-use crate::ui::layout::View;
+use crate::ui::item_shape::{Arranged, Turned};
+use crate::ui::layout::{Detail, Heading, View};
+use crate::ui::run_parts::ShownWork;
 use crate::ui::state::{Activity, Item, newest_picture};
 
 /// The items of a conversation, oldest first. They read as a slice. Only the methods here change
@@ -20,8 +21,10 @@ use crate::ui::state::{Activity, Item, newest_picture};
 #[derive(Debug, Default)]
 pub(crate) struct Items {
     all: Vec<Item>,
-    /// Which steps are shown differently from the global view.
-    turned: BTreeSet<usize>,
+    /// The parts that they make, and what came of the work on each prompt.
+    work: ShownWork,
+    /// What the user opened or closed by itself.
+    turned: Turned,
     /// What the rows below were laid out for, or none before the first frame.
     look: Option<ItemLook>,
     /// The place of each item that has been laid out, which is every one up to some item.
@@ -43,6 +46,8 @@ struct Place {
     above: usize,
     /// All of its rows, with those above it.
     rows: usize,
+    /// How many of those stand above the row that opens it, or none when it is no step in sight.
+    step: Option<usize>,
 }
 
 /// The rows of a conversation that a window shows. Each row's number counts from the first of them.
@@ -51,8 +56,7 @@ pub(crate) struct RowsInSight {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) copies: Vec<Copyable>,
     pub(crate) pictures: Vec<(usize, SavedPicture)>,
-    /// The visible heading rows, with their item indexes and views.
-    pub(crate) disclosures: Vec<(usize, usize, View)>,
+    pub(crate) headings: Vec<ShownHeading>,
 }
 
 impl Deref for Items {
@@ -74,7 +78,7 @@ impl Items {
         let left = self.all.len();
         self.places.truncate(left);
         self.stale.remove(&left);
-        self.turned.remove(&left);
+        self.turned.forget(left);
         self.in_sight.remove(&left);
         if self.newest_picture == Some(left) {
             self.newest_picture = newest_with_a_picture(&self.all);
@@ -93,45 +97,101 @@ impl Items {
         &mut self.all[index]
     }
 
-    /// Opens or closes just this item, and returns its new view.
-    pub(crate) fn turn(&mut self, index: usize, view: View) -> View {
-        self.stale.insert(index);
-        if !self.turned.remove(&index) {
-            self.turned.insert(index);
+    /// Takes this as what the items make.
+    pub(crate) fn set_work(&mut self, work: ShownWork) {
+        let same = self.work.parts.iter().zip(&work.parts);
+        let same = same.take_while(|(before, after)| before == after).count();
+        let changed = [self.work.parts.get(same), work.parts.get(same)];
+        let first = changed.iter().flatten().map(|part| part.items.start).min();
+        let ends = self.work.results.keys().chain(work.results.keys());
+        let has_changed = |at: &usize| self.work.results.get(at) != work.results.get(at);
+        let ends = ends.copied().filter(has_changed);
+        self.stale.extend(ends.filter(|at| *at < self.places.len()));
+        let before = std::mem::replace(&mut self.work, work);
+        if let Some(first) = first {
+            self.mark_reshaped(first, &before, &self.turned.clone());
         }
-        self.view_of(index, view)
     }
 
-    /// Clears the per-step choices when the user switches the whole view.
+    /// Opens or closes what `heading` stands over, and returns how it stands now.
+    pub(crate) fn turn(&mut self, heading: Heading, view: View) -> Detail {
+        let before = self.turned.clone();
+        self.turned.turn(heading);
+        let work = self.work.clone();
+        self.mark_reshaped(heading.item(), &work, &before);
+        self.turned.detail_of(heading, view)
+    }
+
+    /// Opens the part that the item at `index` is closed away in, if it is.
+    pub(crate) fn open_part_around(&mut self, index: usize, view: View) {
+        if let Some(title) = self.arranged().hidden_under(index, view) {
+            self.turn(title, view);
+        }
+    }
+
+    /// Puts back what the user opened or closed by itself, as when the whole view changes.
     pub(crate) fn reset_turns(&mut self) {
-        self.stale.append(&mut self.turned);
+        let before = std::mem::take(&mut self.turned);
+        let work = self.work.clone();
+        self.mark_reshaped(0, &work, &before);
     }
 
-    fn view_of(&self, index: usize, view: View) -> View {
-        if self.turned.contains(&index) {
-            match view {
-                View::Folded | View::Outline => View::Full,
-                View::Full => View::Folded,
-            }
-        } else {
-            view
+    /// Marks each item from `first` on that is drawn in another shape than it was with this `work`
+    /// and with this `turned`.
+    fn mark_reshaped(&mut self, first: usize, work: &ShownWork, turned: &Turned) {
+        let Some(look) = &self.look else {
+            return;
+        };
+        let before = Arranged {
+            items: &self.all,
+            work,
+            turned,
+        };
+        let after = Arranged {
+            items: &self.all,
+            work: &self.work,
+            turned: &self.turned,
+        };
+        let reshaped = (first..self.places.len())
+            .filter(|&index| before.shape(index, look) != after.shape(index, look));
+        self.stale.extend(reshaped);
+    }
+
+    fn arranged(&self) -> Arranged<'_> {
+        Arranged {
+            items: &self.all,
+            work: &self.work,
+            turned: &self.turned,
         }
     }
 
-    /// The print of all items, including the ones the reader opened individually.
+    /// All the conversation's lines, with what the user opened or closed by itself.
     pub(crate) fn printed_lines(
         &self,
         activity: Activity,
         now: Timestamp,
         look: &ItemLook,
     ) -> Vec<Line<'static>> {
-        conversation_with(&self.all, activity, now, look, |index| {
-            self.view_of(index, look.layout.view)
-        })
+        all_lines(self.arranged(), activity, now, look)
+    }
+
+    /// All the conversation's lines as the view has them, whatever the user opened or closed.
+    pub(crate) fn whole_lines(
+        &self,
+        activity: Activity,
+        now: Timestamp,
+        look: &ItemLook,
+    ) -> Vec<Line<'static>> {
+        let as_the_view_has_it = Arranged {
+            turned: &Turned::default(),
+            ..self.arranged()
+        };
+        all_lines(as_the_view_has_it, activity, now, look)
     }
 
     /// Lays out what changed since the last frame, or everything when `look` did, and returns how
-    /// many rows the conversation has. `activity` and `now` are as for `conversation_lines`.
+    /// many rows the conversation has. A step with no end runs at `now` while the
+    /// session does `activity`.
     pub(crate) fn lay_out(&mut self, activity: Activity, now: Timestamp, look: &ItemLook) -> usize {
         if self.look.as_ref() != Some(look) {
             self.look = Some(*look);
@@ -153,6 +213,9 @@ impl Items {
         for &index in &changed {
             let rows = self.rows_of(index, activity, now, look);
             self.places[index].above = rows.above;
+            let mut headings = rows.headings.iter();
+            let step = headings.find(|heading| heading.opens == Heading::Step(index));
+            self.places[index].step = step.map(|heading| heading.row);
             if index >= laid_out || self.places[index].rows != rows.lines.len() {
                 moved = moved.or(Some(index));
             }
@@ -167,7 +230,7 @@ impl Items {
                 top += place.rows;
             }
         }
-        self.rows_of_items() + waiting_rows(activity, now, look).len()
+        self.rows_of_items() + self.waiting_rows(activity, now, look).len()
     }
 
     /// The rows from number `top` on that a window of `rows` rows shows, as the last `lay_out` placed
@@ -185,6 +248,9 @@ impl Items {
         self.in_sight.retain(|index, _| shown.contains(index));
         let mut sight = RowsInSight::default();
         for index in shown {
+            if self.places[index].rows == 0 {
+                continue;
+            }
             let place = self.places[index].top;
             let kept = self.in_sight.remove(&index);
             let item = kept.unwrap_or_else(|| self.rows_of(index, activity, now, look));
@@ -207,30 +273,51 @@ impl Items {
             let pictures =
                 pictures.filter_map(|(line, picture)| Some((row(*line)?, picture.clone())));
             sight.pictures.extend(pictures);
-            if let Some(line) = item.disclosure.and_then(row) {
-                sight
-                    .disclosures
-                    .push((line, index, self.view_of(index, look.layout.view)));
-            }
+            let headings = item.headings.iter().filter_map(|heading| {
+                let row = row(heading.row)?;
+                Some(ShownHeading { row, ..*heading })
+            });
+            sight.headings.extend(headings);
             self.keep(index, item);
         }
         let below = top.saturating_sub(self.rows_of_items());
-        let waiting = waiting_rows(activity, now, look).into_iter().skip(below);
+        let waiting = self.waiting_rows(activity, now, look);
+        let waiting = waiting.into_iter().skip(below);
         let room = rows - sight.lines.len();
         sight.lines.extend(waiting.take(room));
         sight
     }
 
     /// The number of the first row of the item at `index`, without the empty one above it, or none
-    /// when it has not been laid out.
+    /// when it has not been laid out. It is the title when a part starts with the item or the item is
+    /// closed away in one.
     pub(crate) fn first_row(&self, index: usize) -> Option<usize> {
-        let place = self.places.get(index)?;
+        let place = self.place_in_sight(index)?;
         Some(place.top + place.above)
     }
 
-    /// The last row of the item at `index`, or none before layout.
+    /// The place of the item at `index`, or of the one under whose title it is closed away.
+    fn place_in_sight(&self, index: usize) -> Option<&Place> {
+        let view = self.look.as_ref()?.layout.view;
+        let title = self.arranged().hidden_under(index, view);
+        self.places.get(title.map_or(index, Heading::item))
+    }
+
+    /// The number of the row that `heading` is, or none when it has not been laid out or is closed
+    /// away.
+    pub(crate) fn row_of(&self, heading: Heading) -> Option<usize> {
+        let place = self.places.get(heading.item())?;
+        let below = match heading {
+            Heading::Part(_) => Some(place.above),
+            Heading::Step(_) => place.step,
+        };
+        Some(place.top + below?)
+    }
+
+    /// The last row of the item at `index`, or none before layout. For one that is closed away it is
+    /// that of the title.
     pub(crate) fn last_row(&self, index: usize) -> Option<usize> {
-        let place = self.places.get(index)?;
+        let place = self.place_in_sight(index)?;
         Some(place.top + place.rows.saturating_sub(1))
     }
 
@@ -272,8 +359,19 @@ impl Items {
     ) -> ItemRows {
         let has_newest_picture = self.newest_picture == Some(index);
         let unended = unended(activity, now);
-        let look = look.with_view(self.view_of(index, look.layout.view));
-        item_rows(&self.all[index], index, has_newest_picture, unended, &look)
+        let shape = self.arranged().shape(index, look);
+        let item = &self.all[index];
+        item_rows(item, index, &shape, has_newest_picture, unended, look)
+    }
+
+    /// The rows that show below the last item while the model has sent nothing back yet.
+    fn waiting_rows(
+        &self,
+        activity: Activity,
+        now: Timestamp,
+        look: &ItemLook,
+    ) -> Vec<Line<'static>> {
+        waiting_rows(activity, now, self.arranged().gap_above_waiting(look), look)
     }
 
     /// Keeps the rows of an item for the next frame. Those of one that runs change with the time, and
@@ -283,6 +381,34 @@ impl Items {
             self.in_sight.insert(index, rows);
         }
     }
+}
+
+/// The newest of `items` with a picture, or none.
+fn newest_with_a_picture(items: &[Item]) -> Option<usize> {
+    items
+        .iter()
+        .rposition(|item| newest_picture(item).is_some())
+}
+
+/// The lines of a whole conversation.
+pub(crate) fn all_lines(
+    arranged: Arranged<'_>,
+    activity: Activity,
+    now: Timestamp,
+    look: &ItemLook,
+) -> Vec<Line<'static>> {
+    let newest = newest_with_a_picture(arranged.items);
+    let unended = unended(activity, now);
+    let items = arranged.items.iter().enumerate();
+    let mut lines: Vec<_> = items
+        .flat_map(|(index, item)| {
+            let shape = arranged.shape(index, look);
+            item_rows(item, index, &shape, newest == Some(index), unended, look).lines
+        })
+        .collect();
+    let gap = arranged.gap_above_waiting(look);
+    lines.extend(waiting_rows(activity, now, gap, look));
+    lines
 }
 
 /// Two conversations are the same when their items are, wherever they were drawn.
@@ -306,8 +432,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ui::item_lines::conversation_lines;
-    use crate::ui::layout::{Layout, PictureHint, Spacing, View};
+    use crate::ui::layout::{Layout, PictureHint, Spacing};
     use crate::ui::sample::{
         call_finished, command_started, delta, line, own_call_started, reply_with_calls,
         session_of, turn_started,
@@ -341,11 +466,12 @@ mod tests {
         let rows = items.lay_out(activity, now(), look);
         let mut new = Items {
             all: items.to_vec(),
+            work: items.work.clone(),
+            turned: items.turned.clone(),
             ..Items::default()
         };
         assert_eq!(new.lay_out(activity, now(), look), rows, "{case}");
-        let whole =
-            conversation_lines(items, activity, now(), look.width, look.layout, &look.theme);
+        let whole = items.printed_lines(activity, now(), look);
         assert_eq!(whole.len(), rows, "{case}");
         for height in [ROWS, 1] {
             let newest = rows.saturating_sub(height);
@@ -361,9 +487,11 @@ mod tests {
         for index in 0..items.len() {
             let first = items.first_row(index).unwrap();
             assert_eq!(new.first_row(index), Some(first), "{case}");
-            assert_eq!(items.item_at(first), index, "{case}");
-            if index > 0 {
-                assert_eq!(items.item_at(first - 1), index - 1, "{case}");
+            let hidden_under = items.arranged().hidden_under(index, look.layout.view);
+            let shown = hidden_under.map_or(index, Heading::item);
+            assert_eq!(items.item_at(first), shown, "{case}");
+            if shown > 0 {
+                assert!(items.item_at(first - 1) < shown, "{case}");
             }
         }
     }
@@ -430,38 +558,51 @@ mod tests {
                 None,
             ),
         ]);
-        let folded = look(80, View::Folded);
+        let summary = look(80, View::Summary);
         for (step, event) in events.into_iter().enumerate() {
             state.take_event(event);
             let activity = state.activity;
             assert_as_if_new(
                 &mut state.items,
                 activity,
-                &folded,
+                &summary,
                 &format!("event {step}"),
             );
+            // Parts and steps all over the conversation are opened and closed again.
+            let turned = state
+                .items
+                .work
+                .parts
+                .get(step % 7)
+                .filter(|_| step % 3 == 0);
+            if let Some(start) = turned.map(|part| part.items.start) {
+                state.items.turn(Heading::Part(start), View::Summary);
+                state.items.turn(Heading::Step(start + 1), View::Summary);
+                let case = format!("part {start} turned after event {step}");
+                assert_as_if_new(&mut state.items, activity, &summary, &case);
+            }
         }
         assert!(state.items.newest_picture.is_some(), "a picture was shown");
 
-        let mut light = look(61, View::Folded);
+        let mut light = look(61, View::Summary);
         light.theme = LIGHT;
         for (case, look) in [
             ("full", look(80, View::Full)),
-            ("outline", look(80, View::Outline)),
-            ("narrower", look(61, View::Folded)),
+            ("steps", look(80, View::Steps)),
+            ("narrower", look(61, View::Summary)),
             ("light", light),
         ] {
             assert_as_if_new(&mut state.items, state.activity, &look, case);
         }
 
         state.items.pop();
-        assert_as_if_new(&mut state.items, Activity::Idle, &folded, "popped");
+        assert_as_if_new(&mut state.items, Activity::Idle, &summary, "popped");
         while state.items.newest_picture.is_some() {
             state.items.pop();
-            assert_as_if_new(&mut state.items, Activity::Idle, &folded, "popped on");
+            assert_as_if_new(&mut state.items, Activity::Idle, &summary, "popped on");
         }
         state.items.clear();
-        assert_as_if_new(&mut state.items, Activity::Idle, &folded, "cleared");
+        assert_as_if_new(&mut state.items, Activity::Idle, &summary, "cleared");
     }
 
     #[test]
@@ -488,6 +629,64 @@ mod tests {
         }
     }
 
+    fn printed(rows: &[Line<'_>]) -> String {
+        rows.iter()
+            .map(Line::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn what_a_running_command_printed_shows_only_in_a_part_that_is_open() {
+        let mut state = State::new();
+        for event in session_of(1) {
+            state.take_event(event);
+        }
+        state.take_event(command_started(6, "58:00.000", "next", "make"));
+        state.take_event(Event::ToolOutput {
+            call_seq: 6,
+            text: "halfway there\n".to_owned(),
+            bytes_skipped: 0,
+        });
+        for (view, is_there) in [(View::Summary, false), (View::Steps, true)] {
+            let rows = state
+                .items
+                .printed_lines(state.activity, now(), &look(80, view));
+            assert_eq!(printed(&rows).contains("halfway there"), is_there);
+        }
+    }
+
+    #[test]
+    fn all_the_rows_come_as_the_view_has_them_and_not_as_the_user_left_them() {
+        let mut state = State::new();
+        for event in session_of(1) {
+            state.take_event(event);
+        }
+        let look = look(80, View::Summary);
+        let closed = state.items.printed_lines(Activity::Idle, now(), &look);
+        let start = state.items.work.parts[0].items.start;
+        state.items.turn(Heading::Part(start), View::Summary);
+
+        let opened = state.items.printed_lines(Activity::Idle, now(), &look);
+        assert!(opened.len() > closed.len(), "{}", printed(&opened));
+        let whole = state.items.whole_lines(Activity::Idle, now(), &look);
+        assert_eq!(printed(&whole), printed(&closed));
+    }
+
+    #[test]
+    fn an_item_that_takes_the_place_of_one_that_is_gone_is_closed() {
+        let heading = Heading::Step(0);
+        let mut items = Items::default();
+        items.push(Item::Reply { text: "a".into() });
+        assert_eq!(items.turn(heading, View::Summary), Detail::Open);
+        items.pop();
+        items.push(Item::Reply { text: "b".into() });
+        assert_eq!(
+            items.turned.detail_of(heading, View::Summary),
+            Detail::Closed
+        );
+    }
+
     #[test]
     fn a_step_that_runs_counts_on_from_frame_to_frame() {
         let mut state = State::new();
@@ -495,7 +694,7 @@ mod tests {
             state.take_event(event);
         }
         state.take_event(command_started(6, "58:00.000", "next", "make"));
-        let look = look(80, View::Folded);
+        let look = look(80, View::Summary);
         let mut last_row = |activity, now: &str| {
             let now = now.parse().unwrap();
             let rows = state.items.lay_out(activity, now, &look);

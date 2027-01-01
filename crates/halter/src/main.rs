@@ -227,7 +227,7 @@ struct NewSessionArgs {
     #[arg(long = "grant", value_name = "NAME")]
     grant: Vec<String>,
     /// Keep commands and edits from changing anything in the workspace, in the `os` setting.
-    /// They can still write the session's temporary folder
+    /// They can still write the session's temporary folder and the project's folder for pages
     #[arg(long)]
     read_only: bool,
     /// Take no checkpoints of the workspace, so no change in it can be undone afterwards

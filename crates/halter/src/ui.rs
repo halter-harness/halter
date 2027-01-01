@@ -19,7 +19,9 @@ mod driver;
 mod dropped_files;
 mod edit_diff;
 mod editor;
+mod end_block;
 mod exit_print;
+mod failure_reason;
 mod file_answers;
 pub(crate) mod file_differences;
 mod file_list;
@@ -32,6 +34,7 @@ mod helpers_page;
 mod inline_text;
 mod inspection_page;
 pub(crate) mod item_lines;
+mod item_shape;
 mod items;
 mod job_output;
 mod job_words;
@@ -49,8 +52,9 @@ mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
-mod outline_lines;
 mod pager;
+mod part_answers;
+mod part_title;
 mod picture_viewer;
 mod reply_table;
 mod reply_text;
@@ -58,6 +62,7 @@ mod report_page;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
+mod run_parts;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -73,6 +78,7 @@ mod small_file;
 mod state;
 mod status_page;
 pub(crate) mod step_lines;
+mod step_row;
 mod terminal;
 pub(crate) mod theme;
 mod tool_question;
@@ -877,6 +883,7 @@ fn ready_again(
         setup.os_sandbox.as_ref(),
         Path::new(&manifest.workspace),
         &sessions_folder.join(session_id),
+        &setup.checkpoints,
     )?;
     let session = ForSession::of(session_id, recorded_sandbox(manifest));
     let inspector = inspector_of(&setup.policy, &manifest.profile, &model, &session);
@@ -1083,6 +1090,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         setup.os_sandbox.as_ref(),
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
+        &setup.checkpoints,
     )?;
     let session = ForSession::of(&setup.session_id, setup.sandbox);
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
@@ -2038,6 +2046,7 @@ fn in_place_of(
             | Action::FindDropped { .. }
             | Action::TakePicture { .. }
             | Action::OpenPicture(_)
+            | Action::ReadPart(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -2074,7 +2083,7 @@ async fn leave(
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
     {
-        opening.give_up().await;
+        Box::pin(opening.give_up()).await;
     }
     printed
 }
@@ -2211,7 +2220,8 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::ListFiles(_)
         | Action::FindDropped { .. }
         | Action::TakePicture { .. }
-        | Action::OpenPicture(_) => return None,
+        | Action::OpenPicture(_)
+        | Action::ReadPart(_) => return None,
     })
 }
 

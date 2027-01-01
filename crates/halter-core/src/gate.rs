@@ -299,7 +299,7 @@ fn passes_words_on(words: &[Word], watched: &[&str]) -> bool {
 }
 
 /// The values a variable may hold when the call starts: the call's own setting, or every value
-/// the command sets it to and the environment's.
+/// that the command or what starts the call sets it to, and the environment's.
 fn variable_values(
     call: &Call,
     set_variables: &[(String, Word)],
@@ -309,8 +309,10 @@ fn variable_values(
     if let Some((_, value)) = call.assignments.iter().rev().find(|(set, _)| set == name) {
         return vec![value.clone()];
     }
+    let passed_on = call.passed_on.iter().flat_map(|set| set.iter());
     let mut values: Vec<Word> = set_variables
         .iter()
+        .chain(passed_on)
         .filter(|(set, _)| set == name)
         .map(|(_, value)| value.clone())
         .collect();

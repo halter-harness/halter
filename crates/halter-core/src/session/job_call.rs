@@ -19,8 +19,9 @@ use super::{
     last_snapshot, millis, sha256_of_input, unless_cancelled,
 };
 use crate::approval::{Finding, SettledBy};
+use crate::call_gate::REFUSED_SCRIPTS_UNREAD;
 use crate::clock::Clock;
-use crate::earlier_no::was_just_refused;
+use crate::earlier_no::{REFUSED_BEFORE, was_just_refused};
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
@@ -571,7 +572,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ///
     /// Under `wait` the question ends this process, so the jobs are stopped before it: they may
     /// write as they stop. They run on when the command's scripts can't be read or the user has just
-    /// refused the same call, since it is then refused without a question. A question that waits only because the reviewer gave no
+    /// refused the same call. It is then refused here, without a question, since a job may change the
+    /// scripts before another look at them. A question that waits only because the reviewer gave no
     /// answer comes before the jobs are stopped. A script that one of them then changes is no
     /// longer as shown, and the call is refused after a yes.
     pub(super) async fn hold_jobs_for_a_question(
@@ -583,14 +585,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         match self.gate.when_asked {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
             WhenAsked::Wait => {
-                let Ok(seen) = self.script_files(gated.command).await else {
-                    return Ok(ControlFlow::Continue(()));
+                let seen = match self.script_files(gated.command).await {
+                    Ok(seen) => seen,
+                    Err(problem) => {
+                        let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
+                        self.refuse(call_id, text).await?;
+                        return Ok(ControlFlow::Break(None));
+                    }
                 };
                 let input_sha256 = sha256_of_input(gated.input);
                 let mut question = command_question(findings, seen);
                 mask_question(&mut question, &self.mask);
                 if was_just_refused(&self.log.lines, &input_sha256, &question) {
-                    return Ok(ControlFlow::Continue(()));
+                    self.refuse(call_id, REFUSED_BEFORE.to_owned()).await?;
+                    return Ok(ControlFlow::Break(None));
                 }
                 let ending = JobEnding::SessionClosed;
                 self.stop_all_jobs(ending, Some(last_snapshot())).await?;
