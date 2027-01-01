@@ -17,7 +17,7 @@ use halter_core::policy::Policy;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{SessionSetup, start};
 use halter_core::show_tool::{NotEdited, PageEditor, SHOW, asked_for, show_tool};
-use halter_core::shown_page::{OpeningPage, PageOpener, PageOpening, ShownPage};
+use halter_core::shown_page::{OpeningPage, PageKind, PageOpener, PageOpening, ShownPage};
 use serde_json::{Value, json};
 
 use crate::host_question::{SESSION, Scratch, clock, done, reply};
@@ -29,6 +29,8 @@ use crate::support::while_it_goes_on;
 struct Browser {
     says: PageOpening,
     opened: Mutex<Vec<(String, u32)>>,
+    /// The apps that it was told of.
+    offered: Mutex<Vec<String>>,
 }
 
 impl PageOpener for Browser {
@@ -36,6 +38,12 @@ impl PageOpener for Browser {
         let mut opened = self.opened.lock().expect("no test panics with it");
         opened.push((page.to_owned(), version));
         Box::pin(async { self.says })
+    }
+
+    fn offer(&self, page: &str) -> PageOpening {
+        let mut offered = self.offered.lock().expect("no test panics with it");
+        offered.push(page.to_owned());
+        self.says
     }
 }
 
@@ -56,6 +64,7 @@ impl Pages {
             browser: Arc::new(Browser {
                 says,
                 opened: Mutex::default(),
+                offered: Mutex::default(),
             }),
             scratch,
         }
@@ -221,6 +230,68 @@ async fn the_model_is_told_whether_the_page_opened_and_what_it_leaves_out() {
 }
 
 #[tokio::test]
+async fn an_app_is_kept_and_never_opened() {
+    for (says, told) in [
+        (PageOpening::OnKey, "The user opens it with ctrl+s."),
+        (
+            PageOpening::OnClick,
+            "An older version is open in the user's browser, and this one waits there for their \
+             click.",
+        ),
+    ] {
+        let pages = Pages::new(says);
+        let html = "<title>Retry budget</title><script src=\"https://cdn.example.com/a.js\">\
+                    </script>";
+        pages.write("work/budget.HTML", html);
+        let (status, output, page) = pages.show(&["budget.HTML"]).await.remove(0);
+        assert_eq!(status, ToolStatus::Completed);
+        assert_eq!(
+            output,
+            format!(
+                "Retry budget: app, version 1. {told}\n\
+                 It can load nothing from outside its file, and it names \
+                 https://cdn.example.com/a.js."
+            )
+        );
+        let page = page.unwrap();
+        assert_eq!((page.kind, page.opening), (PageKind::App, says));
+        assert_eq!(*pages.browser.opened.lock().unwrap(), []);
+        assert_eq!(*pages.browser.offered.lock().unwrap(), [page.page.as_str()]);
+        assert_eq!(pages.store.kind(&page.page, 1).unwrap(), PageKind::App);
+        let text = pages.store.text(&page.page, 1).unwrap();
+        assert_eq!(text.as_deref(), Some(html));
+        let content = pages.store.content(&page.page, 1).unwrap().unwrap();
+        assert!(content.ends_with(html) && content.len() > html.len());
+    }
+}
+
+#[tokio::test]
+async fn the_model_is_told_the_first_addresses_of_an_app_and_how_many_more_there_are() {
+    let pages = Pages::new(PageOpening::OnKey);
+    let long = format!("https://0.example.com/{}", "a".repeat(300));
+    let others = (1..12).map(|at| format!("'https://{at}.example.com'"));
+    let html = format!(
+        "<script>['{long}', {}]</script>",
+        others.collect::<Vec<_>>().join(",")
+    );
+    pages.write("work/a.htm", html);
+    let (_, output, _) = pages.show(&["a.htm"]).await.remove(0);
+    let (_, named) = output.split_once("it names ").unwrap();
+    let named: Vec<&str> = named.split(", ").collect();
+    assert_eq!(named.len(), 11);
+    assert_eq!(named[0], &long[..200]);
+    assert_eq!((named[9], named[10]), ("https://9.example.com", "2 more."));
+
+    let ten = (0..10).map(|at| format!("'https://{at}.example.com'"));
+    let ten = ten.collect::<Vec<_>>().join(",");
+    let pages = Pages::new(PageOpening::OnKey);
+    pages.write("work/a.htm", format!("<script>[{ten}]</script>"));
+    let (_, output, _) = pages.show(&["a.htm"]).await.remove(0);
+    assert!(output.contains("https://9.example.com."), "{output}");
+    assert!(!output.contains("more"), "{output}");
+}
+
+#[tokio::test]
 async fn a_file_that_a_command_could_not_read_is_on_no_page() {
     let pages = Pages::new(PageOpening::Opened);
     pages.write("home/.ssh/key.md", "made-up key");
@@ -259,7 +330,9 @@ async fn the_files_of_a_page_have_a_limit_together() {
 #[tokio::test]
 async fn a_document_with_a_mistake_is_not_shown_and_the_model_is_told_why() {
     let pages = Pages::new(PageOpening::Opened);
-    pages.write("work/app.html", "<p>");
+    pages.write("work/app.txt", "<p>");
+    pages.write("work/bytes.html", b"\xff");
+    pages.write("work/large.html", "x".repeat(20 * 1024 * 1024 + 1));
     pages.write("work/bytes.md", b"\xff");
     pages.write("work/large.md", "x".repeat(2 * 1024 * 1024 + 1));
     pages.write("work/chart.md", "```chart\ntype: pie\ndata: a.csv\n```\n");
@@ -272,7 +345,12 @@ async fn a_document_with_a_mistake_is_not_shown_and_the_model_is_told_why() {
     pages.write("work/many.md", many(101));
     pages.write("work/fewer.md", many(100));
     for (path, why) in [
-        ("app.html", "it is no Markdown file, whose name ends in .md"),
+        (
+            "app.txt",
+            "it is no Markdown or HTML file, whose name ends in .md or .html",
+        ),
+        ("bytes.html", "it is not UTF-8 text"),
+        ("large.html", "it has more than 20 MB"),
         ("gone.md", "there is no such file"),
         ("bytes.md", "it is not UTF-8 text"),
         ("large.md", "it has more than 2 MB"),

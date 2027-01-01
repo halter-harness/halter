@@ -58,6 +58,7 @@ mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
+mod outside_source;
 pub(crate) mod page_browser;
 mod page_copy;
 mod page_server;

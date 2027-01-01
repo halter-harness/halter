@@ -459,12 +459,14 @@ fn item_lines(
             end:
                 Some(StepEnd {
                     page: Some(page),
+                    outside_source,
                     output,
                     ..
                 }),
             ..
         } => {
             let place = (shape.detail, layout.page_key);
+            let page = (page, outside_source.as_deref());
             page_lines(page, (command, output), place, width, theme)
         }
         Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => {

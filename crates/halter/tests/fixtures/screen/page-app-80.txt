@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+   ┃  Make a retry calculator.                                                ⧉
+   ┃
+   │
+   !  Searches and page addresses go to Parallel, which may keep them and
+   │  train models on them.
+   │
+ ▸ ◇  web_fetch {"address":"https://docs.example.com/retries"}           0.3s ⧉
+   │
+ ▸ ▤  Retry budget calculator                                  app, version 1 ⧉
+   │  An app waits for you. Press ⌃S to open it.
+   │  This session has read docs.example.com. Text from outside can steer the
+   │  model, and an app can send what is on it to another computer. /pages
+   │  shows its file.
+   │
+   ┆  waiting for the model, 8s
+
+   ┃
+   ┃    Add a message. Halter reads it after this step.
+   ┃
+
+   esc esc stop   tab open   ⌃O detail     context ━━━━━━━━ 0%   cost $0.0000
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

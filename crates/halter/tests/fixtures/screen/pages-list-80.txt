@@ -4,11 +4,11 @@
 
       Pages
 
-      Page                           Version     Changed       Size
-   ❯  Three agents on one task set   5           18 days ago   6.3 KB
-      The shop's design              1           18 days ago   31 KB
-      Cost of each model             none left   21 days ago
-
+      Page                           Kind       Version     Changed
+   ❯  Three agents on one task set   Document   5           18 days ago
+      The shop's design              Document   1           18 days ago
+      Retry budget calculator        App        1           20 days ago
+      Cost of each model             Document   none left   21 days ago
 
 
 

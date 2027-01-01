@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use halter_core::clock::SystemClock;
 use halter_core::show_tool::NotEdited;
+use halter_core::shown_page::ShownPage;
 
 use super::{Facts, Handover, Screen, State, edited};
 use crate::show_setup::Pages;
@@ -104,7 +105,7 @@ fn list(state: &mut State, facts: &Facts, pages: &Pages) {
     }
 }
 
-fn way_in(handover: &Handover, pages: &Pages, page: &str) -> Next {
+fn way_in(handover: &Handover, pages: &Pages, page: &ShownPage) -> Next {
     match handover.runtime.block_on(pages.browser.address_of(page)) {
         Ok((address, port)) => Next::WayIn(WayIn {
             address,
@@ -150,7 +151,7 @@ fn edit(
     let was = handover.runtime.block_on(pages.editor.text(&source));
     let text = was
         .clone()
-        .or_else(|why| newest_markdown(pages, &page).ok_or(why));
+        .or_else(|why| newest_text(pages, &page).ok_or(why));
     let text = match text {
         Ok(text) => text,
         Err(why) => {
@@ -172,7 +173,7 @@ fn edit(
     }
     changed.push_str(line_end);
     // Kept before anything else can go wrong, such as a key that closes the question after this.
-    let kept = pages.browser.store().put_aside(&page, &changed);
+    let kept = pages.browser.store().put_aside(&page, &source, &changed);
     let edited = Edited {
         page,
         source,
@@ -182,10 +183,10 @@ fn edit(
     Ok(write(handover, pages, edited, was.ok().as_deref()))
 }
 
-fn newest_markdown(pages: &Pages, page: &str) -> Option<String> {
+fn newest_text(pages: &Pages, page: &str) -> Option<String> {
     let store = pages.browser.store();
     let newest = store.newest(page).ok()??;
-    store.markdown(page, newest).ok()?
+    store.text(page, newest).ok()?
 }
 
 /// Makes `edited` the whole of its file, which held `was`. Until it is there, the file that keeps it
