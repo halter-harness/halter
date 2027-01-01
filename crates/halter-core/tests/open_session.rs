@@ -10,6 +10,8 @@ mod pictures;
 mod rewinding;
 #[path = "open_session/titling.rs"]
 mod titling;
+#[path = "fixtures/while_files_grow.rs"]
+mod while_files_grow;
 
 use std::fs;
 use std::future::Future;
