@@ -2871,6 +2871,11 @@
           "const": "editor"
         },
         {
+          "description": "Nobody. The person closed the question in their editor, or the editor could not ask it.",
+          "type": "string",
+          "const": "unanswered"
+        },
+        {
           "description": "The reviewer model. Its review line comes just before.",
           "type": "string",
           "const": "reviewer"

@@ -271,7 +271,8 @@ fn asks_about_the_search(question: &Question) -> bool {
 fn is_the_users(decided_by: DecidedBy) -> bool {
     match decided_by {
         DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
-        DecidedBy::Reviewer
+        DecidedBy::Unanswered
+        | DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
         | DecidedBy::Cancel => false,

@@ -809,7 +809,7 @@ impl Telling {
                     if let Some(OpenQuestion { asked, .. }) = open.take() {
                         // Only what the user picked says anything about later sessions.
                         let choice = self.picked(answer).await;
-                        self.decide(asked.call_id, choice.unwrap_or(Decision::Refused));
+                        self.decide(asked.call_id, choice);
                         answered = choice.map(|_| asked.question);
                     }
                     continue;
@@ -968,14 +968,15 @@ impl Telling {
         }
     }
 
-    /// Passes the answer about `call_id` on to the session.
-    fn decide(&self, call_id: String, decision: Decision) {
+    /// Passes the answer about `call_id` on to the session, or that the user gave none.
+    fn decide(&self, call_id: String, choice: Option<Decision>) {
+        let command = match choice {
+            Some(decision) => Command::Decide { call_id, decision },
+            None => Command::LeaveUnanswered { call_id },
+        };
         // It fails once the session has ended, or when its queue is full of cancels that the
         // session has yet to reach. Either way the call is not made.
-        let _ = self
-            .session
-            .commands
-            .try_send(Command::Decide { call_id, decision });
+        let _ = self.session.commands.try_send(command);
     }
 
     /// Tells the user something Halter itself has to say.

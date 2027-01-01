@@ -339,6 +339,35 @@ async fn the_reviewer_is_never_asked_about_a_call_and_its_fallback_answers() {
 }
 
 #[tokio::test]
+async fn a_call_the_person_refused_is_refused_again_without_a_question() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("open")]);
+    let setup = asking(&scratch, ToolWord::Ask, WhenAsked::Ask, &runner);
+    let model = model(vec![vec![issue("call_1")], vec![issue("call_2")]]);
+    let mut handle = start(setup, "read issue 413".to_owned(), model, None).unwrap();
+    question(&mut handle).await;
+    let decide = Command::Decide {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Refused,
+    };
+    handle.commands.send(decide).await.unwrap();
+
+    let (_, lines) = end(handle).await;
+
+    assert_eq!(
+        steps(&lines),
+        [
+            "Refused by Person",
+            "RefusedByBoundary",
+            "RefusedByBoundary"
+        ]
+    );
+    let text = &results(&lines)[1].1;
+    assert!(text.contains("did not ask again"), "{text}");
+    assert_eq!(runner.calls(), []);
+}
+
+#[tokio::test]
 async fn a_question_that_waits_is_answered_on_the_resume() {
     for (decision, expected) in [
         (

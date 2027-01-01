@@ -30,6 +30,17 @@ pub(crate) fn allowed_hosts_line(allowed: &[String]) -> String {
     ALLOWED_HOSTS_LINE.replace("{hosts}", &allowed.join(", "))
 }
 
+/// The line added to a call's result when the proxy refused hosts that the user said no to earlier in
+/// the session. `{hosts}` is filled in with the hosts.
+pub(crate) const HOSTS_REFUSED_BEFORE_LINE: &str = "The user already said no to {hosts} in this \
+    session, so Halter did not ask again. Go on without it, or tell the user what you need it for: \
+    they can still allow a host in Halter's settings.";
+
+/// [`HOSTS_REFUSED_BEFORE_LINE`] for `refused`.
+pub(crate) fn hosts_refused_before_line(refused: &[String]) -> String {
+    HOSTS_REFUSED_BEFORE_LINE.replace("{hosts}", &refused.join(", "))
+}
+
 /// The hosts among `refused` that the user can allow for the rest of the session: each refused
 /// for not being on the allowed hosts, and written as the policy could hold it. A host that
 /// holds a masked value can't be written so. An address of this machine, a private network or
