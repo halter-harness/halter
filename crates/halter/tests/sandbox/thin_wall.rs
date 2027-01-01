@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -166,7 +166,8 @@ fn a_program_behind_the_wall_reaches_no_tmux_of_the_user() {
     let user = nix::unistd::geteuid();
     let home = Home::new();
     let folder = Path::new("/tmp").join(format!("tmux-{user}"));
-    let is_new = fs::create_dir(&folder).is_ok();
+    // A tmux that the user starts meanwhile refuses a folder that others can enter.
+    let is_new = fs::DirBuilder::new().mode(0o700).create(&folder).is_ok();
     let own = home.1.file_name().expect("it has a name");
     let socket = folder.join(own);
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
