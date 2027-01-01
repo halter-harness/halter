@@ -230,6 +230,9 @@ pub enum NoAnswerReason {
     NotAnAnswer,
     /// The reply allowed with no quote, or with a quote that is not in the user's words.
     QuoteNotFound,
+    /// The reply allowed something that can't be undone with words of the user that already backed
+    /// another one.
+    QuoteUsedBefore,
     /// The review was dropped before it ended: the prompt was stopped, or the person answered
     /// first.
     Dropped,
@@ -245,6 +248,21 @@ pub enum Decision {
     Refused,
 }
 
+/// Which check settled that a command may start. They come in this order, and the first that
+/// settles it is the last one made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledBy {
+    /// Nothing in the command needs a decision, so it runs in what the session's sandbox setting
+    /// allows.
+    NothingToDecide,
+    /// It needs only what the user's policy settled before the session: the credentials it asks for
+    /// are marked `free`.
+    EarlierAnswer,
+    /// It was asked about. The line with the decision says who answered.
+    Question,
+}
+
 /// Who or what answered a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -253,6 +271,8 @@ pub enum DecidedBy {
     Person,
     /// An editor that runs Halter, for the person who uses it.
     Editor,
+    /// Nobody. The person closed the question in their editor, or the editor could not ask it.
+    Unanswered,
     /// The reviewer model. Its review line comes just before.
     Reviewer,
     /// The session's refuse setting.

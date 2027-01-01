@@ -80,6 +80,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         workspace_before: Some(before),
         server: None,
         cannot_write_workspace: false,
+        settled_by: None,
     };
     let at = "2027-01-12T09:00:56Z".parse().expect("the time is valid");
     record
@@ -95,6 +96,7 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
         fs::create_dir_all(folder).expect("the scratch folder is writable");
     }
     let paths = SessionPaths {
+        pages: None,
         workspace: scratch.path("work"),
         temp,
         cache,
@@ -120,6 +122,7 @@ async fn rewound(
     kind: RewindKind,
 ) -> Receipt {
     let setup = ResumeSetup {
+        refuses_unreadable: false,
         limits: Limits {
             max_turns: 0,
             max_seconds: 0,

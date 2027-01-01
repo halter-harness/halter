@@ -221,7 +221,7 @@ impl State {
     }
 
     fn leave(&mut self) -> Action {
-        self.leaving = true;
+        self.session_ends();
         Action::Quit
     }
 
@@ -333,8 +333,10 @@ mod tests {
             };
             assert_eq!(leave(&mut state), None, "{case}");
             assert!(asks(&state), "{case}");
+            assert!(state.keeps_comments_out().is_some(), "{case}");
             assert_eq!(state.take_key(key(KeyCode::Esc)), None);
             assert!(state.page.is_none() && !state.leaving, "{case}");
+            assert_eq!(state.keeps_comments_out(), None, "{case}");
 
             leave(&mut state);
             let yes = leaves.map_or(key(KeyCode::Char('y')), control);
@@ -614,9 +616,9 @@ mod tests {
                 "1 failed in 0.1s",
                 "✗ job: 1 failed, exit code 0",
             ),
-            ("pytest | tail", "1 passed in 0.1s", "✓ job: 1 passed"),
+            ("pytest | tail", "1 passed in 0.1s", "job: 1 passed"),
             ("make | tail", "", "job result not known"),
-            ("make", "", "✓ job finished"),
+            ("make", "", "job finished"),
             // What an earlier wait showed is not in the output of the last one.
             (
                 "go test ./... | tee log",

@@ -1,7 +1,8 @@
 //! Finds the script files a shell command runs, by the words it is written with, so that a
 //! question about the command can show them and an answer can be tied to their bytes.
 
-use crate::command_walk::walk_command;
+use crate::command_walk::{Call, walk_command};
+use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
 
 /// The shells whose first file argument is a script they run.
@@ -139,6 +140,33 @@ struct InterpreterOptions {
     moves: &'static [&'static str],
 }
 
+/// Whether `call` starts a shell or an interpreter with code of several lines that stands in the command
+/// itself: as the value of an option such as `-c`, or as its input where no word names a file or a module.
+pub(crate) fn runs_lines_of_the_command(call: &Call) -> bool {
+    let Some((Some(program), arguments)) = call.words.split_first() else {
+        return false;
+    };
+    let program = program_name(program);
+    let Some(options) = interpreter_options(program) else {
+        return false;
+    };
+    match first_file(arguments, &options) {
+        Files::Code => arguments.iter().flatten().any(|word| word.contains('\n')),
+        Files::Unshown => {
+            matches!(call.input, CallInput::Text(_))
+                && !(is_python(program) && may_name_a_module(arguments))
+        }
+        Files::Named(_) | Files::Moved => false,
+    }
+}
+
+/// Whether one of the options that Python's `arguments` begin with can be `-m`.
+fn may_name_a_module(arguments: &[Word]) -> bool {
+    let words = arguments.iter().map(|word| word.as_deref().unwrap_or(""));
+    let mut options = words.take_while(|word| word.starts_with('-'));
+    options.any(|option| !option.starts_with("--") && option.contains('m'))
+}
+
 /// The options of `program` when it is a shell or an interpreter that runs a file it is given.
 fn interpreter_options(program: &str) -> Option<InterpreterOptions> {
     let options = if SHELLS.contains(&program) {
@@ -186,6 +214,58 @@ fn is_python(program: &str) -> bool {
     program
         .strip_prefix("python")
         .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// The start of `arguments` that the interpreter `program` reads as its own, before a script, a module or
+/// code whose arguments follow, or none when nobody knows its options.
+///
+/// A word after a long option that nobody knows may be its value, so it is not taken for the script.
+pub(crate) fn before_the_script<'words>(
+    program: &str,
+    arguments: &'words [Word],
+) -> Option<&'words [Word]> {
+    let options = interpreter_options(program)?;
+    let mut at = 0;
+    let mut code = 0;
+    while let Some(Some(word)) = arguments.get(at) {
+        let letters = word.strip_prefix(['-', '+']).unwrap_or_default();
+        if letters.is_empty() || word == "--" {
+            break;
+        }
+        let value_may_follow = if letters.starts_with('-') {
+            let next = arguments.get(at + 1).and_then(Option::as_deref);
+            !letters.contains('=') && next.is_some_and(|next| !next.starts_with('-'))
+        } else {
+            match packed_letters(letters, &options) {
+                // Python hands all that follows its module or code to that.
+                Packed::GivesCode | Packed::RunsUnshown if is_python(program) => {
+                    let is_apart = letters.find(['c', 'm']) == Some(letters.len() - 1);
+                    at += if is_apart { 2 } else { 1 };
+                    break;
+                }
+                // A shell reads more options before its code.
+                Packed::GivesCode if SHELLS.contains(&program) => {
+                    code = 1;
+                    false
+                }
+                Packed::TakesNext => true,
+                Packed::GivesCode | Packed::Moves => is_apart(letters, &options),
+                Packed::RunsUnshown | Packed::Done => false,
+            }
+        };
+        at += if value_may_follow { 2 } else { 1 };
+    }
+    Some(&arguments[..(at + code).min(arguments.len())])
+}
+
+/// Whether the first of `letters` that gives code or a folder is the last one, so that the code or the
+/// folder is the next word.
+fn is_apart(letters: &str, options: &InterpreterOptions) -> bool {
+    let takes_one = |letter: char| {
+        let mut all = options.gives_code.iter().chain(options.moves);
+        all.any(|option| option.len() == 2 && option.ends_with(letter))
+    };
+    letters.find(takes_one) == letters.char_indices().last().map(|(at, _)| at)
 }
 
 /// What an interpreter's `arguments` name: the first file after its options, and the word

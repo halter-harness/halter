@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::approval::Decision;
@@ -10,6 +11,7 @@ use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
 use halter_core::extensions::OfferedSkill;
 use halter_core::manifest::Manifest;
+use halter_core::page_store::PAGES_VARIABLE;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
@@ -47,17 +49,22 @@ use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::resumed_skills::skills_for_a_resume;
 use crate::reviewer_choice::{
-    fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer,
+    fallback, hidden_keys, or_one_to_switch_to, reviewer, reviewer_warnings, warn_about_reviewer,
+    words_count,
 };
 use crate::run::utc_day;
 use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
 use crate::session_hooks::hooks_for_a_session;
+use crate::show_setup::show_for_a_resume;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::readable_keys_warning;
+use crate::ui::page_browser::PageBrowser;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
-use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{
+    WhoAnswers, about_who_answers, refuses_unreadable, warn_of_allow, when_asked_setting,
+};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
@@ -77,24 +84,29 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         model,
         reviewer,
         no_checkpoints,
+        flag,
         extension_notices,
         credentials: _,
+        pages: _,
     } = get_ready(
         &sessions_dir,
         AskedOfAResume {
             session_id: &args.session_id,
             granted: &args.grant,
             additions: &BTreeSet::new(),
-            when_asked: args.when_asked,
+            when_asked: args.who_answers.given(),
             person: PersonAt::Nowhere,
             decision: resume_decision(args.allow, args.refuse),
             no_checkpoints: args.no_checkpoints,
             caps: &args.common.caps,
+            page_browser: None,
         },
     )?;
     setup.check = args.common.check;
     let sandbox = recorded_sandbox(stopped.manifest());
     warn_of_allow(setup.when_asked, sandbox);
+    let about_the_answers = about_who_answers(flag, &setup.policy, &setup.person);
+    warn_before_the_start(about_the_answers.as_slice());
     warn_of_unapplied_settings(sandbox, &setup.policy);
     warn_before_the_start(readable_keys_warning(sandbox).as_slice());
     if let Some(sandbox) = &setup.os_sandbox {
@@ -103,11 +115,11 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     }
     warn_of_no_checkpoints(no_checkpoints);
     warn_before_the_start(&extension_notices);
-    warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
+    warn_about_reviewer(reviewer.as_ref().ok(), &stopped.manifest().profile.model.id);
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
     let outcome = run_session(
-        || resume_session(stopped, setup, prompt, model, reviewer),
+        || resume_session(stopped, setup, prompt, model, reviewer.ok()),
         args.common.output,
         earlier,
     );
@@ -123,27 +135,36 @@ pub(crate) struct ReadyToResume {
     pub(crate) setup: ResumeSetup<SystemClock>,
     /// The model its record names.
     pub(crate) model: Adapter,
-    /// The reviewer, when one answers in this process.
-    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The reviewer, which answers under the setting `review` or once the user switches to it, or
+    /// why there is none, as the end of a sentence.
+    pub(crate) reviewer: Result<Reviewer<Adapter>, String>,
     /// The warning for the user when no checkpoints are taken and that is not their choice.
     pub(crate) no_checkpoints: Option<String>,
+    /// What the command's flags say about who answers.
+    pub(crate) flag: Option<WhoAnswers>,
     /// A sentence for the user about each extension of the session that is off now.
     pub(crate) extension_notices: Vec<String>,
     /// The credentials that its servers and its search get.
     pub(crate) credentials: Credentials,
+    /// What opens its pages, when it can show some.
+    pub(crate) pages: Option<Arc<PageBrowser>>,
 }
 
 impl ReadyToResume {
+    fn about_who_answers(&self) -> Option<String> {
+        about_who_answers(self.flag, &self.setup.policy, &self.setup.person)
+    }
+
     /// What the user should know before the session carries on, a sentence or two each.
     pub(crate) fn start_notices(&self) -> Vec<String> {
         let manifest = self.stopped.manifest();
         let unapplied = unapplied_settings_warning(recorded_sandbox(manifest), &self.setup.policy);
-        let mut notices = Vec::from_iter(unapplied);
+        let mut notices = Vec::from_iter(self.about_who_answers());
+        notices.extend(unapplied);
         notices.extend(readable_keys_warning(recorded_sandbox(manifest)));
-        notices.extend(reviewer_warnings(
-            self.reviewer.as_ref(),
-            &manifest.profile.model.id,
-        ));
+        let answers = self.setup.when_asked == WhenAsked::Review;
+        let reviewer = self.reviewer.as_ref().ok().filter(|_| answers);
+        notices.extend(reviewer_warnings(reviewer, &manifest.profile.model.id));
         if let Some(sandbox) = &self.setup.os_sandbox {
             notices.extend(grant_warning(sandbox.grants()));
             notices.extend(unhidden_warning(manifest, sandbox.grants()));
@@ -169,7 +190,7 @@ pub(crate) struct AskedOfAResume<'a> {
     /// What the user has turned on for it since, and it goes without so far.
     pub(crate) additions: &'a BTreeSet<Addition>,
     /// The flag `--when-asked`.
-    pub(crate) when_asked: Option<WhenAskedChoice>,
+    pub(crate) when_asked: Option<WhoAnswers>,
     /// Where somebody answers questions while it runs, if anywhere.
     pub(crate) person: PersonAt,
     /// The answer to the question the session waits on, if one was given.
@@ -178,6 +199,8 @@ pub(crate) struct AskedOfAResume<'a> {
     pub(crate) no_checkpoints: bool,
     /// The flags that set its caps.
     pub(crate) caps: &'a CapArgs,
+    /// What opens its pages already, when this Halter opens it again.
+    pub(crate) page_browser: Option<Arc<PageBrowser>>,
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
@@ -202,23 +225,14 @@ pub(crate) fn get_ready(
 
 /// Opens the session and checks all it needs, as [`get_ready`] says.
 fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToResume, Outcome> {
-    let AskedOfAResume {
-        session_id,
-        granted,
-        additions,
-        when_asked,
-        person,
-        decision,
-        no_checkpoints,
-        caps,
-    } = asked;
+    let (session_id, granted) = (asked.session_id, asked.granted);
     let credentials = Credentials::of_this_user();
-    let prepare_to_run = prepare_where(person.clone(), &credentials);
+    let prepare_to_run = prepare_where(asked.person.clone(), &credentials);
     let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         let session = ForSession::of(session_id, setting_of(sandbox));
-        who_answers(when_asked, policy, &session, &person, now)
+        who_answers(asked.when_asked, policy, &session, &asked.person, now)
     };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
@@ -228,10 +242,9 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         None => (None, None),
     };
     let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
-    let (manifest, lines) = (stopped.manifest(), stopped.lines());
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare_to_run(manifest, lines, sessions_dir, granted)?,
+        None => prepare_to_run(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
     };
     drop(prepare_to_run);
     let (skills, os_sandbox) = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox)
@@ -242,37 +255,43 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     if sandbox.is_some() {
         make_session_temp(session_id)?;
     }
-    let (when_asked, mut reviewer) = match who {
-        Some(who) => who,
-        None => who_answers(&policy, sandbox)?,
-    };
+    let (when_asked, reviewer) = who.map_or_else(|| who_answers(&policy, sandbox), Ok)?;
     let hooks = hooks.map_or_else(|| hooks_for_a_session(&policy, sandbox), Ok)?;
-    let model = recorded_model(stopped.manifest(), sandbox, &person, &mut reviewer)?;
+    let (model, reviewer) = both_models(
+        stopped.manifest(),
+        &policy,
+        sandbox,
+        &asked.person,
+        reviewer,
+    )?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
-        checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
+        checkpoint_setup(asked.no_checkpoints, &policy, workspace, sandbox);
     let servers = servers_for_a_resume(&policy, sandbox, &credentials, stopped.manifest());
-    let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
+    let fallback = reviewer.as_ref().ok().map(|reviewer| reviewer.fallback);
     let web = web_tools_for_a_resume(
         &policy,
         sandbox,
         &credentials,
         &stopped,
-        AskingAboutSearch::in_a_session(&person, when_asked, fallback),
-        decision.as_ref(),
+        AskingAboutSearch::in_a_session(&asked.person, when_asked, fallback),
+        asked.decision.as_ref(),
     );
-    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &person)?;
+    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &asked)?;
     let added = given(
-        additions,
+        asked.additions,
         &policy,
         sandbox,
         &credentials,
         &mut stopped,
         &model,
-        &person,
+        &asked.person,
     )?;
     let setup = ResumeSetup {
-        limits: caps.limits(&stopped.manifest().profile.model, &policy, &person),
+        refuses_unreadable: refuses_unreadable(asked.when_asked),
+        limits: asked
+            .caps
+            .limits(&stopped.manifest().profile.model, &policy, &asked.person),
         halter: build_info(),
         clock: SystemClock,
         when_asked,
@@ -282,28 +301,30 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         os_sandbox,
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
-        person,
-        decision,
+        person: asked.person,
+        decision: asked.decision,
         check: None,
         skills: skills.usable,
         added_tools: [servers.tools, web.tools, own.tools, added.tools].concat(),
         hooks,
     };
+    let notices = [
+        skills.notices,
+        servers.notices,
+        web.notices,
+        own.notices,
+        added.notices,
+    ];
     Ok(ReadyToResume {
         stopped,
         setup,
         model,
         reviewer,
         no_checkpoints,
-        extension_notices: [
-            skills.notices,
-            servers.notices,
-            web.notices,
-            own.notices,
-            added.notices,
-        ]
-        .concat(),
+        flag: asked.when_asked,
+        extension_notices: notices.concat(),
         credentials,
+        pages: own.pages,
     })
 }
 
@@ -322,19 +343,23 @@ fn prepare_where(
     }
 }
 
-/// The model that line 0 names, at the endpoint it names, so the session carries on as it began.
-/// `reviewer` gets the same one when both go by one file.
-fn recorded_model(
+/// The model that line 0 names, at the endpoint it names, so the session carries on as it began,
+/// with what [`or_one_to_switch_to`] gives for `reviewer`. The two share one model when both go by
+/// one file.
+fn both_models(
     manifest: &Manifest,
+    policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     person: &PersonAt,
-    reviewer: &mut Option<Reviewer<Adapter>>,
-) -> Result<Adapter, Outcome> {
+    mut reviewer: Option<Reviewer<Adapter>>,
+) -> Result<(Adapter, Result<Reviewer<Adapter>, String>), Outcome> {
     let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
     let model = Adapter::for_a_person(&manifest.profile.model, &session, person)
         .map_err(Outcome::CannotRun)?;
-    model.share_with(reviewer)?;
-    Ok(model)
+    model.share_with(&mut reviewer)?;
+    let now = SystemClock.now();
+    let reviewer = or_one_to_switch_to(reviewer, policy, &model, &session, person, now);
+    Ok((model, reviewer))
 }
 
 /// Halter's own tools, but for those of the web.
@@ -343,18 +368,20 @@ struct OwnTools {
     tools: Vec<AddedTool>,
     /// Why it goes on without one that the user may miss.
     notices: Vec<String>,
+    /// What opens the pages that the session shows, when it can show some.
+    pages: Option<Arc<PageBrowser>>,
 }
 
-/// Halter's own tools for the session `stopped`, by the policy as it is now.
+/// Halter's own tools for the session `stopped`, by the policy as it is now and what was `asked`.
 fn own_tools(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     stopped: &StoppedSession,
     model: &Adapter,
     sessions_dir: &Path,
-    person: &PersonAt,
+    asked: &AskedOfAResume,
 ) -> Result<OwnTools, Outcome> {
-    let manifest = stopped.manifest();
+    let (manifest, person) = (stopped.manifest(), &asked.person);
     let session_id = &manifest.session_id;
     let folder = sessions_dir.join(session_id);
     let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
@@ -367,17 +394,30 @@ fn own_tools(
         Ok(advisor) => (advisor, None),
         Err(why) => (None, Some(why)),
     };
-    let tools = view.into_iter().chain(proposals).chain(explorer);
+    let show = show_for_a_resume(
+        sandbox,
+        manifest,
+        &folder,
+        person,
+        asked.page_browser.clone(),
+    );
+    let (show, pages) = show.unzip();
+    let tools = view
+        .into_iter()
+        .chain(show)
+        .chain(proposals)
+        .chain(explorer);
     Ok(OwnTools {
         tools: tools.chain(advisor).collect(),
         notices: no_advisor.into_iter().collect(),
+        pages,
     })
 }
 
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives
 /// where `person` is, and the reviewer model when it is one.
 pub(crate) fn who_answers(
-    when_asked: Option<WhenAskedChoice>,
+    when_asked: Option<WhoAnswers>,
     policy: &Policy,
     session: &ForSession<'_>,
     person: &PersonAt,
@@ -392,6 +432,11 @@ pub(crate) fn who_answers(
         session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    let words_count = words_count(when_asked);
+    let reviewer = reviewer.map(|reviewer| Reviewer {
+        words_count,
+        ..reviewer
+    });
     Ok((setting, reviewer))
 }
 
@@ -434,6 +479,13 @@ pub(crate) fn prepare(
     // The profile was read when the session began. Its usual place is kept out of the writable
     // folders all the same, since the next session reads it.
     let profile = profile_path(None).map_err(Outcome::CannotRun)?;
+    // As the session began, when its model can have been told of a folder and been given none.
+    let was_given = |variable: &str| {
+        manifest.boundary.as_ref().is_some_and(|boundary| {
+            let mut passed = boundary.environment.passed.iter();
+            passed.any(|name| name == variable)
+        })
+    };
     let places = SandboxPlaces {
         workspace: Path::new(&manifest.workspace),
         sessions_dir,
@@ -445,11 +497,8 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|boundary| boundary.read_only),
         ),
-        // As the session began, when it can have had a place for skills and been given none.
-        may_have_skills: manifest.boundary.as_ref().is_some_and(|boundary| {
-            let mut passed = boundary.environment.passed.iter();
-            passed.any(|name| name == SKILLS_VARIABLE)
-        }),
+        may_have_skills: was_given(SKILLS_VARIABLE),
+        may_have_pages: was_given(PAGES_VARIABLE),
         credentials,
     };
     if setting == SandboxSetting::Os {

@@ -7,7 +7,7 @@ const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src dat
     form-action 'none'; base-uri 'none'";
 
 /// The look of a page, on a screen and on paper.
-const STYLE: &str = include_str!("page_file/style.css");
+pub(crate) const STYLE: &str = include_str!("page_file/style.css");
 
 /// The HTML file of a page with this `title` and `content`, which is the content of a
 /// [`Document`](crate::Document).

@@ -3,10 +3,9 @@
 //! command printed can move the cursor or redraw the screen.
 
 use std::borrow::Cow;
-use std::ops::Range;
 
 pub(crate) use halter_core::duration_words::duration;
-use halter_core::event::{EndReason, Totals};
+use halter_core::event::{EndReason, ToolStatus, Totals};
 use halter_core::model::ModelProgress;
 use halter_core::picture::SavedPicture;
 use jiff::Timestamp;
@@ -14,15 +13,23 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
-use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::outline_lines;
+use crate::ui::comment_rows::{Writer, prompt_rows};
+use crate::ui::end_block::end_block;
+use crate::ui::failure_reason::failure_reason;
+use crate::ui::item_shape::{Gap, Shape, ShownReadsRow, StepPlace};
+use crate::ui::layout::{Detail, Heading, Layout, Spacing};
+use crate::ui::part_title::title_row;
+use crate::ui::read_rows::{COMMAND_INSET, command_row_in_reads, further_in, reads_row};
 use crate::ui::reply_text::reply_rows;
-use crate::ui::rewind_receipt;
-use crate::ui::state::{Activity, CHECK_START, Item, SentFile, newest_picture, seconds_between};
-use crate::ui::step_lines::{
-    Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
-    picture_hint_rows, rewound_lines, sent_rows,
+use crate::ui::state::{
+    Activity, CHECK_START, Item, SentFile, StepEnd, newest_picture, seconds_between,
 };
+use crate::ui::step_lines::{
+    Run, Unended, command_lines, command_output, edit_lines, live_rows, message_lines,
+    not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row, rewound_lines,
+    sent_rows,
+};
+use crate::ui::step_row::{asked_in_full, asked_words, command_row, edit_row, not_run_row};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -33,6 +40,9 @@ pub(crate) const TEXT_START: usize = MARGIN + 3;
 
 /// The widest a reply's lines get, however wide the window is, so they stay easy to read.
 const REPLY_WIDTH: usize = 88;
+
+/// How many lines of its newest output a command that runs shows while it is closed.
+const LIVE_ROWS: usize = 3;
 
 /// Tabs are drawn as spaces up to the next multiple of this.
 const TAB_STOP: usize = 8;
@@ -63,89 +73,33 @@ pub(crate) struct ItemLook {
     pub(crate) theme: Theme,
 }
 
-impl ItemLook {
-    /// Whether an empty row with the rail parts the steps. The outline and compact spacing have none.
-    fn has_gaps(&self) -> bool {
-        self.layout.view != View::Outline && self.layout.spacing == Spacing::Roomy
-    }
-
-    /// Uses a step's own view without adding spacing to an outline.
-    pub(crate) fn with_view(self, view: View) -> Self {
-        let mut look = self;
-        if look.layout.view == View::Outline {
-            look.layout.spacing = Spacing::Compact;
-        }
-        look.layout.view = view;
-        look
-    }
-}
-
 /// One item laid out. The numbers of its rows count from the first of its lines.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ItemRows {
     /// How many of the lines are empty ones that part it from the item before.
     pub(crate) above: usize,
-    /// Its lines.
+    /// Its lines. With an item that starts a part of the work they begin with the part's title.
     pub(crate) lines: Vec<Line<'static>>,
     /// The text in it that a click copies: a prompt, a reply or a command, and each closed code block
     /// in a reply.
     pub(crate) copies: Vec<Copyable>,
     /// Each line that shows a picture or its step, with the picture that a click on it opens.
     pub(crate) pictures: Vec<(usize, SavedPicture)>,
-    /// The heading row for a step that opens, if this item has one.
-    pub(crate) disclosure: Option<usize>,
+    /// The rows that open and close something.
+    pub(crate) headings: Vec<ShownHeading>,
 }
 
-/// The whole conversation's lines, oldest first, for a window `width` columns wide, in the view and
-/// spacing given. `now` times a model call that has sent nothing back yet.
-///
-/// The work grows with the conversation. A frame shows `Items::rows_in_sight` instead.
-pub(crate) fn conversation_lines(
-    items: &[Item],
-    activity: Activity,
-    now: Timestamp,
-    width: usize,
-    layout: Layout,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let look = ItemLook {
-        width,
-        layout,
-        theme: *theme,
-    };
-    conversation_with(items, activity, now, &look, |_| layout.view)
-}
-
-/// Draws the whole conversation, using `view_of` for each individual item.
-pub(crate) fn conversation_with(
-    items: &[Item],
-    activity: Activity,
-    now: Timestamp,
-    look: &ItemLook,
-    view_of: impl Fn(usize) -> View,
-) -> Vec<Line<'static>> {
-    let newest = newest_with_a_picture(items);
-    let mut lines = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let has_newest_picture = newest == Some(index);
-        let rows = item_rows(
-            item,
-            index,
-            has_newest_picture,
-            unended(activity, now),
-            &look.with_view(view_of(index)),
-        );
-        lines.extend(rows.lines);
-    }
-    lines.extend(waiting_rows(activity, now, look));
-    lines
-}
-
-/// The newest of `items` that has a picture.
-pub(crate) fn newest_with_a_picture(items: &[Item]) -> Option<usize> {
-    items
-        .iter()
-        .rposition(|item| newest_picture(item).is_some())
+/// A row that opens and closes something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownHeading {
+    /// The line it is on.
+    pub(crate) row: usize,
+    /// The column of its arrow.
+    pub(crate) column: u16,
+    /// What it opens.
+    pub(crate) opens: Heading,
+    /// Whether that is open.
+    pub(crate) detail: Detail,
 }
 
 /// How a step with no end stands at `now`, while the session does `activity`.
@@ -156,102 +110,259 @@ pub(crate) fn unended(activity: Activity, now: Timestamp) -> Unended {
     }
 }
 
-/// The rows below the last item while the model has sent nothing back yet, or none.
+/// The rows below the last item while the model has sent nothing back yet, or none. An empty row parts
+/// them from `gap_above`.
 pub(crate) fn waiting_rows(
     activity: Activity,
     now: Timestamp,
+    gap_above: Gap,
     look: &ItemLook,
 ) -> Vec<Line<'static>> {
     let Activity::Waiting(since, progress) = activity else {
         return Vec::new();
     };
-    let mut lines = Vec::new();
-    if look.has_gaps() {
-        lines.push(rail_row(&look.theme));
-    }
     let seconds = seconds_between(since, now);
+    let mut lines = gap_above.rows(&look.theme);
     lines.push(waiting_row(progress, seconds, &look.theme));
     lines
 }
 
-/// Lays out `item`, the one at `index` in the conversation, with the empty row above it.
+/// Lays out `item`, the one at `index` in the conversation, in this `shape`.
 pub(crate) fn item_rows(
     item: &Item,
     index: usize,
-    has_newest_picture: bool,
+    shape: &Shape<'_>,
+    is_newest_to_open: bool,
     unended: Unended,
     look: &ItemLook,
 ) -> ItemRows {
     #[cfg(test)]
     tests::LAID_OUT.with(|count| count.set(count.get() + 1));
-    let ItemLook {
-        width,
-        layout,
-        ref theme,
-    } = *look;
-    let mut lines = Vec::new();
-    if let Item::Prompt { .. } = item {
-        if index > 0 {
-            lines.push(Line::default());
-        }
-    } else if look.has_gaps() {
-        lines.push(rail_row(theme));
+    let mut rows = ItemRows::default();
+    if let Some(title) = &shape.title {
+        rows.lines = title.gap.rows(&look.theme);
+        rows.above = rows.lines.len();
+        rows.headings.push(ShownHeading {
+            row: rows.above,
+            column: ARROW_COLUMN,
+            opens: Heading::Part(index),
+            detail: title.detail,
+        });
+        rows.lines
+            .push(title_row(title.part, look.width, &look.theme));
     }
-    let above = lines.len();
+    if let Some(reads) = &shape.reads {
+        let gap = reads.gap.rows(&look.theme);
+        if shape.title.is_none() {
+            rows.above = gap.len();
+        }
+        rows.lines.extend(gap);
+        rows.add_step(row_of_reads(index, reads, shape, look), shape, &look.theme);
+    }
+    if !shape.is_shown {
+        return rows;
+    }
+    let gap = shape.gap.rows(&look.theme);
+    if shape.title.is_none() && shape.reads.is_none() {
+        rows.above = gap.len();
+    }
+    rows.lines.extend(gap);
+    let own = own_rows(item, index, shape, is_newest_to_open, unended, look);
+    rows.add_step(own, shape, &look.theme);
+    rows
+}
+
+/// The columns that a step in this `shape` has, with those on its left and its right.
+fn step_width(shape: &Shape<'_>, look: &ItemLook) -> usize {
+    if shape.is_inset {
+        look.width - INSET
+    } else {
+        look.width
+    }
+}
+
+/// The row that the item at `index` shares with the commands after it.
+fn row_of_reads(
+    index: usize,
+    reads: &ShownReadsRow<'_>,
+    shape: &Shape<'_>,
+    look: &ItemLook,
+) -> ItemRows {
+    ItemRows {
+        lines: vec![reads_row(reads.reads, step_width(shape, look), &look.theme)],
+        headings: vec![ShownHeading {
+            row: 0,
+            column: ARROW_COLUMN,
+            opens: Heading::Reads(index),
+            detail: reads.detail,
+        }],
+        ..ItemRows::default()
+    }
+}
+
+/// The column of the arrow beside a title, and beside a step that no title holds.
+pub(crate) const ARROW_COLUMN: u16 = 1;
+
+/// How much further in a step stands than the title over it.
+pub(crate) const INSET: usize = 4;
+
+impl ItemRows {
+    /// Puts the rows of a `step` in this `shape` below these.
+    fn add_step(&mut self, step: ItemRows, shape: &Shape<'_>, theme: &Theme) {
+        self.add(if shape.is_inset {
+            step.set_in(theme)
+        } else {
+            step
+        });
+    }
+
+    /// Puts the rows of `more` below these.
+    fn add(&mut self, more: ItemRows) {
+        let below = self.lines.len();
+        self.lines.extend(more.lines);
+        let copies = more.copies.into_iter().map(|copy| Copyable {
+            row: below + copy.row,
+            ..copy
+        });
+        self.copies.extend(copies);
+        let pictures = more.pictures.into_iter();
+        self.pictures
+            .extend(pictures.map(|(row, picture)| (below + row, picture)));
+        let headings = more.headings.into_iter().map(|heading| ShownHeading {
+            row: below + heading.row,
+            ..heading
+        });
+        self.headings.extend(headings);
+    }
+
+    /// The rows further in, beside the rail that goes on past them.
+    fn set_in(mut self, theme: &Theme) -> ItemRows {
+        for line in &mut self.lines {
+            *line = line_set_in(std::mem::take(line), theme);
+        }
+        for column in self
+            .copies
+            .iter_mut()
+            .filter_map(|copy| copy.column.as_mut())
+        {
+            *column += INSET;
+        }
+        for heading in &mut self.headings {
+            heading.column = match heading.column {
+                ARROW_COLUMN => INSET_ARROW_COLUMN,
+                _ => INSET_READ_ARROW_COLUMN,
+            };
+        }
+        self
+    }
+}
+
+/// The column of the arrow beside a command that shares a row with others, where no title is above it.
+const READ_ARROW_COLUMN: u16 = 6;
+
+/// The column of the arrow beside a step that stands further in than a title.
+const INSET_ARROW_COLUMN: u16 = 6;
+
+/// The column of the arrow beside a command that shares a row with others, under a title.
+const INSET_READ_ARROW_COLUMN: u16 = 10;
+
+/// `line`, which starts with the margin, a mark or the rail and two spaces, moved further in with the
+/// rail in the place where its mark was.
+fn line_set_in(line: Line<'static>, theme: &Theme) -> Line<'static> {
+    let mut spans = line.spans.into_iter();
+    let (_, mark, _) = (spans.next(), spans.next().unwrap_or_default(), spans.next());
+    let is_rail = [marks::RAIL, marks::RAIL_RUNNING].contains(&mark.content.as_ref());
+    let (rail, mark) = if is_rail {
+        (mark, Span::raw(" "))
+    } else {
+        (Span::styled(marks::RAIL, Style::new().fg(theme.rail)), mark)
+    };
+    let margin = Span::raw(" ".repeat(MARGIN));
+    let to_the_mark = Span::raw(" ".repeat(INSET));
+    let mut moved = vec![margin, rail, to_the_mark, mark, Span::raw(" ")];
+    moved.extend(spans);
+    Line::from(moved)
+}
+
+/// The rows of an item itself, without what parts it from the one before.
+fn own_rows(
+    item: &Item,
+    index: usize,
+    shape: &Shape<'_>,
+    is_newest_to_open: bool,
+    unended: Unended,
+    look: &ItemLook,
+) -> ItemRows {
+    let ItemLook {
+        layout, ref theme, ..
+    } = *look;
+    let width = step_width(shape, look);
     let mut copies = Vec::new();
-    if let Some((text, what, below)) = copy_of(item, layout) {
+    if let Some((text, what, row)) = copy_of(item, layout) {
         copies.push(Copyable {
-            row: above + below,
-            column: (width > MARGIN).then(|| icon_column(item, layout.view, width)),
+            row,
+            column: (width > MARGIN).then(|| icon_column(item, width)),
             text: text.to_owned(),
             what,
         });
     }
-    match (layout.view, item) {
-        (View::Outline, _) => lines.push(outline_line(item, unended, width, theme)),
-        (View::Folded | View::Full, Item::Reply { text }) => {
-            let (reply_lines, reply_copies) = reply(text, width, theme);
-            copies.extend(reply_copies.into_iter().map(|block| Copyable {
-                row: above + block.row,
-                ..block
-            }));
-            lines.extend(reply_lines);
-        }
-        (View::Folded | View::Full, _) => {
-            lines.extend(item_lines(item, unended, width, layout, theme));
-            if let (Some(hint), Item::Command { .. }) = (layout.picture_hint, item)
-                && has_newest_picture
-            {
-                lines.extend(picture_hint_rows(hint, width, theme));
-            }
+    let mut lines;
+    if let Item::Reply { text } = item {
+        let code_blocks;
+        (lines, code_blocks) = reply(text, width, theme);
+        copies.extend(code_blocks);
+    } else {
+        let layout = Layout {
+            picture_hint: layout.picture_hint.filter(|_| is_newest_to_open),
+            page_key: layout.page_key.filter(|_| is_newest_to_open),
+            ..layout
+        };
+        lines = item_lines(item, shape, unended, width, layout, theme);
+        if let Some(hint) = layout.picture_hint
+            && matches!(item, Item::Command { .. })
+            && newest_picture(item).is_some()
+        {
+            lines.extend(picture_hint_rows(hint, width, theme));
         }
     }
-    let pictures = pictures_of(item, layout, above..lines.len());
-    let disclosure = matches!(
-        item,
-        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. }
-    )
-    .then_some(above);
+    let pictures = pictures_of(item, layout.spacing, lines.len());
+    let heading = match item {
+        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => Some(ShownHeading {
+            row: 0,
+            column: match shape.place {
+                StepPlace::OnItsOwn => ARROW_COLUMN,
+                StepPlace::UnderReads => READ_ARROW_COLUMN,
+            },
+            opens: Heading::Step(index),
+            detail: shape.detail,
+        }),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    };
     ItemRows {
-        above,
+        above: 0,
         lines,
         copies,
         pictures,
-        disclosure,
+        headings: heading.into_iter().collect(),
     }
 }
 
 /// Which of the `lines` of `item` show a picture, and which one: each line of a step that showed one,
 /// and the line of each picture that came with a message.
-fn pictures_of(item: &Item, layout: Layout, lines: Range<usize>) -> Vec<(usize, SavedPicture)> {
+fn pictures_of(item: &Item, spacing: Spacing, lines: usize) -> Vec<(usize, SavedPicture)> {
     let (files, below) = match item {
         Item::Command { .. } => {
             let picture = newest_picture(item);
             return picture.map_or_else(Vec::new, |picture| {
-                lines.map(|line| (line, picture.clone())).collect()
+                (0..lines).map(|line| (line, picture.clone())).collect()
             });
         }
-        Item::Prompt { files, .. } => (files, usize::from(layout.spacing.padding())),
+        Item::Prompt { files, .. } => (files, usize::from(spacing.padding())),
         Item::Message { files, .. } => (files, 0),
         Item::Reply { .. }
         | Item::Edit { .. }
@@ -260,11 +371,8 @@ fn pictures_of(item: &Item, layout: Layout, lines: Range<usize>) -> Vec<(usize, 
         | Item::Rewound { .. }
         | Item::End { .. } => return Vec::new(),
     };
-    if layout.view == View::Outline {
-        return Vec::new();
-    }
     // The rows of the files end the item.
-    let first = lines.end.saturating_sub(below + files.len());
+    let first = lines.saturating_sub(below + files.len());
     (first..)
         .zip(files)
         .filter_map(|(line, file)| Some((line, file.picture.clone()?)))
@@ -273,12 +381,11 @@ fn pictures_of(item: &Item, layout: Layout, lines: Range<usize>) -> Vec<(usize, 
 
 /// The column of the copy icon beside a prompt, a reply or a command, where no text can reach:
 /// just past a reply's widest row, so it stays near the words on a wide window, and in the
-/// right margin for everything that may run to the margin, as a band, a command or an outline
-/// row does.
-fn icon_column(item: &Item, view: View, width: usize) -> usize {
+/// right margin for everything that may run to the margin, as a band or a command does.
+fn icon_column(item: &Item, width: usize) -> usize {
     let margin = width - (MARGIN - 1);
-    match (item, view) {
-        (Item::Reply { .. }, View::Folded | View::Full) => margin.min(TEXT_START + REPLY_WIDTH + 1),
+    match item {
+        Item::Reply { .. } => margin.min(TEXT_START + REPLY_WIDTH + 1),
         _ => margin,
     }
 }
@@ -289,20 +396,14 @@ fn icon_column(item: &Item, view: View, width: usize) -> usize {
 fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
     match item {
         Item::Prompt { text, .. } => {
-            let below = match layout.view {
-                View::Outline => 0,
-                View::Folded | View::Full => usize::from(layout.spacing.padding()),
-            };
+            let below = usize::from(layout.spacing.padding());
             Some((text, "the prompt", below))
         }
         Item::Reply { text } => Some((text, "the reply", 0)),
-        Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
-            Some((command, "the command", 0))
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command, what, 0))
         }
-        Item::Command { mark, command, .. } if *mark == marks::CHECK => {
-            Some((command.strip_prefix(CHECK_START)?, "the check", 0))
-        }
-        Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }
         | Item::NotRun { .. }
         | Item::Notice { .. }
@@ -312,9 +413,38 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
     }
 }
 
-/// The lines of one item in the folded or full view.
+/// What a step with this `mark` ran, without what Halter put before it, and what that is.
+fn exact_command<'a>(mark: &str, command: &'a str) -> Option<(&'a str, &'static str)> {
+    match mark {
+        marks::COMMAND => Some((command, "the command")),
+        marks::CHECK => Some((command.strip_prefix(CHECK_START)?, "the check")),
+        _ => Some((command, "the call")),
+    }
+}
+
+/// The exact text that the key for it copies from a step, with what that is: the command, the input of
+/// another call, or the path of an edit. Other items have none.
+pub(crate) fn copied_from(item: &Item) -> Option<(String, &'static str)> {
+    match item {
+        Item::Command { mark, command, .. } => {
+            let (command, what) = exact_command(mark, command)?;
+            Some((command.to_owned(), what))
+        }
+        Item::Edit { path, .. } => Some((path.clone(), "the path")),
+        Item::NotRun { name, input, .. } => Some((asked_words(name, input), "the call")),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    }
+}
+
+/// The lines of one item in this `shape`.
 fn item_lines(
     item: &Item,
+    shape: &Shape<'_>,
     unended: Unended,
     width: usize,
     layout: Layout,
@@ -324,106 +454,176 @@ fn item_lines(
         Item::Prompt { text, files } => band(text, files, width, layout.spacing, theme),
         Item::Reply { text } => reply(text, width, theme).0,
         Item::Command {
-            mark,
             command,
-            started,
-            live,
-            end,
+            end:
+                Some(StepEnd {
+                    page: Some(page),
+                    output,
+                    ..
+                }),
             ..
         } => {
-            let run = Run {
-                mark,
-                started: *started,
-                live,
-                unended,
-            };
-            command_lines(command, &run, end.as_ref(), layout.view, width, theme)
+            let place = (shape.detail, layout.page_key);
+            page_lines(page, (command, output), place, width, theme)
         }
-        Item::Edit {
-            path, diff, end, ..
-        } => edit_lines(
-            path,
-            diff.as_ref(),
-            end.as_ref(),
-            unended,
-            layout.view,
-            width,
-            theme,
-        ),
-        Item::NotRun {
-            name,
-            input,
-            reason,
-        } => not_run_lines(name, input, reason, layout.view, width, theme),
+        Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => {
+            step_lines(item, shape, unended, width, theme)
+        }
         Item::Notice { text } => notice_lines(text, width, theme),
         Item::Rewound {
             place,
             kind,
             receipt,
-        } => rewound_lines(place, *kind, receipt, layout.view, width, theme),
+        } => rewound_lines(place, *kind, receipt, shape.detail, width, theme),
         Item::Message { text, files } => message_lines(text, files, width, theme),
         Item::End {
             end,
             totals,
             seconds,
-        } => end_rows(end, totals, *seconds, width, theme),
+        } => {
+            let mut lines = Vec::new();
+            if let Some(result) = shape.result {
+                lines.extend(end_block(result, width, theme));
+                lines.extend((layout.spacing == Spacing::Roomy).then(|| rail_row(theme)));
+            }
+            lines.extend(end_rows(end, totals, *seconds, width, theme));
+            lines
+        }
     }
 }
 
-/// The one line of an item in the outline view.
-fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> Line<'static> {
-    match item {
-        Item::Prompt { text, .. } => {
-            let first = plain(text.trim())
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            band_row(cut(&first, band_words_width(width)), width, theme)
-        }
-        Item::Reply { text } => outline_lines::reply_line(text, width, theme),
+/// The row of a step in this `shape`, with what it did where it is open, and with what stays in sight where
+/// it is closed.
+fn step_lines(
+    item: &Item,
+    shape: &Shape<'_>,
+    unended: Unended,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if shape.place == StepPlace::UnderReads {
+        return lines_in_reads(item, shape.detail, width, theme);
+    }
+    let row = match item {
         Item::Command {
             mark,
-            command,
+            label,
             started,
             end,
             ..
-        } => outline_lines::command_line(
-            mark,
-            command,
-            *started,
-            end.as_ref(),
-            unended,
-            width,
-            theme,
-        ),
+        } => {
+            let called = (*mark, label.as_str());
+            let end = end.as_ref();
+            command_row(called, *started, end, unended, shape.failure, width, theme)
+        }
         Item::Edit {
             path, diff, end, ..
-        } => outline_lines::edit_line(path, diff.as_ref(), end.as_ref(), unended, width, theme),
-        Item::NotRun { name, input, .. } => {
-            outline_lines::note_line(marks::NOTICE, &format!("{name} {input}"), width, theme)
+        } => edit_row(path, diff.as_ref(), end.as_ref(), unended, width, theme),
+        Item::NotRun {
+            name,
+            input,
+            status,
+            ..
+        } => not_run_row((name, input), *status, width, theme),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => return Vec::new(),
+    };
+    let below = match shape.detail {
+        Detail::Open => below_an_open_step(item, &row, width, theme),
+        Detail::Closed => below_a_closed_step(item, shape, width, theme),
+    };
+    let mut lines = vec![row];
+    lines.extend(below);
+    lines
+}
+
+/// The row of a command that shares one with others, and its output when it is open.
+fn lines_in_reads(item: &Item, detail: Detail, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let Item::Command { label, end, .. } = item else {
+        return Vec::new();
+    };
+    let row = command_row_in_reads(label, end.as_ref(), width, theme);
+    let below = match detail {
+        Detail::Open => below_an_open_step(item, &row, width.saturating_sub(COMMAND_INSET), theme),
+        Detail::Closed => Vec::new(),
+    };
+    let below = below.into_iter().map(further_in);
+    [row].into_iter().chain(below).collect()
+}
+
+/// What stays in sight below the row of a step that is closed: the newest output of a command that runs,
+/// unless the whole part is closed, and why it failed when that is not settled.
+fn below_a_closed_step(
+    item: &Item,
+    shape: &Shape<'_>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let stands = shape.failure.is_some_and(|failure| !failure.is_settled());
+    let why = match item {
+        Item::Command { live, end, .. } if end.is_none() && shape.shows_live => {
+            return live_rows(live, LIVE_ROWS, width, theme);
         }
-        Item::Notice { text } => outline_lines::note_line(marks::NOTICE, text, width, theme),
-        Item::Rewound {
-            place,
-            kind,
-            receipt,
-        } => {
-            let summary = rewind_receipt::summary(place, *kind, receipt);
-            outline_lines::note_line(marks::REWOUND, &summary, width, theme)
+        // The output of a job is not that of the step.
+        Item::Command {
+            mark,
+            end: Some(end),
+            ..
+        } if end.result.is_some() && stands => failure_reason(command_output(&end.output, mark)),
+        Item::Edit { end: Some(end), .. } if end.status == ToolStatus::RefusedByBoundary => {
+            Some(end.output.lines().next().unwrap_or_default())
         }
-        Item::Message { text, .. } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
-        Item::End {
+        Item::NotRun { reason, .. } => Some(reason.lines().next().unwrap_or_default()),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Command { .. }
+        | Item::Edit { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
+    };
+    let why = why.map(|why| reason_row(why, width, theme));
+    why.into_iter().collect()
+}
+
+/// What stands below the `row` of a step that is open.
+fn below_an_open_step(
+    item: &Item,
+    row: &Line<'_>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    match item {
+        Item::Command {
+            mark,
+            command,
+            live,
             end,
-            totals,
-            seconds,
+            ..
         } => {
-            let words = end_words(end, totals, *seconds);
-            end_row(
-                cut(&words, width.saturating_sub(TEXT_START + MARGIN)),
-                theme,
-            )
+            let run = Run { mark, live };
+            command_lines(row, command, &run, end.as_ref(), width, theme)
         }
+        Item::Edit {
+            path, diff, end, ..
+        } => edit_lines(row, path, diff.as_ref(), end.as_ref(), width, theme),
+        Item::NotRun {
+            name,
+            input,
+            reason,
+            ..
+        } => not_run_lines(row, &asked_in_full(name, input), reason, width, theme),
+        Item::Prompt { .. }
+        | Item::Reply { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => Vec::new(),
     }
 }
 
@@ -466,14 +666,14 @@ fn band(
 ) -> Vec<Line<'static>> {
     let padding = usize::from(spacing.padding());
     let mut lines = vec![band_row(String::new(), width, theme); padding];
-    lines.extend(
-        wrap(&plain(text), band_words_width(width))
-            .into_iter()
-            .map(|words| band_row(words, width, theme)),
-    );
+    let quiet = Style::new().fg(theme.quiet);
+    let rows = prompt_rows(text, band_words_width(width)).into_iter();
+    lines.extend(rows.map(|(writer, words)| match writer {
+        Writer::User => band_row(words, width, theme),
+        Writer::Other => styled_band_row(words, quiet, width, theme),
+    }));
     if !files.is_empty() {
         lines.extend(vec![band_row(String::new(), width, theme); padding]);
-        let quiet = Style::new().fg(theme.quiet);
         lines.extend(
             sent_rows(files, band_words_width(width))
                 .into_iter()
@@ -521,7 +721,7 @@ fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<Co
 }
 
 /// An empty row with the rail through it, which keeps one prompt's steps together.
-fn rail_row(theme: &Theme) -> Line<'static> {
+pub(crate) fn rail_row(theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::RAIL, Style::new().fg(theme.rail)),
@@ -779,7 +979,32 @@ pub(crate) mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::ui::item_shape::{Arranged, Turned};
+    use crate::ui::items::all_lines;
+    use crate::ui::layout::View;
+    use crate::ui::run_parts::ShownWork;
     use crate::ui::theme::DARK;
+
+    /// The rows of `items`, which make no part, in a window so wide.
+    fn rows_of(items: &[Item], width: usize) -> Vec<String> {
+        let look = ItemLook {
+            width,
+            layout: Layout {
+                view: View::default(),
+                spacing: Spacing::Compact,
+                picture_hint: None,
+                page_key: None,
+            },
+            theme: DARK,
+        };
+        let without_parts = Arranged {
+            items,
+            work: &ShownWork::default(),
+            turned: &Turned::default(),
+        };
+        let lines = all_lines(without_parts, Activity::Idle, Timestamp::UNIX_EPOCH, &look);
+        lines.iter().map(ToString::to_string).collect()
+    }
 
     thread_local! {
         /// How many items this thread has laid out.
@@ -813,6 +1038,58 @@ pub(crate) mod tests {
         assert_eq!(pieces("abcdef", 6), ["abcdef"]);
         assert_eq!(pieces("abcdefg", 6), ["abcdef", "g"]);
         assert_eq!(pieces("", 6), [""]);
+    }
+
+    #[test]
+    fn a_window_with_no_column_beside_the_text_has_no_copy_icon() {
+        let shape = Shape {
+            title: None,
+            reads: None,
+            place: StepPlace::OnItsOwn,
+            is_shown: true,
+            gap: Gap::None,
+            is_inset: false,
+            detail: Detail::Closed,
+            failure: None,
+            shows_live: false,
+            result: None,
+        };
+        let reply = Item::Reply {
+            text: "Done.".to_owned(),
+        };
+        for (width, column) in [(MARGIN, None), (MARGIN + 1, Some(2))] {
+            let look = ItemLook {
+                width,
+                layout: Layout {
+                    view: View::Summary,
+                    spacing: Spacing::Compact,
+                    picture_hint: None,
+                    page_key: None,
+                },
+                theme: DARK,
+            };
+            let rows = item_rows(&reply, 0, &shape, false, Unended::CutOff, &look);
+            assert_eq!(rows.copies[0].column, column, "{width} columns");
+        }
+    }
+
+    #[test]
+    fn an_open_call_that_never_ran_shows_all_that_it_asked_for() {
+        let below = |input: &str| {
+            let item = Item::NotRun {
+                name: "shell".to_owned(),
+                input: input.to_owned(),
+                status: ToolStatus::Rejected,
+                reason: "timeout_seconds must be from 1 to 3600".to_owned(),
+            };
+            let row = Line::from("   ! make");
+            let lines = below_an_open_step(&item, &row, 80, &DARK);
+            lines.iter().map(Line::to_string).collect::<String>()
+        };
+        let asked = below(r#"{"command":"make","timeout_seconds":9000}"#);
+        assert!(asked.contains(r#""timeout_seconds":9000"#), "{asked}");
+        let asked = below(r#"{"command":"make"}"#);
+        assert!(!asked.contains("make"), "the row above says it: {asked}");
     }
 
     #[test]
@@ -935,34 +1212,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_prompt_as_wide_as_its_band_fits_on_one_outline_row() {
-        let theme = &DARK;
-        let layout = Layout {
-            view: View::Outline,
-            spacing: Spacing::Roomy,
-            picture_hint: None,
-        };
-        let row = |text: &str| {
-            let items = [Item::Prompt {
+    fn a_prompt_as_wide_as_its_band_fits_on_one_row() {
+        let rows = |text: &str| {
+            let prompt = Item::Prompt {
                 text: text.to_owned(),
                 files: Vec::new(),
-            }];
-            conversation_lines(
-                &items,
-                Activity::Idle,
-                Timestamp::UNIX_EPOCH,
-                100,
-                layout,
-                theme,
-            )[0]
-            .to_string()
+            };
+            rows_of(&[prompt], 100).len()
         };
         // A window of 100 leaves 88 columns for the words, between the margins, the bar and
         // the space at the band's end.
-        let fits = "w".repeat(88);
-
-        assert!(row(&fits).contains(&fits));
-        assert!(row(&"w".repeat(89)).contains(marks::FOLDED));
+        assert_eq!(rows(&"w".repeat(88)), 1);
+        assert_eq!(rows(&"w".repeat(89)), 2);
     }
 
     #[test]
@@ -976,28 +1237,12 @@ pub(crate) mod tests {
             },
             seconds: 102,
         };
-        let items = [end];
-        let rows = |view| {
-            let layout = Layout {
-                view,
-                spacing: Spacing::Compact,
-                picture_hint: None,
-            };
-            let now = Timestamp::UNIX_EPOCH;
-            let drawn = conversation_lines(&items, Activity::Idle, now, 60, layout, &DARK);
-            let rows = drawn.iter().map(ToString::to_string);
-            rows.collect::<Vec<_>>()
-        };
         assert_eq!(
-            rows(View::Folded),
+            rows_of(&[end], 60),
             [
                 "   ╰─ Halter stopped, because a reply came without its",
                 "      cost. It took 1m 42s and cost $0.0041.",
             ]
-        );
-        assert_eq!(
-            rows(View::Outline),
-            ["   ╰─ Halter stopped, because a reply came without its c…"]
         );
     }
 }

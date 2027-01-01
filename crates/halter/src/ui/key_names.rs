@@ -23,13 +23,15 @@ pub(crate) struct KeyNames {
     pub(crate) newest: &'static str,
     /// Shift with the send key, which starts a new line where the terminal reports it.
     pub(crate) shift_send: &'static str,
+    /// Shift with the tab key, which switches between the modes.
+    pub(crate) switch_mode: &'static str,
     /// Control with G, which opens the user's editor.
     pub(crate) editor: &'static str,
     /// Control with T, which opens the pager.
     pub(crate) pager: &'static str,
     /// Control with Y, which copies the latest reply.
     pub(crate) copy: &'static str,
-    /// Control with S, which opens the newest picture.
+    /// Control with S, which opens the newest picture or page.
     pub(crate) open_picture: &'static str,
     /// Control with V, which takes the picture on the clipboard.
     pub(crate) paste_picture: &'static str,
@@ -50,6 +52,7 @@ pub(crate) const MAC: KeyNames = KeyNames {
     page: "fn↑ fn↓",
     escape: "esc",
     shift_send: "⇧return",
+    switch_mode: "⇧tab",
     editor: "⌃G",
     pager: "⌃T",
     copy: "⌃Y",
@@ -70,6 +73,7 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     page: "pgup pgdn",
     escape: "esc",
     shift_send: "shift+enter",
+    switch_mode: "shift+tab",
     editor: "ctrl+g",
     pager: "ctrl+t",
     copy: "ctrl+y",

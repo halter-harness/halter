@@ -13,6 +13,7 @@ mod more_tools;
 mod note_proposals;
 #[path = "../fixtures/on_a_thread.rs"]
 mod on_a_thread;
+mod shown_pages;
 mod switched_hooks;
 mod tool_questions;
 mod viewed_files;
@@ -129,6 +130,7 @@ impl Scratch {
 
     fn sandbox_with(&self, access: WorkspaceAccess) -> SessionSandbox {
         let paths = SessionPaths {
+            pages: None,
             workspace: self.path("workspace"),
             temp: self.path("halter/temp"),
             cache: self.path("halter/cache"),
@@ -178,6 +180,7 @@ impl Scratch {
 
     fn setup(&self, added_tools: Vec<AddedTool>) -> SessionSetup<ManualClock> {
         SessionSetup {
+            refuses_unreadable: false,
             profile: Profile::from_toml(PROFILE).unwrap(),
             workspace: self.path("workspace"),
             limits: limits(),
@@ -205,6 +208,7 @@ impl Scratch {
 
     fn resume_setup(&self, added_tools: Vec<AddedTool>) -> ResumeSetup<ManualClock> {
         ResumeSetup {
+            refuses_unreadable: false,
             limits: limits(),
             halter: build(),
             clock: clock(),
@@ -576,12 +580,14 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
             workspace_before: None,
             server: tool.server,
             cannot_write_workspace: true,
+            settled_by: None,
         }
     );
     let file = format!("outputs/{}.txt", lines[at].seq);
     assert_eq!(
         lines[at + 1].entry,
         Entry::ToolCallFinished {
+            page: None,
             call_id: "call_1".to_owned(),
             status: ToolStatus::Completed,
             output: "Uploader retries forever on 413".to_owned(),

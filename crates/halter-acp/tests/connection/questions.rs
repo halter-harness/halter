@@ -54,9 +54,10 @@ fn in_words(asked: &AskedQuestion) -> QuestionWords {
     }
 }
 
-/// `deploys` calls to `echo deploy`, one in each reply, and then the last words.
+/// `deploys` calls that start with `echo deploy`, one in each reply, and then the last words. Each is
+/// another command, since the user is not asked twice about one that they refused.
 pub(crate) fn deploying(deploys: usize) -> ScriptedModel {
-    let deploys = (0..deploys).map(|_| Ok(shell("echo deploy")));
+    let deploys = (0..deploys).map(|at| Ok(shell(&format!("echo deploy{}", " again".repeat(at)))));
     ScriptedModel::new(deploys.chain([Ok(done("Done."))]).collect())
 }
 
@@ -143,7 +144,10 @@ async fn the_editor_asks_its_user_and_the_record_names_it_with_each_answer() {
 #[tokio::test]
 async fn anything_but_the_answer_that_allows_is_a_no() {
     let scratch = Arc::new(Scratch::new());
-    let mut editor = asking(&scratch, deploying(3));
+    // None of them is a lasting no either, so the same command is asked about each time.
+    let deploys = (0..3).map(|_| Ok(shell("echo deploy")));
+    let model = ScriptedModel::new(deploys.chain([Ok(done("Done."))]).collect());
+    let mut editor = asking(&scratch, model);
     editor.open(&scratch).await;
     let asked = editor.send("session/prompt", prompt("s1", "Deploy.")).await;
 
@@ -168,10 +172,11 @@ async fn anything_but_the_answer_that_allows_is_a_no() {
         "{told}"
     );
     editor.leave().await;
-    assert_eq!(
-        decisions(&scratch),
-        [Decision::Refused; 3].map(by_the_editor)
-    );
+    let unanswered = || {
+        let (decision, _, editor) = by_the_editor(Decision::Refused);
+        (decision, DecidedBy::Unanswered, editor)
+    };
+    assert_eq!(decisions(&scratch), [(); 3].map(|()| unanswered()));
 }
 
 #[tokio::test]

@@ -536,6 +536,10 @@
           "description": "The MCP server the call goes to, or none for one of Halter's own tools.",
           "$ref": "#/$defs/CalledServer"
         },
+        "settled_by": {
+          "description": "Which of Halter's checks settled that a command may start, or none when the call runs no\ncommand. A command that was refused has no such line. The line of a hook or of an\nanswer says what refused it, or else its result does.",
+          "$ref": "#/$defs/SettledBy"
+        },
         "type": {
           "type": "string",
           "const": "tool_call_started"
@@ -609,6 +613,10 @@
         "outside_text": {
           "description": "Whether the output is outside text: it came from the web tools or an MCP server, so\nanyone may have written it.",
           "type": "boolean"
+        },
+        "page": {
+          "description": "The page the call showed the user, or none when it showed none.",
+          "$ref": "#/$defs/ShownPage"
         },
         "pictures": {
           "description": "The pictures the model is shown with the output, in their order.",
@@ -972,6 +980,77 @@
         "type",
         "model",
         "text"
+      ]
+    },
+    {
+      "description": "The model was asked beside the work which part of it the newest steps belong to, and what to call\nthat part. Only a client that wants titles to show has it asked. It is written however the call\nended, since the provider bills a failed or stopped one too. No request of the conversation holds\nany of it.",
+      "type": "object",
+      "properties": {
+        "cost_usd": {
+          "description": "What the call cost in US dollars, or none without prices or without usage.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "failure": {
+          "description": "Why there is no title, or none when there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "description": "The model that was asked, by the name in its profile.",
+          "type": "string"
+        },
+        "new_part_from": {
+          "description": "The `seq` of the line that starts the first step of a new part, or none when the steps go on\nwith the part before them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "so_far": {
+          "description": "What the model said of the part so far, which the next such call gets to read. Later steps can\nmake it wrong, so nothing shows it.",
+          "type": "string"
+        },
+        "through_seq": {
+          "description": "The `seq` of the line that starts the newest step the model was told of.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "title": {
+          "description": "What the part is for, in a few words, or empty when there is no title. It takes the place of\nan earlier title of the same part.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "part_titled"
+        },
+        "usage": {
+          "description": "The tokens the call used, or none when the server did not report them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "model",
+        "through_seq",
+        "title",
+        "so_far"
       ]
     },
     {
@@ -2867,6 +2946,11 @@
           "const": "editor"
         },
         {
+          "description": "Nobody. The person closed the question in their editor, or the editor could not ask it.",
+          "type": "string",
+          "const": "unanswered"
+        },
+        {
           "description": "The reviewer model. Its review line comes just before.",
           "type": "string",
           "const": "reviewer"
@@ -4561,6 +4645,11 @@
           "const": "quote_not_found"
         },
         {
+          "description": "The reply allowed something that can't be undone with words of the user that already backed\nanother one.",
+          "type": "string",
+          "const": "quote_used_before"
+        },
+        {
           "description": "The review was dropped before it ended: the prompt was stopped, or the person answered\nfirst.",
           "type": "string",
           "const": "dropped"
@@ -4873,6 +4962,36 @@
         "server",
         "allowed_when_asked",
         "outcome"
+      ]
+    },
+    "PageOpening": {
+      "description": "Whether a page opened.",
+      "oneOf": [
+        {
+          "description": "Halter opened it in the user's browser.",
+          "type": "string",
+          "const": "opened"
+        },
+        {
+          "description": "It is open in the user's browser already, and changes there to this version.",
+          "type": "string",
+          "const": "changed"
+        },
+        {
+          "description": "It opens when the user presses a key.",
+          "type": "string",
+          "const": "on_key"
+        },
+        {
+          "description": "The browser didn't start, or never came for the page.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "Halter runs where the user has no browser, as over SSH.",
+          "type": "string",
+          "const": "no_browser"
+        }
       ]
     },
     "PeakHours": {
@@ -5786,6 +5905,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/ToolWord"
           }
+        },
+        "when_asked": {
+          "description": "Who answers a call that needs a decision from here on, or none when it stays the same. The\nperson switched it at the terminal, so they answer what a reviewer model doesn't. It holds\nin this process: a resume goes by its flags and the policy file again.",
+          "$ref": "#/$defs/WhenAsked"
         }
       }
     },
@@ -5823,6 +5946,26 @@
         "pin_sha256"
       ]
     },
+    "SettledBy": {
+      "description": "Which check settled that a command may start. They come in this order, and the first that\nsettles it is the last one made.",
+      "oneOf": [
+        {
+          "description": "Nothing in the command needs a decision, so it runs in what the session's sandbox setting\nallows.",
+          "type": "string",
+          "const": "nothing_to_decide"
+        },
+        {
+          "description": "It needs only what the user's policy settled before the session: the credentials it asks for\nare marked `free`.",
+          "type": "string",
+          "const": "earlier_answer"
+        },
+        {
+          "description": "It was asked about. The line with the decision says who answered.",
+          "type": "string",
+          "const": "question"
+        }
+      ]
+    },
     "ShortenedDigest": {
       "description": "The digest of an earlier compaction, made shorter.",
       "type": "object",
@@ -5841,6 +5984,36 @@
       "required": [
         "seq",
         "digest"
+      ]
+    },
+    "ShownPage": {
+      "description": "One version of a page, as the result of the call that showed it names it.",
+      "type": "object",
+      "properties": {
+        "opening": {
+          "description": "Whether the user had it before them when the call ended.",
+          "$ref": "#/$defs/PageOpening"
+        },
+        "page": {
+          "description": "The page, as the project's store of pages names it.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version, from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "page",
+        "version",
+        "title",
+        "opening"
       ]
     },
     "SkillPlace": {
@@ -5970,6 +6143,55 @@
     "TimeOfDay": {
       "description": "A time of the day to the minute, written as `HH:MM`, from `00:00` to `24:00`.",
       "type": "string"
+    },
+    "TitleFailure": {
+      "description": "Why the model gave no title for a part of the work.",
+      "oneOf": [
+        {
+          "description": "The call failed.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "How.",
+              "$ref": "#/$defs/ModelFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "model_error"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
+        },
+        {
+          "description": "The call took too long, or the session was closed meanwhile.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "stopped"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The reply was not one that the model was asked for.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_usable"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
     },
     "ToolSpec": {
       "description": "A tool as the model sees it: its name, what it does and the input it takes.",
@@ -6163,7 +6385,7 @@
       ]
     },
     "WhenAsked": {
-      "description": "Who answers when a call needs a decision before it runs. Fixed while a process holds the\nsession; a resume may set another, and its `session_resumed` line records the change.",
+      "description": "Who answers when a call needs a decision before it runs. The person can switch it at the\nterminal, which a `session_changed` line records. A resume may set another, and its\n`session_resumed` line records that.",
       "oneOf": [
         {
           "description": "The person at the terminal answers.",

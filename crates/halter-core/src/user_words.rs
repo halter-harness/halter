@@ -7,6 +7,7 @@ use crate::attached_files::{attached_list, numbers_with_text, own_words, without
 use crate::cut_text::both_ends;
 use crate::event::{Entry, Line};
 use crate::message_file::{MessageFile, MessageFileKind};
+use crate::page_comments::commented_page;
 use crate::rewind::message::line_ends_written_out;
 use crate::told_of_file::for_the_model;
 
@@ -24,11 +25,12 @@ pub struct UserWords {
 
 /// The user's messages on `path` up to the line `through_seq`, oldest first, each with its number.
 ///
-/// Each stands word for word, with the text of a skill it called. Words of more than
-/// `most_characters`, and a skill's text of more, keep their start and their end, and name the file
-/// with all of it when `saved` has its number. The text of a file that came with a message gives
-/// way to the file's name and its saved copy. Without a copy it names that same file, or says that
-/// the text is gone. What one of Halter's guards or a rewind told the model is not in it.
+/// Each stands word for word, with the text of a skill it called and what its comments on a page are
+/// on. Words of more than `most_characters`, and a skill's text of more, keep their start and their
+/// end, and name the file with all of it when `saved` has its number. The text of a file that came
+/// with a message gives way to the file's name and its saved copy. Without a copy it names that same
+/// file, or says that the text is gone. What one of Halter's guards or a rewind told the model is
+/// not in it.
 #[must_use]
 pub fn user_words(
     path: &[&Line],
@@ -62,7 +64,8 @@ pub fn user_words(
 }
 
 /// A message with at most `most` characters of the user's own words, then the names of the files
-/// that came with it in place of their texts, then the skill it called. `whole` is the file that
+/// that came with it in place of their texts, or what its comments are on, then the skill it called.
+/// `whole` is the file that
 /// holds the message as it came, when there is one.
 fn message(written: &str, attached: &[MessageFile], most: usize, whole: Option<&str>) -> String {
     let rest_is_in = whole.map_or_else(String::new, |file| format!(". All of it is in {file}"));
@@ -78,6 +81,9 @@ fn message(written: &str, attached: &[MessageFile], most: usize, whole: Option<&
         };
         let name = line_ends_written_out(name);
         let _ = write!(text, "\n{name}{saved}");
+    }
+    if let Some(page) = commented_page(written) {
+        let _ = write!(text, "\n{}", both_ends(page, most, &rest_is_in));
     }
     let skill = &written[without_called_skill(written).len()..];
     text.push_str(&shortened_skill(skill, most, &rest_is_in));

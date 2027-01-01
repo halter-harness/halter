@@ -2,8 +2,8 @@
 //! one call against it.
 
 use crate::approval::Effect;
-use crate::database_wipe::{CallText, DatabaseCall, database_call};
-use crate::http_delete::http_delete;
+use crate::database_wipe::{CallText, DatabaseCall, client_options, database_call};
+use crate::http_delete::{CURL, HTTPIE, WGET, http_delete};
 use crate::tool_arguments::{BOTH_READINGS, ValueOptions, first_positional, long_name, readings};
 use crate::wrapper_command::{Word, program_name};
 
@@ -90,6 +90,33 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
         ListMatch::Listed(effect)
     } else {
         ListMatch::NotListed
+    }
+}
+
+/// The options of `program` that take a value, as far as the list knows them.
+pub(crate) fn options_of(program: &str) -> ValueOptions {
+    match program {
+        "pulumi" => PULUMI,
+        "cdk" => CDK,
+        "kubectl" => KUBECTL,
+        "helm" => HELM,
+        "aws" => AWS,
+        "gcloud" => GCLOUD,
+        "az" => AZ,
+        "gsutil" => GSUTIL,
+        "gh" => GH,
+        "git" => GIT,
+        "curl" => CURL,
+        "wget" => WGET,
+        "http" => HTTPIE,
+        "dropdb" | "mariadb" | "mongosh" | "mysql" | "psql" | "redis-cli" => {
+            client_options(program)
+        }
+        _ => ValueOptions {
+            short: "",
+            long: &[],
+            single_dash_long: false,
+        },
     }
 }
 
@@ -397,6 +424,8 @@ pub(crate) const GIT: ValueOptions = ValueOptions {
         "super-prefix",
         "config-env",
         "list-cmds",
+        "attr-source",
+        "shallow-file",
     ],
     single_dash_long: false,
 };

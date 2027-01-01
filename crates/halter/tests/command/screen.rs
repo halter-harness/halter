@@ -15,7 +15,7 @@ use crate::hooks;
 use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up, write_script};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
-use crate::scratch::{Scratch, finish, last_error_line, output, statuses};
+use crate::scratch::{Scratch, TITLES_BY_HALTER, finish, last_error_line, output, statuses};
 use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
@@ -128,7 +128,18 @@ impl Written {
 
     /// Waits as `wait_for` does, or until `done` holds.
     pub(crate) fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        self.wait_for_seen(wanted, |seen| written_or_shown(seen, wanted) || done());
+        let mut last_wrote = Instant::now();
+        while !(written_or_shown(&self.seen, wanted) || done()) {
+            // What `done` looks at can come true while halter writes nothing.
+            if self.read_within(50) {
+                last_wrote = Instant::now();
+            }
+            assert!(
+                last_wrote.elapsed() < Duration::from_secs(3),
+                "halter did not get to {wanted:?} within 3 seconds: {:?}",
+                self.text()
+            );
+        }
     }
 
     /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written
@@ -1054,26 +1065,89 @@ fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
 
 #[test]
 fn a_view_chosen_with_a_command_opens_the_next_session() {
-    let server = ModelServer::start(vec![]);
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "make"})),
+        text("It is built."),
+    ]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
 
     halter.written.wait_for("Type what you want done");
-    halter.press("/view outline\r");
+    halter.press("/view steps\r");
     // Only the cells that changed are written, so the status line's words come in pieces that
     // differ from one machine to the next. The setting is saved before the screen redraws, so
     // the redraw that follows is the moment to look for the file.
     let ui_toml = scratch.path().join("home/.halter/ui.toml");
-    halter
-        .written
-        .wait_until("ui.toml to be saved", || ui_toml.exists());
+    let is_saved = || {
+        let kept = std::fs::read_to_string(&ui_toml);
+        kept.is_ok_and(|kept| kept == format!("{TITLES_BY_HALTER}view = \"steps\"\n"))
+    };
+    halter.written.wait_until("ui.toml to be saved", is_saved);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let kept = std::fs::read_to_string(&ui_toml).unwrap();
-    assert_eq!(kept, "view = \"outline\"\n");
 
     let mut again = OnTerminal::start(&scratch);
-    again.written.wait_for_row(STATUS_ROW, "show more");
+    again.written.wait_for("Type what you want done");
+    again.press("build it\r");
+    again.written.wait_for_a_row("▾ ✗  Ran make");
+    let (ended, written) = again.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
+    let makes = json!({"command": "printf 'one\\ntwo\\n' > made.txt"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &makes),
+        text("The file is there."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("make a file\r");
+    halter.written.wait_for_a_row("Changed made.txt");
+    halter.written.wait_for_a_row("+2 −0");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    // The session opened again reads the same from its record.
+    let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    again.written.wait_for_a_row("Changed made.txt");
+    again.written.wait_for_a_row("+2 −0");
+    let (ended, written) = again.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn the_model_writes_the_title_of_a_part_in_a_request_of_its_own() {
+    let touches = json!({"command": "touch made.txt"});
+    let title = r#"{"new_part_from": 1, "title": "Start the list", "line": "It is empty."}"#;
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &touches),
+        text("The file is there."),
+        text(title),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let ui_toml = scratch.path().join("home/.halter/ui.toml");
+    std::fs::remove_file(&ui_toml).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("make a file\r");
+    halter.written.wait_for_a_row("Start the list");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    let requests = server.finish();
+    let asked = &requests[2].body;
+    assert_eq!(asked["reasoning_effort"], "low", "{asked}");
+    assert_eq!(asked["messages"].as_array().map(Vec::len), Some(2));
+    let told = asked["messages"][1]["content"].as_str().unwrap();
+    assert!(told.ends_with("1. $ touch made.txt"), "{told}");
+
+    // The session opened again shows the title from its record and asks for none.
+    let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    again.written.wait_for_a_row("Start the list");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
@@ -1943,6 +2017,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
         "edit",
         "job",
         "view",
+        "show",
         "web_search",
         "web_fetch",
         "propose_note",
@@ -1956,7 +2031,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter.written.wait_for(PROMPT_END_MARK);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let without = ["shell", "edit", "job", "view", "propose_note"];
+    let without = ["shell", "edit", "job", "view", "show", "propose_note"];
     assert_eq!(offered(&server.requests()[2].body), without);
 }
 
@@ -2908,7 +2983,7 @@ fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_ke
     let run = output(scratch.run("say hello", &["--sandbox", "os"]));
     assert_eq!(run.status.code(), Some(0));
     let requests = server.requests();
-    let with_the_tool = ["shell", "edit", "job", "view", "propose_note"];
+    let with_the_tool = ["shell", "edit", "job", "view", "show", "propose_note"];
     assert_eq!(offered(&requests[0].body), with_the_tool);
     assert_eq!(offered(&requests[2].body), ["shell", "edit", "job", "view"]);
     let sent = user_texts(&requests[2].body);
@@ -2979,7 +3054,7 @@ fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
         (
             "[search]\nenabled = false\n[notes]\npropose = false",
             &[][..],
-            &["shell", "edit", "job", "view"][..],
+            &["shell", "edit", "job", "view", "show"][..],
         ),
         (
             "[search]\nenabled = false",

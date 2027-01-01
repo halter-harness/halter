@@ -3,12 +3,14 @@
 
 mod arriving_files;
 mod background_jobs;
+mod chosen_row;
 mod helpers;
 mod inspecting;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::command_label::command_label;
 use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
@@ -45,6 +48,7 @@ use halter_core::message_file::MessageFile;
 use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::page_comments::PageComments;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
@@ -55,12 +59,15 @@ use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::part_changes::PartChanges;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
 use halter_core::session_skills::SessionSkill;
+use halter_core::show_tool::{self, SHOW};
+use halter_core::shown_page::ShownPage;
 use halter_core::skills::FoundSkill;
 use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
@@ -112,7 +119,7 @@ use crate::ui::item_lines::{ItemLook, plain, token_count};
 use crate::ui::items::{Items, RowsInSight};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
-use crate::ui::layout::{Spacing, View};
+use crate::ui::layout::{Detail, Heading, Spacing, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
@@ -125,14 +132,16 @@ use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
+use crate::ui::run_parts::{FilesOfPart, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
-use crate::ui::settings::{Bell, Setting, Settings};
+use crate::ui::settings::{Bell, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
+use crate::ui::to_open::ToOpen;
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
 const PAGE_ROWS: usize = 10;
@@ -166,6 +175,8 @@ pub(crate) enum Item {
         seq: u64,
         /// The command as the model wrote it. For another tool its name and its input.
         command: String,
+        /// The same as short as a person still knows it by.
+        label: String,
         /// When it started, for the counter while it runs.
         started: Timestamp,
         /// The newest output while it runs, up to a few kilobytes.
@@ -194,6 +205,8 @@ pub(crate) enum Item {
         input: String,
         /// Why it didn't run.
         reason: String,
+        /// How the record says it ended.
+        status: ToolStatus,
     },
     /// Something Halter itself has to say, such as a failed model call.
     Notice {
@@ -320,6 +333,8 @@ pub(crate) struct StepEnd {
     pub(crate) duration_ms: Option<u64>,
     /// What the model was shown.
     pub(crate) output: String,
+    /// How many bytes of the output are left out of that.
+    pub(crate) bytes_left_out: u64,
     /// How the command went, when it ran to its end. For a call about a background job it is the
     /// job's command, once that ended.
     pub(crate) result: Option<CommandResult>,
@@ -327,6 +342,8 @@ pub(crate) struct StepEnd {
     pub(crate) passed: bool,
     /// The picture that the model was shown, if it was shown one.
     pub(crate) picture: Option<SavedPicture>,
+    /// The page that the user was shown, if they were shown one.
+    pub(crate) page: Option<ShownPage>,
 }
 
 /// What a key press asks the session to do.
@@ -354,8 +371,10 @@ pub(crate) enum Action {
         /// The names that are taken.
         taken: BTreeSet<String>,
     },
-    /// Open this picture in the user's viewer.
-    OpenPicture(SavedPicture),
+    /// Open this outside the terminal.
+    Open(ToOpen),
+    /// Read which files a part of the work changed.
+    ReadPart(FilesOfPart),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -395,6 +414,8 @@ pub(crate) enum Action {
     UseNewKey,
     /// Close this session and open it again with the model of this profile.
     ChangeModel(Box<Picked>),
+    /// Have the titles of the parts of the work written this way from now on.
+    TitleParts(StepTitles),
     /// Have the model write notes for the change to this profile, which is about to come.
     WriteNotesFor(Box<ChangedProfile>),
 }
@@ -438,6 +459,8 @@ pub(crate) enum ScreenAction {
     /// Keep this answer to a question in the user's policy file. It holds in the open session
     /// already.
     KeepAnswer(PolicyChange),
+    /// Switch the session between the modes ask and allow.
+    SwitchMode,
     /// Show the project's earlier sessions, and open the one the user picks with
     /// `open_session`.
     Sessions,
@@ -562,17 +585,16 @@ pub(crate) struct PictureRow {
     pub(crate) picture: SavedPicture,
 }
 
-/// A step heading on the screen, with the item it opens or closes.
+/// A row on the screen that a click opens or closes, as a title and a step have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StepRow {
-    /// The heading's row in the terminal window.
+pub(crate) struct HeadingRow {
+    /// The row in the terminal window.
     pub(crate) row: u16,
-    /// The item's index in the conversation.
-    pub(crate) item: usize,
+    /// The column of its arrow.
+    pub(crate) column: u16,
+    /// What it opens.
+    pub(crate) opens: Heading,
 }
-
-/// The left gutter column used for the disclosure arrow.
-pub(crate) const DISCLOSURE_COLUMN: u16 = 1;
 
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
 /// says. One that doesn't report it is taken to have it.
@@ -664,9 +686,6 @@ pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and eac
 /// The result of a run of the check that nobody saw end.
 const CHECK_CUT_OFF: &str = "Halter stopped before the check ended";
 
-/// The note while a picture opens.
-const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
-
 /// The note when a copy reached no clipboard.
 const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
 
@@ -729,6 +748,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    /// Who answers a call that needs a decision, once the user switched it in the open session.
+    who_answers: Option<WhenAsked>,
     /// The MCP servers that the user approved on the settings page.
     servers_approved: BTreeSet<String>,
     // The hooks that the user switched on this screen, the last one last, for the same reason.
@@ -782,6 +803,8 @@ pub(crate) struct State {
     pub(crate) scrolled_to: Option<usize>,
     // The conversation's lines and the rows it had at the last draw, which scrolling counts in.
     last_view: ConversationView,
+    /// The row of the conversation that the keys go to, or none while they go to the writing area.
+    chosen_row: Option<Heading>,
     /// How much of each step the conversation shows.
     pub(crate) view: View,
     /// The theme the user chose.
@@ -798,6 +821,8 @@ pub(crate) struct State {
     pub(crate) spacing: Option<Spacing>,
     /// Whether the terminal's bell rings, from /bell.
     pub(crate) bell: Bell,
+    /// Who writes the titles of the parts of the work.
+    pub(crate) step_titles: StepTitles,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
     /// The model picker while the add-key form stands in its place.
@@ -836,10 +861,10 @@ pub(crate) struct State {
     // The picture that was clicked and when, until a second click can no longer follow.
     clicked_picture: Option<(SavedPicture, Timestamp)>,
     // Each heading waits for a possible double-click to select its text.
-    clicked_steps: VecDeque<(usize, Timestamp)>,
-    // The screen rows that open steps, as last drawn.
-    step_rows: Vec<StepRow>,
-    // An item's index and the signed offset from its heading to the viewport top after reflow.
+    clicked_headings: VecDeque<(Heading, Timestamp)>,
+    // The screen rows that open something, as last drawn.
+    heading_rows: Vec<HeadingRow>,
+    // An item's index and the signed offset from its first row to the viewport top after reflow.
     keep_step_in_sight: Option<(usize, isize)>,
     // The screen rows of each picture at the last draw.
     picture_rows: Vec<PictureRow>,
@@ -848,6 +873,8 @@ pub(crate) struct State {
     // Each line of the record that the conversation shows, by its `seq`, with the newest item once it
     // was shown.
     newest_items: Vec<(u64, usize)>,
+    // The parts of the work, as the lines of the record make them.
+    run_parts: RunParts,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
     copy_rows: Vec<CopyRow>,
     /// The text the user selected with the mouse, shown highlighted until the next key, click
@@ -856,7 +883,7 @@ pub(crate) struct State {
     // Whether the left button went down off a copy icon and is still down, so a drag selects.
     dragging: bool,
     // The last left press, with when it came and how many came at that spot in quick turn.
-    last_press: Option<(Spot, Timestamp, u8, Option<usize>)>,
+    last_press: Option<(Spot, Timestamp, u8, Option<Heading>)>,
     // The screen's text at the last draw, which a selection is read from.
     screen_text: ScreenText,
     // The conversation's top line and the screen's size at the last draw, which a selection
@@ -1013,6 +1040,7 @@ impl State {
             has_new_key: false,
             beside_jobs: BesideJobs::default(),
             servers_switched: BTreeMap::new(),
+            who_answers: None,
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
             skills_switched: BTreeMap::new(),
@@ -1036,6 +1064,7 @@ impl State {
             store: Ok(None),
             scrolled_to: None,
             last_view: ConversationView::default(),
+            chosen_row: None,
             view: View::default(),
             theme: ThemeName::default(),
             colour_support: ColourSupport::default(),
@@ -1044,6 +1073,7 @@ impl State {
             glyphs: Glyphs::default(),
             spacing: None,
             bell: Bell::On,
+            step_titles: StepTitles::default(),
             page: None,
             key_picker: None,
             settings_left: None,
@@ -1062,12 +1092,13 @@ impl State {
             asked: VecDeque::new(),
             now: Timestamp::UNIX_EPOCH,
             clicked_picture: None,
-            clicked_steps: VecDeque::new(),
-            step_rows: Vec::new(),
+            clicked_headings: VecDeque::new(),
+            heading_rows: Vec::new(),
             keep_step_in_sight: None,
             picture_rows: Vec::new(),
             has_viewer: false,
             newest_items: Vec::new(),
+            run_parts: RunParts::default(),
             copy_rows: Vec::new(),
             selection: None,
             dragging: false,
@@ -1097,12 +1128,13 @@ impl State {
     pub(crate) fn take_event(&mut self, event: Event) {
         // A new line in the record is a new step, which the status line's hints follow. Line 0
         // or the line of a session opened again comes as the screen opens, so a note from opening
-        // stays until the first real step.
+        // stays until the first real step. So does the note that says what a switch of the mode did.
         if let Event::Recorded(line) = &event
             && !matches!(
                 line.entry,
                 Entry::SessionStarted(_) | Entry::SessionResumed { .. }
             )
+            && !matches!(&line.entry, Entry::SessionChanged(change) if change.when_asked.is_some())
         {
             self.note = None;
             self.storing = None;
@@ -1297,6 +1329,31 @@ impl State {
             self.activity = Activity::CutOff;
             self.model_wait = None;
         }
+        self.run_parts = RunParts::default();
+        self.run_parts.read_on(&path, self.step_titles);
+        self.arrange_parts();
+    }
+
+    /// Puts the items into the parts of the work they belong to.
+    fn arrange_parts(&mut self) {
+        let item_of = |seq: u64| {
+            let found = self
+                .newest_items
+                .binary_search_by_key(&seq, |(line, _)| *line);
+            found.ok().map(|at| self.newest_items[at].1)
+        };
+        let work = self.run_parts.shown(&self.items, item_of, self.runs());
+        self.items.set_work(work);
+    }
+
+    /// Takes in which files a part of the work changed, or none when nobody can tell.
+    pub(crate) fn part_read(
+        &mut self,
+        of: &FilesOfPart,
+        read: &Result<Option<PartChanges>, CheckpointFailure>,
+    ) {
+        self.run_parts.files_read(of, read);
+        self.arrange_parts();
     }
 
     /// The prompt that `path` ends in the middle of, waiting on `question` if that is open. The
@@ -1436,6 +1493,7 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
+                | Entry::PartTitled { .. }
                 | Entry::HelperEnded { .. }
         );
         match line.entry {
@@ -1456,6 +1514,7 @@ impl State {
                 | Entry::PicturesMissing { .. }
                 | Entry::Compacted { .. }
         );
+        let is_a_title = matches!(line.entry, Entry::PartTitled { .. });
         let changes_what_runs = matches!(
             line.entry,
             Entry::JobStarted { .. }
@@ -1465,7 +1524,10 @@ impl State {
                 | Entry::SessionResumed { .. }
         );
         lines.push(line);
+        self.run_parts
+            .read_on(&active_path(&lines), self.step_titles);
         self.lines = lines;
+        self.arrange_parts();
         if changes_what_runs {
             self.count_what_runs();
         }
@@ -1476,6 +1538,10 @@ impl State {
         }
         if ends_a_call || changes_model {
             self.meter = meter_now(&self.lines);
+        }
+        // The last call for a title ends after the prompt, whose line has the totals without it.
+        if is_a_title {
+            self.session_totals = Some(session_totals(&self.lines));
         }
         if ends_a_call || changes_the_session || shortens_the_conversation {
             self.cache_use = cache_in_use(&self.lines);
@@ -1520,7 +1586,8 @@ impl State {
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
         self.is_compacted = false;
         self.items.clear();
-        self.hide_step_rows();
+        self.hide_heading_rows();
+        self.chosen_row = None;
         self.keep_step_in_sight = None;
         self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
@@ -1539,8 +1606,11 @@ impl State {
         self.follow_the_newest();
         // The process that runs now keeps its boundary, whichever branch names it.
         let boundary = self.boundary.take();
+        // So does the user's last switch, wherever the rewind goes.
+        let who_answers = self.who_answers;
         self.show_path(lines);
         self.boundary = boundary;
+        self.who_answers = who_answers;
         if let Some(cut_off) = &mut self.cut_off {
             cut_off.open = true;
         }
@@ -1654,6 +1724,7 @@ impl State {
             Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
             Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
+            | Entry::PartTitled { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. } => {}
             Entry::CheckStarted { command, .. } => {
@@ -1715,6 +1786,12 @@ impl State {
     fn session_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
         self.profile_changed(record, seq, change);
         self.check_changed(change);
+        if let Some(who) = change.when_asked {
+            self.who_answers = Some(who);
+            if let Some(boundary) = &mut self.boundary {
+                boundary.when_asked = Some(who);
+            }
+        }
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -1762,6 +1839,7 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+        self.who_answers = None;
         if self.check_runs() {
             self.end_step(
                 CHECK_STEP,
@@ -1770,9 +1848,11 @@ impl State {
                     exit_code: None,
                     duration_ms: None,
                     output: CHECK_CUT_OFF.to_owned(),
+                    bytes_left_out: 0,
                     result: None,
                     passed: false,
                     picture: None,
+                    page: None,
                 },
             );
         }
@@ -1786,6 +1866,7 @@ impl State {
             call_id: CHECK_STEP.to_owned(),
             seq,
             command: format!("{CHECK_START}{command}"),
+            label: format!("{CHECK_START}{}", self.label_of(command)),
             started: at,
             live: String::new(),
             end: None,
@@ -1800,7 +1881,9 @@ impl State {
             output,
             exit_code,
             duration_ms,
+            bytes_left_out,
             pictures,
+            page,
             ..
         } = &line.entry
         {
@@ -1813,11 +1896,13 @@ impl State {
                     exit_code: *exit_code,
                     duration_ms: *duration_ms,
                     output: output.clone(),
+                    bytes_left_out: *bytes_left_out,
                     result: is_done
                         .then(|| result_of_a_job(record, line, output))
                         .flatten(),
                     passed: false,
                     picture: pictures.last().cloned(),
+                    page: page.as_deref().cloned(),
                 },
             );
         }
@@ -1830,6 +1915,7 @@ impl State {
             output,
             exit_code,
             duration_ms,
+            bytes_left_out,
             ..
         } = entry
         else {
@@ -1842,9 +1928,11 @@ impl State {
                 exit_code: *exit_code,
                 duration_ms: *duration_ms,
                 output: output.clone(),
+                bytes_left_out: *bytes_left_out,
                 result: None,
                 passed: false,
                 picture: None,
+                page: None,
             },
         );
         self.check_said = Some(CheckSaid::new(*status, *exit_code, result));
@@ -2008,30 +2096,53 @@ impl State {
                     end: None,
                 }
             }
-            _ => Item::Command {
-                mark: match name {
-                    "shell" => marks::COMMAND,
-                    VIEW => marks::PICTURE,
-                    _ => marks::TOOL,
-                },
-                call_id: call_id.to_owned(),
-                seq,
-                command: match name {
-                    "shell" => text("command"),
-                    "job" => {
-                        job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
-                    }
-                    PROPOSE_NOTE => format!("{name} {}", text("text")),
-                    EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
-                    VIEW => format!("{name} {}", asked_for(input)),
-                    _ => format!("{name} {input}"),
-                },
-                started: at,
-                live: String::new(),
-                end: None,
-            },
+            _ => self.command_item(seq, at, call_id, name, input),
         };
         self.items.push(item);
+    }
+
+    /// The step of a call to any other tool than the edit.
+    fn command_item(
+        &self,
+        seq: u64,
+        at: Timestamp,
+        call_id: &str,
+        name: &str,
+        input: &Value,
+    ) -> Item {
+        let text = |field: &str| input[field].as_str().unwrap_or_default();
+        let command = match name {
+            "shell" => text("command").to_owned(),
+            "job" => job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
+            PROPOSE_NOTE => format!("{name} {}", text("text")),
+            EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
+            VIEW => format!("{name} {}", asked_for(input)),
+            SHOW => format!("{name} {}", show_tool::asked_for(input)),
+            _ => format!("{name} {input}"),
+        };
+        Item::Command {
+            mark: match name {
+                "shell" => marks::COMMAND,
+                VIEW => marks::PICTURE,
+                SHOW => marks::PAGE,
+                _ => marks::TOOL,
+            },
+            call_id: call_id.to_owned(),
+            seq,
+            label: match name {
+                "shell" => self.label_of(&command),
+                _ => command.clone(),
+            },
+            command,
+            started: at,
+            live: String::new(),
+            end: None,
+        }
+    }
+
+    /// The shell command `command` as short as a person still knows it by.
+    fn label_of(&self, command: &str) -> String {
+        command_label(command, &self.workspace.to_string_lossy())
     }
 
     /// Takes in that a tool call ended.
@@ -2163,13 +2274,14 @@ impl State {
                 name: call.map_or_default(|call| call.name.clone()),
                 input: call.map_or_default(|call| call.input.clone()),
                 reason: ended.output,
+                status: ended.status,
             },
         };
         self.items.push(item);
     }
 
     /// Whether a prompt runs, so it can be stopped and takes messages.
-    fn runs(&self) -> bool {
+    pub(crate) fn runs(&self) -> bool {
         match self.activity {
             Activity::Idle | Activity::CutOff => false,
             Activity::Waiting(..) | Activity::Working => true,
@@ -2227,6 +2339,10 @@ impl State {
         }
         let just_sent = std::mem::take(&mut self.just_sent);
         self.just_sent = just_sent && key.code == KeyCode::Enter;
+        if key.code == KeyCode::BackTab && (self.question.is_some() || self.page.is_none()) {
+            self.ask_to_switch_mode();
+            return None;
+        }
         if self.question.is_some() {
             return self.key_in_question(key);
         }
@@ -2275,6 +2391,9 @@ impl State {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
         }
+        if let ControlFlow::Break(asked) = self.key_at_a_row(key) {
+            return asked;
+        }
         if key.code == KeyCode::Esc && self.picked_once_notes_are_written.take().is_some() {
             self.not_replaced("you stopped its notes for the next one.");
             return Some(Action::Cancel);
@@ -2292,6 +2411,14 @@ impl State {
             return self.escape(stop_armed);
         }
         self.key_in_writing(key, quit_armed, stop_armed)
+    }
+
+    /// Has the mode switched, unless the session is about to close: the switch would be lost with it.
+    fn ask_to_switch_mode(&mut self) {
+        match self.gives_way_to() {
+            Some(replaced_by) => self.note = Some(replaced_by.under_way().to_owned()),
+            None => self.screen_action = Some(ScreenAction::SwitchMode),
+        }
     }
 
     /// Esc with nothing running or typed asks for a second press, and the second press shows the
@@ -2403,6 +2530,9 @@ impl State {
         let shown = after.checked_sub(1).map(|index| self.newest_items[index]);
         self.page = None;
         self.keep_at_top = shown.map(|(_, item)| item);
+        if let Some((_, item)) = shown {
+            self.items.open_around(item, self.view);
+        }
         if shown.is_none_or(|(line, _)| line != seq) {
             self.note = Some(
                 "A rewind took this out of the conversation. It stood after what is at the top now."
@@ -2645,9 +2775,15 @@ impl State {
         if self.page.is_some() {
             self.note = Some(words.clone());
         }
+        self.say(words);
+    }
+
+    /// Says `words` in the conversation, or on the start screen before there is one, which shows no
+    /// notices.
+    pub(crate) fn say(&mut self, words: String) {
         if self.has_conversation() {
             self.notice(words);
-        } else {
+        } else if !self.start_says.contains(&words) {
             self.start_says.push(words);
         }
     }
@@ -2785,6 +2921,7 @@ impl State {
             spacing: self.spacing,
             view: self.view,
             bell: self.bell,
+            step_titles: self.step_titles,
         }
     }
 
@@ -2967,6 +3104,20 @@ impl State {
         })
     }
 
+    /// Who the user switched the answers to in the open session, or none when they didn't.
+    pub(crate) fn who_answers_switched(&self) -> Option<WhenAsked> {
+        self.who_answers
+    }
+
+    /// Takes in that the user switched the answers to `who`, and returns what tells the session.
+    pub(crate) fn switch_who_answers(&mut self, who: WhenAsked) -> Action {
+        self.who_answers = Some(who);
+        Action::Change(SessionChange {
+            when_asked: Some(who),
+            ..SessionChange::default()
+        })
+    }
+
     /// Whether the user switched `hook` on or off in the open session, or none when they did
     /// neither.
     pub(crate) fn hook_switched(&self, hook: &SetHook) -> Option<bool> {
@@ -3128,6 +3279,7 @@ impl State {
                 self.run_typed(&text, &choices)
             }
             KeyCode::Tab if typed_command => self.complete(&text, &choices),
+            KeyCode::Tab => self.choose_a_row(),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
                 None
@@ -3149,12 +3301,9 @@ impl State {
                 self.screen_action = Some(ScreenAction::Pager);
                 None
             }
-            KeyCode::Char('y') if control => {
-                self.copy_latest_reply();
-                None
-            }
+            KeyCode::Char('y') if control => self.copy_latest_reply(),
             KeyCode::Char('v') if control => self.paste_picture(),
-            KeyCode::Char('s') if control => self.open_newest_picture(),
+            KeyCode::Char('s') if control => self.open_newest(),
             KeyCode::Char('o') if control => {
                 self.change_view(self.view.next());
                 None
@@ -3246,6 +3395,7 @@ impl State {
             asked.while_jobs_run()
         });
         self.page = None;
+        self.chosen_row = None;
         self.drop_key_picker();
         if self.waits_for_the_user(record, question) {
             self.ring();
@@ -3266,7 +3416,8 @@ impl State {
                     NoAnswerReason::TimedOut
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => self.ring(),
         }
     }
@@ -3606,6 +3757,15 @@ impl State {
                 self.bell = bell;
                 self.screen_action = Some(ScreenAction::Remember(Setting::Bell(bell)));
             }
+            SlashCommand::StepTitles(titles) => {
+                self.step_titles = titles;
+                self.screen_action = Some(ScreenAction::Remember(Setting::StepTitles(titles)));
+                let lines = std::mem::take(&mut self.lines);
+                self.run_parts.read_on(&active_path(&lines), titles);
+                self.lines = lines;
+                self.arrange_parts();
+                return Some(Action::TitleParts(titles));
+            }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
@@ -3742,6 +3902,16 @@ impl State {
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
+    /// Takes in that the session ends, so it is sent nothing more.
+    pub(crate) fn session_ends(&mut self) {
+        self.leaving = true;
+    }
+
+    /// Whether the session takes no prompt, as far as the last look at its model says.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     fn says_held(&self) -> Option<String> {
         self.held.as_ref().map(HeldPrompts::note)
     }
@@ -3794,6 +3964,9 @@ impl State {
             && !std::mem::replace(&mut asked.is_told, true)
         {
             return Some(Action::Compact(asked.keep.clone()));
+        }
+        if let Some(files) = self.run_parts.files_to_read() {
+            return Some(Action::ReadPart(files));
         }
         if self.leaving || !self.can_open_again() {
             return None;
@@ -3915,6 +4088,7 @@ impl State {
             theme: self.theme,
             spacing: self.spacing,
             bell: self.bell,
+            step_titles: self.step_titles,
             colour_support: self.colour_support,
             background: self.background,
             glyphs: self.glyphs,
@@ -4004,7 +4178,7 @@ impl State {
     fn change_view(&mut self, view: View) {
         self.view = view;
         self.items.reset_turns();
-        self.clicked_steps.clear();
+        self.clicked_headings.clear();
         self.keep_step_in_sight = None;
         self.keep_at_top = self.scrolled_to.map(|top| self.items.item_at(top));
     }
@@ -4017,13 +4191,14 @@ impl State {
     /// A left press at `spot` at `now`: on a copy icon it copies, and elsewhere it starts a
     /// selection, or picks the word or the row when it is the second or third in quick turn.
     fn press(&mut self, spot: Spot, now: Timestamp) {
-        let step = self.step_at(spot.row).map(|step| step.item);
-        let arrow = spot.column == DISCLOSURE_COLUMN && step.is_some();
+        let below = self.heading_at(spot.row);
+        let heading = below.map(|heading| heading.opens);
+        let arrow = below.is_some_and(|heading| heading.column == spot.column);
         let presses = match self.last_press {
-            Some((at, then, presses, earlier_step))
+            Some((at, then, presses, earlier))
                 if !arrow
                     && at == spot
-                    && step == earlier_step
+                    && heading == earlier
                     && now.duration_since(then) <= QUICK_TURN
                     && then <= now =>
             {
@@ -4031,12 +4206,13 @@ impl State {
             }
             _ => 1,
         };
-        self.last_press = Some((spot, now, presses, step));
-        // A second press at the same word selects it instead of opening the step under it.
+        self.last_press = Some((spot, now, presses, heading));
+        // A second press at the same word selects it instead of opening what stands there.
         if (arrow || presses > 1)
-            && let Some(item) = step
+            && let Some(heading) = heading
         {
-            self.clicked_steps.retain(|(clicked, _)| *clicked != item);
+            self.clicked_headings
+                .retain(|(clicked, _)| *clicked != heading);
         }
         self.clicked_picture = None;
         self.dragging = false;
@@ -4199,6 +4375,7 @@ impl State {
             page.take_paste(text);
             return;
         }
+        self.chosen_row = None;
         self.command_held = false;
         if std::mem::take(&mut self.send_held) {
             // It said that the message goes by itself.
@@ -4232,82 +4409,85 @@ impl State {
         self.picture_rows = picture_rows;
     }
 
-    /// Takes in the screen rows where a click opens a step.
-    pub(crate) fn set_step_rows(&mut self, rows: Vec<StepRow>) {
+    /// Takes in the screen rows where a click opens something.
+    pub(crate) fn set_heading_rows(&mut self, rows: Vec<HeadingRow>) {
         if self.dragging
             && let Some((spot, _, _, pressed)) = self.last_press
             && pressed
                 != rows
                     .iter()
-                    .find(|step| step.row == spot.row)
-                    .map(|step| step.item)
+                    .find(|heading| heading.row == spot.row)
+                    .map(|heading| heading.opens)
         {
             // A reflow may have put a different step underneath the pointer since mouse-down.
             self.dragging = false;
             self.selection = None;
             self.last_press = None;
         }
-        self.step_rows = rows;
+        self.heading_rows = rows;
     }
 
     /// Removes targets when the conversation is hidden for a page or rewind.
-    pub(crate) fn hide_step_rows(&mut self) {
-        self.set_step_rows(Vec::new());
-        self.clicked_steps.clear();
+    pub(crate) fn hide_heading_rows(&mut self) {
+        self.set_heading_rows(Vec::new());
+        self.clicked_headings.clear();
     }
 
-    fn step_at(&self, row: u16) -> Option<StepRow> {
-        self.step_rows.iter().find(|step| step.row == row).copied()
+    fn heading_at(&self, row: u16) -> Option<HeadingRow> {
+        let mut headings = self.heading_rows.iter();
+        headings.find(|heading| heading.row == row).copied()
     }
 
     /// The disclosure arrow acts immediately. Clicking the heading waits to see if the user
     /// wants to select a word. On a picture step, the rest of the row still opens the viewer.
     fn click_at(&mut self, spot: Spot, now: Timestamp) {
-        let step = self.step_at(spot.row);
-        if spot.column == DISCLOSURE_COLUMN
-            && let Some(step) = step
-        {
-            self.turn_step(step.item);
+        let heading = self.heading_at(spot.row);
+        if let Some(heading) = heading.filter(|heading| heading.column == spot.column) {
+            self.turn(heading.opens);
             return;
         }
         if self.has_viewer
             && let Some(shown) = self.picture_rows.iter().find(|shown| shown.row == spot.row)
         {
             self.clicked_picture = Some((shown.picture.clone(), now));
-        } else if let Some(step) = step {
-            self.clicked_steps.push_back((step.item, now));
+        } else if let Some(heading) = heading {
+            self.clicked_headings.push_back((heading.opens, now));
         }
     }
 
-    fn turn_step(&mut self, item: usize) {
-        let Some(first) = self.items.first_row(item) else {
+    /// Opens or closes what `heading` stands over, and keeps the heading where it is on the screen.
+    fn turn(&mut self, heading: Heading) {
+        let item = heading.item();
+        let (Some(row), Some(first)) = (self.items.row_of(heading), self.items.first_row(item))
+        else {
             return;
         };
         let top = self.top_line();
-        let view = self.items.turn(item, self.view);
-        // A deferred heading click still opens the step if the reader scrolls away first.
+        let anchor = self.items.containing_row(top);
+        let within = self.items.first_row(anchor).map_or(0, |first| {
+            top.cast_signed().saturating_sub(first.cast_signed())
+        });
+        let detail = self.items.turn(heading, self.view);
+        // A deferred click still opens it if the reader scrolls away first.
         // Do not pull the window back to it, or shift the text the reader just scrolled to.
-        if first < top {
+        if row < top {
             if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
-                let anchor = self.items.containing_row(top);
-                let within = self.items.first_row(anchor).map_or(0, |first| {
-                    top.cast_signed().saturating_sub(first.cast_signed())
-                });
                 self.keep_step_in_sight = Some((anchor, within));
             }
             return;
         }
-        let offset = first - top;
+        let offset = row - top;
         if offset >= self.last_view.rows {
             return;
         }
-        let offset = if view == View::Full {
-            // Leave at least one row of detail on screen even when opening the last step.
+        let offset = if detail == Detail::Open {
+            // Leave at least one row of detail on screen even when opening the last one.
             offset.min(self.last_view.rows.saturating_sub(3))
         } else {
             offset
         };
-        self.keep_step_in_sight = Some((item, offset.cast_signed().saturating_neg()));
+        let below_first = (row - first).cast_signed();
+        self.keep_step_in_sight = Some((item, below_first - offset.cast_signed()));
     }
 
     /// Takes in what time has passed and handles a single click after its selection window.
@@ -4316,42 +4496,43 @@ impl State {
         let is_over = |then: Timestamp| now.duration_since(then) > QUICK_TURN || now < then;
         let mut changed = false;
         while self
-            .clicked_steps
+            .clicked_headings
             .front()
             .is_some_and(|(_, then)| is_over(*then))
         {
-            if let Some((item, _)) = self.clicked_steps.pop_front() {
-                self.turn_step(item);
+            if let Some((heading, _)) = self.clicked_headings.pop_front() {
+                self.turn(heading);
                 changed = true;
             }
         }
         let Some((picture, _)) = self.clicked_picture.take_if(|(_, then)| is_over(*then)) else {
             return changed;
         };
-        self.note = Some(OPENING_PICTURE.to_owned());
-        self.asked.push_back(Action::OpenPicture(picture));
+        let picture = ToOpen::Picture(picture);
+        self.note = Some(picture.opening().to_owned());
+        self.asked.push_back(Action::Open(picture));
         true
     }
 
-    fn open_newest_picture(&mut self) -> Option<Action> {
-        let newest = self.items.iter().rev().find_map(newest_picture).cloned();
-        let said = match newest {
-            Some(_) => OPENING_PICTURE,
-            None => "There is no picture to open yet.",
-        };
+    fn open_newest(&mut self) -> Option<Action> {
+        let newest = self.items.iter().rev().find_map(newest_to_open);
+        let said = newest.as_ref().map_or(
+            "There is no picture and no page to open yet.",
+            ToOpen::opening,
+        );
         self.note = Some(said.to_owned());
-        newest.map(Action::OpenPicture)
+        newest.map(Action::Open)
     }
 
-    /// Takes in what the user is told of a picture that was not opened.
-    pub(crate) fn picture_not_opened(&mut self, why: String) {
+    /// Takes in what the user is told of something that was not opened.
+    pub(crate) fn not_opened(&mut self, why: String) {
         self.note = None;
         self.notice(why);
         self.follow_the_newest();
     }
 
     /// Asks the screen to copy Halter's latest reply, when there is one.
-    fn copy_latest_reply(&mut self) {
+    fn copy_latest_reply(&mut self) -> Option<Action> {
         let latest = self.items.iter().rev().find_map(|item| {
             if let Item::Reply { text } = item {
                 Some(text.clone())
@@ -4363,6 +4544,7 @@ impl State {
             self.screen_action = Some(ScreenAction::Copy(text));
             self.note = Some("Sent the latest reply to the clipboard.".to_owned());
         }
+        None
     }
 
     /// Esc while Halter works asks for a second press, and the second press stops it. Esc at
@@ -4517,6 +4699,45 @@ impl State {
         };
         self.sent.push(words);
         self.just_sent = true;
+        self.goes_to_the_session(message);
+        sent
+    }
+
+    /// Why the session can't take comments from a page now, in a sentence, when it can't. What is on the
+    /// screen stays as it is.
+    pub(crate) fn keeps_comments_out(&self) -> Option<String> {
+        if self.leaving {
+            return Some("Halter is closing this session.".to_owned());
+        }
+        if let Some(replaced_by) = self.gives_way_to() {
+            return Some(replaced_by.under_way().to_owned());
+        }
+        if self.cut_off.is_some() {
+            return Some("Halter asks what to do with the prompt that was cut off.".to_owned());
+        }
+        if self.rewinding.is_some() {
+            return Some("Halter is still busy with the last rewind.".to_owned());
+        }
+        // What the user chooses there needs a session at rest, so no prompt may start under it.
+        if matches!(
+            self.page,
+            Some(Page::Rewind(_) | Page::Switch(_) | Page::Closing(_))
+        ) {
+            return Some("Halter waits for your answer on its screen.".to_owned());
+        }
+        self.says_held()
+    }
+
+    /// Takes in the comments that the user sent from a page, and gives what sends them as their next
+    /// message. What they are typing stays. `keeps_comments_out` says first whether it may.
+    pub(crate) fn comments_came(&mut self, comments: &PageComments) -> Action {
+        let message = comments.prompt();
+        self.goes_to_the_session(message.clone());
+        Action::Send(message)
+    }
+
+    /// Shows that `message` is on its way to the session.
+    fn goes_to_the_session(&mut self, message: String) {
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
                 text: message,
@@ -4525,14 +4746,13 @@ impl State {
             });
         }
         if self.runs() {
-            return sent;
+            return;
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
-        sent
     }
 
     fn prompt_recorded(&mut self, at: Timestamp, text: &str, attached: &[MessageFile]) {
@@ -4648,6 +4868,7 @@ impl State {
         self.view = settings.view.unwrap_or_default();
         self.spacing = settings.spacing;
         self.bell = settings.bell.unwrap_or_default();
+        self.step_titles = settings.step_titles.unwrap_or_default();
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
@@ -4673,13 +4894,17 @@ impl State {
     }
 }
 
-/// `receipt` without the folders in Halter's `home`. Commands can always write to those, so they
-/// say nothing about this rewind.
+/// `receipt` without the folders in Halter's `home` where commands can always write, since those say
+/// nothing about this rewind. The folder for pages is there only when something went into it.
 fn without_own_folders(receipt: &Receipt, home: Option<&Path>) -> Receipt {
     let mut receipt = receipt.clone();
     if let Some(home) = home {
         let folders = &mut receipt.not_tracked.outside_folders;
-        folders.retain(|folder| !Path::new(folder).starts_with(home));
+        let pages = home.join("pages");
+        folders.retain(|folder| {
+            let folder = Path::new(folder);
+            !folder.starts_with(home) || folder.starts_with(&pages)
+        });
     }
     receipt
 }
@@ -4920,6 +5145,22 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
     }
 }
 
+/// The last thing in `item` that opens outside the terminal.
+fn newest_to_open(item: &Item) -> Option<ToOpen> {
+    if let Item::Command { end: Some(end), .. } = item
+        && let Some(page) = &end.page
+    {
+        return Some(ToOpen::Page(page.clone()));
+    }
+    newest_picture(item).cloned().map(ToOpen::Picture)
+}
+
+/// Whether `item` has something that opens outside the terminal.
+pub(crate) fn opens(item: &Item) -> bool {
+    let page = matches!(item, Item::Command { end: Some(end), .. } if end.page.is_some());
+    page || newest_picture(item).is_some()
+}
+
 /// The last picture of `item`, if the model got one there.
 pub(crate) fn newest_picture(item: &Item) -> Option<&SavedPicture> {
     match item {
@@ -4966,6 +5207,7 @@ mod tests {
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
     use halter_core::meter::CallOutcome;
+    use halter_core::page_comments::PageComment;
     use halter_core::peak_hours::{Day, PeakHours, TimeOfDay};
     use halter_core::picked_file::NotPicked;
     use halter_core::profile::Prices;
@@ -5166,6 +5408,72 @@ mod tests {
 
         assert_eq!(sent, Some(Action::Send("add a test".to_owned())));
         assert_eq!(state.scrolled_to, None);
+    }
+
+    fn comments_on_a_page() -> PageComments {
+        PageComments {
+            title: "Report".to_owned(),
+            version: 1,
+            comments: vec![PageComment {
+                quote: None,
+                words: "Make this shorter.".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn comments_from_a_page_are_sent_and_what_the_user_types_stays() {
+        let mut state = long_conversation();
+        state.take_key(press(KeyCode::PageUp));
+        typed(&mut state, "and then");
+        let sent = comments_on_a_page().prompt();
+
+        let action = state.comments_came(&comments_on_a_page());
+        assert_eq!(action, Action::Send(sent.clone()));
+        assert_eq!(state.text(), "and then");
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.activity, Activity::Working);
+        assert_eq!(state.waiting.len(), 0);
+
+        // More of them wait like a message that is typed meanwhile, until Halter reads them.
+        assert_eq!(state.keeps_comments_out(), None);
+        state.comments_came(&comments_on_a_page());
+        let waiting: Vec<&str> = state.waiting.iter().map(|one| one.text.as_str()).collect();
+        assert_eq!(waiting, [sent]);
+    }
+
+    #[test]
+    fn comments_stay_on_their_page_when_the_session_takes_no_message() {
+        let mut state = long_conversation();
+        assert_eq!(state.keeps_comments_out(), None);
+        let keeps = |state: &State, why: &str| {
+            let says = state.keeps_comments_out();
+            assert!(
+                says.as_ref().is_some_and(|says| says.contains(why)),
+                "{says:?}"
+            );
+        };
+        state.hold_prompts(Some(HeldPrompts::NotLocal {
+            why: "example-1 runs elsewhere".to_owned(),
+        }));
+        state.screen_action = None;
+        keeps(&state, "Only local models are allowed");
+        // Looking again would press Enter on what the user types.
+        assert_eq!(state.screen_action, None);
+        state.still_held(None);
+
+        state.rewinding = Some(TO_PROMPT_2);
+        keeps(&state, "the last rewind");
+        state.rewinding = None;
+        keeps(&choosing(), "your answer");
+        keeps(&asked_what_becomes_of_the_conversation(), "your answer");
+        keeps(&cut_after(3), "cut off");
+        assert_eq!(state.keeps_comments_out(), None);
+
+        state.wait_for(ReplacedBy::ThisOneWithAnotherModel);
+        keeps(&state, ReplacedBy::ThisOneWithAnotherModel.under_way());
+        state.session_ends();
+        keeps(&state, "closing");
     }
 
     #[test]
@@ -5866,6 +6174,7 @@ mod tests {
             view: state.view,
             spacing: Spacing::Roomy,
             picture_hint: None,
+            page_key: None,
         });
         state.conversation_in_sight(10, two_seconds_in(), &look);
     }
@@ -5873,6 +6182,7 @@ mod tests {
     /// A session with four long commands, which shows ten rows.
     fn four_long_commands() -> State {
         let mut state = State::new();
+        state.view = View::Steps;
         for event in crate::ui::sample::session_of(4) {
             state.take_event(event);
         }
@@ -5933,7 +6243,7 @@ mod tests {
         // The prompt, a reply, a command and a reply come before it.
         let second_command = 4;
         let start = state.items.first_row(second_command).unwrap();
-        state.scrolled_to = Some(start + 2);
+        state.scrolled_to = Some(start);
 
         state.take_key(control('o'));
         show_ten_rows(&mut state);
@@ -6090,7 +6400,7 @@ mod tests {
             (
                 "completed",
                 "The MCP server tracker answered:\nopen",
-                "✓ finished in 0.0s",
+                " 0.0s",
             ),
             (
                 "failed",
@@ -6117,11 +6427,12 @@ mod tests {
                 Some(10),
             );
             state.take_event(ended);
-            for view in [View::Outline, View::Folded, View::Full] {
+            for view in [View::Steps, View::Full] {
                 let layout = Layout {
                     view,
                     spacing: Spacing::Compact,
                     picture_hint: None,
+                    page_key: None,
                 };
                 let shown = all_rows(&mut state, layout);
                 let copied = shown.copies.last().unwrap();
@@ -6129,7 +6440,7 @@ mod tests {
                 assert_eq!(copied.text, "tracker look {\"issue\":12}");
                 let shown: Vec<_> = shown.lines.iter().map(ToString::to_string).collect();
                 let shown = shown.join("\n");
-                assert!(shown.contains("◇  tracker look {\"issue\":12}"), "{shown}");
+                assert!(shown.contains("◇ tracker look {\"issue\":1"), "{shown}");
                 assert!(shown.contains(result), "{shown}");
             }
         }
@@ -6202,6 +6513,18 @@ mod tests {
         assert_eq!(*mark, marks::PICTURE);
         assert_eq!(end.output, "scan.pdf, page 3: sent at 952x1232.");
         assert!(end.passed);
+    }
+
+    #[test]
+    fn a_page_that_is_being_made_is_named_by_its_file() {
+        use crate::ui::sample::own_call_started;
+        let mut state = working();
+        let input = serde_json::json!({"path": "report.md"});
+        state.take_event(own_call_started(3, "00:01.000", "call-1", ("show", &input)));
+        let Some(Item::Command { mark, command, .. }) = state.items.last() else {
+            panic!("{:?}", state.items.last());
+        };
+        assert_eq!((*mark, command.as_str()), (marks::PAGE, "show report.md"));
     }
 
     #[test]
@@ -6295,6 +6618,7 @@ mod tests {
                 name: "read_file".to_owned(),
                 input: r#"{"path":"a.txt"}"#.to_owned(),
                 reason: "there is no tool called read_file".to_owned(),
+                status: ToolStatus::Rejected,
             })
         );
     }
@@ -7016,9 +7340,10 @@ mod tests {
             assert_eq!(end.passed, verdict == CheckSaid::Passed);
             assert_eq!(end.output, "2 of 9 tests ran");
             let layout = Layout {
-                view: View::Folded,
+                view: View::Steps,
                 spacing: Spacing::Compact,
                 picture_hint: None,
+                page_key: None,
             };
             let shown = all_rows(&mut state, layout);
             let copied = shown.copies.last().unwrap();
@@ -7048,6 +7373,54 @@ mod tests {
 
             assert_eq!(state.check_said, Some(said), "{command}: {output}");
         }
+    }
+
+    #[test]
+    fn a_change_of_who_writes_the_titles_shows_on_the_parts_that_are_there_already() {
+        use crate::ui::item_lines::ItemLook;
+        use crate::ui::sample::{call_finished, command_started};
+        let mut state = working();
+        state.take_event(command_started(3, "00:02.000", "c1", "make dates"));
+        let output = "exit code 0\n";
+        let ended = call_finished(4, "00:03.000", "c1", "completed", output, Some(0), None);
+        state.take_event(ended);
+        let titled = serde_json::json!({
+            "model": "example-model-1", "through_seq": 3, "new_part_from": 3,
+            "title": "Correct the month", "so_far": "", "usage": null, "cost_usd": null,
+            "failure": null,
+        });
+        state.take_event(line(5, "00:04.000", "part_titled", titled));
+        let look = ItemLook {
+            width: 80,
+            layout: Layout {
+                view: View::Summary,
+                spacing: Spacing::Compact,
+                picture_hint: None,
+                page_key: None,
+            },
+            theme: crate::ui::theme::DARK,
+        };
+        let has = |state: &State, title: &str| {
+            let now = "2027-01-10T09:00:05Z".parse().unwrap();
+            let rows = state.items.printed_lines(state.activity, now, &look);
+            rows.iter().any(|row| row.to_string().contains(title))
+        };
+        assert!(has(&state, "Correct the month"));
+
+        for (titles, title) in [
+            (StepTitles::FileNames, "Ran make dates"),
+            (StepTitles::Descriptive, "Correct the month"),
+        ] {
+            let asked = state.run_command(SlashCommand::StepTitles(titles));
+            assert_eq!(asked, Some(Action::TitleParts(titles)));
+            assert!(has(&state, title), "{title}");
+            let kept = Some(ScreenAction::Remember(Setting::StepTitles(titles)));
+            assert_eq!(state.screen_action.take(), kept);
+        }
+
+        state.run_command(SlashCommand::StepTitles(StepTitles::FileNames));
+        let next = state.for_the_next_session();
+        assert_eq!(next.step_titles, StepTitles::FileNames);
     }
 
     #[test]
@@ -7324,12 +7697,12 @@ mod tests {
     #[test]
     fn a_view_or_spacing_from_a_command_is_kept_for_the_next_session() {
         let mut state = State::new();
-        typed(&mut state, "/view outline");
+        typed(&mut state, "/view steps");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
         assert_eq!(
             state.screen_action.take(),
-            Some(ScreenAction::Remember(Setting::View(View::Outline)))
+            Some(ScreenAction::Remember(Setting::View(View::Steps)))
         );
 
         typed(&mut state, "/spacing compact");
@@ -7452,6 +7825,61 @@ mod tests {
             state.take_event(line(3, "00:02.000", "approval_requested", fields));
             assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
         }
+    }
+
+    #[test]
+    fn shift_and_tab_ask_to_switch_the_mode_beside_a_question_too_but_not_on_a_page() {
+        let shift_tab = key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let mut state = answered_by(WhenAsked::Ask);
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+
+        stop_a_command(&mut state);
+        state.screen_action = None;
+        assert_eq!(state.take_key(shift_tab), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::SwitchMode));
+        assert!(state.question.is_some(), "the question stays");
+
+        let mut state = answered_by(WhenAsked::Ask);
+        state.open_page(Page::Keys);
+        state.take_key(shift_tab);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn no_mode_is_switched_in_a_session_about_to_close() {
+        let mut state = answered_by(WhenAsked::Ask);
+        state.replaced_by = Some(ReplacedBy::ThisOneWithItsKey);
+        state.take_key(key(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(state.screen_action, None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some(ReplacedBy::ThisOneWithItsKey.under_way())
+        );
+    }
+
+    #[test]
+    fn who_answers_goes_by_the_last_switch_until_the_session_is_opened_again() {
+        let to = |seq, who: &str| {
+            let fields = serde_json::json!({"when_asked": who});
+            line(seq, "00:01.500", "session_changed", fields)
+        };
+        let mut state = answered_by(WhenAsked::Ask);
+        state.note = Some("Allow mode.".to_owned());
+        state.take_event(to(3, "review"));
+        assert_eq!(state.note.as_deref(), Some("Allow mode."));
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
+        let mut to_the_reviewer = state;
+        stop_a_command(&mut to_the_reviewer);
+        assert_eq!(to_the_reviewer.screen_action, None, "the reviewer answers");
+
+        let mut state = answered_by(WhenAsked::Review);
+        state.take_event(to(3, "ask"));
+        stop_a_command(&mut state);
+        assert_eq!(state.screen_action, Some(ScreenAction::Bell));
+
+        state.taken_over(None);
+        assert_eq!(state.who_answers_switched(), None);
     }
 
     fn reviewed(seq: u64, mut answer: serde_json::Value) -> Event {
@@ -7605,7 +8033,7 @@ mod tests {
         let mut state = State::new();
         state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
 
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.view, View::Steps);
         assert_eq!(state.screen_action, None);
     }
 
@@ -7619,6 +8047,7 @@ mod tests {
                 spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
                 bell: Some(Bell::Off),
+                step_titles: None,
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -7720,7 +8149,7 @@ mod tests {
         assert_eq!(state.text(), "/view ");
         let (listed, _) = state.command_list();
         let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
-        assert_eq!(labels, ["outline", "folded", "full"]);
+        assert_eq!(labels, ["summary", "steps", "full"]);
 
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
@@ -7737,9 +8166,9 @@ mod tests {
         state.take_key(press(KeyCode::Enter));
         assert_eq!(state.spacing, Some(Spacing::Compact));
 
-        typed(&mut state, "/view outline");
+        typed(&mut state, "/view steps");
         state.take_key(press(KeyCode::Enter));
-        assert_eq!(state.view, View::Outline);
+        assert_eq!(state.view, View::Steps);
     }
 
     #[test]
@@ -8563,6 +8992,29 @@ mod tests {
     }
 
     #[test]
+    fn a_title_that_comes_after_the_prompt_counts_in_the_totals_of_the_session() {
+        let mut state = State::new();
+        for event in a_prompt_with_a_command() {
+            state.take_event(event);
+        }
+        let before = state.session_totals.expect("the prompt has ended");
+        let titled = json!({
+            "model": "example-model-1", "through_seq": 4, "title": "Correct the month",
+            "so_far": "", "cost_usd": 0.25, "failure": null,
+            "usage": {"input_tokens": 900, "output_tokens": 20, "cache_read_tokens": 0,
+                "cache_write_tokens": 0},
+        });
+        state.take_event(line(9, "00:44.000", "part_titled", titled));
+        let after = state.session_totals.unwrap();
+        assert_eq!(after.usage.input_tokens, before.usage.input_tokens + 900);
+        let cost = |totals: Totals| totals.cost_usd.unwrap_or_default();
+        assert!(
+            (cost(after) - cost(before) - 0.25).abs() < 1e-9,
+            "{after:?}"
+        );
+    }
+
+    #[test]
     fn a_session_opened_again_shows_what_it_showed_while_it_ran() {
         let mut live = State::new();
         for event in a_prompt_with_a_command() {
@@ -9036,6 +9488,7 @@ mod tests {
         let folders = [
             format!("{home}/temp/{}", manifest.session_id),
             format!("{home}/cache/dates"),
+            format!("{home}/pages/dates/files"),
             "/srv/data".to_owned(),
         ];
         let mut boundary = os_boundary();
@@ -9065,13 +9518,14 @@ mod tests {
         let (page, _) = rewind_page(&state).lines(Timestamp::UNIX_EPOCH, 100, &DARK);
         let page: String = page.iter().map(ToString::to_string).collect();
         assert!(page.contains("/srv/data"), "{page}");
-        assert!(!page.contains(home), "{page}");
+        assert!(!page.contains("cache/dates"), "{page}");
+        assert!(page.contains("pages/dates/files"), "{page}");
 
         state.take_event(Event::Recorded(rewound.expect("line 19 is the rewind")));
         let Some(Item::Rewound { receipt, .. }) = state.items.last() else {
             panic!("the rewind is shown last");
         };
-        assert_eq!(receipt.not_tracked.outside_folders, ["/srv/data"]);
+        assert_eq!(receipt.not_tracked.outside_folders, folders[2..]);
     }
 
     #[test]
@@ -10064,6 +10518,42 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_the_report_opens_the_part_that_its_step_is_closed_away_in() {
+        let mut state = State::new();
+        for event in crate::ui::sample::a_run_of_three_parts() {
+            state.take_event(event);
+        }
+        let layout = Layout {
+            view: View::Summary,
+            spacing: Spacing::Compact,
+            picture_hint: None,
+            page_key: None,
+        };
+        let mut shown = |at: Option<u64>| {
+            if let Some(seq) = at {
+                state.open_conversation_at(seq);
+            }
+            let rows = all_rows(&mut state, layout);
+            rows.lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let closed = shown(None);
+        let has = |rows: &[String], words: &str| rows.iter().any(|row| row.contains(words));
+        assert!(!has(&closed, "cat src/report.py"), "{closed:#?}");
+
+        let open = shown(Some(6));
+        assert!(has(&open, "cat src/report.py"), "{open:#?}");
+        assert!(!has(&open, "± src/dates.py"), "the other parts stay closed");
+        // Asked for again, it stays open.
+        assert_eq!(shown(Some(6)), open);
+        // This one is in sight without the rest of its part.
+        let same = shown(Some(18));
+        assert_eq!(same, open);
+    }
+
+    #[test]
     fn a_prompt_of_more_than_ten_minutes_has_a_short_report_below_it() {
         let after = |ended: &str| {
             let mut state = State::new();
@@ -10149,7 +10639,7 @@ mod tests {
     fn the_next_session_keeps_the_look_and_what_was_written_and_begins_empty() {
         let mut state = starting_new();
         state.sent = vec!["fix the dates".to_owned()];
-        state.view = View::Outline;
+        state.view = View::Steps;
         state.theme = ThemeName::Light;
         state.spacing = Some(Spacing::Compact);
         state.bell = Bell::Off;
@@ -10166,7 +10656,7 @@ mod tests {
         assert_eq!(
             (next.view, next.theme, next.spacing, next.colour_support),
             (
-                View::Outline,
+                View::Steps,
                 ThemeName::Light,
                 Some(Spacing::Compact),
                 ColourSupport::Sixteen
@@ -10678,6 +11168,29 @@ mod tests {
     }
 
     #[test]
+    fn a_rewind_past_a_switch_of_the_mode_does_not_take_it_back() {
+        let mut lines = rewound_lines(20);
+        let rewind = lines.remove(19);
+        let on_the_path = lines
+            .iter_mut()
+            .find(|line| matches!(line.entry, Entry::TurnStarted { .. }));
+        // The path that the rewind goes back along holds an older switch.
+        on_the_path.unwrap().entry = Entry::SessionChanged(Box::new(SessionChange {
+            when_asked: Some(WhenAsked::Ask),
+            ..SessionChange::default()
+        }));
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.switch_who_answers(WhenAsked::Review);
+
+        state.take_event(Event::Recorded(rewind));
+
+        assert_eq!(state.who_answers_switched(), Some(WhenAsked::Review));
+    }
+
+    #[test]
     fn a_rewind_back_to_a_cut_off_prompt_asks_what_to_do_with_it() {
         // The branch that the first rewind left ends while its command runs.
         let mut lines = rewound_lines(20);
@@ -10802,10 +11315,10 @@ mod tests {
         state.take_key(control('s'));
         assert_eq!(
             state.note.as_deref(),
-            Some("There is no picture to open yet.")
+            Some("There is no picture and no page to open yet.")
         );
         state.take_key(control('o'));
-        assert_eq!(state.view, View::Full);
+        assert_eq!(state.view, View::Steps);
         state.take_key(control('t'));
         assert_eq!(state.screen_action, Some(ScreenAction::Pager));
         state.take_key(press(KeyCode::Char('?')));

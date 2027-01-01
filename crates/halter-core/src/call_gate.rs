@@ -340,9 +340,11 @@ pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> St
         DecidedBy::Cancel => return REFUSED_BY_A_STOP.to_owned(),
         DecidedBy::RefuseSetting => REFUSED_WITH_NOBODY_TO_ASK,
         DecidedBy::Reviewer => REFUSED_BY_THE_REVIEWER,
-        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
-            REFUSED_BY_THE_USER
-        }
+        DecidedBy::Person
+        | DecidedBy::Editor
+        | DecidedBy::Unanswered
+        | DecidedBy::AllowSetting
+        | DecidedBy::ResumeFlag => REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
 }
@@ -353,9 +355,11 @@ pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> 
         DecidedBy::Cancel => return CALL_REFUSED_BY_A_STOP.to_owned(),
         // The reviewer is never asked about one.
         DecidedBy::RefuseSetting | DecidedBy::Reviewer => CALL_REFUSED_WITH_NOBODY_TO_ASK,
-        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
-            CALL_REFUSED_BY_THE_USER
-        }
+        DecidedBy::Person
+        | DecidedBy::Editor
+        | DecidedBy::Unanswered
+        | DecidedBy::AllowSetting
+        | DecidedBy::ResumeFlag => CALL_REFUSED_BY_THE_USER,
     };
     refusal(template, findings)
 }
@@ -522,6 +526,21 @@ mod tests {
             gate.check("make release", &[], &Earlier::default()),
             GateStep::Run
         );
+    }
+
+    #[test]
+    fn no_respelled_command_runs_with_a_credential_and_no_answer() {
+        let gate = granted(&[("SHOP_TOKEN", GrantUse::Ask)]);
+        let respelled = include_str!("../tests/fixtures/respelled_commands.jsonl");
+        let mut checked = 0;
+        for line in respelled.lines() {
+            let line: serde_json::Value = serde_json::from_str(line).expect("a line of JSON");
+            let command = line["command"].as_str().expect("a command");
+            let step = gate.check(command, &listed(&["SHOP_TOKEN"]), &Earlier::default());
+            assert!(matches!(step, GateStep::Ask(_)), "{command}: {step:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 120);
     }
 
     #[test]

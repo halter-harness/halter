@@ -11,6 +11,7 @@ use crate::event::CalledServer;
 use crate::helper::Helper;
 use crate::inspector::ToInspect;
 use crate::network_use::NetworkUse;
+use crate::shown_page::ShownPage;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
 use crate::viewed::Viewed;
@@ -119,6 +120,8 @@ pub enum OwnTool {
     ProposeNote,
     /// The one that shows the model a picture or a PDF.
     View,
+    /// The one that shows the user a document as a page.
+    Show,
     /// One that asks a helper.
     Helper,
     /// The one with which an inspector reports a fault.
@@ -206,6 +209,13 @@ pub enum CallEnding {
     },
     /// A file was opened. The session saves what was made of it and tells the model of it.
     Viewed(Box<Viewed>),
+    /// A page was kept for the user, and opened where it could be.
+    Shown {
+        /// What the model reads.
+        text: String,
+        /// The page.
+        page: Box<ShownPage>,
+    },
     /// The call never left Halter, so nothing was done.
     NotSent {
         /// Why, as a sentence for the model.

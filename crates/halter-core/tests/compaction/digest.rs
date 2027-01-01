@@ -179,6 +179,10 @@ fn a_refused_call_says_who_refused_it() {
         ("person", "refused by the user"),
         ("editor", "refused by the user"),
         ("resume_flag", "refused by the user"),
+        (
+            "unanswered",
+            "not run, since the user closed the question or never saw it",
+        ),
         ("reviewer", "refused by the reviewer model"),
         ("refuse_setting", "refused, since nobody was there to ask"),
         ("cancel", "not run, since the user stopped the prompt"),

@@ -1,4 +1,4 @@
-//! Turns Markdown into web pages that run no script and load nothing from outside.
+//! Turns Markdown into web pages that run no script of their own and load nothing from outside.
 //!
 //! It works on the text and the bytes it is given and opens nothing itself.
 
@@ -13,6 +13,7 @@ mod link_target;
 mod local_picture;
 mod page_file;
 mod scale;
+mod served_page;
 mod table_html;
 mod x_axis;
 
@@ -23,3 +24,4 @@ pub use document::{
 };
 pub use local_picture::MOST_PICTURE;
 pub use page_file::page_file;
+pub use served_page::{ServedPage, file_that_leads_to, served_page, way_in};

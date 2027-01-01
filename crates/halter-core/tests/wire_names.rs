@@ -4,7 +4,8 @@
 //! format. Each list names every variant, so a new one fails to compile until it is added here.
 
 use halter_core::approval::{
-    DecidedBy, Decision, Effect, Finding, NoAnswerReason, Question, ReviewAnswer, UnreadableReason,
+    DecidedBy, Decision, Effect, Finding, NoAnswerReason, Question, ReviewAnswer, SettledBy,
+    UnreadableReason,
 };
 use halter_core::boundary::Rule;
 use halter_core::event::{CalledServer, EndReason, ToolStatus};
@@ -555,6 +556,12 @@ fn review_answers_are_written_under_answer() {
             },
             json!({"answer": "none", "reason": "quote_not_found"}),
         ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::QuoteUsedBefore,
+            },
+            json!({"answer": "none", "reason": "quote_used_before"}),
+        ),
     ] {
         match answer {
             ReviewAnswer::Allow
@@ -565,7 +572,8 @@ fn review_answers_are_written_under_answer() {
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
                     | NoAnswerReason::Dropped
-                    | NoAnswerReason::QuoteNotFound,
+                    | NoAnswerReason::QuoteNotFound
+                    | NoAnswerReason::QuoteUsedBefore,
             } => {}
         }
         assert_eq!(written(&answer), expected);
@@ -586,6 +594,7 @@ fn decisions_and_who_decided_have_their_written_names() {
     for (decided_by, name) in [
         (DecidedBy::Person, "person"),
         (DecidedBy::Editor, "editor"),
+        (DecidedBy::Unanswered, "unanswered"),
         (DecidedBy::Reviewer, "reviewer"),
         (DecidedBy::RefuseSetting, "refuse_setting"),
         (DecidedBy::AllowSetting, "allow_setting"),
@@ -595,6 +604,7 @@ fn decisions_and_who_decided_have_their_written_names() {
         match decided_by {
             DecidedBy::Person
             | DecidedBy::Editor
+            | DecidedBy::Unanswered
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
@@ -602,6 +612,20 @@ fn decisions_and_who_decided_have_their_written_names() {
             | DecidedBy::Cancel => {}
         }
         assert_eq!(written(&decided_by), json!(name));
+    }
+}
+
+#[test]
+fn the_checks_that_settle_a_command_have_their_written_names() {
+    for (check, name) in [
+        (SettledBy::NothingToDecide, "nothing_to_decide"),
+        (SettledBy::EarlierAnswer, "earlier_answer"),
+        (SettledBy::Question, "question"),
+    ] {
+        match check {
+            SettledBy::NothingToDecide | SettledBy::EarlierAnswer | SettledBy::Question => {}
+        }
+        assert_eq!(written(&check), json!(name));
     }
 }
 

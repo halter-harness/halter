@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 
 use crate::loopback_target::is_loopback_host;
+use crate::public_address::is_on_a_private_network;
 
 /// An address that a conversation may be sent to: HTTPS, or plain HTTP on this machine.
 ///
@@ -92,9 +93,43 @@ impl From<ServerUrl> for String {
     }
 }
 
+/// Whether `url` leads to this machine or to one on the same private network, as far as its host says.
+/// It looks no name up, so a public name that leads to such a machine is not known.
+pub fn is_close_by(url: &str) -> bool {
+    let url = Url::parse(url.trim());
+    let host = url.as_ref().ok().and_then(Url::host);
+    host.is_some_and(|host| match host {
+        Host::Ipv4(address) => is_on_a_private_network(address.into()),
+        Host::Ipv6(address) => is_on_a_private_network(address.into()),
+        // Only a local network knows a name without a dot, `localhost` among them.
+        Host::Domain(name) => name
+            .rsplit_once('.')
+            .is_none_or(|(_, last)| last == "local"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_close_by_is_told_by_its_address_or_by_a_name_of_the_local_network() {
+        for (url, is_close) in [
+            ("http://localhost:11434/v1", true),
+            ("http://127.0.0.1:11434/v1", true),
+            ("http://[::1]/v1", true),
+            ("http://192.168.1.20:11434/v1", true),
+            ("http://10.0.0.5/v1", true),
+            ("http://[fd12:3456::1]/v1", true),
+            ("http://models.local:8000/v1", true),
+            ("http://models:8000/v1", true),
+            ("https://models.example.com/v1", false),
+            ("https://203.0.113.7/v1", false),
+            ("not an address", false),
+        ] {
+            assert_eq!(is_close_by(url), is_close, "{url}");
+        }
+    }
 
     fn url(text: &str) -> ServerUrl {
         ServerUrl::parse(text).unwrap()

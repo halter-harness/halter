@@ -1,9 +1,9 @@
 
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
-   │       + return (end - start).days
    │
-   ●  days_between now returns whole days.                                                     ⧉
+   │  Changed        src/dates.py                                                           +1 −1
+   │  Last command   None ran after the last change.
    │
    ╰─ Done. It took 11s and cost $0.0016.
    │
@@ -35,12 +35,12 @@
    ┃  also handle leap years
    ┃
 
-   ⌃O show less   fn↑ fn↓ scroll   ? all keys                            cache 92%   cost $0.0023
+   return send   tab open   ⌃O detail   ? all keys   / commands          cache 92%   cost $0.0023
 --- fills
 
 
 
-      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
 
 
 
