@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃  Say which day.
+   ┃
+   ┃  On the whole page
+   ┃  Put the table before the
+   ┃  chart, since I print this.
+   ┆  waiting for the model, 0s
+   ↳  …  Halter reads it after this step
+   ┃    Add another message
+   esc esc stop          cost $0.0000
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

@@ -221,7 +221,7 @@ impl State {
     }
 
     fn leave(&mut self) -> Action {
-        self.leaving = true;
+        self.session_ends();
         Action::Quit
     }
 
@@ -333,8 +333,10 @@ mod tests {
             };
             assert_eq!(leave(&mut state), None, "{case}");
             assert!(asks(&state), "{case}");
+            assert!(state.keeps_comments_out().is_some(), "{case}");
             assert_eq!(state.take_key(key(KeyCode::Esc)), None);
             assert!(state.page.is_none() && !state.leaving, "{case}");
+            assert_eq!(state.keeps_comments_out(), None, "{case}");
 
             leave(&mut state);
             let yes = leaves.map_or(key(KeyCode::Char('y')), control);

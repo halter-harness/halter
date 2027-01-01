@@ -25,6 +25,7 @@ use crate::ui::dropped_files::name_of;
 use crate::ui::file_list::{folder_files, path_of, project_files};
 use crate::ui::named_files::{Answer, NamedFile, meant_by};
 use crate::ui::page_browser::PageBrowser;
+use crate::ui::page_server::SentComments;
 use crate::ui::part_answers::PartAnswers;
 use crate::ui::picture_viewer::PictureViewer;
 use crate::ui::state::{Action, Taken};
@@ -266,16 +267,26 @@ impl MessageFiles {
         true
     }
 
-    /// Waits for the next work that is done, or for ever when none is under way. Dropping the future
+    /// Waits for the next work that is done or the next comments from a page. Dropping the future
     /// loses none.
     pub(crate) async fn next(&mut self) -> FileWork {
         tokio::select! {
             told = next_told(&mut self.looking) => FileWork::Told(told),
+            sent = next_comments(self.answers.pages.as_deref()) => {
+                FileWork::Told(News::Comments(sent))
+            }
             message = next_kept(&mut self.keeping) => {
                 self.keeping = None;
                 FileWork::Kept(Box::new(message))
             }
         }
+    }
+}
+
+async fn next_comments(pages: Option<&PageBrowser>) -> SentComments {
+    match pages {
+        Some(pages) => pages.next_comments().await,
+        None => pending().await,
     }
 }
 

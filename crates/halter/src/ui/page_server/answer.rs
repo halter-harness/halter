@@ -4,8 +4,10 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use halter_core::clock::Clock;
+use halter_core::page_comments::{PageComment, PageComments};
 use halter_core::page_store::{NotKept, PageStore};
 use halter_pages::{ServedPage, served_page, way_in};
 use http_body_util::{BodyExt, Full, Limited};
@@ -16,12 +18,26 @@ use hyper::header::{
     X_DNS_PREFETCH_CONTROL,
 };
 use hyper::{Method, Request, Response, StatusCode};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::ui::page_server::guests::{Guests, NewSecret, TabState};
+use crate::ui::page_server::SentComments;
+use crate::ui::page_server::guests::{Guests, TabState};
 
 /// The most bytes of what a tab says of itself.
 const MOST_NEWS: usize = 1024;
+
+/// The most bytes of what a page sends with its comments. The most and the longest ones take half.
+const MOST_COMMENT_BYTES: usize = 1024 * 1024;
+
+/// How long a page waits to hear that its comments are on their way. The screen takes nothing in while
+/// an editor or a pager is open.
+const WAIT_FOR_THE_SESSION: Duration = Duration::from_secs(5);
+
+/// What a page is told that got no answer within that time.
+const NOBODY_ANSWERED: &str = "Halter is busy, as when an editor is open in it. Try again.";
+
+/// What a page is told whose session has ended.
+const HAS_ENDED: &str = "This session has ended.";
 
 /// What a person reads who comes without the cookie, as after the browser was closed.
 const REFUSED: &str = "Halter opens this page itself. Press ctrl+s in Halter.\n";
@@ -42,6 +58,7 @@ pub(super) struct Pages<C> {
     guests: Mutex<Guests>,
     /// Told when a browser comes with a one-time code.
     came: Notify,
+    session: mpsc::Sender<SentComments>,
 }
 
 /// What a tab says of itself.
@@ -53,16 +70,38 @@ struct TabNews {
     state: TabState,
 }
 
+/// The comments that a page sends.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sent {
+    version: u32,
+    comments: Vec<SentComment>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentComment {
+    quote: Option<String>,
+    words: String,
+}
+
 type Answer = Response<Full<Bytes>>;
 
 impl<C: Clock> Pages<C> {
-    pub(super) fn new(store: PageStore, clock: C, port: u16, new_secret: NewSecret) -> Pages<C> {
+    pub(super) fn new(
+        store: PageStore,
+        clock: C,
+        port: u16,
+        guests: Guests,
+        session: mpsc::Sender<SentComments>,
+    ) -> Pages<C> {
         Pages {
             store,
             clock,
             port,
-            guests: Mutex::new(Guests::new(new_secret)),
+            guests: Mutex::new(guests),
             came: Notify::new(),
+            session,
         }
     }
 
@@ -128,6 +167,9 @@ impl<C: Clock> Pages<C> {
             }
             (&Method::POST, ["page", page, "tab"]) if self.may_write(headers) => {
                 self.told(page, body).await
+            }
+            (&Method::POST, ["page", page, "comments"]) if self.may_write(headers) => {
+                self.commented(page, body).await
             }
             _ => None,
         };
@@ -202,12 +244,7 @@ impl<C: Clock> Pages<C> {
     where
         B: Body<Error: std::error::Error + Send + Sync + 'static>,
     {
-        let body = Limited::new(body, MOST_NEWS)
-            .collect()
-            .await
-            .ok()?
-            .to_bytes();
-        let news: TabNews = serde_json::from_slice(&body).ok()?;
+        let news: TabNews = read_json(body, MOST_NEWS).await?;
         if !is_tab(&news.tab) {
             return None;
         }
@@ -220,6 +257,56 @@ impl<C: Clock> Pages<C> {
     fn told_by(&self, page: &str, tab: &str, said: u32, state: TabState) {
         let now = self.clock.awake();
         self.guests().told(page, tab, said, state, now);
+    }
+
+    /// Sends the comments that a page has on to the session, and answers with whether it took them.
+    async fn commented<B>(&self, page: &str, body: B) -> Option<Answer>
+    where
+        B: Body<Error: std::error::Error + Send + Sync + 'static>,
+    {
+        let sent: Sent = read_json(body, MOST_COMMENT_BYTES).await?;
+        let (name, version) = (page.to_owned(), sent.version);
+        let title = self.read(move |store| {
+            let newest = store.newest(&name)?;
+            let is_there = newest.is_some_and(|newest| (1..=newest).contains(&version));
+            is_there.then(|| store.title(&name, version)).transpose()
+        });
+        let comments = sent.comments.into_iter();
+        let comments = PageComments {
+            title: title.await.ok()??,
+            version,
+            comments: comments
+                .map(|SentComment { quote, words }| PageComment { quote, words })
+                .collect(),
+        };
+        let taken = self.hand_over(comments.cleaned()?).await;
+        let text = "text/plain; charset=utf-8";
+        Some(match taken {
+            Ok(()) => answer(StatusCode::NO_CONTENT, text, String::new()),
+            Err(why) => answer(StatusCode::CONFLICT, text, why),
+        })
+    }
+
+    /// Gives `comments` to the session, or says why it did not take them.
+    async fn hand_over(&self, comments: PageComments) -> Result<(), String> {
+        let (taken, mut answer) = oneshot::channel();
+        let mut waited = pin!(self.clock.sleep(WAIT_FOR_THE_SESSION));
+        tokio::select! {
+            biased;
+            sent = self.session.send(SentComments { comments, taken }) => {
+                sent.map_err(|_| HAS_ENDED)?;
+            }
+            () = &mut waited => return Err(NOBODY_ANSWERED.to_owned()),
+        }
+        tokio::select! {
+            biased;
+            answered = &mut answer => return answered.map_err(|_| HAS_ENDED)?,
+            () = &mut waited => {}
+        }
+        // From here on no answer can come, and one that came just now counts.
+        answer.close();
+        let just_now = answer.try_recv();
+        just_now.unwrap_or_else(|_| Err(NOBODY_ANSWERED.to_owned()))
     }
 
     /// Whether a browser that Halter let in asks, for something of the kind `wanted`.
@@ -271,6 +358,15 @@ impl<C: Clock> Pages<C> {
         let done = tokio::task::spawn_blocking(move || work(&store)).await;
         done.unwrap_or_else(|error| Err(io::Error::other(error)))
     }
+}
+
+/// The JSON in `body`, or none when it is something else or has more than `most` bytes.
+async fn read_json<T: serde::de::DeserializeOwned, B>(body: B, most: usize) -> Option<T>
+where
+    B: Body<Error: std::error::Error + Send + Sync + 'static>,
+{
+    let body = Limited::new(body, most).collect().await.ok()?;
+    serde_json::from_slice(&body.to_bytes()).ok()
 }
 
 /// Whether the one header `name` is `wanted`.
