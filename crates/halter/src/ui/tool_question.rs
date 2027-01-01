@@ -90,7 +90,8 @@ fn why(finding: &Finding) -> String {
         | Finding::SharesCutOffGrant { .. }
         | Finding::GrantAfterOutsideText { .. }
         | Finding::SearchNotChosen
-        | Finding::AddressNotGiven => {
+        | Finding::AddressNotGiven
+        | Finding::CopiesOut => {
             let found = findings_text(std::slice::from_ref(finding));
             with_unseen_written_out(&format!("It {found}."))
         }

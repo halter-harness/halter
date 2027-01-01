@@ -74,7 +74,9 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
     let (allow, refuse) = question.answers();
     let reach = match question.asking {
         Asking::Hosts => HOSTS_IN_EVERY_SESSION.to_owned(),
-        Asking::Command | Asking::ToolCall | Asking::Search | Asking::Address => question.reach,
+        Asking::Command | Asking::ToolCall | Asking::Search | Asking::Address | Asking::Copy => {
+            question.reach
+        }
     };
     let mut parts = vec![
         QuestionPart::Lines(question.command),

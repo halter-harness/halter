@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::adapter::{Adapter, ForSession};
 use crate::advisor_setup::advisor;
 use crate::checkpoint_setup::checkpoint_setup;
+use crate::copy_setup::copy_for_a_new_session;
 use crate::credential_warning::credential_warning;
 use crate::credentials::Credentials;
 use crate::environment_names::environment_names;
@@ -236,7 +237,7 @@ impl Added {
     }
 }
 
-/// The hooks and the tools for showing files, of the MCP servers, of the web search and for
+/// The hooks and the tools for showing and copying files, of the MCP servers, of the web search and for
 /// proposing notes that the session in these `places` gets, or why it can't start.
 pub(crate) fn added_tools(
     policy: &Policy,
@@ -257,10 +258,12 @@ pub(crate) fn added_tools(
     let servers = servers_for_a_new_session(policy, sandbox, credentials)?;
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
+    let copy = copy_for_a_new_session(sandbox, workspace, &session_folder, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let (show, pages) = show_for_a_new_session(sandbox, workspace, &session_folder).unzip();
     let tools = view
         .chain(show)
+        .chain(copy)
         .chain(servers.tools)
         .chain(web.tools)
         .chain(proposals);

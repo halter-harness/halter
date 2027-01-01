@@ -686,6 +686,14 @@ mod tests {
                 bytes(vec![crate::show_tool::spec()]),
             ),
             (
+                "Spec of the tool that copies a file out",
+                bytes(vec![crate::copy_out::tool_spec()]),
+            ),
+            (
+                "Refusal of a copy with nobody to ask",
+                crate::copy_out::REFUSED_NOBODY_TO_ASK.as_bytes().to_vec(),
+            ),
+            (
                 "Spec of the tool that asks an explorer",
                 bytes(vec![crate::explorer::spec()]),
             ),
