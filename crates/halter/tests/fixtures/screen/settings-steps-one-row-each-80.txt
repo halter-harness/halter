@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+
+      Detail level   Now
+      Summary        current
+   ❯  Steps
+      Full output
+
+      The titles, with one row for each step. Open a step to see its output.
+
+      How it looks
+   ▪  Find why the date test fails        ✗ 1 failed, passed later    2 steps
+   │    $ cat src/dates.py                                               0.4s
+   │    $ python3 -m pytest                   ✗ 1 failed, passed later   0.4s
+   ▪  Check the length of the month               +1 −1   8 passed    2 steps
+   │    ± src/dates.py                                                  +1 −1
+   │    $ python3 -m pytest                                   8 passed   0.4s
+
+      ↑ ↓      choose a row
+      return   use it from now on
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

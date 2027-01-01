@@ -116,7 +116,7 @@ async fn in_an_open_session_a_command_that_changed_no_file_makes_no_check_due() 
             .last()
             .is_some_and(|line: &Line| matches!(line.entry, Entry::PromptEnded { .. }))
         {
-            let event = within_3_seconds(session.events.recv()).await.unwrap();
+            let event = while_it_works(session.events.recv()).await.unwrap();
             if let Event::Recorded(line) = event {
                 lines.push(line);
             }

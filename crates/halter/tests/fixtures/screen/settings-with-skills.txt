@@ -13,12 +13,12 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       API keys        None
-      Appearance      Auto theme, spacing by window height
+      Step display    Summary, descriptive titles
+      Appearance      Auto theme, bell on
       Model outages   Wait 1h
       Local only      Off
       Explorers       Off
-      Advisor         Off
-
+      …
 
       Folders with instructions for one kind of task. The model reads one when a task matches it,
       and / with its name calls it.

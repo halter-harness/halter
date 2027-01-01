@@ -1,19 +1,19 @@
 
    ◆ halter   ~/code/dates  on branch main
 
-   │
+   │  only compared the day with 31, so it now looks up
+   │  the real length of the month, and the test passes.
    ╰─ Done. It took 42s and cost $0.0041.
-
-
       /new        start a new session, and keep this …
       /resume     open an earlier session of this pro…
       /rewind     rewind the files and the conversati…
-
-
-   ┃
+      /compact    free up context: older turns become…
+      /diff       see every file Halter changed in th…
+      /report     see what happened in this session a…
+      /pages      open, save, edit or delete the proj…
+      /inspect    have a model try the work, and pick…
+      /status     see tokens, cache hits, cost and co…
    ┃  /
-   ┃
-
    ↑ ↓ choose          context ━━━━━━━━ 2%   cost $0.0041
 --- fills
 
@@ -23,13 +23,13 @@
 
 
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-
 

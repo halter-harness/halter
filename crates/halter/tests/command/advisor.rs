@@ -145,7 +145,7 @@ fn the_advisor_is_switched_on_in_an_open_session() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(13));
+    halter.press(&"\u{1b}[B".repeat(14));
     halter
         .written
         .wait_for_a_row("gets it from the next prompt on");
@@ -229,7 +229,7 @@ fn an_advisor_is_picked_on_the_settings_page_and_asked_in_the_open_session() {
         &scratch,
         "[search]\nenabled = false # mine\n[notes]\npropose = false",
     );
-    let mut halter = open_the_settings(&scratch, &[], &stronger, 13);
+    let mut halter = open_the_settings(&scratch, &[], &stronger, 14);
     pick_the_stronger(&mut halter);
     leave_and_send(&mut halter, &scratch);
     let (exit, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -258,7 +258,7 @@ fn another_advisor_is_asked_in_the_session_that_has_one() {
     let scratch = Scratch::on_disk(&own.base_url);
     name_an_advisor(&scratch, &profile(&before), true);
     // A flag that sets the session's own model leaves the choice of an advisor as it is.
-    let mut halter = open_the_settings(&scratch, &["--model", "example-model-1"], &stronger, 14);
+    let mut halter = open_the_settings(&scratch, &["--model", "example-model-1"], &stronger, 15);
     pick_the_stronger(&mut halter);
     leave_and_send(&mut halter, &scratch);
     let (exit, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -281,7 +281,7 @@ fn a_picked_advisor_is_on_in_a_session_where_the_one_before_was_turned_off() {
     let stronger = stronger_on_this_machine(vec![text(ANSWER)]);
     let scratch = Scratch::on_disk(&own.base_url);
     name_an_advisor(&scratch, &profile(&before), true);
-    let mut halter = open_the_settings(&scratch, &[], &stronger, 13);
+    let mut halter = open_the_settings(&scratch, &[], &stronger, 14);
     halter.press("\r");
     halter
         .written
