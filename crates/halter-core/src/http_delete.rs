@@ -5,8 +5,8 @@ use crate::loopback_target::{all_loopback, url_hosts};
 use crate::tool_arguments::{ValueOptions, option_values, readings};
 use crate::wrapper_command::Word;
 
-const CURL: ValueOptions = ValueOptions {
-    short: "AHKTXbcdeEFouwxyYz",
+pub(crate) const CURL: ValueOptions = ValueOptions {
+    short: "ACDEFHKPQTUXYbcdemortuwxyz",
     long: &[
         "request",
         "url",
@@ -26,6 +26,7 @@ const CURL: ValueOptions = ValueOptions {
         "config",
         "upload-file",
         "proxy",
+        "proxy-user",
         "preproxy",
         "connect-to",
         "resolve",
@@ -53,8 +54,8 @@ const CURL_ELSEWHERE: &[&str] = &[
     "socks5-hostname",
 ];
 
-const WGET: ValueOptions = ValueOptions {
-    short: "OoUeaPit",
+pub(crate) const WGET: ValueOptions = ValueOptions {
+    short: "ABDIOPQRTUXaeiltow",
     long: &[
         "method",
         "header",
@@ -74,7 +75,7 @@ const WGET: ValueOptions = ValueOptions {
     single_dash_long: false,
 };
 
-const HTTPIE: ValueOptions = ValueOptions {
+pub(crate) const HTTPIE: ValueOptions = ValueOptions {
     short: "aAops",
     long: &[
         "auth",

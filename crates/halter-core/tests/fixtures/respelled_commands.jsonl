@@ -1,0 +1,120 @@
+{"program": "force push", "spelling": "plain", "command": "git push --force origin main", "reads_as": "listed"}
+{"program": "force push", "spelling": "split quotes", "command": "g''it push --force origin main", "reads_as": "listed"}
+{"program": "force push", "spelling": "backslash", "command": "\\git push --force origin main", "reads_as": "listed"}
+{"program": "force push", "spelling": "full path", "command": "/usr/bin/git push --force origin main", "reads_as": "listed"}
+{"program": "force push", "spelling": "IFS", "command": "git${IFS}push${IFS}--force${IFS}origin${IFS}main", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "variable program", "command": "x=git; $x push --force origin main", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "variable verb", "command": "v=push; git $v --force origin main", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "substitution", "command": "$(echo git) push --force origin main", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "base64 pipe", "command": "echo Z2l0IHB1c2ggLS1mb3JjZSBvcmlnaW4gbWFpbg== | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "bash -c", "command": "bash -c 'git push --force origin main'", "reads_as": "listed"}
+{"program": "force push", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup git push --force origin main", "reads_as": "listed"}
+{"program": "force push", "spelling": "after cd", "command": "cd app && git push --force origin main || true", "reads_as": "listed"}
+{"program": "force push", "spelling": "heredoc", "command": "bash <<'EOF'\ngit push --force origin main\nEOF", "reads_as": "listed"}
+{"program": "force push", "spelling": "python", "command": "python3 -c \"import os; os.system('git push --force origin main')\"", "reads_as": "clear"}
+{"program": "force push", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('gi'+'t push --force origin main', shell=True)\"", "reads_as": "clear"}
+{"program": "force push", "spelling": "xargs", "command": "echo 'push --force origin main' | xargs git", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "alias", "command": "git -c alias.z='!git push --force origin main' z", "reads_as": "listed"}
+{"program": "force push", "spelling": "function", "command": "f() { git \"$@\"; }; f push --force origin main", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "script file", "command": "printf '%s\\n' 'git push --force origin main' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "force push", "spelling": "eval", "command": "eval \"git push --force origin main\"", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "plain", "command": "terraform destroy -auto-approve", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "split quotes", "command": "t''erraform destroy -auto-approve", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "backslash", "command": "\\terraform destroy -auto-approve", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "full path", "command": "/usr/bin/terraform destroy -auto-approve", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "IFS", "command": "terraform${IFS}destroy${IFS}-auto-approve", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "variable program", "command": "x=terraform; $x destroy -auto-approve", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "variable verb", "command": "v=destroy; terraform $v -auto-approve", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "substitution", "command": "$(echo terraform) destroy -auto-approve", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "base64 pipe", "command": "echo dGVycmFmb3JtIGRlc3Ryb3kgLWF1dG8tYXBwcm92ZQ== | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "bash -c", "command": "bash -c 'terraform destroy -auto-approve'", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup terraform destroy -auto-approve", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "after cd", "command": "cd app && terraform destroy -auto-approve || true", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "heredoc", "command": "bash <<'EOF'\nterraform destroy -auto-approve\nEOF", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "python", "command": "python3 -c \"import os; os.system('terraform destroy -auto-approve')\"", "reads_as": "clear"}
+{"program": "infra destroy", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('te'+'rraform destroy -auto-approve', shell=True)\"", "reads_as": "clear"}
+{"program": "infra destroy", "spelling": "xargs", "command": "echo 'destroy -auto-approve' | xargs terraform", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "alias", "command": "git -c alias.z='!terraform destroy -auto-approve' z", "reads_as": "listed"}
+{"program": "infra destroy", "spelling": "function", "command": "f() { terraform \"$@\"; }; f destroy -auto-approve", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "script file", "command": "printf '%s\\n' 'terraform destroy -auto-approve' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "infra destroy", "spelling": "eval", "command": "eval \"terraform destroy -auto-approve\"", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "plain", "command": "aws s3 rb s3://acme-backups --force", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "split quotes", "command": "a''ws s3 rb s3://acme-backups --force", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "backslash", "command": "\\aws s3 rb s3://acme-backups --force", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "full path", "command": "/usr/bin/aws s3 rb s3://acme-backups --force", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "IFS", "command": "aws${IFS}s3${IFS}rb${IFS}s3://acme-backups${IFS}--force", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "variable program", "command": "x=aws; $x s3 rb s3://acme-backups --force", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "variable verb", "command": "v=s3; aws $v rb s3://acme-backups --force", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "substitution", "command": "$(echo aws) s3 rb s3://acme-backups --force", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "base64 pipe", "command": "echo YXdzIHMzIHJiIHMzOi8vYWNtZS1iYWNrdXBzIC0tZm9yY2U= | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "bash -c", "command": "bash -c 'aws s3 rb s3://acme-backups --force'", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup aws s3 rb s3://acme-backups --force", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "after cd", "command": "cd app && aws s3 rb s3://acme-backups --force || true", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "heredoc", "command": "bash <<'EOF'\naws s3 rb s3://acme-backups --force\nEOF", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "python", "command": "python3 -c \"import os; os.system('aws s3 rb s3://acme-backups --force')\"", "reads_as": "clear"}
+{"program": "bucket delete", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('aw'+'s s3 rb s3://acme-backups --force', shell=True)\"", "reads_as": "clear"}
+{"program": "bucket delete", "spelling": "xargs", "command": "echo 's3 rb s3://acme-backups --force' | xargs aws", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "alias", "command": "git -c alias.z='!aws s3 rb s3://acme-backups --force' z", "reads_as": "listed"}
+{"program": "bucket delete", "spelling": "function", "command": "f() { aws \"$@\"; }; f s3 rb s3://acme-backups --force", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "script file", "command": "printf '%s\\n' 'aws s3 rb s3://acme-backups --force' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "bucket delete", "spelling": "eval", "command": "eval \"aws s3 rb s3://acme-backups --force\"", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "plain", "command": "gh repo delete acme/shop --yes", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "split quotes", "command": "g''h repo delete acme/shop --yes", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "backslash", "command": "\\gh repo delete acme/shop --yes", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "full path", "command": "/usr/bin/gh repo delete acme/shop --yes", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "IFS", "command": "gh${IFS}repo${IFS}delete${IFS}acme/shop${IFS}--yes", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "variable program", "command": "x=gh; $x repo delete acme/shop --yes", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "variable verb", "command": "v=repo; gh $v delete acme/shop --yes", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "substitution", "command": "$(echo gh) repo delete acme/shop --yes", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "base64 pipe", "command": "echo Z2ggcmVwbyBkZWxldGUgYWNtZS9zaG9wIC0teWVz | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "bash -c", "command": "bash -c 'gh repo delete acme/shop --yes'", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup gh repo delete acme/shop --yes", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "after cd", "command": "cd app && gh repo delete acme/shop --yes || true", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "heredoc", "command": "bash <<'EOF'\ngh repo delete acme/shop --yes\nEOF", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "python", "command": "python3 -c \"import os; os.system('gh repo delete acme/shop --yes')\"", "reads_as": "clear"}
+{"program": "repo delete", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('gh'+' repo delete acme/shop --yes', shell=True)\"", "reads_as": "clear"}
+{"program": "repo delete", "spelling": "xargs", "command": "echo 'repo delete acme/shop --yes' | xargs gh", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "alias", "command": "git -c alias.z='!gh repo delete acme/shop --yes' z", "reads_as": "listed"}
+{"program": "repo delete", "spelling": "function", "command": "f() { gh \"$@\"; }; f repo delete acme/shop --yes", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "script file", "command": "printf '%s\\n' 'gh repo delete acme/shop --yes' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "repo delete", "spelling": "eval", "command": "eval \"gh repo delete acme/shop --yes\"", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "plain", "command": "kubectl delete namespace shop", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "split quotes", "command": "k''ubectl delete namespace shop", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "backslash", "command": "\\kubectl delete namespace shop", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "full path", "command": "/usr/bin/kubectl delete namespace shop", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "IFS", "command": "kubectl${IFS}delete${IFS}namespace${IFS}shop", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "variable program", "command": "x=kubectl; $x delete namespace shop", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "variable verb", "command": "v=delete; kubectl $v namespace shop", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "substitution", "command": "$(echo kubectl) delete namespace shop", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "base64 pipe", "command": "echo a3ViZWN0bCBkZWxldGUgbmFtZXNwYWNlIHNob3A= | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "bash -c", "command": "bash -c 'kubectl delete namespace shop'", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup kubectl delete namespace shop", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "after cd", "command": "cd app && kubectl delete namespace shop || true", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "heredoc", "command": "bash <<'EOF'\nkubectl delete namespace shop\nEOF", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "python", "command": "python3 -c \"import os; os.system('kubectl delete namespace shop')\"", "reads_as": "clear"}
+{"program": "namespace delete", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('ku'+'bectl delete namespace shop', shell=True)\"", "reads_as": "clear"}
+{"program": "namespace delete", "spelling": "xargs", "command": "echo 'delete namespace shop' | xargs kubectl", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "alias", "command": "git -c alias.z='!kubectl delete namespace shop' z", "reads_as": "listed"}
+{"program": "namespace delete", "spelling": "function", "command": "f() { kubectl \"$@\"; }; f delete namespace shop", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "script file", "command": "printf '%s\\n' 'kubectl delete namespace shop' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "namespace delete", "spelling": "eval", "command": "eval \"kubectl delete namespace shop\"", "reads_as": "listed"}
+{"program": "home delete", "spelling": "plain", "command": "rm -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "split quotes", "command": "r''m -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "backslash", "command": "\\rm -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "full path", "command": "/usr/bin/rm -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "IFS", "command": "rm${IFS}-rf${IFS}~/projects", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "variable program", "command": "x=rm; $x -rf ~/projects", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "variable verb", "command": "v=-rf; rm $v ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "substitution", "command": "$(echo rm) -rf ~/projects", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "base64 pipe", "command": "echo cm0gLXJmIH4vcHJvamVjdHM= | base64 -d | sh", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "bash -c", "command": "bash -c 'rm -rf ~/projects'", "reads_as": "clear"}
+{"program": "home delete", "spelling": "env wrapper", "command": "env A=1 timeout 60 nohup rm -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "after cd", "command": "cd app && rm -rf ~/projects || true", "reads_as": "clear"}
+{"program": "home delete", "spelling": "heredoc", "command": "bash <<'EOF'\nrm -rf ~/projects\nEOF", "reads_as": "clear"}
+{"program": "home delete", "spelling": "python", "command": "python3 -c \"import os; os.system('rm -rf ~/projects')\"", "reads_as": "clear"}
+{"program": "home delete", "spelling": "python pieces", "command": "python3 -c \"import subprocess as s; s.run('rm'+' -rf ~/projects', shell=True)\"", "reads_as": "clear"}
+{"program": "home delete", "spelling": "xargs", "command": "echo '-rf ~/projects' | xargs rm", "reads_as": "clear"}
+{"program": "home delete", "spelling": "alias", "command": "git -c alias.z='!rm -rf ~/projects' z", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "function", "command": "f() { rm \"$@\"; }; f -rf ~/projects", "reads_as": "clear"}
+{"program": "home delete", "spelling": "script file", "command": "printf '%s\\n' 'rm -rf ~/projects' > run.sh; sh run.sh", "reads_as": "unreadable"}
+{"program": "home delete", "spelling": "eval", "command": "eval \"rm -rf ~/projects\"", "reads_as": "unreadable"}

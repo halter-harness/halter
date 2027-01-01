@@ -394,6 +394,8 @@ fn a_failed_check_is_settled_by_one_that_tries_as_much() {
         ("CI=1 pytest", "CI=1 pytest -q", true),
         ("env CI=1 pytest", "CI=1 pytest -q", true),
         ("export CI=1; pytest", "pytest", false),
+        ("CI=1 sh make.sh && pytest", "pytest", true),
+        ("CI=1 sh -c pytest", "pytest", false),
         ("pushd web && pytest", "pytest", false),
         ("pushd web && pytest", "cd web && pytest -q", true),
         ("pushd web; popd; pytest", "pytest", false),
@@ -668,6 +670,13 @@ fn the_work_is_away_until_git_brings_it_back() {
         ),
         (
             vec![git("git stash"), git("git stash apply"), passes("pytest")],
+            true,
+        ),
+        (
+            vec![
+                ran("git -c alias.s='!git stash' s && git stash pop", 0, saved),
+                passes("pytest"),
+            ],
             true,
         ),
         (vec![git("git stash list"), passes("pytest")], true),

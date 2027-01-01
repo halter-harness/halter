@@ -25,7 +25,7 @@ const MORE_READING_VERBS: [&str; 6] = [
 ];
 
 /// The options of `git clone` that take the next word.
-const CLONE: ValueOptions = ValueOptions {
+pub(crate) const CLONE: ValueOptions = ValueOptions {
     short: "bojcu",
     long: &[
         "branch",
@@ -297,6 +297,7 @@ mod tests {
         let reading = [
             "git status && git diff HEAD~1 | head",
             "git -C /no/project log --oneline",
+            "git -c grep.lineNumber=true grep a",
             "git --no-pager show HEAD:a.rs",
             "git --version",
             "git reflog",
