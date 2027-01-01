@@ -164,6 +164,36 @@ fn readable(bytes: Vec<u8>, mask: &Mask) -> FileContents {
     }
 }
 
+impl FileDifference {
+    /// The same with each credential that `mask` knows hidden in all of it.
+    pub(super) fn hidden_by(self, mask: &Mask) -> FileDifference {
+        let hidden = |held: HeldFile| match held {
+            HeldFile::File {
+                mode,
+                contents: FileContents::Text(text),
+            } => HeldFile::File {
+                mode,
+                contents: FileContents::Text(mask.text(&text)),
+            },
+            HeldFile::File {
+                mode,
+                contents:
+                    contents @ (FileContents::NotText { .. }
+                    | FileContents::TooLong { .. }
+                    | FileContents::Gone),
+            } => HeldFile::File { mode, contents },
+            HeldFile::Link { target } => HeldFile::Link {
+                target: target.map(|target| mask.text(&target)),
+            },
+        };
+        FileDifference {
+            path: mask.text(&self.path),
+            now: self.now.map(hidden),
+            then: self.then.map(hidden),
+        }
+    }
+}
+
 /// How many bytes of text `held` tells.
 fn text_bytes(held: &HeldFile) -> usize {
     match held {

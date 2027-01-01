@@ -1303,6 +1303,7 @@ fn question_lines(
         after.extend(wrap(text, width));
     }
     let mut keys = vec![question.allow_key()];
+    keys.extend(question.open_key());
     keys.extend(question.other_keys());
     let heading = wrap(&question.first_line, width);
     // An empty row goes before the command, before why it was stopped and before the keys.
@@ -1393,14 +1394,15 @@ fn tight_question_lines(
     room: usize,
     theme: &Theme,
 ) -> QuestionView {
-    let with_the_others = |first: KeyHint| {
+    let with_the_others = |first: KeyHint, second: Option<KeyHint>| {
         let mut keys = vec![first];
+        keys.extend(second);
         keys.extend(question.other_keys());
         side_by_side(&keys, width, theme)
     };
-    let answer_keys = with_the_others(question.allow_key());
-    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"));
-    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"));
+    let answer_keys = with_the_others(question.allow_key(), question.open_key());
+    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"), None);
+    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"), None);
     // The rows the keys take are set aside first, whichever keys end up shown, so keys in two
     // rows never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
@@ -1488,8 +1490,10 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy => theme.red,
-        Asking::Hosts | Asking::Search => theme.green,
+        Asking::Command | Asking::ToolCall | Asking::Address | Asking::Copy | Asking::Push => {
+            theme.red
+        }
+        Asking::Hosts | Asking::Folder | Asking::Search => theme.green,
     }
 }
 
@@ -1757,18 +1761,6 @@ fn opening_keys(state: &State, keys: &KeyNames) -> Vec<KeyHint> {
     ]
 }
 
-/// What the keys that scroll a question for `asking` do.
-fn more_of(asking: Asking) -> &'static str {
-    match asking {
-        Asking::Command => "show more of the command",
-        Asking::ToolCall => "show more of the arguments",
-        Asking::Hosts => "show more of the hosts",
-        Asking::Search => "show more of the search",
-        Asking::Address => "show more of the address",
-        Asking::Copy => "show more of the paths",
-    }
-}
-
 /// What the left of the status line has at `now`, where all of the line is `width` columns wide.
 fn status_words(
     state: &State,
@@ -1810,7 +1802,7 @@ fn status_words(
     StatusWords::Keys(if let Some(question) = &state.question {
         let mut keys = vec![stop()];
         if question.scrolls {
-            keys.insert(0, KeyHint::new("↑ ↓", more_of(question.asking)));
+            keys.insert(0, KeyHint::new("↑ ↓", question.more()));
         }
         keys
     } else if let Some(page) = &state.page {
@@ -2188,6 +2180,7 @@ pub(crate) mod tests {
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
     use crate::ui::model_wait::ModelWait;
+    use crate::ui::push_question::tests::{plain_push, risky_push};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -2225,10 +2218,10 @@ pub(crate) mod tests {
     use crate::ui::pages_page::tests::{here, made_up_pages};
     use crate::ui::pages_page::{Copy, Edited, PagesAsk, WayIn};
     use crate::ui::sample::{
-        a_long_conversation, a_run_of_three_parts, call_finished, changed_to, command_started,
-        delta, edit_started, inspection, job_ended, job_exit, job_started, line, own_call_started,
-        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_of,
-        session_started, session_started_in, turn_started, two_faults,
+        a_long_conversation, a_run_of_three_parts, call_finished, changed_files, changed_to,
+        command_started, delta, edit_started, inspection, job_ended, job_exit, job_started, line,
+        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
+        session_of, session_started, session_started_in, turn_started, two_faults,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -2256,6 +2249,7 @@ pub(crate) mod tests {
     };
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
+    use halter_core::shown_page::PageKind;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
     use halter_models::{CacheLife, KNOWN_PROVIDERS, ModelFileError};
@@ -4276,6 +4270,66 @@ pub(crate) mod tests {
             state.scrolled_to = Some(0);
             let opened = drawn(&mut state, width, height, "00:30.000");
             assert_fixture(&format!("reads-open-{width}"), &opened);
+        }
+    }
+
+    /// A prompt at work whose first step is a script that changed a file, and whose second one changed
+    /// two and failed.
+    fn two_scripts() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "count leap years right"));
+        let first = "cd /home/dev/dates && python3 - <<'EOF'\nfrom pathlib import Path\n\
+                     path = Path('src/dates.py')\n\
+                     path.write_text(path.read_text().replace('365', '366'))\nEOF";
+        let second = "./scripts/rename.sh days length && make";
+        for (seq, command, snapshots, code) in
+            [(2, first, ["s1", "s2"], 0), (4, second, ["s2", "s3"], 2)]
+        {
+            let call = format!("call-{seq}");
+            let started = json!({
+                "call_id": call, "name": "shell", "input": {"command": command},
+                "before_sha256": null, "after_sha256": null, "workspace_before": snapshots[0]
+            });
+            state.take_event(line(seq, "00:01.000", "tool_call_started", started));
+            let output = format!("exit code {code}\n");
+            let finished = json!({
+                "call_id": call, "status": "completed", "output": output, "exit_code": code,
+                "duration_ms": 200, "bytes_left_out": 0, "workspace_after": snapshots[1]
+            });
+            state.take_event(line(seq + 1, "00:02.000", "tool_call_finished", finished));
+        }
+        state
+    }
+
+    #[test]
+    fn a_script_names_the_file_it_changed_and_opens_to_its_diff() {
+        let text = "def days(year):\n    return 365\n\n\ndef week(day):\n    return day // 7\n";
+        let fixed = text.replace("365", "366");
+        let one = changed_files(&[("src/dates.py", Some(text), Some(&fixed))]);
+        let two = changed_files(&[
+            ("src/dates.py", Some("days\n"), Some("length\n")),
+            ("src/report.py", Some("days\n"), Some("length\n")),
+        ]);
+        for (width, height) in SIZES {
+            let mut state = two_scripts();
+            state.view = View::Steps;
+            // The newest step is read first.
+            let mut read = [&two, &one].into_iter();
+            drawn(&mut state, width, height, "00:05.000");
+            while let Some(action) = state.due() {
+                match action {
+                    Action::ReadPart(files) => state.part_read(&files, &Ok(None)),
+                    Action::ReadStep(files) => {
+                        state.step_read(&files, Ok(read.next().cloned()));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            drawn(&mut state, width, height, "00:05.000");
+            state.items.turn(Heading::Step(1), View::Steps);
+            let opened = drawn(&mut state, width, height, "00:05.000");
+            assert_fixture(&format!("script-files-{width}"), &opened);
         }
     }
 
@@ -6533,6 +6587,7 @@ pub(crate) mod tests {
                 "It runs project code that Halter can't show.".to_owned(),
             ],
             files: vec![file],
+            opens: None,
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -6672,13 +6727,17 @@ pub(crate) mod tests {
 
     /// A session that waits on the question about a call to Halter's own tool `name` with `input`,
     /// asked for `finding`.
-    fn asked_about_halters_tool(name: &str, input: serde_json::Value, finding: &str) -> State {
+    fn asked_about_halters_tool(
+        name: &str,
+        input: &serde_json::Value,
+        finding: &serde_json::Value,
+    ) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
             "00:01.000",
             "",
-            &[("call_7", name, input)],
+            &[("call_7", name, input.clone())],
         ));
         state.take_event(line(
             4,
@@ -6688,7 +6747,7 @@ pub(crate) mod tests {
                 "call_id": "call_7",
                 "input_sha256": "a".repeat(64),
                 "question": {
-                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
+                    "kind": "tool_call", "name": name, "findings": [finding]
                 }
             }),
         ));
@@ -6718,7 +6777,8 @@ pub(crate) mod tests {
             ),
         ] {
             for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-                let mut state = asked_about_halters_tool(name, input.clone(), finding);
+                let mut state =
+                    asked_about_halters_tool(name, &input, &json!({"finding": finding}));
                 let buffer = drawn(&mut state, width, height, "00:03.000");
                 assert_fixture(&format!("{fixture}{size}"), &buffer);
                 let first = writing_rows(&buffer)[0];
@@ -6731,18 +6791,76 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_question_about_a_copy_shows_both_paths_whole() {
+    fn a_question_about_a_push_shows_what_is_sent_and_what_to_look_at() {
+        for (fixture, facts, branch) in [
+            ("push-question", plain_push(), "fix-dates"),
+            ("push-question-risky", risky_push(), "main"),
+        ] {
+            let mut finding = serde_json::to_value(facts).unwrap();
+            finding["finding"] = json!("pushes");
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let input = json!({"branch": branch});
+                let mut state = asked_about_halters_tool("push", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let first = writing_rows(&buffer)[0];
+                assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_copy_shows_both_paths_whole_and_offers_the_folder_where_it_can() {
         let input = json!({"from": "out/report.pdf", "to": "~/Desktop/quarterly report.pdf"});
+        let alone = json!({"finding": "copies_out"});
+        let opens = json!({"finding": "copies_out", "opens": "/home/user/Desktop"});
+        for (fixture, finding, offers) in [
+            ("copy-question", alone, false),
+            ("copy-question-with-folder", opens, true),
+        ] {
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let mut state = asked_about_halters_tool("copy_out", &input, &finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let screen = text(&buffer);
+                assert!(screen.contains("don't copy it"), "{screen}");
+                // The smallest window has no room for both paths, so it takes no yes.
+                let fits = width > 40;
+                let shows_the_key = screen.contains("let commands write");
+                assert_eq!(shows_the_key, offers && fits, "{screen}");
+                assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
+                assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_question_names_the_folder_and_what_commands_could_do_there() {
         for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let mut state = asked_about_halters_tool("copy_out", input.clone(), "copies_out");
+            let mut state = waiting();
+            let command = "cp -r out /home/user/Desktop/report";
+            state.take_event(reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[("call_7", "shell", json!({ "command": command }))],
+            ));
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "approval_requested",
+                json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "folder", "folder": "/home/user/Desktop"}
+                }),
+            ));
             let buffer = drawn(&mut state, width, height, "00:03.000");
-            assert_fixture(&format!("copy-question{size}"), &buffer);
-            let screen = text(&buffer);
-            assert!(screen.contains("don't copy it"), "{screen}");
-            // The smallest window has no room for both paths, so it takes no yes.
-            let fits = width > 40;
-            assert_eq!(screen.contains("~/Desktop/quarterly report.pdf"), fits);
-            assert_eq!(state.question.unwrap().seen_all, fits, "{size}");
+            assert_fixture(&format!("folder-question{size}"), &buffer);
+            assert!(text(&buffer).contains("keep it closed"));
+            let first = writing_rows(&buffer)[0];
+            let bar = (DARK.green, DARK.writing_fill);
+            assert_eq!(colour_at(&buffer, 3, first), bar);
         }
     }
 
@@ -7937,6 +8055,78 @@ pub(crate) mod tests {
         }
     }
 
+    /// A session that read a page of the web and made an app, in either order.
+    fn with_an_app(read_at: u64, shown_at: u64) -> Vec<Event> {
+        let at = |seq: u64| format!("00:0{seq}.000");
+        let end = json!({
+            "status": "completed", "duration_ms": 300, "bytes_left_out": 0,
+            "output": "What the model was told."
+        });
+        let (mut read, mut shown) = (end.clone(), end);
+        read["call_id"] = json!("read");
+        read["outside_text"] = json!(true);
+        shown["call_id"] = json!("shown");
+        shown["page"] = json!({
+            "page": "budget-1a2b3c4d", "version": 1, "title": "Retry budget calculator",
+            "kind": "app", "opening": "on_key"
+        });
+        let address = json!({"address": "https://docs.example.com/retries"});
+        let file = json!({"path": "budget.html"});
+        let call = |seq, id: &str, asked| own_call_started(seq, &at(seq), id, asked);
+        let ended = |seq, end| line(seq, &at(seq), "tool_call_finished", end);
+        let mut events = vec![
+            prompt_started(1, "00:00.000", "Make a retry calculator."),
+            turn_started(2, "00:00.010"),
+        ];
+        let reading = [
+            call(read_at, "read", ("web_fetch", &address)),
+            ended(read_at + 1, read),
+        ];
+        let showing = [
+            call(shown_at, "shown", ("show", &file)),
+            ended(shown_at + 1, shown),
+        ];
+        if read_at < shown_at {
+            events.extend(reading.into_iter().chain(showing));
+        } else {
+            events.extend(showing.into_iter().chain(reading));
+        }
+        events
+    }
+
+    #[test]
+    fn an_app_that_waits_says_what_the_session_read_in_every_size() {
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            for event in with_an_app(3, 5) {
+                state.take_event(event);
+            }
+            let buffer = drawn(&mut state, width, height, "00:09.000");
+            assert_fixture(&format!("page-app-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn an_app_has_no_warning_of_what_was_read_after_it_was_made() {
+        for (read_at, shown_at, warns) in [(3, 5, true), (5, 3, false)] {
+            let events = with_an_app(read_at, shown_at).into_iter();
+            let lines = std::iter::once(session_started())
+                .chain(events)
+                .map(|event| {
+                    let Event::Recorded(line) = event else {
+                        panic!("each is a line of the record");
+                    };
+                    line
+                });
+            let mut state = State::new();
+            state.show_earlier(&lines.collect::<Vec<_>>());
+            let shown = text(&drawn(&mut state, 100, 40, "00:09.000"));
+            assert!(shown.contains("An app waits for you."), "{shown}");
+            let warning = "This session has read docs.example.com.";
+            assert_eq!(shown.contains(warning), warns, "{shown}");
+        }
+    }
+
     #[test]
     fn the_pages_of_the_project_fit_in_every_size() {
         for (width, height) in SIZES {
@@ -7955,6 +8145,13 @@ pub(crate) mod tests {
                 state.take_key(KeyEvent::from(KeyCode::Char(key)));
                 look(&mut state, name);
                 state.take_key(KeyEvent::from(KeyCode::Esc));
+            }
+            for code in [KeyCode::Down, KeyCode::Down, KeyCode::Char('s')] {
+                state.take_key(KeyEvent::from(code));
+            }
+            look(&mut state, "save-app");
+            for code in [KeyCode::Esc, KeyCode::Up, KeyCode::Up] {
+                state.take_key(KeyEvent::from(code));
             }
             let source = PathBuf::from("/home/maya/shop/agents.md");
             let edited = Edited {
@@ -7977,6 +8174,7 @@ pub(crate) mod tests {
             );
             look(&mut state, "unwritten");
             state.ask_about_copy(Copy {
+                kind: PageKind::Document,
                 page: "agents".to_owned(),
                 version: 5,
                 place: source,

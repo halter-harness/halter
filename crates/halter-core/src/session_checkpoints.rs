@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::pending;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -166,6 +167,14 @@ impl CheckpointSetup {
     pub(crate) fn shared_watch(&self) -> Option<&SharedWatch> {
         match self {
             CheckpointSetup::On(store) => Some(store.copy.shared_watch()),
+            CheckpointSetup::Off(_) => None,
+        }
+    }
+
+    /// The git program that keeps the store, when it takes checkpoints.
+    pub(crate) fn git_program(&self) -> Option<&Path> {
+        match self {
+            CheckpointSetup::On(store) => Some(store.jobs.git()),
             CheckpointSetup::Off(_) => None,
         }
     }

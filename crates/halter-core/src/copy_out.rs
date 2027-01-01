@@ -19,10 +19,7 @@ use serde_json::{Value, json};
 use crate::added_tool::{
     AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
-use crate::approval::{Decision, Question};
 use crate::clock::Clock;
-use crate::event::{Entry, Line};
-use crate::resume::ResumeDecision;
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::outside_folder::UserFolders;
 use crate::sandbox::session_sandbox::SessionSandbox;
@@ -125,10 +122,16 @@ pub(crate) struct CopyPlaces {
 }
 
 impl CopyPlaces {
-    /// As [`CopyPlaces::target`], away from the thread that the session runs on, since the disk may
-    /// be slow or gone.
-    pub(crate) async fn look(self, to: String) -> Result<PathBuf, String> {
-        tokio::task::spawn_blocking(move || self.target(&to))
+    /// Fails as [`CopyPlaces::target`] does when no copy can be made at `to`, and otherwise returns
+    /// its folder when the user could open that one to commands instead. It looks away from the
+    /// thread that the session runs on, since the disk may be slow or gone.
+    pub(crate) async fn look(self, to: String) -> Result<Option<String>, String> {
+        let look = move || {
+            let path = self.target(&to)?;
+            let folder = self.folders.to_open_for(&path, &self.rules);
+            Ok(folder.map(|folder| folder.to_string_lossy().into_owned()))
+        };
+        tokio::task::spawn_blocking(look)
             .await
             .unwrap_or_else(|error| Err(format!("Looking at the folder failed: {error}.")))
     }
@@ -418,46 +421,9 @@ fn rename_to_new(part: &Path, target: &Path) -> io::Result<()> {
     })
 }
 
-/// Whether a copy that the session's record `lines` holds still waits to be made after the user's yes:
-/// with `decision`, given as the stopped session goes on, or with one from before it stopped. The
-/// session needs the tool then, even when nobody can be asked any more.
-pub fn allows_an_open_copy(lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
-    let waits_allowed = |id: &str, after: &[Line]| {
-        let mut said = decision
-            .filter(|given| given.call_id == id)
-            .map(|given| given.decision);
-        for line in after {
-            match &line.entry {
-                Entry::ApprovalDecided {
-                    call_id, decision, ..
-                } if call_id == id => said = Some(*decision),
-                Entry::ToolCallStarted { call_id, .. }
-                | Entry::ToolCallFinished { call_id, .. }
-                    if call_id == id =>
-                {
-                    return false;
-                }
-                _ => {}
-            }
-        }
-        said == Some(Decision::Allowed)
-    };
-    (1..).zip(lines).any(|(next, line)| match &line.entry {
-        Entry::ApprovalRequested {
-            call_id,
-            question: Question::ToolCall { name, .. },
-            ..
-        } => name == COPY_OUT && waits_allowed(call_id, &lines[next..]),
-        _ => false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::DecidedBy;
-    use crate::event::ToolStatus;
-    use crate::session::finished;
 
     #[test]
     fn a_disk_with_no_flush_is_told_from_one_that_failed() {
@@ -488,7 +454,7 @@ mod tests {
             hidden: Vec::new(),
             pages: None,
         };
-        let folders = UserFolders::new(&home, None);
+        let folders = UserFolders::new(&home, None, &[]);
         let places = CopyPlaces { rules, folders };
         assert_eq!(
             places.target("~/Desktop/a.py"),
@@ -573,70 +539,5 @@ mod tests {
         assert!(!why.contains("a part of it"), "{why}");
         assert!(!target.exists());
         fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn a_copy_waits_from_the_yes_until_it_begins_or_ends() {
-        let asked = |name: &str| Entry::ApprovalRequested {
-            call_id: "call_1".to_owned(),
-            input_sha256: "a".repeat(64),
-            question: Question::ToolCall {
-                name: name.to_owned(),
-                server: None,
-                findings: Vec::new(),
-            },
-        };
-        let said = |call_id: &str, decision| Entry::ApprovalDecided {
-            call_id: call_id.to_owned(),
-            decision,
-            decided_by: DecidedBy::Person,
-            waited_ms: 5,
-            editor: None,
-        };
-        let begun = || {
-            let entry = json!({
-                "type": "tool_call_started",
-                "call_id": "call_1",
-                "name": COPY_OUT,
-                "input": {},
-                "before_sha256": null,
-                "after_sha256": null
-            });
-            serde_json::from_value::<Entry>(entry).unwrap()
-        };
-        let waits = |entries: Vec<Entry>, given: Option<(&str, Decision)>| {
-            let lines: Vec<Line> = (0..)
-                .zip(entries)
-                .map(|(seq, entry): (u64, _)| Line {
-                    seq,
-                    parent: seq.checked_sub(1),
-                    ts: "2027-01-10T09:00:00Z".parse().unwrap(),
-                    entry,
-                })
-                .collect();
-            let given = given.map(|(call_id, decision)| ResumeDecision {
-                call_id: call_id.to_owned(),
-                decision,
-            });
-            allows_an_open_copy(&lines, given.as_ref())
-        };
-        let (yes, no) = (Decision::Allowed, Decision::Refused);
-        let copy = || asked(COPY_OUT);
-
-        assert!(waits(vec![copy()], Some(("call_1", yes))));
-        assert!(waits(vec![copy(), said("call_1", yes)], None));
-        // An earlier call of another reply can have had the same id.
-        let again = vec![copy(), said("call_1", yes), begun(), copy()];
-        assert!(waits(again, Some(("call_1", yes))));
-
-        assert!(!waits(vec![copy()], None));
-        assert!(!waits(vec![copy()], Some(("call_1", no))));
-        assert!(!waits(vec![copy()], Some(("call_2", yes))));
-        assert!(!waits(vec![copy(), said("call_1", no)], None));
-        assert!(!waits(vec![copy(), said("call_2", yes)], None));
-        assert!(!waits(vec![copy(), said("call_1", yes), begun()], None));
-        let ended = finished("call_1".to_owned(), ToolStatus::Failed, String::new());
-        assert!(!waits(vec![copy(), said("call_1", yes), ended], None));
-        assert!(!waits(vec![asked("other"), said("call_1", yes)], None));
     }
 }

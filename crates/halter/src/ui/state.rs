@@ -11,7 +11,7 @@ mod pages;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -50,12 +50,14 @@ use halter_core::message_file::MessageFile;
 use halter_core::meter::{CacheUse, MeterRow, cache_in_use, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::open_folders::recorded_open_folders;
 use halter_core::page_comments::PageComments;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::{ModelSettings, Profile};
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::push::push_tool::PUSH;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
@@ -69,7 +71,7 @@ use halter_core::session::{
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::show_tool::{self, SHOW};
-use halter_core::shown_page::ShownPage;
+use halter_core::shown_page::{PageKind, ShownPage};
 use halter_core::skills::FoundSkill;
 use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
@@ -130,18 +132,20 @@ use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::model_wait::ModelWait;
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
+use crate::ui::outside_source::outside_source;
 use crate::ui::pages_page::{PagesAsk, PagesPage};
 use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::run_parts::{FilesOfPart, RunParts};
+use crate::ui::run_parts::{FilesOfPart, FilesOfStep, RunParts};
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Bell, OpenPages, Setting, Settings, StepTitles};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
+use crate::ui::step_files::StepFiles;
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
 use crate::ui::to_open::ToOpen;
@@ -347,6 +351,9 @@ pub(crate) struct StepEnd {
     pub(crate) picture: Option<SavedPicture>,
     /// The page that the user was shown, if they were shown one.
     pub(crate) page: Option<ShownPage>,
+    /// Where the first text from outside came from that the session had read by then, when that page
+    /// is an app.
+    pub(crate) outside_source: Option<String>,
 }
 
 /// What a key press asks the session to do.
@@ -378,6 +385,8 @@ pub(crate) enum Action {
     Open(ToOpen),
     /// Read which files a part of the work changed.
     ReadPart(FilesOfPart),
+    /// Read which files the command of a step changed.
+    ReadStep(FilesOfStep),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -390,6 +399,13 @@ pub(crate) enum Action {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Let commands write in this folder for the session, and make the copy of this call.
+    CopyAndOpen {
+        /// The call the question is about.
+        call_id: String,
+        /// The folder, as the question gave it.
+        folder: String,
     },
     /// Say what this rewind would do.
     PreviewRewind(RewindTo),
@@ -1330,12 +1346,12 @@ impl State {
         }
         // Prompts that ended and questions that were asked before have nothing to ring for.
         self.screen_action = None;
-        // The session asks about hosts again when a command reaches them, so only a question
-        // about a command or a call is still open.
+        // The session asks about hosts and folders again when a command wants them, so only a
+        // question about a command or a call is still open.
         let question = self
             .question
             .take()
-            .filter(|question| question.asking != Asking::Hosts);
+            .filter(|question| !matches!(question.asking, Asking::Hosts | Asking::Folder));
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
@@ -1348,12 +1364,7 @@ impl State {
 
     /// Puts the items into the parts of the work they belong to.
     fn arrange_parts(&mut self) {
-        let item_of = |seq: u64| {
-            let found = self
-                .newest_items
-                .binary_search_by_key(&seq, |(line, _)| *line);
-            found.ok().map(|at| self.newest_items[at].1)
-        };
+        let item_of = |seq| item_of(&self.newest_items, seq);
         let work = self.run_parts.shown(&self.items, item_of, self.runs());
         self.items.set_work(work);
     }
@@ -1365,6 +1376,17 @@ impl State {
         read: &Result<Option<PartChanges>, CheckpointFailure>,
     ) {
         self.run_parts.files_read(of, read);
+        self.arrange_parts();
+    }
+
+    /// Takes in which files the command of a step changed, or none when nobody can tell or it changed none.
+    pub(crate) fn step_read(
+        &mut self,
+        of: &FilesOfStep,
+        read: Result<Option<StepFiles>, CheckpointFailure>,
+    ) {
+        self.run_parts.step_read(of, read);
+        self.keep_the_top_row();
         self.arrange_parts();
     }
 
@@ -1865,6 +1887,7 @@ impl State {
                     passed: false,
                     picture: None,
                     page: None,
+                    outside_source: None,
                 },
             );
         }
@@ -1901,6 +1924,10 @@ impl State {
         {
             let is_of_a_job = |call: &Call| call.id == *call_id && call.name == "job";
             let is_done = *status == ToolStatus::Completed && self.calls.iter().any(is_of_a_job);
+            let is_app = page.as_ref().is_some_and(|page| page.kind == PageKind::App);
+            // A record that is opened again has lines after this one too.
+            let earlier = record.partition_point(|one| one.seq < line.seq);
+            let outside_source = is_app.then(|| outside_source(&record[..earlier])).flatten();
             self.end_call(
                 call_id,
                 StepEnd {
@@ -1915,6 +1942,7 @@ impl State {
                     passed: false,
                     picture: pictures.last().cloned(),
                     page: page.as_deref().cloned(),
+                    outside_source,
                 },
             );
         }
@@ -1945,6 +1973,7 @@ impl State {
                 passed: false,
                 picture: None,
                 page: None,
+                outside_source: None,
             },
         );
         self.check_said = Some(CheckSaid::new(*status, *exit_code, result));
@@ -2131,6 +2160,8 @@ impl State {
             VIEW => format!("{name} {}", asked_for(input)),
             SHOW => format!("{name} {}", show_tool::asked_for(input)),
             COPY_OUT => format!("{name} {} to {}", text("from"), text("to")),
+            PUSH if input["force"] == true => format!("{name} {} with force", text("branch")),
+            PUSH => format!("{name} {}", text("branch")),
             _ => format!("{name} {input}"),
         };
         Item::Command {
@@ -3379,20 +3410,24 @@ impl State {
         }
     }
 
-    /// Shows the `question` about a call of the latest reply, from the gate or about hosts the
-    /// proxy refused, in the session `record`. An open page closes, since it would hide the
+    /// Shows the `question` about a call of the latest reply, from the gate or about what the
+    /// sandbox kept it from, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
         let call = self.calls.iter().find(|call| call.id == call_id);
         let command = call.map_or_else(String::new, |call| match (question, &call.command) {
             // Another tool may have an argument that is called `command` too.
-            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            (
+                Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. },
+                Some(command),
+            ) => command.clone(),
             _ => call.input.clone(),
         });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
                 .extend(recorded_allowed_hosts(record));
+            boundary.writable.extend(recorded_open_folders(record));
             boundary
         });
         let job_ports = call.and_then(|call| {
@@ -3581,8 +3616,20 @@ impl State {
         Some(action)
     }
 
+    /// Answers the question about a copy with a yes that also opens its folder to commands, once all of
+    /// the question has been shown and when the folder can be opened.
+    fn copy_and_open(&mut self) -> Option<Action> {
+        let question = self
+            .question
+            .take_if(|question| question.seen_all && question.opens.is_some())?;
+        Some(Action::CopyAndOpen {
+            call_id: question.call_id,
+            folder: question.opens?,
+        })
+    }
+
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
-    /// and `n` answer it, `v` shows the script files the command runs, Up and Down scroll a
+    /// and `n` answer it, and so does `s` where a copy's folder can be opened. `v` shows the script files the command runs, Up and Down scroll a
     /// long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
     /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
     /// being written is kept for after the question.
@@ -3596,6 +3643,7 @@ impl State {
                 Decision::Allowed
             }
             KeyCode::Char('n' | 'N') if !control => Decision::Refused,
+            KeyCode::Char('s' | 'S') if !control => return self.copy_and_open(),
             KeyCode::Char('v' | 'V') if !control => {
                 if let Some(question) = &self.question
                     && !question.files.is_empty()
@@ -3990,6 +4038,14 @@ impl State {
         if let Some(files) = self.run_parts.files_to_read() {
             return Some(Action::ReadPart(files));
         }
+        let near = self.rows_near_the_window();
+        let shows = |seq| {
+            let item = item_of(&self.newest_items, seq);
+            item.is_some_and(|item| self.items.has_a_row_in(item, &near, self.view))
+        };
+        if let Some(files) = self.run_parts.step_to_read(shows) {
+            return Some(Action::ReadStep(files));
+        }
         if self.leaving || !self.can_open_again() {
             return None;
         }
@@ -4354,6 +4410,30 @@ impl State {
         self.scrolled_to.unwrap_or_else(|| self.newest_top())
     }
 
+    /// The rows that the window shows, and as many above and below it, which a page up or down brings.
+    fn rows_near_the_window(&self) -> Range<usize> {
+        let (top, rows) = (self.top_line(), self.last_view.rows);
+        top.saturating_sub(rows)..top + 2 * rows
+    }
+
+    /// Keeps the row at the top of the window there for a reader who scrolled up, whatever changes above
+    /// it before the next frame.
+    fn keep_the_top_row(&mut self) {
+        if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
+            self.keep_step_in_sight = Some(self.item_at_the_top());
+        }
+    }
+
+    /// The item that the row at the top of the window belongs to, and how far below its first row that is.
+    fn item_at_the_top(&self) -> (usize, isize) {
+        let top = self.top_line();
+        let item = self.items.containing_row(top);
+        let below = self.items.first_row(item).map_or(0, |first| {
+            top.cast_signed().saturating_sub(first.cast_signed())
+        });
+        (item, below)
+    }
+
     /// The first line shown when following the newest line.
     fn newest_top(&self) -> usize {
         self.last_view.lines.saturating_sub(self.last_view.rows)
@@ -4490,16 +4570,13 @@ impl State {
             return;
         };
         let top = self.top_line();
-        let anchor = self.items.containing_row(top);
-        let within = self.items.first_row(anchor).map_or(0, |first| {
-            top.cast_signed().saturating_sub(first.cast_signed())
-        });
+        let at_the_top = self.item_at_the_top();
         let detail = self.items.turn(heading, self.view);
         // A deferred click still opens it if the reader scrolls away first.
         // Do not pull the window back to it, or shift the text the reader just scrolled to.
         if row < top {
             if self.scrolled_to.is_some() && self.keep_step_in_sight.is_none() {
-                self.keep_step_in_sight = Some((anchor, within));
+                self.keep_step_in_sight = Some(at_the_top);
             }
             return;
         }
@@ -4845,7 +4922,7 @@ impl State {
     fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
         let set = self.boundary.as_ref().and_then(|it| it.when_asked);
         match (question, set) {
-            (Question::Hosts { .. }, _)
+            (Question::Hosts { .. } | Question::Folder { .. }, _)
             | (_, None | Some(WhenAsked::Ask))
             | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
             (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
@@ -5005,6 +5082,12 @@ fn guard_words(guard: Guard) -> String {
                 .to_owned()
         }
     }
+}
+
+/// The item that the line `seq` brought, among the `newest` ones of each line.
+fn item_of(newest: &[(u64, usize)], seq: u64) -> Option<usize> {
+    let found = newest.binary_search_by_key(&seq, |(line, _)| *line);
+    found.ok().map(|at| newest[at].1)
 }
 
 /// What a snapshot that could not be taken says: why, and what is missing without it.
@@ -7358,6 +7441,16 @@ mod tests {
                 json!({"from": "report.md", "to": "~/Desktop/report.md"}),
                 "copy_out report.md to ~/Desktop/report.md",
             ),
+            (
+                PUSH,
+                json!({"branch": "fix-dates", "force": false}),
+                "push fix-dates",
+            ),
+            (
+                PUSH,
+                json!({"branch": "fix-dates", "force": true}),
+                "push fix-dates with force",
+            ),
         ] {
             let mut state = working();
             state.take_event(own_call_started(3, "00:02.000", "call_1", (name, &input)));
@@ -8928,6 +9021,69 @@ mod tests {
                 decision: Decision::Allowed,
             })
         );
+    }
+
+    #[test]
+    fn s_opens_the_folder_of_a_copy_only_where_the_question_offers_it() {
+        for (opens, seen_all) in [(true, true), (true, false), (false, true)] {
+            let mut finding = serde_json::json!({"finding": "copies_out"});
+            if opens {
+                finding["opens"] = "/home/user/Desktop".into();
+            }
+            let mut state = working();
+            state.take_event(line(
+                3,
+                "00:02.000",
+                "approval_requested",
+                serde_json::json!({
+                    "call_id": "call_7",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "tool_call", "name": "copy_out", "findings": [finding]}
+                }),
+            ));
+            state.calls = Vec::new();
+            let question = state.question.as_mut().unwrap();
+            question.opens = opens.then(|| "/home/user/Desktop".to_owned());
+            question.shown_at = Some(at("00:02.000"));
+            question.seen_all = seen_all;
+
+            let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+            assert_eq!(state.take_key_at(control_s, at("00:03.000")), None);
+            assert!(state.question.is_some());
+            let answers = opens && seen_all;
+            assert_eq!(
+                state.take_key_at(press(KeyCode::Char('s')), at("00:03.000")),
+                answers.then(|| Action::CopyAndOpen {
+                    call_id: "call_7".to_owned(),
+                    folder: "/home/user/Desktop".to_owned(),
+                })
+            );
+            assert_eq!(state.question.is_none(), answers);
+        }
+    }
+
+    #[test]
+    fn a_folder_the_user_opened_is_named_in_later_questions() {
+        let mut state = working();
+        state.boundary = Some(os_boundary());
+        let asked = |question: serde_json::Value| {
+            serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            })
+        };
+        let folder = asked(serde_json::json!({"kind": "folder", "folder": "/home/user/Desktop"}));
+        state.take_event(line(3, "00:02.000", "approval_requested", folder));
+        let decided = serde_json::json!({
+            "call_id": "call_7", "decision": "allowed", "decided_by": "person", "waited_ms": 5
+        });
+        state.take_event(line(4, "00:03.000", "approval_decided", decided));
+        let findings = serde_json::json!([]);
+        let command = serde_json::json!({
+            "kind": "command", "findings": findings, "script_files": []
+        });
+        state.take_event(line(5, "00:04.000", "approval_requested", asked(command)));
+        let reach = &state.question.as_ref().unwrap().reach;
+        assert!(reach.contains("/home/user/Desktop"), "{reach}");
     }
 
     #[test]

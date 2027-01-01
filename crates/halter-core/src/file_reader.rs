@@ -369,8 +369,8 @@ mod tests {
             ..FileReader::outside(program)
         };
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
-        // A look that shows nothing is followed by another, until the time a reader may take is over
-        // on this clock. So no real time limits this, and a slow machine changes nothing.
+        // A look that shows nothing is followed by another. No limit in real time, since a busy Mac
+        // can take seconds to start `ps`. Without any look the program ends by itself, unstopped.
         let looks = async {
             loop {
                 clock

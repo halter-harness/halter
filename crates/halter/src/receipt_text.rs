@@ -259,7 +259,7 @@ fn outside_call_rows(receipt: &Receipt) -> Vec<String> {
         .into_iter()
         .flat_map(|(ending, calls)| {
             let count = counted(calls.len() as u64, "call");
-            std::iter::once(format!("{count} to an MCP server{ending}")).chain(calls)
+            std::iter::once(format!("{count} to a server{ending}")).chain(calls)
         })
         .collect()
 }
@@ -511,12 +511,12 @@ outside      2 commands reached the network: pypi.org
              pip install python-dateutil
              1 command sent up to 2 requests to hosts not named here; held DEPLOY_TOKEN; allowed when asked; cut off, so what it reached is not known
              ./deploy.sh <<END ...
-             2 calls to an MCP server
+             2 calls to a server
              github create_issue
              github create_issue
-             1 call to an MCP server that got no answer, so it may or may not have been done
+             1 call to a server that got no answer, so it may or may not have been done
              github add_comment
-             1 call to an MCP server that failed
+             1 call to a server that failed
              github close_issue
 checkpoints  1 call ran without one, so anything changed then stays
 "

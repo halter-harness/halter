@@ -41,7 +41,8 @@ fn effects(command: &str) -> Vec<Effect> {
                 | Finding::GrantAfterOutsideText { .. }
                 | Finding::SearchNotChosen
                 | Finding::AddressNotGiven
-                | Finding::CopiesOut
+                | Finding::CopiesOut { .. }
+                | Finding::Pushes(_)
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
@@ -755,7 +756,8 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
                 | Finding::GrantAfterOutsideText { .. }
                 | Finding::SearchNotChosen
                 | Finding::AddressNotGiven
-                | Finding::CopiesOut
+                | Finding::CopiesOut { .. }
+                | Finding::Pushes(_)
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),

@@ -13,7 +13,7 @@ pub const FEWEST_DRAWN: usize = 16;
 /// How keys of well-known services start. Some programs check for that before they send a key, and
 /// the start is no secret, so a stand-in keeps it. Where one start begins with another, the longer
 /// one comes first.
-const KNOWN_STARTS: [&str; 26] = [
+pub(crate) const KNOWN_STARTS: [&str; 26] = [
     "github_pat_",
     "ghp_",
     "gho_",

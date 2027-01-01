@@ -2,7 +2,9 @@
 // comments to Halter.
 "use strict";
 
-const { page, version } = document.body.dataset;
+const { page, version, kind } = document.body.dataset;
+// Nothing here listens for messages, so what an app in the frame says to this page goes unheard.
+const isApp = kind === "app";
 // Only a tab that Halter opened has it, and only such a tab can send comments.
 const secret = sessionStorage.getItem("halter");
 const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -14,6 +16,8 @@ let missed = 0;
 let told = 0;
 let lastLook = 0;
 let left = false;
+// The newest version, once it is another one than this.
+let ready = null;
 
 // No text of the document can carry this attribute, so what is found is Halter's own.
 const part = (name) => document.querySelector(`[data-part="${name}"]`);
@@ -82,8 +86,10 @@ async function look() {
     const newest = await answer.json();
     missed = 0;
     if (newest > Number(version) && !left) {
-      // What the user has written here would be gone.
-      if (!hasUnsent() && !sending) loadAgain();
+      ready = newest;
+      // What the user has written here would be gone. An app runs only on the user's own word, and
+      // the click on this button is that.
+      if (!isApp && !hasUnsent() && !sending) loadAgain();
       newer.textContent = `Version ${newest} is ready`;
       newer.hidden = false;
     }
@@ -123,7 +129,9 @@ function tell(state) {
 function loadAgain() {
   left = true;
   tell("loading");
-  location.reload();
+  // The very version that the button names, whatever came since.
+  if (isApp) location.replace(`/page/${page}/${ready}`);
+  else location.reload();
 }
 
 // A place in the document to comment on: the selected text, and where it is on the screen.
@@ -133,7 +141,7 @@ function selected() {
   const range = selection.getRangeAt(0);
   const quote = selection.toString().replace(/\s+/g, " ").trim();
   const main = document.querySelector("main");
-  if (quote === "" || !main.contains(range.commonAncestorContainer)) return null;
+  if (quote === "" || main === null || !main.contains(range.commonAncestorContainer)) return null;
   // By whole characters, since Halter can't read half of one.
   const start = Array.from(quote).slice(0, LONGEST_QUOTE).join("");
   return { quote: start, place: range.getBoundingClientRect() };
@@ -237,6 +245,8 @@ newer.addEventListener("click", () => {
   if (hasUnsent()) say(`Your comments are on version ${version}. Send or remove them first.`);
   else loadAgain();
 });
+// A browser prints no more of a frame than it shows.
+part("print").hidden = isApp;
 part("print").addEventListener("click", () => print());
 addEventListener("beforeunload", (event) => {
   if (hasUnsent()) event.preventDefault();

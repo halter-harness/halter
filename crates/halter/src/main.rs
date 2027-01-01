@@ -24,8 +24,10 @@ mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
 mod git_watch_entry;
+mod git_wire;
 mod github_app;
 mod github_grant;
+mod github_push;
 mod github_repositories;
 mod github_setup;
 mod github_sign_in;
@@ -89,6 +91,8 @@ mod project_notes;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
+mod push_entry;
+mod push_setup;
 mod reader_entry;
 mod recall_answers;
 mod receipt_text;
@@ -315,6 +319,9 @@ enum Command {
     /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
     #[command(hide = true)]
     SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
+    /// Look at the commits of a push. Halter starts this; a person never does.
+    #[command(hide = true)]
+    PushEntry,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -761,6 +768,9 @@ fn answer_halter(command: &Command) -> Option<ExitCode> {
     if let Command::SnapshotEntry(args) = command {
         return Some(snapshot_entry::snapshot_entry(args));
     }
+    if let Command::PushEntry = command {
+        return Some(push_entry::push_entry());
+    }
     None
 }
 
@@ -841,6 +851,9 @@ fn main() -> ExitCode {
             }
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
+            }
+            Some(Command::PushEntry) => {
+                Outcome::Bug("the push mode is handled before this".to_owned())
             }
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use halter_core::page_store::{KeptPage, PageList};
-use halter_core::shown_page::{PageOpening, ShownPage};
+use halter_core::shown_page::{PageKind, PageOpening, ShownPage};
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -24,8 +24,7 @@ use crate::ui::theme::Theme;
 use crate::ui::to_open::ToOpen;
 
 /// How to get a page, where the project has none.
-const HOW_TO_GET_ONE: &str =
-    "Ask for a page, a report or a chart, and Halter shows it in your browser and lists it here.";
+const HOW_TO_GET_ONE: &str = "Ask for a page, a report, a chart or a small app, and Halter shows it in your browser and lists it here.";
 
 /// The pages of the project, or one step of what the user does with one.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +74,8 @@ enum Step {
 pub(crate) struct Copy {
     /// The page.
     pub(crate) page: String,
+    /// What the page is.
+    pub(crate) kind: PageKind,
     /// Which version of it.
     pub(crate) version: u32,
     /// The file it goes to.
@@ -86,9 +87,9 @@ pub(crate) struct Copy {
 }
 
 impl Copy {
-    /// Whether it is the page's Markdown, as the end of its name says, and not the HTML.
+    /// Whether it is the Markdown of a document, as the end of its name says, and not the page.
     pub(crate) fn is_markdown(&self) -> bool {
-        is_markdown(&self.place)
+        self.kind == PageKind::Document && is_markdown(&self.place)
     }
 }
 
@@ -120,7 +121,7 @@ pub(crate) enum PagesAsk {
     /// Show them, with `show_pages`.
     Show,
     /// Give a way in to this page, for a browser elsewhere.
-    LeadTo(String),
+    LeadTo(ShownPage),
     /// Save this copy.
     Save(Copy),
     /// Open the file of this page, which is at this path, in the user's editor.
@@ -218,6 +219,22 @@ impl PagesPage {
         self.list.pages.get(self.chosen)
     }
 
+    /// The newest version of the chosen page, as what opens it takes it.
+    fn newest(&self) -> Option<ShownPage> {
+        let page = self.page()?;
+        Some(ShownPage {
+            page: page.name.clone(),
+            version: page.versions.last()?.number,
+            title: page.title.clone(),
+            kind: page.kind,
+            opening: PageOpening::OnKey,
+        })
+    }
+
+    fn is_app(&self) -> bool {
+        self.page().is_some_and(|page| page.kind == PageKind::App)
+    }
+
     /// Takes a key.
     pub(crate) fn take_key(&mut self, code: KeyCode) -> Asked {
         match std::mem::replace(&mut self.step, Step::Pages) {
@@ -262,11 +279,10 @@ impl PagesPage {
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => Asked::Nothing,
                 _ => self.stay(Step::Telling { title, words }),
             },
-            Step::Leading(way_in) => match (code, self.page()) {
-                (KeyCode::Enter, Some(page)) => {
-                    let asked = Asked::Do(PagesAsk::LeadTo(page.name.clone()));
+            Step::Leading(way_in) => match (code, self.newest()) {
+                (KeyCode::Enter, Some(newest)) => {
                     self.step = Step::Leading(way_in);
-                    asked
+                    Asked::Do(PagesAsk::LeadTo(newest))
                 }
                 (KeyCode::Esc | KeyCode::Char('q'), _) => Asked::Nothing,
                 _ => self.stay(Step::Leading(way_in)),
@@ -290,24 +306,18 @@ impl PagesPage {
         let Some(page) = self.page() else {
             return Asked::Nothing;
         };
-        let newest = page.versions.last().map(|version| version.number);
-        match (code, newest) {
+        match (code, self.newest()) {
             (KeyCode::Char('d' | 'D'), _) => self.stay(Step::Deleting),
             (KeyCode::Char('e' | 'E'), _) => Asked::Do(PagesAsk::Edit(
                 page.name.clone(),
                 PathBuf::from(&page.source),
             )),
             (KeyCode::Enter | KeyCode::Char('s' | 'S' | 'v' | 'V'), None) => Asked::Say(ALL_GONE),
-            (KeyCode::Enter, Some(_)) if !self.here.has_browser => {
-                Asked::Do(PagesAsk::LeadTo(page.name.clone()))
+            (KeyCode::Enter, Some(newest)) if !self.here.has_browser => {
+                Asked::Do(PagesAsk::LeadTo(newest))
             }
-            (KeyCode::Enter, Some(version)) => Asked::Open(ToOpen::Page(ShownPage {
-                page: page.name.clone(),
-                version,
-                title: page.title.clone(),
-                opening: PageOpening::OnKey,
-            })),
-            (KeyCode::Char('s' | 'S'), Some(version)) => {
+            (KeyCode::Enter, Some(newest)) => Asked::Open(ToOpen::Page(newest)),
+            (KeyCode::Char('s' | 'S'), Some(ShownPage { version, .. })) => {
                 let typed = self.first_place(page, None);
                 self.stay(Step::Saving { version, typed })
             }
@@ -352,11 +362,12 @@ impl PagesPage {
             KeyCode::Backspace => {
                 typed.pop();
             }
-            KeyCode::Tab => typed = with_the_other_ending(&typed),
+            KeyCode::Tab if !self.is_app() => typed = with_the_other_ending(&typed),
             KeyCode::Char(letter) => typed.push(letter),
             KeyCode::Enter => {
                 let copy = self.page().map(|page| Copy {
                     page: page.name.clone(),
+                    kind: page.kind,
                     version,
                     place: self.place(&typed),
                     agreed: false,
@@ -447,6 +458,7 @@ impl PagesPage {
                 hint(keys.send, "open it in your browser"),
                 hint("s", "save a copy where you want it"),
             ],
+            Step::Saving { .. } if self.is_app() => vec![hint(keys.send, "save it")],
             Step::Saving { typed, .. } => vec![
                 hint(keys.send, "save it"),
                 hint(
@@ -492,7 +504,7 @@ impl PagesPage {
                 page.keep_in_sight(&format!("{typed}▏"));
                 let place = self.place(typed);
                 page.space();
-                page.quiet(&if is_markdown(&place) {
+                page.quiet(&if is_markdown(&place) && !self.is_app() {
                     format!(
                         "The Markdown of version {version} goes to {}. Its pictures and data stay \
                          behind.",
@@ -504,6 +516,12 @@ impl PagesPage {
                         place.display()
                     )
                 });
+                if self.is_app() {
+                    page.quiet(
+                        "The copy can send what is on it to another computer, as any app can. \
+                         Whoever opens it should know that.",
+                    );
+                }
                 if !self.here.has_browser {
                     page.quiet("That is on the machine that Halter runs on.");
                 }
@@ -580,9 +598,13 @@ impl PagesPage {
                     let newest = kept.versions.last();
                     let number = newest.map(|newest| newest.number.to_string());
                     let bytes = newest.map(|newest| size(newest.bytes));
+                    let kind = match kept.kind {
+                        PageKind::Document => "Document",
+                        PageKind::App => "App",
+                    };
                     vec![
                         (in_one_row(&kept.title), text),
-                        ("Document".to_owned(), quiet),
+                        (kind.to_owned(), quiet),
                         (number.unwrap_or_else(|| "none left".to_owned()), quiet),
                         (time_ago(kept.shown_at, now), quiet),
                         (bytes.unwrap_or_default(), quiet),
@@ -635,10 +657,10 @@ impl PagesPage {
 
 const PAGE_COLUMNS: [Column; 5] = [
     column("Page", 0),
-    column("Kind", 4),
+    column("Kind", 3),
     column("Version", 2),
     column("Changed", 1),
-    column("Size", 3),
+    column("Size", 4),
 ];
 
 const VERSION_COLUMNS: [Column; 3] = [column("Version", 0), column("Shown", 0), column("Size", 1)];
@@ -770,7 +792,8 @@ pub(crate) mod tests {
     use crate::ui::key_names::MAC;
     use crate::ui::theme::DARK;
 
-    /// Three made-up pages. The newest one has two versions, and the last one has none left.
+    /// Four made-up pages. The newest one has two versions, the third one is an app, and the last one has
+    /// none left.
     pub(crate) fn made_up_pages() -> PageList {
         let page = |name: &str, title: &str, shown_at: &str, versions: &[(u32, &str, u64)]| {
             let versions = versions
@@ -784,6 +807,7 @@ pub(crate) mod tests {
                 name: format!("{name}-1a2b3c4d5e6f"),
                 source: format!("/home/maya/shop/{name}.md"),
                 title: title.to_owned(),
+                kind: PageKind::Document,
                 shown_at: shown_at.parse().expect("a valid time"),
                 versions: versions.collect(),
                 removed: 0,
@@ -799,10 +823,18 @@ pub(crate) mod tests {
         agents.removed = 3;
         let mut cost = page("cost", "Cost of each model", "2026-12-19T14:00:00Z", &[]);
         cost.removed = 2;
+        let (shown_at, versions) = (
+            "2026-12-21T09:00:00Z",
+            [(1, "2026-12-21T09:00:00Z", 19_400)],
+        );
+        let mut budget = page("budget", "Retry budget calculator", shown_at, &versions);
+        budget.kind = PageKind::App;
+        budget.source = "/home/maya/shop/budget.html".to_owned();
         PageList {
             pages: vec![
                 agents,
                 page("design", "The shop's design", first, &[(1, first, 31_800)]),
+                budget,
                 cost,
             ],
             damaged: Vec::new(),
@@ -863,8 +895,8 @@ pub(crate) mod tests {
         for (keys, name) in [
             ("↑", "agents-1a2b3c4d5e6f"),
             ("↓↓↑", "design-1a2b3c4d5e6f"),
-            ("↓↓↓↓↑", "design-1a2b3c4d5e6f"),
-            ("↑↑", "agents-1a2b3c4d5e6f"),
+            ("↓↓↓↓↑", "budget-1a2b3c4d5e6f"),
+            ("↑↑↑", "agents-1a2b3c4d5e6f"),
         ] {
             press(&mut page, keys);
             let deleted = PagesAsk::Delete(name.to_owned());
@@ -878,8 +910,9 @@ pub(crate) mod tests {
         for (keys, words, above) in [
             ("", "Three agents on one task set", 0),
             ("↓", "The shop's design", 1),
-            ("↓", "Cost of each model", 2),
-            ("↑↑v↓", "4 ", 1),
+            ("↓", "Retry budget calculator", 2),
+            ("↓", "Cost of each model", 3),
+            ("↑↑↑v↓", "4 ", 1),
         ] {
             press(&mut page, keys);
             let (lines, chosen, first) = page.lines(Timestamp::UNIX_EPOCH, 80, &DARK);
@@ -980,9 +1013,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_app_is_saved_only_as_itself() {
+        let mut page = page();
+        press(&mut page, "↓↓");
+        let Asked::Open(ToOpen::Page(shown)) = press(&mut page, "\n") else {
+            panic!("it opens");
+        };
+        assert_eq!((shown.kind, shown.version), (PageKind::App, 1));
+        // The key for the Markdown does nothing, and a name that ends like one changes nothing.
+        let place = "/home/maya/budget.html".to_owned();
+        assert_eq!(saved(press(&mut page, "s\t\n")), (place, 1));
+        press(&mut page, "<<<<");
+        let Asked::Do(PagesAsk::Save(copy)) = press(&mut page, "md\n") else {
+            panic!("it is saved");
+        };
+        assert!(copy.place.ends_with("budget.md") && !copy.is_markdown());
+        // The sentence says so too, unlike for a document.
+        let sentence = |page: &PagesPage| {
+            let (lines, ..) = page.lines(Timestamp::UNIX_EPOCH, 200, &DARK);
+            let lines: Vec<String> = lines.iter().map(Line::to_string).collect();
+            lines.join("\n")
+        };
+        let of_the_app = sentence(&page);
+        assert!(of_the_app.contains("as one HTML file"), "{of_the_app}");
+        press(&mut page, "⎋↑↑s\t");
+        let of_the_document = sentence(&page);
+        let start = "The Markdown of version 5 goes to /home/maya/agents.md.";
+        assert!(of_the_document.contains(start), "{of_the_document}");
+    }
+
+    #[test]
     fn a_place_that_needs_a_yes_gets_it_or_can_be_changed() {
         let mut page = page();
         let copy = Copy {
+            kind: PageKind::Document,
             page: AGENTS.to_owned(),
             version: 5,
             place: PathBuf::from("/home/maya/agents.html"),
@@ -1059,7 +1123,7 @@ pub(crate) mod tests {
     #[test]
     fn without_a_browser_return_asks_for_an_address_each_time() {
         let mut page = PagesPage::new(made_up_pages(), here(false));
-        let ask = Asked::Do(PagesAsk::LeadTo(AGENTS.to_owned()));
+        let ask = Asked::Do(PagesAsk::LeadTo(page.newest().unwrap()));
         assert_eq!(press(&mut page, "\n"), ask);
         page.lead(WayIn {
             address: "http://127.0.0.1:4100/open/made-up".to_owned(),

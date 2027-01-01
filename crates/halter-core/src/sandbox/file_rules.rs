@@ -444,7 +444,7 @@ impl FileRules {
 
     /// `path` with its links followed up to the first hidden folder on the way, or up to what is
     /// missing. It takes one step at a time, so that nothing in a hidden folder is looked at.
-    fn real_outside_hidden(&self, path: &Path) -> PathBuf {
+    pub(crate) fn real_outside_hidden(&self, path: &Path) -> PathBuf {
         let mut left = path.to_owned();
         let mut real = PathBuf::new();
         let mut links = 0;
@@ -520,6 +520,11 @@ impl FileRules {
                 place,
             }),
         }
+    }
+
+    /// Whether the way to `path`, named by `what`, stays out of commands' reach, its links included.
+    pub(crate) fn keeps_place_of(&self, what: &'static str, path: &Path) -> bool {
+        self.unchangeable_place(what, path).is_ok()
     }
 
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
@@ -661,6 +666,22 @@ impl FileRules {
         rules
             .writable
             .retain(|path| Some(path) == cache || !path.starts_with(&self.workspace));
+        rules
+    }
+
+    /// These rules, under which commands may also write in `folder`. Halter's settings of a project
+    /// that is there stay closed, and those of projects further down don't. Its Git repositories are looked after around each command, as in
+    /// every folder beside the workspace.
+    pub(crate) fn opening(&self, folder: &Path) -> FileRules {
+        let mut rules = self.clone();
+        let settings = folder.join(".halter");
+        if settings
+            .symlink_metadata()
+            .is_ok_and(|found| found.is_dir())
+        {
+            rules.protected.push(settings);
+        }
+        rules.writable.push(folder.to_owned());
         rules
     }
 

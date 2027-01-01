@@ -250,7 +250,7 @@ fn change_spans(changes: ShownChanges, theme: &Theme) -> Vec<Span<'static>> {
     match changes {
         ShownChanges::Lines { added, removed } => line_counts(added, removed, theme),
         ShownChanges::AtLeast { added, removed } => {
-            let mut spans = vec![Span::styled("at least ", Style::new().fg(theme.quiet))];
+            let mut spans = vec![at_least(theme)];
             spans.extend(line_counts(added, removed, theme));
             spans
         }
@@ -259,6 +259,11 @@ fn change_spans(changes: ShownChanges, theme: &Theme) -> Vec<Span<'static>> {
             Style::new().fg(theme.quiet),
         )],
     }
+}
+
+/// What stands before the lines that are known to have changed when others can have changed too.
+pub(crate) fn at_least(theme: &Theme) -> Span<'static> {
+    Span::styled("at least ", Style::new().fg(theme.quiet))
 }
 
 /// How many lines were added and removed, as `+2 −1`.
@@ -309,7 +314,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use halter_core::command_result::CommandResult;
-    use halter_core::shown_page::{PageOpening, ShownPage};
+    use halter_core::shown_page::{PageKind, PageOpening, ShownPage};
 
     use super::*;
     use crate::ui::state::StepEnd;
@@ -541,6 +546,7 @@ mod tests {
                     passed: false,
                     picture: None,
                     page,
+                    outside_source: None,
                 });
             }
             item
@@ -549,6 +555,7 @@ mod tests {
             page: "report-1a2b3c4d".to_owned(),
             version: 1,
             title: "December report".to_owned(),
+            kind: PageKind::Document,
             opening: PageOpening::Opened,
         };
         let shown = show(ToolStatus::Completed, Some(page));
@@ -574,6 +581,7 @@ mod tests {
                 passed: false,
                 picture: None,
                 page: None,
+                outside_source: None,
             }),
         };
         for (status, title) in [

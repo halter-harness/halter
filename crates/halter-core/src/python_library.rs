@@ -92,6 +92,26 @@ pub(crate) fn added_folders(
     added
 }
 
+/// The folders outside its packages from which a Python that is installed in one of `installs` loads
+/// modules, as its files there say. An install is the folder of a library or of a virtual environment.
+pub(crate) fn folders_added_in(installs: &[PathBuf]) -> Vec<PathBuf> {
+    let names_in = |folder: &Path| {
+        let found = fs::read_dir(folder).into_iter().flatten().flatten();
+        found.map(|entry| entry.path()).collect::<Vec<PathBuf>>()
+    };
+    let libraries = installs
+        .iter()
+        .flat_map(|install| names_in(&install.join("lib")));
+    installs
+        .iter()
+        .cloned()
+        .chain(libraries)
+        .flat_map(|library| names_in(&library.join(SHARED_PACKAGES)))
+        .filter(|file| is_path_file(file))
+        .flat_map(|file| folders_named_in(&file))
+        .collect()
+}
+
 /// Where the packages of `python` lie when it comes with the system: beside it, or in the places
 /// that Debian gives those of the system and those that an administrator installs.
 fn system_packages(python: &Path) -> Vec<PathBuf> {

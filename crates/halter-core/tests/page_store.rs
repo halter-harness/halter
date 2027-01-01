@@ -14,6 +14,7 @@ use halter_core::file_lock::FileLock;
 use halter_core::page_store::{
     KeptAs, KeptPage, NewVersion, NotKept, PageLimits, PageList, PageStore,
 };
+use halter_core::shown_page::PageKind;
 
 /// A made-up project's folder for pages, removed when the test ends.
 struct Project {
@@ -78,7 +79,8 @@ fn page(source: &str, words: &str) -> NewVersion {
     NewVersion {
         source: PathBuf::from(source),
         title: format!("About {words}"),
-        markdown: format!("# About {words}\n"),
+        kind: PageKind::Document,
+        text: format!("# About {words}\n"),
         content: format!("<h1>About {words}</h1>"),
     }
 }
@@ -125,10 +127,12 @@ async fn versions_of_one_file_are_one_page() {
         name,
         source,
         title,
+        kind,
         shown_at,
         versions,
         removed,
     } = &pages[0];
+    assert_eq!(*kind, PageKind::Document);
     assert_eq!((name, *removed), (&first.page, 0));
     assert_eq!(source, "/work/a/my report.md");
     assert_eq!(title, "About coffee");
@@ -186,7 +190,8 @@ async fn the_pages_of_a_project_share_its_room() {
     let project = Project::new();
     let sized = |source: &str, bytes: usize| NewVersion {
         content: "x".repeat(bytes),
-        markdown: String::new(),
+        kind: PageKind::Document,
+        text: String::new(),
         ..page(source, source)
     };
     let store = project.with_limits(20, 100);
@@ -235,7 +240,8 @@ async fn the_versions_shown_longest_ago_make_room_and_one_with_a_damaged_note_be
     let project = Project::new();
     let sized = |source: &str| NewVersion {
         content: "x".repeat(10),
-        markdown: String::new(),
+        kind: PageKind::Document,
+        text: String::new(),
         ..page(source, source)
     };
     let store = project.with_limits(20, 50);
@@ -377,7 +383,7 @@ async fn a_full_disk_leaves_the_older_version() {
     project
         .keep(&project.store(), page("/work/a.md", "tea"))
         .await;
-    let size = page("/work/a.md", "tea").markdown.len() + page("/work/a.md", "tea").content.len();
+    let size = page("/work/a.md", "tea").text.len() + page("/work/a.md", "tea").content.len();
     let least = 1_000_000_000 + size as u64;
     let with = |free: Option<u64>| project.store().told_of_free_space(move |_| free);
     let full = with(Some(least - 1));
@@ -437,7 +443,7 @@ async fn a_name_from_elsewhere_leads_to_no_other_file() {
     let around = format!("../kept/{}", kept.page);
     for name in [around.as_str(), "", ".", "no-such-page"] {
         assert_eq!(store.content(name, 1).unwrap(), None, "{name}");
-        assert_eq!(store.markdown(name, 1).unwrap(), None, "{name}");
+        assert_eq!(store.text(name, 1).unwrap(), None, "{name}");
     }
     let odd = project
         .keep(&store, page("/work/..é/ü.$(x) y.tar.md", "salt"))
@@ -607,16 +613,52 @@ async fn a_version_is_read_as_its_markdown_or_as_a_file_that_works_alone() {
     let project = Project::new();
     let store = project.store();
     let kept = project.keep(&store, page("/work/report.md", "tea")).await;
-    let markdown = store.markdown(&kept.page, 1).unwrap();
+    let markdown = store.text(&kept.page, 1).unwrap();
     assert_eq!(markdown.as_deref(), Some("# About tea\n"));
     let html = store.whole_file(&kept.page, 1).unwrap().unwrap();
     assert!(html.starts_with("<!doctype html>"), "{html}");
     assert!(html.contains("<title>About tea</title>"), "{html}");
     assert!(html.contains("<h1>About tea</h1>"), "{html}");
     for (name, version) in [(kept.page.as_str(), 2), ("gone", 1), ("../files", 1)] {
-        assert_eq!(store.markdown(name, version).unwrap(), None, "{name}");
+        assert_eq!(store.text(name, version).unwrap(), None, "{name}");
         assert_eq!(store.whole_file(name, version).unwrap(), None, "{name}");
     }
+}
+
+#[tokio::test]
+async fn an_app_stays_an_app_and_its_file_keeps_it_in_a_locked_frame() {
+    let project = Project::new();
+    let store = project.store();
+    let app = NewVersion {
+        kind: PageKind::App,
+        ..page("/work/budget.html", "tea")
+    };
+    let kept = project.keep(&store, app).await;
+    assert_eq!(store.kind(&kept.page, 1).unwrap(), PageKind::App);
+    assert_eq!(store.pages().unwrap().pages[0].kind, PageKind::App);
+    let html = store.whole_file(&kept.page, 1).unwrap().unwrap();
+    assert!(html.contains("<iframe sandbox=\"allow-scripts\""), "{html}");
+    assert!(html.contains(" srcdoc=\"<h1>About tea</h1>\""), "{html}");
+
+    // What is kept from before there were apps is a document.
+    let note = project.kept(&kept.page).join("1.json");
+    let written = fs::read_to_string(&note).unwrap();
+    let without = written.replace(",\"kind\":\"app\"", "");
+    assert_ne!(without, written);
+    fs::write(&note, without).unwrap();
+    assert_eq!(store.kind(&kept.page, 1).unwrap(), PageKind::Document);
+
+    for (page, version, is_there) in [(kept.page.as_str(), 1, true), (&kept.page, 2, false)] {
+        assert_eq!(store.has(page, version).unwrap(), is_there);
+    }
+    assert!(!store.has("../kept", 1).unwrap());
+
+    // Nothing is taken for a document whose note can't be read.
+    fs::write(&note, "{").unwrap();
+    assert!(store.kind(&kept.page, 1).is_err());
+    assert!(store.whole_file(&kept.page, 1).is_err());
+    assert!(store.kind(&kept.page, 2).is_err());
+    assert!(store.kind("../kept", 1).is_err());
 }
 
 #[tokio::test]
@@ -694,17 +736,26 @@ async fn a_deletion_leaves_what_is_not_halters_and_tells_of_a_folder_that_stays(
 async fn what_is_put_aside_gets_a_private_file_of_its_own_each_time() {
     let project = Project::new();
     let store = project.store();
-    let first = store.put_aside("report-1a2b3c4d5e6f", "mine").unwrap();
-    let second = store.put_aside("report-1a2b3c4d5e6f", "mine too").unwrap();
-    let elsewhere = store.put_aside("../../out", "and this").unwrap();
+    let source = Path::new("/work/report.html");
+    let first = store
+        .put_aside("report-1a2b3c4d5e6f", source, "mine")
+        .unwrap();
+    let second = store
+        .put_aside("report-1a2b3c4d5e6f", source, "mine too")
+        .unwrap();
+    let elsewhere = store
+        .put_aside("../../out", Path::new("/work/a.b c"), "and this")
+        .unwrap();
     // No disk takes a name this long.
-    let told = store.put_aside(&"n".repeat(300), "nowhere").unwrap_err();
-    assert!(told.to_string().contains("-1.md"), "{told}");
-    for (place, text) in [
-        (&first, "mine"),
-        (&second, "mine too"),
-        (&elsewhere, "and this"),
+    let long = "n".repeat(300);
+    let told = store.put_aside(&long, source, "nowhere").unwrap_err();
+    assert!(told.to_string().contains("-1.html"), "{told}");
+    for (place, text, ending) in [
+        (&first, "mine", "html"),
+        (&second, "mine too", "html"),
+        (&elsewhere, "and this", "txt"),
     ] {
+        assert_eq!(place.extension().unwrap(), ending);
         assert_eq!(fs::read_to_string(place).unwrap(), text);
         let mode = fs::metadata(place).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

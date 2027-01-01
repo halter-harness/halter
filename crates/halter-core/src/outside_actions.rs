@@ -10,7 +10,9 @@ use crate::extensions::OfferedServer;
 use crate::job_ending::JobEnding;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
+use crate::open_folders::opened_in;
 use crate::page_store::PAGES_VARIABLE;
+use crate::push::push_tool::push_as_a_server_call;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
 use crate::sandbox_setting::SandboxSetting;
 use crate::show_tool::SHOW;
@@ -107,6 +109,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
+                if let Some(push) = push_as_a_server_call(name, input) {
+                    calling = Some((call_id, sent(line.seq, &push, allowed_when_asked)));
+                }
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -139,6 +144,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     for job in jobs.0.into_values() {
         add_job(&mut reach, job, target, workspace, session);
     }
+    add_opened(&mut reach, lines, target);
     let still_open = running.into_iter().map(|(_, action)| action);
     reach.actions.extend(still_open);
     // A job that ended is named with the call that started it.
@@ -172,7 +178,7 @@ impl<'a> Questions<'a> {
             } => {
                 self.asked = match question {
                     Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
-                    Question::Hosts { .. } => None,
+                    Question::Hosts { .. } | Question::Folder { .. } => None,
                 };
             }
             Entry::ApprovalDecided {
@@ -506,6 +512,27 @@ fn add_reach(
         reach.folders.push(folder.clone());
         if halter_home.is_some_and(|home| path.starts_with(home)) {
             reach.own_folders.push(folder.clone());
+        }
+    }
+}
+
+/// Adds the folders that the user opened in the session of `lines` and that a command could write to
+/// after the line `target`. What runs already when they open one never writes there.
+fn add_opened(reach: &mut OutsideReach, lines: &[Line], target: u64) {
+    let runs_a_command = |line: &Line| match &line.entry {
+        Entry::ToolCallStarted { name, input, .. } => {
+            matches!(check(name, input), Checked::Shell { .. })
+        }
+        Entry::JobStarted { .. } | Entry::CheckStarted { .. } => true,
+        _ => false,
+    };
+    let last = lines.iter().rfind(|line| runs_a_command(line));
+    let Some(last) = last.map(|line| line.seq).filter(|last| *last > target) else {
+        return;
+    };
+    for opened in opened_in(lines) {
+        if opened.first_yes < last && !reach.folders.contains(&opened.folder) {
+            reach.folders.push(opened.folder);
         }
     }
 }
@@ -1174,6 +1201,42 @@ mod tests {
         assert!(!unwatched.network_known);
         let no_command = reach(vec![resumed(Some(&other))]);
         assert!(no_command.network_known);
+    }
+
+    #[test]
+    fn a_folder_the_user_opened_is_named_once_a_command_ran_after_the_yes() {
+        let opens = json!({"type": "session_changed", "opened_folder": "/home/someone/Desktop"});
+        let names_it = |entries: Vec<Value>, target: u64| {
+            let reach = outside_reach(&record(entries), target, Path::new("/work/project"));
+            let named = reach.folders.iter();
+            named
+                .filter(|name| *name == "/home/someone/Desktop")
+                .count()
+        };
+        let command = || ran("c1", "ls", &[]);
+        let twice = vec![opens.clone(), opens.clone(), command()];
+        assert_eq!(names_it(twice, 0), 1);
+        assert_eq!(names_it(vec![command(), opens.clone()], 0), 0);
+        // The command ran before the line.
+        assert_eq!(names_it(vec![opens, command()], 3), 0);
+    }
+
+    #[test]
+    fn a_push_is_named_with_its_branch_unless_it_was_never_sent() {
+        let pushed = |status: &str, took: Option<u64>| {
+            let mut call = started("c1", &json!({"branch": "fix"}));
+            call["name"] = json!("push");
+            let mut end = finished("c1", status, &[]);
+            end["duration_ms"] = json!(took);
+            reach(vec![call, end]).outside_calls
+        };
+        let [call] = &pushed("completed", Some(5))[..] else {
+            panic!("one push was made");
+        };
+        assert_eq!(call.server.name, "GitHub");
+        assert_eq!(call.server.tool, "push of fix to origin");
+        assert_eq!(call.outcome, CallOutcome::Done);
+        assert_eq!(pushed("failed", None), []);
     }
 
     #[test]

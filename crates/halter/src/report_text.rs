@@ -236,6 +236,7 @@ fn waiting(question: Option<&OpenQuestion>) -> Vec<ReportRow> {
             format!("May it run? It {}.", found.join("; "))
         }
         Question::Hosts { hosts } => format!("May it reach {}?", hosts.join(", ")),
+        Question::Folder { folder } => format!("May commands write in {folder}?"),
     };
     vec![ReportRow::at(*seq, words).quoting(call.clone().unwrap_or_default())]
 }

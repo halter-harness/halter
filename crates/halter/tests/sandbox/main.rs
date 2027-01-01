@@ -4,6 +4,7 @@
 
 mod attacks;
 mod both;
+mod changed_text;
 mod copy_out;
 mod cut_off_rewind;
 mod edits;
@@ -34,6 +35,9 @@ mod nested_git;
 mod new_folder;
 #[path = "../../../halter-core/tests/fixtures/on_a_thread.rs"]
 mod on_a_thread;
+mod open_folder;
+mod push;
+mod push_look;
 mod reader;
 mod restore;
 mod rewind_on_a_copy;

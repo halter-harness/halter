@@ -12,6 +12,7 @@ use halter_core::when_asked::WhenAsked;
 
 use crate::own_runtime::aside;
 use crate::policy_settings::{PolicySettings, keep_answer};
+use crate::ui::copy_question::WHAT_STAYS;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::settings_page::capitalized;
 
@@ -53,7 +54,7 @@ fn search_choice(question: &Question, decision: Decision) -> Option<PolicyChange
         Question::ToolCall { findings, .. } => findings
             .contains(&Finding::SearchNotChosen)
             .then_some(PolicyChange::Search(decision == Decision::Allowed)),
-        Question::Command { .. } | Question::Hosts { .. } => None,
+        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => None,
     }
 }
 
@@ -74,9 +75,14 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
     let (allow, refuse) = question.answers();
     let reach = match question.asking {
         Asking::Hosts => HOSTS_IN_EVERY_SESSION.to_owned(),
-        Asking::Command | Asking::ToolCall | Asking::Search | Asking::Address | Asking::Copy => {
-            question.reach
-        }
+        // An editor offers two answers, so there is none that opens the folder.
+        Asking::Copy => WHAT_STAYS.to_owned(),
+        Asking::Command
+        | Asking::Folder
+        | Asking::ToolCall
+        | Asking::Search
+        | Asking::Address
+        | Asking::Push => question.reach,
     };
     let mut parts = vec![
         QuestionPart::Lines(question.command),

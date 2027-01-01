@@ -300,7 +300,7 @@ impl Reader {
     fn read(&mut self, line: &Line, line_before: Timestamp) {
         match &line.entry {
             Entry::ApprovalRequested {
-                question: Question::Hosts { .. },
+                question: Question::Hosts { .. } | Question::Folder { .. },
                 ..
             } => self.asks_after_the_call = self.unfinished.is_some(),
             // The snapshot that no line names is lost, and the call gets a later one.

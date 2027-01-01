@@ -109,7 +109,11 @@ impl Items {
         let ends = self.work.results.keys().chain(work.results.keys());
         let has_changed = |at: &usize| self.work.results.get(at) != work.results.get(at);
         let ends = ends.copied().filter(has_changed);
-        self.stale.extend(ends.filter(|at| *at < self.places.len()));
+        let steps = self.work.changed.keys().chain(work.changed.keys());
+        let is_read = |at: &usize| self.work.changed.get(at) != work.changed.get(at);
+        let reread = ends.chain(steps.copied().filter(is_read));
+        self.stale
+            .extend(reread.filter(|at| *at < self.places.len()));
         let before = std::mem::replace(&mut self.work, work);
         if let Some(first) = first {
             let turned = self.turned.clone();
@@ -153,6 +157,16 @@ impl Items {
     /// Whether what `heading` stands over is open in this `view`.
     pub(crate) fn detail_of(&self, heading: Heading, view: View) -> Detail {
         self.turned.detail_of(heading, view)
+    }
+
+    /// Whether the item at `index` is in sight in this `view`, and not closed away.
+    pub(crate) fn shows(&self, index: usize, view: View) -> bool {
+        self.arranged().hidden_under(index, view).is_none()
+    }
+
+    /// Whether the item at `index` has one of its own `rows`, as it was laid out last.
+    pub(crate) fn has_a_row_in(&self, index: usize, rows: &Range<usize>, view: View) -> bool {
+        self.items_in(rows).contains(&index) && self.shows(index, view)
     }
 
     /// Opens what the item at `index` is closed away in, if it is.

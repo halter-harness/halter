@@ -1,25 +1,63 @@
 #!/usr/bin/env bash
-# Repeats the core's unit tests with the memory test of the file reader as it is on main and changed.
-set -uo pipefail
+# Run every check a change must pass. It runs on a change before it merges, and GitHub runs it again
+# on main after the merge.
+# Usage: scripts/check.sh
+set -euo pipefail
+
 cd "$(dirname "$0")/.."
-file=crates/halter-core/src/file_reader.rs
-build() { cargo test -p halter-core --lib --locked --no-run --message-format=json 2>/dev/null | python3 -c '
-import sys,json
-for l in sys.stdin:
-    d=json.loads(l)
-    if d.get("executable") and d["target"]["name"]=="halter_core": print(d["executable"])' | tail -1; }
-cp "$(build)" /tmp/changed
-git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD -- $file && touch $file
-cp "$(build)" /tmp/before
-test=file_reader::tests::a_reader_that_uses_more_memory_than_it_may_is_stopped
-cd crates/halter-core
-run() { # name number
-  start=$(date +%s)
-  perl -e 'alarm 120; exec @ARGV' "/tmp/$1" > "/tmp/$1-$2.log" 2>&1; code=$?
-  echo "$1 $2 exit $code $(( $(date +%s) - start ))s $(grep -c "^test $test .*ok" "/tmp/$1-$2.log") $(grep -E '^test .*FAILED|panicked' "/tmp/$1-$2.log" | cut -c1-150 | tr '\n' ';')"
+
+step() {
+  printf '\n== %s\n' "$1"
 }
-for i in $(seq 1 20); do
-  for name in before changed; do
-    run $name $i-a & run $name $i-b & run $name $i-c & wait
-  done
-done
+
+# Root passes checks that stop anyone else, so tests run by root can miss a hole in the sandbox. A
+# cloud machine often works as root: there, Cargo hands each test to a user with no rights.
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
+  mkdir -p target/tmp
+  # A session flushes every step to the disk. On a disk that something else keeps busy a flush takes
+  # seconds, and a test takes that for a hang. So the folders of the tests lie in memory, in mounts
+  # that only this run sees and that end with it. The size is a limit and takes no memory by itself:
+  # Halter copies a workspace only where 2 GiB stay free.
+  if [ -z "${TEST_FOLDERS_IN_MEMORY:-}" ]; then
+    mounts='mount -t tmpfs -o size=8g tests target/tmp && mount -t tmpfs -o size=8g tests /var/tmp'
+    # A clone under /var/tmp would be out of sight.
+    if unshare --mount sh -c "$mounts && test -e \"\$0\"" "$PWD/scripts/check.sh"; then
+      export TEST_FOLDERS_IN_MEMORY=1 TMPDIR=/var/tmp
+      exec unshare --mount sh -c "$mounts && exec scripts/check.sh"
+    fi
+    printf 'the folders of the tests stay on the disk, since they cannot lie in memory here\n' >&2
+  fi
+  chmod 1777 target/tmp
+  as_nobody="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  if ! $as_nobody test -w "$PWD/target/tmp"; then
+    printf 'the tests run as a user with no rights, who cannot reach %s: clone Halter outside /root\n' "$PWD" >&2
+    exit 1
+  fi
+
+  step "Rust: sandbox tests as root (the sandbox is set up another way for root)"
+  cargo test -p halter-harness --locked --test sandbox
+
+  machine="$(uname -m | tr '[:lower:]' '[:upper:]')"
+  export "CARGO_TARGET_${machine}_UNKNOWN_LINUX_GNU_RUNNER=$as_nobody"
+fi
+
+step "Rust: crash test (a session stopped at every line of its record, then resumed)"
+cargo test -p halter-harness --features crash-points --locked --test command crash
+
+step "Rust: commit and dirty flag in the build"
+scripts/check-build-info.sh
+
+step "Python: format, lint, tests"
+(
+  cd python
+  uv sync --locked --quiet
+  uv run ruff format --check .
+  uv run ruff check .
+  # Handing out one test at a time keeps the slow files, which come last, from landing on one worker.
+  uv run pytest -q -n auto --maxschedchunk=1
+)
+
+step "Experiments: plans and results"
+uv run --project python --locked halter-check-experiments experiments
+
+printf '\nAll checks passed.\n'

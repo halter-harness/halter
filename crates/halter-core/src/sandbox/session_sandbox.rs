@@ -15,7 +15,7 @@ use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
 use crate::copy_out::CopyPlaces;
-use crate::extension_install::{CertificateCheck, ExtensionInstall};
+use crate::extension_install::{CertificateCheck, ExtensionInstall, named_files};
 use crate::extensions::HookTime;
 use crate::file_reader::FileReader;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
@@ -25,10 +25,12 @@ use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::{Credit, PromptFacts};
 use crate::page_store::PAGES_VARIABLE;
-use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerWorkspace};
+use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerPlace, ServerWorkspace};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
+use crate::push::look_job::PushLookJob;
+use crate::python_library::folders_added_in;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
 use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_without_repository};
@@ -95,6 +97,8 @@ pub struct SessionSandbox {
     /// The user's home folder, with links followed.
     home: PathBuf,
     loopback: LoopbackPorts,
+    /// What commands reach over the network on macOS. On Linux the launcher holds it.
+    network: Network,
     proxy: Arc<RunningProxy>,
     grants: Grants,
     granted: GrantedValues,
@@ -108,6 +112,11 @@ pub struct SessionSandbox {
     explorers_git_look: SharedLook,
     /// What tells them where something changed since the last look.
     watch: SharedWatch,
+    /// The folders outside the project that the user opened to commands for the session.
+    opened: Vec<PathBuf>,
+    /// The files that Halter itself runs or goes by, as they were named. No folder on the way to one is
+    /// opened.
+    relied_on: Vec<PathBuf>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -221,6 +230,8 @@ impl SessionSandbox {
             .cloned()
             .collect();
         also_pass.push(SDK_VARIABLE.to_owned());
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        let search_path = search_path_in(&current);
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
         if let Some(skills) = &paths.skills {
             // Commands start in the workspace, so a path from Halter's own folder would mislead.
@@ -232,8 +243,10 @@ impl SessionSandbox {
             environment.passed.push(variable);
         }
         let mut loopback = LoopbackPorts::Closed;
+        let mut network = Network::NONE;
         let proxy;
         let file_reader = FileReader::sandboxed(program.clone());
+        let relied_on = files_of_halter(&program, &paths.profile, policy);
         let (launcher, tool) = match program {
             SandboxProgram::Bubblewrap {
                 program,
@@ -264,7 +277,7 @@ impl SessionSandbox {
                 let (running, port) = RunningProxy::on_port(commands_host_rule(policy)?)
                     .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(port);
-                let network = Network {
+                network = Network {
                     proxy_port: Some(port),
                     loopback: policy.loopback,
                 };
@@ -286,7 +299,7 @@ impl SessionSandbox {
             beside(&rules.temp, WATCH_FOLDER_ENDING),
             "session".to_owned(),
         );
-        Ok(SessionSandbox {
+        let mut sandbox = SessionSandbox {
             rules,
             watch,
             launcher,
@@ -295,6 +308,7 @@ impl SessionSandbox {
             halter_home: paths.halter_home.clone(),
             home: resolved(&paths.home),
             loopback,
+            network,
             proxy,
             grants: Grants::default(),
             granted: GrantedValues::default(),
@@ -302,17 +316,51 @@ impl SessionSandbox {
             job_ports: None,
             git_look: SharedLook::default(),
             explorers_git_look: SharedLook::default(),
-        })
+            opened: Vec::new(),
+            relied_on,
+        };
+        let of_extensions = sandbox.files_of_extensions(policy, &search_path);
+        sandbox.relied_on.extend(of_extensions);
+        Ok(sandbox)
+    }
+
+    /// The files and folders of the user's servers and hooks under `policy`, when Halter's own `PATH` is
+    /// `search_path`, with the folders from which a Python of theirs loads modules. They run outside the
+    /// sandbox of commands.
+    fn files_of_extensions(&self, policy: &Policy, search_path: &OsStr) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut add = |command: &[String], read: &[PathBuf], search_path: &OsStr| {
+            let named = named_files(command, read, search_path);
+            files.extend(folders_added_in(&named));
+            files.extend(named);
+        };
+        for (name, server) in &policy.extensions.servers {
+            match &server.place {
+                ServerPlace::Local(local) => {
+                    let search_path = self.server_search_path(search_path, policy, name);
+                    add(&local.command, &local.read, &search_path);
+                }
+                ServerPlace::Hosted { .. } | ServerPlace::GitHub { .. } => {}
+            }
+        }
+        let search_path = self.hook_search_path(search_path, policy);
+        for hook in &policy.extensions.hooks {
+            add(&hook.command, &hook.read, &search_path);
+        }
+        files
     }
 
     /// This sandbox for a session with these `checkpoints`. The look at Git repositories goes by the
-    /// watch that they have, when they have one, so that there are not two.
+    /// watch that they have, when they have one, so that there are not two. The user isn't asked to
+    /// open the folder of the git program that they run.
     #[must_use]
     pub(crate) fn beside_checkpoints(mut self, checkpoints: &CheckpointSetup) -> SessionSandbox {
         let of_the_same_files = |watch: &&SharedWatch| watch.workspace() == self.rules.workspace;
         if let Some(watch) = checkpoints.shared_watch().filter(of_the_same_files) {
             self.watch = watch.clone();
         }
+        self.relied_on
+            .extend(checkpoints.git_program().map(Path::to_owned));
         self
     }
 
@@ -483,14 +531,9 @@ impl SessionSandbox {
     /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
-        let shell = shell.naming_blocked_files(self.rules.clone());
-        match self.rules.git_places() {
-            Some(places) => {
-                shell.watching_git_together(places, self.git_look.clone(), self.watch.clone())
-            }
-            None => shell,
-        }
+        let mut shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
+        shell.keep_rules(&self.rules, &self.git_look, &self.watch);
+        shell
     }
 
     fn shell_with(
@@ -642,10 +685,14 @@ impl SessionSandbox {
         sandbox.grants = Grants::default();
         // Only the session shows pages.
         sandbox = sandbox.holding_back(&[PAGES_VARIABLE.to_owned()]);
+        // What a helper changes in the project is looked at when it has ended, and nothing would look
+        // at what it changed in a folder that the user opened.
+        let closed = self.rules_with_none_opened();
+        sandbox.opened.clear();
         (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
-            (self.rules.for_job(), SharedLook::default())
+            (closed.for_job(), SharedLook::default())
         } else {
-            (self.rules.read_only(), self.explorers_git_look.clone())
+            (closed.read_only(), self.explorers_git_look.clone())
         };
         sandbox.rules.pages = None;
         let readable = &mut sandbox.rules.readable;
@@ -675,8 +722,122 @@ impl SessionSandbox {
     pub(crate) fn copy_places(&self) -> CopyPlaces {
         CopyPlaces {
             rules: self.rules.clone(),
-            folders: UserFolders::new(&self.home, self.passed_value("PATH").as_deref()),
+            folders: self.user_folders(),
         }
+    }
+
+    fn user_folders(&self) -> UserFolders {
+        UserFolders::new(
+            &self.home,
+            self.passed_value("PATH").as_deref(),
+            &self.relied_on,
+        )
+    }
+
+    /// The folder to ask the user about after a command could not write `file`, or none when it is
+    /// never opened. It looks at the disk, which may be slow or gone.
+    pub(crate) fn folder_to_open(&self, file: &Path) -> Option<PathBuf> {
+        let closed = self.rules_with_none_opened();
+        self.user_folders().to_open_for(file, &closed)
+    }
+
+    /// The rules as they are when the user opened no folder.
+    fn rules_with_none_opened(&self) -> FileRules {
+        let mut rules = self.rules.clone();
+        // A folder is only opened when no other rule names anything in it.
+        let is_of_an_opened = |path: &PathBuf| self.opened.iter().any(|at| path.starts_with(at));
+        rules.writable.retain(|path| !is_of_an_opened(path));
+        rules.protected.retain(|path| !is_of_an_opened(path));
+        rules
+    }
+
+    /// The folders outside the project that commands write since the user opened them.
+    pub(crate) fn opened(&self) -> &[PathBuf] {
+        &self.opened
+    }
+
+    /// Whether everything that a command or a job added to Git repositories so far was looked after.
+    /// Until then no folder can be opened: the settings and hooks that the user has in it would
+    /// count as new.
+    pub(crate) fn git_is_looked_after(&self) -> bool {
+        self.git_look.is_settled()
+    }
+
+    /// This sandbox, whose commands may write in those of `folders` that can be opened as they are
+    /// now, and in no other folder that was opened before. What runs already keeps the rules it
+    /// started with. Opening one needs [`SessionSandbox::git_is_looked_after`]. It looks at the disk.
+    #[must_use]
+    pub(crate) fn opening(&self, folders: &[PathBuf]) -> SessionSandbox {
+        let closed = self.rules_with_none_opened();
+        let places = self.user_folders();
+        // A link can have taken the place of one since the user saw it.
+        let is_there = |folder: &&PathBuf| {
+            folder.is_dir() && folder.canonicalize().is_ok_and(|at| at == **folder)
+        };
+        let usable = folders
+            .iter()
+            .filter(is_there)
+            .filter(|folder| places.can_open(folder, &closed));
+        let opened: Vec<PathBuf> = usable.cloned().collect();
+        let rules = opened
+            .iter()
+            .fold(closed, |rules, folder| rules.opening(folder));
+        self.with_opened(rules, opened, self.next_git_look())
+    }
+
+    /// This sandbox with no folder open but those that the policy names.
+    #[must_use]
+    pub(crate) fn opening_none(&self) -> SessionSandbox {
+        let look = self.next_git_look();
+        self.with_opened(self.rules_with_none_opened(), Vec::new(), look)
+    }
+
+    /// The look for commands that write other folders from here on. What was not looked after yet
+    /// stays to be undone.
+    fn next_git_look(&self) -> SharedLook {
+        if self.git_is_looked_after() {
+            SharedLook::default()
+        } else {
+            self.git_look.clone()
+        }
+    }
+
+    /// This sandbox with the folders that are open in `other`, one of the same session. Their
+    /// commands share what they saw of the Git repositories.
+    #[must_use]
+    pub(crate) fn opened_like(&self, other: &SessionSandbox) -> SessionSandbox {
+        let (rules, opened) = (other.rules.clone(), other.opened.clone());
+        self.with_opened(rules, opened, other.git_look.clone())
+    }
+
+    fn with_opened(
+        &self,
+        rules: FileRules,
+        opened: Vec<PathBuf>,
+        git_look: SharedLook,
+    ) -> SessionSandbox {
+        let mut sandbox = self.clone();
+        sandbox.launcher = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                Launcher::Bubblewrap(bubblewrap.keeping(rules.clone()))
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                Launcher::Seatbelt(seatbelt.for_job(&rules, self.network))
+            }
+        };
+        sandbox.rules = rules;
+        sandbox.opened = opened;
+        sandbox.git_look = git_look;
+        sandbox
+    }
+
+    /// Has `shell`, one that [`SessionSandbox::shell`] made, start its next commands in this sandbox.
+    pub(crate) fn take_over(&self, shell: &mut Shell) {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => shell.start_in_bubblewrap(bubblewrap.clone()),
+            Launcher::Seatbelt(seatbelt) => shell.start_in_seatbelt(seatbelt.clone()),
+        }
+        shell.keep_rules(&self.rules, &self.git_look, &self.watch);
     }
 
     /// The rules on which files a command can reach.
@@ -700,10 +861,7 @@ impl SessionSandbox {
         let git = self.rules.outside_writable("the git program", git)?;
         let store = self.rules.outside_writable("the checkpoint store", store)?;
         let rules = self.rules.for_checkpoint_store(&store);
-        let place = match &self.launcher {
-            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(&rules)),
-            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(&rules)),
-        };
+        let place = self.place_under(&rules);
         let paths = StorePaths {
             git,
             store,
@@ -715,6 +873,29 @@ impl SessionSandbox {
             WorkspacePath::new(inside.as_os_str().as_bytes())
         });
         Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
+    }
+
+    /// The look at a push from the session's repository with the `git` program, in a sandbox that reads
+    /// what a command may read and has no network. Fails when a command can change that program.
+    pub fn push_look(&self, git: &Path) -> Result<PushLookJob, FileRulesError> {
+        let git = self.rules.outside_writable("the git program", git)?;
+        let folder = beside(&self.rules.temp, PUSH_FOLDER_ENDING);
+        let rules = self.rules.for_checkpoint_store(&folder);
+        let workspace = self.rules.workspace.clone();
+        Ok(PushLookJob::new(
+            self.place_under(&rules),
+            git,
+            folder,
+            workspace,
+        ))
+    }
+
+    /// Where a program starts under these `rules` instead of the session's own.
+    fn place_under(&self, rules: &FileRules) -> StorePlace {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(rules)),
+            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(rules)),
+        }
     }
 
     /// The `PATH` that the server `name` gets when Halter's own is `search_path`: without the
@@ -1032,6 +1213,9 @@ fn server_proxy_socket(temp: &Path, name: &str) -> PathBuf {
 /// folder, which it lies beside, where no command can write.
 pub const WATCH_FOLDER_ENDING: &str = ".watch";
 
+/// The same for the folder in which the commits of a push are looked at.
+pub const PUSH_FOLDER_ENDING: &str = ".push";
+
 /// The path beside `folder` whose name is the folder's with `ending` after it.
 fn beside(folder: &Path, ending: &str) -> PathBuf {
     let mut name = folder.as_os_str().to_owned();
@@ -1059,12 +1243,37 @@ fn is_of_one_project(path: &Path) -> bool {
     is_environment || path.iter().any(|step| step == NODE_PACKAGES)
 }
 
+/// The value of `PATH` in the environment `current`.
+fn search_path_in(current: &[(OsString, OsString)]) -> OsString {
+    let path = current.iter().find(|(name, _)| name == "PATH");
+    path.map_or_else(OsString::new, |(_, value)| value.clone())
+}
+
+/// The files that Halter runs or goes by itself in a session in the sandbox `program` builds, with this
+/// `profile` and `policy`, beside those of the user's servers and hooks. A command that could change one
+/// would run outside the sandbox, or send the user's key elsewhere.
+fn files_of_halter(program: &SandboxProgram, profile: &Path, policy: &Policy) -> Vec<PathBuf> {
+    let mut files = match program {
+        SandboxProgram::Bubblewrap { program, entry, .. } => vec![program.clone(), entry.clone()],
+        SandboxProgram::Seatbelt { entry } => vec![entry.clone()],
+    };
+    files.push(profile.to_owned());
+    files.extend(policy.review.as_ref().map(|review| review.profile.clone()));
+    let advisor = policy.advisor.as_ref();
+    files.extend(advisor.map(|advisor| advisor.profile.clone()));
+    files.extend(policy.inspector.clone());
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions::HookTime;
     use crate::network_use::HostRefusal;
     use crate::policy::{ProjectExtensions, SourcedRule};
     use crate::request_target::connect_target;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -1079,6 +1288,91 @@ mod tests {
             skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         }
+    }
+
+    #[test]
+    fn a_folder_that_holds_a_writable_one_of_the_policy_is_not_offered() {
+        let home = std::env::temp_dir().join(format!("halter-offered-{}", std::process::id()));
+        for folder in ["builds/cache", "Desktop"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let home = home.canonicalize().unwrap();
+        let policy = Policy {
+            writable: vec![home.join("builds/cache")],
+            ..Policy::default()
+        };
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+        let offered =
+            ["builds/note", "Desktop/note"].map(|file| sandbox.folder_to_open(&home.join(file)));
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(offered, [None, Some(home.join("Desktop"))]);
+    }
+
+    #[test]
+    fn what_took_the_place_of_a_folder_since_the_question_is_not_opened() {
+        let home = std::env::temp_dir().join(format!("halter-replaced-{}", std::process::id()));
+        for folder in ["Desktop", "Documents"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let home = home.canonicalize().unwrap();
+        std::fs::write(home.join("a file"), "").unwrap();
+        std::os::unix::fs::symlink(home.join("Documents"), home.join("a link")).unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let (policy, access) = (Policy::default(), WorkspaceAccess::Writable);
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+        let agreed = ["a file", "a link", "Desktop"].map(|name| home.join(name));
+        let opened = sandbox.opening(&agreed).opened().to_vec();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(opened, [home.join("Desktop")]);
+    }
+
+    #[test]
+    fn closing_the_folders_forgets_nothing_that_is_still_to_be_looked_after() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let (policy, access) = (Policy::default(), WorkspaceAccess::Writable);
+        let mut sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
+        assert!(sandbox.opening_none().git_is_looked_after());
+        sandbox.git_look = SharedLook::before_a_job();
+        assert!(!sandbox.opening_none().git_is_looked_after());
+    }
+
+    #[test]
+    fn an_opened_folder_takes_no_protection_away_and_leaves_no_rule_once_it_is_closed() {
+        let home = std::env::temp_dir().join(format!("halter-closed-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("Desktop/.halter")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let (policy, access) = (Policy::default(), WorkspaceAccess::Writable);
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+        let opened = sandbox.opening(&[home.join("Desktop")]);
+        std::fs::remove_dir_all(&home).unwrap();
+        let mut protected = sandbox.rules.protected.clone();
+        assert_ne!(protected, [] as [PathBuf; 0]);
+        protected.push(home.join("Desktop/.halter"));
+        assert_eq!(opened.rules.protected, protected);
+        assert_eq!(opened.opening_none().rules, sandbox.rules);
     }
 
     #[test]
@@ -1157,6 +1451,45 @@ mod tests {
             sandbox.server_search_path(path, &policy, "tracker"),
             "/usr/bin:/no-such-root/tools"
         );
+    }
+
+    #[test]
+    fn the_python_that_a_hook_finds_by_its_name_keeps_its_library_closed() {
+        let scratch = std::env::temp_dir().join(format!("halter-hook-lib-{}", std::process::id()));
+        let packages = scratch.join("tools/lib/python3.13/site-packages");
+        for folder in [&packages, &scratch.join("tools/bin"), &scratch.join("own")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let scratch = scratch.canonicalize().unwrap();
+        fs::write(scratch.join("tools/lib/python3.13/os.py"), "").unwrap();
+        fs::write(
+            packages.join("own.pth"),
+            scratch.join("own").to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(scratch.join("check.py"), "#!/usr/bin/env python3.13\n").unwrap();
+        let python = scratch.join("tools/bin/python3.13");
+        fs::write(&python, "").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut policy = Policy::default();
+        policy.extensions.hooks.push(HookSettings {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![scratch.join("check.py").display().to_string()],
+            read: Vec::new(),
+            time_limit: Duration::from_secs(10),
+            enabled: true,
+        });
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let path = ("PATH".into(), scratch.join("tools/bin").into_os_string());
+        let access = WorkspaceAccess::Writable;
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [path], access).unwrap();
+        for file in ["check.py", "tools/lib/python3.13", "own"] {
+            assert!(sandbox.relied_on.contains(&scratch.join(file)), "{file}");
+        }
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
