@@ -19,6 +19,7 @@ mod driver;
 mod dropped_files;
 mod edit_diff;
 mod editor;
+mod end_block;
 mod exit_print;
 mod failure_reason;
 mod file_answers;

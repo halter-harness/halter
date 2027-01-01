@@ -1,11 +1,6 @@
 
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
-   │  ▸ $ cat src/report.py src/dates.py                                       ✓ finished in 0.4s ⧉
-   │  ▸ $ python3 -m pytest                                      ✗ 2 failed, 29 passed after 0.4s ⧉
-   │
- ▾ ✗  Changed dates.py                                               +1 −1   31 passed    3 steps
-   │    ● The report takes every year for one of 365 days.                                        ⧉
    │
    │  ▸ ± src/dates.py                                                                      +1 −1
    │  ▸ $ python3 -m pytest                                                   ✓ 31 passed in 0.4s ⧉
@@ -20,6 +15,11 @@
    │  ▸ $ python3 scripts/report.py 2028                                       ✓ finished in 1.5s ⧉
    │
    ●  The report counts leap days now.                                                         ⧉
+   │
+   │  Changed        src/dates.py                                                           +1 −1
+   │                 others not known
+   │  Not passed     ruff check src                                     ✗ failed with exit code 1
+   │  Last command   python3 scripts/report.py 2028                                      finished
    │
    ╰─ Done. It took 26s and cost $0.0041.
 

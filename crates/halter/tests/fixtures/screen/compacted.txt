@@ -2,12 +2,12 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    │
-   !  Sent the output of the check back to the model.
-   │
    ●  The other test needs a server.                                                           ⧉
    │
  ▸ ◈  check make test                                                         ✗ failed after 1.1s ⧉
    │  1 test failed
+   │
+   │  Changed        not known
    │
    ╰─ The check still fails. It took 17s and cost $0.0035.
 

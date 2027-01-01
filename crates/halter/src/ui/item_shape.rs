@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 use halter_core::command_result::CommandVerdict;
 use ratatui::text::Line;
 
+use crate::ui::end_block::WorkResult;
 use crate::ui::item_lines::{ItemLook, rail_row};
 use crate::ui::layout::{Detail, Heading, Spacing, View};
 use crate::ui::part_title::WIDE_FROM;
-use crate::ui::run_parts::{ShownFailure, ShownPart};
+use crate::ui::run_parts::{ShownFailure, ShownPart, ShownWork};
 use crate::ui::state::Item;
 use crate::ui::theme::Theme;
 
@@ -18,8 +19,8 @@ use crate::ui::theme::Theme;
 pub(crate) struct Arranged<'a> {
     /// The items.
     pub(crate) items: &'a [Item],
-    /// The parts, in the order of their items.
-    pub(crate) parts: &'a [ShownPart],
+    /// The parts that they make, and what came of the work on each prompt.
+    pub(crate) work: &'a ShownWork,
     /// What does not stand as the view has it.
     pub(crate) turned: &'a Turned,
 }
@@ -49,6 +50,8 @@ pub(crate) struct Shape<'a> {
     pub(crate) failure: Option<&'a ShownFailure>,
     /// Whether the newest output shows while its command runs.
     pub(crate) shows_live: bool,
+    /// What came of the work on the prompt that ends with it.
+    pub(crate) result: Option<&'a WorkResult>,
 }
 
 /// The title of a part, where it is drawn.
@@ -139,9 +142,15 @@ impl Turned {
 impl<'a> Arranged<'a> {
     /// The place among the parts of the one that the item at `index` is in, or none.
     fn part_of(&self, index: usize) -> Option<usize> {
-        let after = self.parts.partition_point(|part| part.items.start <= index);
+        let after = self
+            .work
+            .parts
+            .partition_point(|part| part.items.start <= index);
         let place = after.checked_sub(1)?;
-        self.parts[place].items.contains(&index).then_some(place)
+        self.work.parts[place]
+            .items
+            .contains(&index)
+            .then_some(place)
     }
 
     fn detail_of_part(&self, part: &ShownPart, view: View) -> Detail {
@@ -172,9 +181,10 @@ impl<'a> Arranged<'a> {
                 detail,
                 failure: failed_alone(&self.items[index]),
                 shows_live: true,
+                result: self.work.results.get(&index),
             };
         };
-        let part = &self.parts[place];
+        let part = &self.work.parts[place];
         let of_the_part = self.detail_of_part(part, view);
         let is_open = of_the_part == Detail::Open;
         let before = if is_open {
@@ -201,14 +211,15 @@ impl<'a> Arranged<'a> {
             detail,
             failure: part.not_passed.get(&index),
             shows_live: is_open,
+            result: None,
         }
     }
 
     /// What parts the title of the part at `place` from what is above it. Titles with nothing between
     /// them stand together.
     fn gap_above_part(&self, place: usize, look: &ItemLook) -> Gap {
-        let start = self.parts[place].items.start;
-        let above = place.checked_sub(1).map(|above| &self.parts[above]);
+        let start = self.work.parts[place].items.start;
+        let above = place.checked_sub(1).map(|above| &self.work.parts[above]);
         let stands_below_a_title = above.is_some_and(|above| {
             above.items.end == start && !self.is_tall(above, look.layout.view)
         });
@@ -225,7 +236,7 @@ impl<'a> Arranged<'a> {
 
     /// The title that hides the item at `index` in this `view`, or none when it is in sight.
     pub(crate) fn hidden_under(&self, index: usize, view: View) -> Option<Heading> {
-        let part = &self.parts[self.part_of(index)?];
+        let part = &self.work.parts[self.part_of(index)?];
         let is_hidden =
             self.detail_of_part(part, view) == Detail::Closed && !part.in_sight.contains(&index);
         is_hidden.then_some(Heading::Part(part.items.start))

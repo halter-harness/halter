@@ -1318,15 +1318,15 @@ impl State {
                 .binary_search_by_key(&seq, |(line, _)| *line);
             found.ok().map(|at| self.newest_items[at].1)
         };
-        let parts = self.run_parts.shown(&self.items, item_of, self.runs());
-        self.items.set_parts(parts);
+        let work = self.run_parts.shown(&self.items, item_of, self.runs());
+        self.items.set_work(work);
     }
 
     /// Takes in which files a part of the work changed, or none when nobody can tell.
     pub(crate) fn part_read(
         &mut self,
         of: &FilesOfPart,
-        read: Result<Option<PartChanges>, CheckpointFailure>,
+        read: &Result<Option<PartChanges>, CheckpointFailure>,
     ) {
         self.run_parts.files_read(of, read);
         self.arrange_parts();
