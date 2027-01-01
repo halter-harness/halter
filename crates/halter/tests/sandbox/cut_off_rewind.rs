@@ -89,7 +89,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
 }
 
 /// The session's sandbox in a process that was not granted again what it was at its start, `TOKEN`.
-fn sandbox(scratch: &Scratch) -> SessionSandbox {
+pub(crate) fn sandbox(scratch: &Scratch) -> SessionSandbox {
     let halter_home = scratch.path("home/.halter");
     let (temp, cache) = (halter_home.join("temp"), halter_home.join("cache"));
     for folder in [&temp, &cache] {

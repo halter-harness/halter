@@ -17,6 +17,7 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::page_comments::PageComments;
 use halter_core::page_store::{NotKept, PageStore};
+use halter_core::shown_page::{PageKind, ShownPage};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -48,6 +49,48 @@ pub(crate) struct SentComments {
     pub(crate) taken: oneshot::Sender<Result<(), String>>,
 }
 
+/// Where a browser that Halter lets in goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Destination {
+    /// The page.
+    page: String,
+    /// The path that answers with it.
+    path: String,
+}
+
+impl Destination {
+    /// The document `page`, which is always at its newest version.
+    pub(crate) fn document(page: &str) -> Destination {
+        Destination {
+            page: page.to_owned(),
+            path: format!("/page/{page}"),
+        }
+    }
+
+    /// The page that `shown` names. An app is at the one version in it, since each runs only on the
+    /// user's own word.
+    pub(crate) fn of(shown: &ShownPage) -> Destination {
+        let ShownPage {
+            page,
+            version,
+            kind,
+            ..
+        } = shown;
+        match kind {
+            PageKind::Document => Destination::document(page),
+            PageKind::App => Destination {
+                page: page.clone(),
+                path: format!("/page/{page}/{version}"),
+            },
+        }
+    }
+
+    /// The page.
+    pub(crate) fn page(&self) -> &str {
+        &self.page
+    }
+}
+
 /// A running server. Dropping it closes the port and every connection.
 #[derive(Debug)]
 pub(crate) struct PageServer<C> {
@@ -72,15 +115,15 @@ impl<C: Clock + Clone + 'static> PageServer<C> {
         Ok(PageServer { pages, task })
     }
 
-    /// Writes a file that brings one browser to `page` once, within a minute, and returns where it is,
+    /// Writes a file that brings one browser where `to` is, once, within a minute, and returns where it is,
     /// or none when the store has no such page. The file is gone once a browser came that way.
-    pub(crate) async fn file_to_reach(&self, page: &str) -> Result<Option<PathBuf>, NotKept> {
-        self.pages.file_to_reach(page).await
+    pub(crate) async fn file_to_reach(&self, to: &Destination) -> Result<Option<PathBuf>, NotKept> {
+        self.pages.file_to_reach(to).await
     }
 
-    /// An address that brings one browser to `page` once, within a minute, and the port it is at.
-    pub(crate) fn address_of(&self, page: &str) -> (String, u16) {
-        (self.pages.address_of(page), self.pages.port())
+    /// An address that brings one browser where `to` is, once, within a minute, and the port it is at.
+    pub(crate) fn address_of(&self, to: &Destination) -> (String, u16) {
+        (self.pages.address_of(to), self.pages.port())
     }
 
     /// Waits until every browser has come to `page` that was sent there. Dropping the future changes
@@ -150,6 +193,7 @@ mod tests {
     use halter_core::clock::ManualClock;
     use halter_core::page_comments::{LONGEST_COMMENT, MOST_COMMENTS, PageComment};
     use halter_core::page_store::{NewVersion, PageLimits};
+    use halter_core::shown_page::PageOpening;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use uuid::Uuid;
@@ -204,7 +248,10 @@ mod tests {
 
         /// The path that the file for a browser leads to.
         async fn way_in(&self) -> (PathBuf, String) {
-            let file = self.server.file_to_reach(&self.page).await;
+            let file = self
+                .server
+                .file_to_reach(&Destination::document(&self.page))
+                .await;
             let file = file.expect("it can be written").expect("there is a page");
             let html = fs::read_to_string(&file).expect("it is there");
             let start = format!("0;url=http://127.0.0.1:{}", self.port);
@@ -326,7 +373,8 @@ mod tests {
         let version = NewVersion {
             source: PathBuf::from("/made-up/report.md"),
             title: "Report".to_owned(),
-            markdown: "words".to_owned(),
+            kind: PageKind::Document,
+            text: "words".to_owned(),
             content: content.to_owned(),
         };
         store.keep(version, clock).await.expect("it is kept").page
@@ -388,6 +436,111 @@ mod tests {
         assert_eq!(got.status, 500);
         let why = "Halter can't read this page: ";
         assert!(got.body.starts_with(why), "{}", got.body);
+    }
+
+    /// Keeps a version of an app and gives its name as a page.
+    async fn keep_app(site: &Site, content: &str) -> String {
+        let version = NewVersion {
+            source: PathBuf::from("/made-up/budget.html"),
+            title: "Budget".to_owned(),
+            kind: PageKind::App,
+            text: "the file".to_owned(),
+            content: content.to_owned(),
+        };
+        let kept = site.store.keep(version, &site.clock).await;
+        kept.expect("it is kept").page
+    }
+
+    #[tokio::test]
+    async fn an_app_runs_only_in_the_frame_of_the_version_that_the_user_opened() {
+        let site = Site::new("app").await;
+        let app = keep_app(&site, "<p>first</p>").await;
+        keep_app(&site, "<p>second</p>").await;
+        let shown = ShownPage {
+            page: app.clone(),
+            version: 1,
+            title: "Budget".to_owned(),
+            kind: PageKind::App,
+            opening: PageOpening::OnKey,
+        };
+        let (address, _) = site.server.address_of(&Destination::of(&shown));
+        let path = address.rsplit_once('/').unwrap().1;
+        let host = format!("127.0.0.1:{}", site.port);
+        let host = ("Host", host.as_str());
+        let document = ("Sec-Fetch-Dest", "document");
+        let path = format!("GET /open/{path}");
+        let got = site.send(&path, &[host, document], "").await;
+        let leads = format!("data-to=\"/page/{app}/1\"");
+        assert!(got.body.contains(&leads), "{}", got.body);
+
+        let (cookie, _) = site.let_in().await;
+        let cookie = ("Cookie", cookie.as_str());
+        let around = format!("GET /page/{app}/1");
+        let own = ("Sec-Fetch-Site", "same-origin");
+        // So asks a tab that the browser opens again.
+        let again = ("Sec-Fetch-Site", "none");
+        let got = site
+            .send(&around, &[host, cookie, document, again], "")
+            .await;
+        assert_eq!(got.status, 200);
+        let got = site.send(&around, &[host, cookie, document, own], "").await;
+        assert_eq!(got.status, 200);
+        let frame = format!("src=\"/app/{app}/1\"");
+        assert!(got.body.contains(&frame), "{}", got.body);
+        assert!(!got.body.contains("<p>"), "{}", got.body);
+        assert!(got.head.contains("script-src 'sha256-"), "{}", got.head);
+
+        let inside = format!("GET /app/{app}/1");
+        let in_a_frame = ("Sec-Fetch-Dest", "iframe");
+        let got = site
+            .send(&inside, &[host, cookie, in_a_frame, own], "")
+            .await;
+        assert_eq!((got.status, got.body.as_str()), (200, "<p>first</p>"));
+        for rule in ["; sandbox allow-scripts\r\n", "; frame-ancestors 'self';"] {
+            assert!(got.head.contains(rule), "{rule} is not in {}", got.head);
+        }
+
+        let report = &site.page;
+        for (path, headers) in [
+            // Outside a frame it would be a page of its own.
+            (inside.clone(), vec![host, cookie, document, own]),
+            (inside.clone(), vec![host, in_a_frame, own]),
+            // So asks an app that goes elsewhere by itself.
+            (
+                inside.clone(),
+                vec![host, cookie, in_a_frame, ("Sec-Fetch-Site", "cross-site")],
+            ),
+            (inside, vec![host, cookie, in_a_frame]),
+            (around.clone(), vec![host, cookie, in_a_frame, own]),
+            (around.clone(), vec![host, document, own]),
+            // So asks a page of another server on this machine.
+            (
+                around,
+                vec![host, cookie, document, ("Sec-Fetch-Site", "same-site")],
+            ),
+            // Without a version nobody said which one may run.
+            (format!("GET /page/{app}"), vec![host, cookie, document]),
+            (
+                format!("GET /page/{app}/3"),
+                vec![host, cookie, document, own],
+            ),
+            (
+                format!("GET /page/{app}/x"),
+                vec![host, cookie, document, own],
+            ),
+            // A document is no app, whatever the address says.
+            (
+                format!("GET /page/{report}/1"),
+                vec![host, cookie, document],
+            ),
+            (
+                format!("GET /app/{report}/1"),
+                vec![host, cookie, in_a_frame, own],
+            ),
+        ] {
+            let got = site.send(&path, &headers, "").await;
+            assert_eq!(got.status, 404, "{path} {headers:?}");
+        }
     }
 
     #[tokio::test]

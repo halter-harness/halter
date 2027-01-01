@@ -13,6 +13,7 @@ use crate::ui::part_title::WIDE_FROM;
 use crate::ui::read_rows::ShownReads;
 use crate::ui::run_parts::{FailureNow, ShownFailure, ShownPart, ShownWork};
 use crate::ui::state::Item;
+use crate::ui::step_row::KnownOfCommand;
 use crate::ui::theme::Theme;
 
 /// The items with the parts they make, and what the user opened or closed by itself.
@@ -53,8 +54,8 @@ pub(crate) struct Shape<'a> {
     pub(crate) is_inset: bool,
     /// Whether it shows what is in it.
     pub(crate) detail: Detail,
-    /// What is known of its command when that failed.
-    pub(crate) failure: Option<&'a ShownFailure>,
+    /// What is known of its command besides what its step says.
+    pub(crate) known: KnownOfCommand<'a>,
     /// Whether the newest output shows while its command runs.
     pub(crate) shows_live: bool,
     /// What came of the work on the prompt that ends with it.
@@ -197,6 +198,7 @@ impl<'a> Arranged<'a> {
     pub(crate) fn shape(&self, index: usize, look: &ItemLook) -> Shape<'a> {
         let view = look.layout.view;
         let detail = self.turned.detail_of(Heading::Step(index), view);
+        let changed = self.work.changed.get(&index);
         let Some(place) = self.part_of(index) else {
             let gap = match &self.items[index] {
                 Item::Prompt { .. } if index > 0 => Gap::Empty,
@@ -211,7 +213,10 @@ impl<'a> Arranged<'a> {
                 gap,
                 is_inset: false,
                 detail,
-                failure: failed_alone(&self.items[index]),
+                known: KnownOfCommand {
+                    failure: failed_alone(&self.items[index]),
+                    changed,
+                },
                 shows_live: true,
                 result: self.work.results.get(&index),
             };
@@ -259,7 +264,10 @@ impl<'a> Arranged<'a> {
             gap: Gap::rail_if(is_shown && is_parted && reads.is_none(), look),
             is_inset: look.width >= WIDE_FROM,
             detail,
-            failure: part.failures.get(&index),
+            known: KnownOfCommand {
+                failure: part.failures.get(&index),
+                changed,
+            },
             shows_live: is_open,
             result: None,
         }

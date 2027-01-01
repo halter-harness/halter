@@ -21,13 +21,14 @@ use crate::ui::layout::{Detail, Heading, Layout, Spacing};
 use crate::ui::part_title::title_row;
 use crate::ui::read_rows::{COMMAND_INSET, command_row_in_reads, further_in, reads_row};
 use crate::ui::reply_text::reply_rows;
+use crate::ui::run_parts::FilesOfCommand;
 use crate::ui::state::{
     Activity, CHECK_START, Item, SentFile, StepEnd, newest_picture, seconds_between,
 };
 use crate::ui::step_lines::{
-    Run, Unended, command_lines, command_output, edit_lines, live_rows, message_lines,
-    not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row, rewound_lines,
-    sent_rows,
+    Run, Unended, add_below, command_lines, command_output, detail_lines, edit_lines, live_rows,
+    message_lines, not_run_lines, notice_lines, page_lines, picture_hint_rows, reason_row,
+    rewound_lines, sent_rows,
 };
 use crate::ui::step_row::{asked_in_full, asked_words, command_row, edit_row, not_run_row};
 use crate::ui::theme::{Theme, marks};
@@ -458,12 +459,14 @@ fn item_lines(
             end:
                 Some(StepEnd {
                     page: Some(page),
+                    outside_source,
                     output,
                     ..
                 }),
             ..
         } => {
             let place = (shape.detail, layout.page_key);
+            let page = (page, outside_source.as_deref());
             page_lines(page, (command, output), place, width, theme)
         }
         Item::Command { .. } | Item::Edit { .. } | Item::NotRun { .. } => {
@@ -514,7 +517,7 @@ fn step_lines(
         } => {
             let called = (*mark, label.as_str());
             let end = end.as_ref();
-            command_row(called, *started, end, unended, shape.failure, width, theme)
+            command_row(called, *started, end, unended, shape.known, width, theme)
         }
         Item::Edit {
             path, diff, end, ..
@@ -533,7 +536,18 @@ fn step_lines(
         | Item::End { .. } => return Vec::new(),
     };
     let below = match shape.detail {
-        Detail::Open => below_an_open_step(item, &row, width, theme),
+        Detail::Open => {
+            let mut below = below_an_open_step(item, &row, width, theme);
+            let quiet = |text| detail_lines(text, theme.quiet, width, theme);
+            let files = match shape.known.changed {
+                Some(FilesOfCommand::Read(files)) => files.lines(width, theme),
+                Some(FilesOfCommand::NotReadYet) => quiet("The files it changed are not read yet."),
+                Some(FilesOfCommand::NotRead) => quiet("The files it changed could not be read."),
+                None => Vec::new(),
+            };
+            add_below(&mut below, files, theme);
+            below
+        }
         Detail::Closed => below_a_closed_step(item, shape, width, theme),
     };
     let mut lines = vec![row];
@@ -563,7 +577,10 @@ fn below_a_closed_step(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let stands = shape.failure.is_some_and(|failure| !failure.is_settled());
+    let stands = shape
+        .known
+        .failure
+        .is_some_and(|failure| !failure.is_settled());
     let why = match item {
         Item::Command { live, end, .. } if end.is_none() && shape.shows_live => {
             return live_rows(live, LIVE_ROWS, width, theme);
@@ -983,6 +1000,7 @@ pub(crate) mod tests {
     use crate::ui::items::all_lines;
     use crate::ui::layout::View;
     use crate::ui::run_parts::ShownWork;
+    use crate::ui::step_row::KnownOfCommand;
     use crate::ui::theme::DARK;
 
     /// The rows of `items`, which make no part, in a window so wide.
@@ -1050,7 +1068,7 @@ pub(crate) mod tests {
             gap: Gap::None,
             is_inset: false,
             detail: Detail::Closed,
-            failure: None,
+            known: KnownOfCommand::default(),
             shows_live: false,
             result: None,
         };
