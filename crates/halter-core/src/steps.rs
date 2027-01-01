@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::bare_command::bare_command;
+use crate::check_command::as_run;
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::command_label::command_label;
 use crate::command_result::{CommandResult, CommandVerdict, only_found_nothing};
@@ -13,7 +14,7 @@ use crate::job_result::job_output;
 use crate::looked_at::{LookedAt, looked_at};
 use crate::page_store::PAGES_VARIABLE;
 use crate::tool_call::{Checked, check};
-use crate::work_check::{WorkCheck, WorkChecks, work_checks};
+use crate::work_check::{WorkCheck, WorkChecks, work_checks, work_checks_with_pipefail};
 use crate::wrapper_command::program_name;
 
 /// One step of the work on a prompt: a tool call, or a run of the user's check. A command that runs in
@@ -98,8 +99,8 @@ pub struct Steps {
     open: HashMap<String, usize>,
     /// The background jobs of this prompt, by their numbers.
     jobs: BTreeMap<u32, Job>,
-    /// The place of the run of the user's check that has not ended.
-    open_check: Option<usize>,
+    /// The place of the run of the user's check that has not ended, and whether it has `pipefail`.
+    open_check: Option<(usize, bool)>,
     /// Whether `git stash` has put the work away and not brought it back.
     work_is_away: bool,
 }
@@ -235,16 +236,18 @@ impl Steps {
             }
             Entry::CheckStarted {
                 command,
+                pipefail,
                 workspace_before,
             } => {
-                self.open_check = Some(self.done.len());
-                let checks = work_checks(bare_command(command, &self.workspace));
-                self.done.push(Step {
-                    command: Some(command.clone()),
-                    around: Around::Before(workspace_before.clone()),
-                    work_was_away: self.work_is_away || puts_work_away(command, &self.workspace),
-                    ..Step::new(line.seq, StepKind::Checks(checks))
-                });
+                self.open_check = Some((self.done.len(), *pipefail));
+                let bare = bare_command(command, &self.workspace);
+                let checks = if *pipefail {
+                    work_checks_with_pipefail(bare)
+                } else {
+                    work_checks(bare)
+                };
+                let around = Around::Before(workspace_before.clone());
+                self.check_started(line.seq, command, checks, around);
             }
             Entry::CheckFinished {
                 status,
@@ -253,16 +256,16 @@ impl Steps {
                 workspace_after,
                 ..
             } => {
-                if let Some(at) = self.open_check.take() {
+                if let Some((at, pipefail)) = self.open_check.take() {
                     let step = &mut self.done[at];
                     step.ended = Some(line.seq);
                     step.around.end(workspace_after.as_deref());
-                    step.check_ended(*status, *exit_code, output);
+                    step.check_ended(*status, *exit_code, output, pipefail);
                 }
             }
             // Halter died while the check ran, and nothing else ends that run.
             Entry::SessionResumed { .. } => {
-                if let Some(at) = self.open_check.take() {
+                if let Some((at, _)) = self.open_check.take() {
                     self.done[at].ended = Some(line.seq);
                     self.done[at].around.end(None);
                 }
@@ -279,6 +282,16 @@ impl Steps {
             }
             _ => {}
         }
+    }
+
+    /// Notes that the user's check `command`, which holds `checks`, started in the line `seq`.
+    fn check_started(&mut self, seq: u64, command: &str, checks: WorkChecks, around: Around) {
+        self.done.push(Step {
+            command: Some(command.to_owned()),
+            around,
+            work_was_away: self.work_is_away || puts_work_away(command, &self.workspace),
+            ..Step::new(seq, StepKind::Checks(checks))
+        });
     }
 
     /// Notes that the step at `at` started the job with the number `job`, which runs `command`.
@@ -553,19 +566,26 @@ impl Step {
 
     /// Notes how the step's command went, if it has one.
     fn command_ended(&mut self, status: ToolStatus, exit_code: Option<i32>, output: &str) {
-        self.check_ended(status, exit_code, output);
+        self.check_ended(status, exit_code, output, false);
         self.result_of_a_search(output);
     }
 
     /// Notes how the user's check went. A search in it that finds nothing fails it, as the user
-    /// asked for what it looks for.
-    fn check_ended(&mut self, status: ToolStatus, exit_code: Option<i32>, output: &str) {
+    /// asked for what it looks for. `pipefail` says whether its command ran with that.
+    fn check_ended(
+        &mut self,
+        status: ToolStatus,
+        exit_code: Option<i32>,
+        output: &str,
+        pipefail: bool,
+    ) {
         let Some(command) = &self.command else {
             return;
         };
         self.outcome = match status {
             ToolStatus::Completed => {
-                let result = |exit_code| CommandResult::new(command, exit_code, output);
+                let ran = as_run(command, pipefail);
+                let result = |exit_code| CommandResult::new(&ran, exit_code, output);
                 self.result = exit_code.map(result);
                 // Without an exit code a signal ended it.
                 self.result.map_or(Outcome::Failed, proven)

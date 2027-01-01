@@ -1,8 +1,10 @@
 //! What the user asked in a session, and how each prompt ended.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::attached_files::without_called_skill;
+use crate::check_command::as_run;
 use crate::check_said::CheckSaid;
 use crate::command_result::CommandResult;
 use crate::event::{EndReason, Entry, Line};
@@ -43,7 +45,7 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
     let mut prompt = None;
     let mut has_replied = false;
-    let mut check_command = "";
+    let mut check_command = Cow::default();
     for line in lines {
         let (text, sent_as) = match &line.entry {
             Entry::PromptStarted { text, .. } => {
@@ -60,8 +62,10 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
                 has_replied = true;
                 continue;
             }
-            Entry::CheckStarted { command, .. } => {
-                check_command = command;
+            Entry::CheckStarted {
+                command, pipefail, ..
+            } => {
+                check_command = as_run(command, *pipefail);
                 continue;
             }
             Entry::CheckFinished {
@@ -72,7 +76,7 @@ pub(super) fn asked(lines: &[Line], path: &[&Line]) -> Vec<Asked> {
             } => {
                 if has_replied && let Some((_, check)) = running(&mut asked, prompt) {
                     let result =
-                        exit_code.map(|code| CommandResult::new(check_command, code, output));
+                        exit_code.map(|code| CommandResult::new(&check_command, code, output));
                     *check = Some(CheckSaid::new(*status, *exit_code, result));
                 }
                 continue;

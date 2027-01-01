@@ -1,7 +1,9 @@
 //! The runs of the user's check, and whether they still say how the work stands.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use crate::check_command::as_run;
 use crate::command_result::CommandResult;
 use crate::command_walk::walk_command;
 use crate::event::{Entry, Guard, Line, ToolStatus};
@@ -95,6 +97,7 @@ pub(super) fn reported_check(
 
 fn runs(lines: &[Line]) -> Vec<ReportedRun> {
     let mut runs: Vec<ReportedRun> = Vec::new();
+    let mut ran = Cow::default();
     let mut has_worked = false;
     let mut has_replied = false;
     for line in lines {
@@ -102,7 +105,10 @@ fn runs(lines: &[Line]) -> Vec<ReportedRun> {
             Entry::PromptStarted { .. } => has_replied = false,
             Entry::TurnStarted { .. } => has_worked = true,
             Entry::AssistantMessage { .. } => has_replied = true,
-            Entry::CheckStarted { command, .. } => {
+            Entry::CheckStarted {
+                command, pipefail, ..
+            } => {
+                ran = as_run(command, *pipefail);
                 runs.push(ReportedRun {
                     seq: line.seq,
                     command: command.clone(),
@@ -127,8 +133,7 @@ fn runs(lines: &[Line]) -> Vec<ReportedRun> {
             } => {
                 if let Some(run) = runs.last_mut() {
                     run.status = Some(*status);
-                    run.result =
-                        exit_code.map(|code| CommandResult::new(&run.command, code, output));
+                    run.result = exit_code.map(|code| CommandResult::new(&ran, code, output));
                     run.duration_ms = *duration_ms;
                 }
             }

@@ -9,6 +9,7 @@ mod inspecting;
 mod naming_files;
 mod pages;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::ops::{ControlFlow, Range};
@@ -25,6 +26,7 @@ use halter_core::attached_files::{
 use halter_core::boundary::Boundary;
 use halter_core::brew::BREW_INSTALL;
 use halter_core::changed_profile::{ChangedProfile, profile_now};
+use halter_core::check_command::as_run;
 use halter_core::check_said::CheckSaid;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -745,6 +747,8 @@ pub(crate) struct State {
     changed_model: Option<ModelFacts>,
     /// What the last run of the check said of the work, until the next prompt or run.
     pub(crate) check_said: Option<CheckSaid>,
+    /// Whether the last run of the check has bash's `pipefail`.
+    check_has_pipefail: bool,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -1040,6 +1044,7 @@ impl State {
             seen_cache_time: None,
             changed_model: None,
             check_said: None,
+            check_has_pipefail: false,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -1759,7 +1764,10 @@ impl State {
             | Entry::PartTitled { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. } => {}
-            Entry::CheckStarted { command, .. } => {
+            Entry::CheckStarted {
+                command, pipefail, ..
+            } => {
+                self.check_has_pipefail = *pipefail;
                 self.start_check(line.seq, line.ts, command);
             }
             Entry::CheckFinished { .. } => self.check_ended(&line.entry),
@@ -2205,6 +2213,7 @@ impl State {
     /// its command went, or none when it ran none to its end.
     fn end_step(&mut self, call_id: &str, mut ended: StepEnd) -> Option<CommandResult> {
         let running_edit = self.running_edit.take();
+        let pipefail = self.check_has_pipefail;
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
         let running = self.items.iter().rposition(|item| match item {
@@ -2226,13 +2235,15 @@ impl State {
                 let is_completed = ended.status == ToolStatus::Completed;
                 // Only a command has an exit code, and the check is one.
                 let ran = match *mark {
-                    marks::COMMAND => Some(command.as_str()),
-                    marks::CHECK => command.strip_prefix(CHECK_START),
+                    marks::COMMAND => Some(Cow::Borrowed(command.as_str())),
+                    marks::CHECK => command
+                        .strip_prefix(CHECK_START)
+                        .map(|check| as_run(check, pipefail)),
                     _ => None,
                 };
                 if let Some(ran) = ran {
                     let code = ended.exit_code.filter(|_| is_completed);
-                    ended.result = code.map(|code| CommandResult::new(ran, code, &ended.output));
+                    ended.result = code.map(|code| CommandResult::new(&ran, code, &ended.output));
                     let verdict = ended.result.map(|result| result.verdict);
                     ended.passed = verdict == Some(CommandVerdict::Passed);
                 } else {
@@ -7505,14 +7516,25 @@ mod tests {
 
     #[test]
     fn a_check_whose_tests_failed_behind_a_pipe_does_not_say_that_it_passed() {
-        for (command, output, said) in [
-            ("pytest | tail", "1 failed in 0.1s", CheckSaid::Failed),
-            ("pytest | tail", "1 passed in 0.1s", CheckSaid::Passed),
-            ("make | tail", "", CheckSaid::NotKnown),
-            ("cat log | head", "", CheckSaid::Passed),
+        for (command, pipefail, output, said) in [
+            (
+                "pytest | tail",
+                false,
+                "1 failed in 0.1s",
+                CheckSaid::Failed,
+            ),
+            (
+                "pytest | tail",
+                false,
+                "1 passed in 0.1s",
+                CheckSaid::Passed,
+            ),
+            ("make | tail", false, "", CheckSaid::NotKnown),
+            ("make | tail", true, "", CheckSaid::Passed),
+            ("cat log | head", false, "", CheckSaid::Passed),
         ] {
             let mut state = working();
-            let started = serde_json::json!({"command": command});
+            let started = serde_json::json!({"command": command, "pipefail": pipefail});
             state.take_event(line(3, "00:02.000", "check_started", started));
             let ended = serde_json::json!({
                 "status": "completed", "output": output, "exit_code": 0, "duration_ms": 2000,
