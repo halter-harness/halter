@@ -122,6 +122,11 @@ impl Items {
         self.turned.detail_of(heading, view)
     }
 
+    /// Whether what `heading` stands over is open in this `view`.
+    pub(crate) fn detail_of(&self, heading: Heading, view: View) -> Detail {
+        self.turned.detail_of(heading, view)
+    }
+
     /// Opens the part that the item at `index` is closed away in, if it is.
     pub(crate) fn open_part_around(&mut self, index: usize, view: View) {
         if let Some(title) = self.arranged().hidden_under(index, view) {
@@ -312,6 +317,46 @@ impl Items {
             Heading::Step(_) => place.step,
         };
         Some(place.top + below?)
+    }
+
+    /// The rows that open something, from the top down, as far as the conversation is laid out.
+    pub(crate) fn headings(&self) -> impl DoubleEndedIterator<Item = Heading> {
+        self.places.iter().enumerate().flat_map(|(index, place)| {
+            let title = self.starts_a_part(index).then_some(Heading::Part(index));
+            let step = place.step.map(|_| Heading::Step(index));
+            title.into_iter().chain(step)
+        })
+    }
+
+    fn starts_a_part(&self, index: usize) -> bool {
+        let parts = &self.work.parts;
+        let found = parts.binary_search_by_key(&index, |part| part.items.start);
+        found.is_ok()
+    }
+
+    /// `heading` where it still is in sight, else the title it is closed away under, else the last row
+    /// above it that opens something, or the first one. None when nothing opens.
+    pub(crate) fn heading_in_place_of(&self, heading: Heading) -> Option<Heading> {
+        let is_there = match heading {
+            Heading::Part(index) => self.starts_a_part(index),
+            Heading::Step(index) => self.places.get(index)?.step.is_some(),
+        };
+        if is_there {
+            return Some(heading);
+        }
+        let mut headings = self.headings();
+        let above = headings.rfind(|above| above.item() <= heading.item());
+        above.or_else(|| self.headings().next())
+    }
+
+    /// The items that `heading` stands over: those of the whole part under a title.
+    pub(crate) fn under(&self, heading: Heading) -> Range<usize> {
+        let index = heading.item();
+        let parts = self.work.parts.iter();
+        let mut parts = parts.filter(|_| matches!(heading, Heading::Part(_)));
+        parts
+            .find(|part| part.items.start == index)
+            .map_or(index..index + 1, |part| part.items.clone())
     }
 
     /// The last row of the item at `index`, or none before layout. For one that is closed away it is

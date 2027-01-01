@@ -3,8 +3,8 @@
 
    │
    │  ▸ ± src/dates.py                                                                      +1 −1
-   │  ▸ $ python3 -m pytest                                                   ✓ 31 passed in 0.4s ⧉
-   │  ▸ $ ruff check src                                                      ✗ failed after 0.4s ⧉
+   │  ▸ $ python3 -m pytest                                                      31 passed   0.4s ⧉
+   │  ▸ $ ruff check src                                                     ✗ exit code 1   0.4s ⧉
    │      src/report.py:3:8: F401 `os` imported but unused
    │
  ▾ ▪  Ran python3 scripts/report.py 2028 and 1 more                  changes not known    2 steps
@@ -12,13 +12,13 @@
    │
    │  ▸ ! curl https://example.com/years                                                ✗ refused
    │      The user has not allowed example.com.
-   │  ▸ $ python3 scripts/report.py 2028                                       ✓ finished in 1.5s ⧉
+   │  ▸ $ python3 scripts/report.py 2028                                                     1.5s ⧉
    │
    ●  The report counts leap days now.                                                         ⧉
    │
    │  Changed        src/dates.py                                                           +1 −1
    │                 others not known
-   │  Not passed     ruff check src                                     ✗ failed with exit code 1
+   │  Not passed     ruff check src                                                 ✗ exit code 1
    │  Last command   python3 scripts/report.py 2028                                      finished
    │
    ╰─ Done. It took 26s and cost $0.0041.
@@ -27,7 +27,7 @@
    ┃    Type what you want done next, or @ to add a file
    ┃
 
-   ⌃O show more   fn↑ fn↓ scroll   ? all keys    context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
+   return send   tab open   ⌃O detail            context ━━━━━━━━ <0.1%   cache 0%   cost $0.0164
 --- fills
 
 

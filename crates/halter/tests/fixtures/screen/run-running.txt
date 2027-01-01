@@ -6,7 +6,7 @@
    ┃
    │
  ▸ ◐  Changed dates.py                                                           +1 −1    3 steps
-   │  ▸ $ python3 -m pytest tests/test_dates.py                               ✗ failed after 0.8s ⧉
+   │  ▸ $ python3 -m pytest tests/test_dates.py                              ✗ exit code 1   0.8s ⧉
    │      AssertionError: assert '2026-02-30' is None
    │  ▸ $ python3 -m pytest tests/test_dates.py                                    running for 3s ⧉
 
@@ -35,7 +35,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   esc esc stop   return add a message             context ━━━━━━━━ 2%   cache 96%   cost $0.0123
+   esc esc stop   tab open   ⌃O detail             context ━━━━━━━━ 2%   cache 96%   cost $0.0123
 --- fills
 
 

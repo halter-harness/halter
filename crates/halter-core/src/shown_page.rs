@@ -25,9 +25,11 @@ pub struct ShownPage {
 pub enum PageOpening {
     /// Halter opened it in the user's browser.
     Opened,
+    /// It is open in the user's browser already, and changes there to this version.
+    Changed,
     /// It opens when the user presses a key.
     OnKey,
-    /// Its browser didn't start.
+    /// The browser didn't start, or never came for the page.
     Failed,
     /// Halter runs where the user has no browser, as over SSH.
     NoBrowser,

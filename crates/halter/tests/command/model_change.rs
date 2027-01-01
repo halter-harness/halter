@@ -15,10 +15,10 @@ use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{Last, OnTerminal, RETURN_PAUSE, wait_for_the_prompts_end};
 
-const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
+pub(crate) const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
 
 /// Makes `example-model-2` the model of new sessions, with a key of its own and `prices`.
-fn save_another_model(scratch: &Scratch, prices: bool) {
+pub(crate) fn save_another_model(scratch: &Scratch, prices: bool) {
     let path = own_profile(scratch);
     let profile = fs::read_to_string(&path).unwrap();
     let mut other = profile
@@ -50,7 +50,7 @@ fn keep_a_price_list(scratch: &Scratch) {
 }
 
 /// Keeps the conversation when the page asks, and waits for the change from one model to another.
-fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
+pub(crate) fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
     halter.written.wait_for_a_row("Keep the conversation");
     // An answer that comes too soon doesn't count, so it is pressed until it does.
     let changed = format!("You switched from {before} to {after}.");
@@ -235,7 +235,9 @@ fn allow_mode_goes_on_with_another_model_which_the_user_hears_is_the_reviewer_to
         });
     // The record tells of the end before the screen does, and the key that ends Halter is not taken
     // until then. The reviewer's question draws the first prompt's end a second time, so this waits
-    // for the writing area instead.
+    // for the writing area instead. What was read of the screen may still end before the second
+    // prompt, with the same words in the writing area, so the refused command has to show first.
+    halter.written.wait_for_a_row("refused");
     halter
         .written
         .wait_for_a_row("Type what you want done next");

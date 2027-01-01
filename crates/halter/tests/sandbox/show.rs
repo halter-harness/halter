@@ -191,7 +191,7 @@ async fn the_model_is_told_whether_the_page_opened_and_what_it_leaves_out() {
         (PageOpening::OnKey, "The user opens it with ctrl+s."),
         (
             PageOpening::Failed,
-            "The browser didn't start. The user can try again with ctrl+s.",
+            "The browser didn't open it. The user can try again with ctrl+s.",
         ),
         (
             PageOpening::NoBrowser,

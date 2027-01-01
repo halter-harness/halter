@@ -5,7 +5,7 @@ use halter_core::command_result::{CommandResult, CommandVerdict};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use crate::command_words::result_words;
+use crate::command_words::{failure_words, result_words};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width};
 use crate::ui::part_title::{WIDE_FROM, line_counts, one_row};
 use crate::ui::step_lines::{cut, cut_front};
@@ -154,8 +154,8 @@ impl Rows<'_> {
             Some(CommandVerdict::Passed | CommandVerdict::Ended) => ("", self.theme.quiet),
         };
         let words = match &ran.result {
-            Some(result) if result.tests.is_some() || !self.is_narrow() => result_words(result),
             Some(result) if result.verdict != CommandVerdict::Failed => result_words(result),
+            Some(result) if result.tests.is_some() || !self.is_narrow() => failure_words(result),
             Some(_) | None => "failed".to_owned(),
         };
         let command = one_row(&ran.command);
@@ -265,7 +265,7 @@ mod tests {
             [
                 "Changed        src/a.py                      +39 −7",
                 "               logo.png",
-                "Not passed     ruff check src  ✗ failed with exit …",
+                "Not passed     ruff check src         ✗ exit code 1",
                 "Last command   pytest -q                  22 passed",
             ]
         );

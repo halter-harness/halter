@@ -1292,6 +1292,9 @@ dependencies = [
  "halter-models",
  "halter-pages",
  "halter-reader",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ignore",
  "jiff 1.1.1",
  "nix",
@@ -1352,6 +1355,7 @@ dependencies = [
  "jiff 1.1.1",
  "percent-encoding",
  "pulldown-cmark",
+ "sha2",
  "syntect",
  "thiserror 2.0.21",
  "url",
@@ -1557,6 +1561,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1579,6 +1589,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
