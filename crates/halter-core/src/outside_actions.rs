@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
+use crate::brew::install_as_a_server_call;
 use crate::event::{CalledServer, Entry, Line, SessionChange, ToolStatus};
 use crate::extensions::OfferedServer;
 use crate::job_ending::JobEnding;
@@ -42,6 +43,12 @@ pub(crate) struct OutsideReach {
     pub(crate) own_folders: Vec<String>,
     /// Whether Halter's proxy counted the hosts that every command reached.
     pub(crate) network_known: bool,
+}
+
+/// What a call to the tool `name` with `input` did if it is a step that Halter itself takes outside, in
+/// the form of a call to a server.
+fn own_step_outside(name: &str, input: &serde_json::Value) -> Option<CalledServer> {
+    push_as_a_server_call(name, input).or_else(|| install_as_a_server_call(name, input))
 }
 
 /// What the session of `lines` did after the line `target`.
@@ -109,8 +116,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
-                if let Some(push) = push_as_a_server_call(name, input) {
-                    calling = Some((call_id, sent(line.seq, &push, allowed_when_asked)));
+                if let Some(own) = own_step_outside(name, input) {
+                    calling = Some((call_id, sent(line.seq, &own, allowed_when_asked)));
                 }
             }
             Entry::ToolCallFinished {
@@ -1222,14 +1229,22 @@ mod tests {
     }
 
     #[test]
-    fn a_push_is_named_with_its_branch_unless_it_was_never_sent() {
-        let pushed = |status: &str, took: Option<u64>| {
-            let mut call = started("c1", &json!({"branch": "fix"}));
-            call["name"] = json!("push");
+    fn a_push_and_an_install_are_named_unless_they_never_began() {
+        let called = |name: &str, input: Value, status: &str, took: Option<u64>| {
+            let mut call = started("c1", &input);
+            call["name"] = json!(name);
             let mut end = finished("c1", status, &[]);
             end["duration_ms"] = json!(took);
             reach(vec![call, end]).outside_calls
         };
+        let pushed = |status, took| called("push", json!({"branch": "fix"}), status, took);
+        let installed = called(
+            "brew_install",
+            json!({"formula": "jq"}),
+            "completed",
+            Some(5),
+        );
+        assert_eq!(installed[0].server.tool, "install of jq");
         let [call] = &pushed("completed", Some(5))[..] else {
             panic!("one push was made");
         };

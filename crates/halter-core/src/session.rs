@@ -820,7 +820,10 @@ pub(crate) fn hidden_keys<M>(
     let reviewer = review.map(|review| &review.reviewer.profile);
     let helpers = added_tools.iter().filter_map(|tool| match &tool.runner {
         ToolRunner::Helper(helper) => Some(&helper.profile),
-        ToolRunner::Tool(_) | ToolRunner::Report(_) | ToolRunner::Push(_) => None,
+        ToolRunner::Tool(_)
+        | ToolRunner::Report(_)
+        | ToolRunner::Push(_)
+        | ToolRunner::Install(_) => None,
     });
     let others = reviewer.into_iter().chain(helpers);
     session_keys
@@ -1125,7 +1128,8 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     };
     let given_sandbox = parts
         .sandbox
-        .map(|sandbox| sandbox.beside_checkpoints(&parts.checkpoints));
+        .map(|sandbox| sandbox.beside_checkpoints(&parts.checkpoints))
+        .map(|sandbox| sandbox.beside_programs(installers(&parts.added_tools)));
     let checkpoints = SessionCheckpoints::start(
         parts.checkpoints,
         parts.id.clone(),
@@ -4963,6 +4967,17 @@ fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String
         addresses: Vec::new(),
         pictures: Vec::new(),
     }
+}
+
+/// The folders of the programs that install others for `tools`.
+fn installers(tools: &[AddedTool]) -> impl Iterator<Item = PathBuf> {
+    tools.iter().flat_map(|tool| match &tool.runner {
+        ToolRunner::Install(installer) => installer.folders().to_vec(),
+        ToolRunner::Tool(_)
+        | ToolRunner::Helper(_)
+        | ToolRunner::Report(_)
+        | ToolRunner::Push(_) => Vec::new(),
+    })
 }
 
 /// The result line of a call that never ran a tool.

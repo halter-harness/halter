@@ -4,6 +4,7 @@
 
 mod attacks;
 mod both;
+mod brew;
 mod copy_out;
 mod cut_off_rewind;
 mod edits;
@@ -50,4 +51,5 @@ mod show;
 mod side_by_side;
 mod store;
 mod support;
+mod thin_wall;
 mod view;
