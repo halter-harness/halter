@@ -12,6 +12,7 @@ mod clipboard_picture;
 mod closing_page;
 mod code_colours;
 mod columns;
+mod copy_question;
 mod credential_question;
 mod cut_off_bar;
 mod desktop_opener;
