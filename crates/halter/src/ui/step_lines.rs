@@ -3,7 +3,7 @@
 
 use halter_core::command_result::{CommandResult, CommandVerdict};
 use halter_core::receipt::{Receipt, RewindKind};
-use halter_core::shown_page::{PageOpening, ShownPage};
+use halter_core::shown_page::{PageKind, PageOpening, ShownPage};
 use jiff::Timestamp;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -79,7 +79,7 @@ fn asked_lines(row: &Line<'_>, asked: &str, width: usize, theme: &Theme) -> Vec<
 }
 
 /// Adds `more` to `lines`, with an empty row between them.
-fn add_below(lines: &mut Vec<Line<'static>>, more: Vec<Line<'static>>, theme: &Theme) {
+pub(crate) fn add_below(lines: &mut Vec<Line<'static>>, more: Vec<Line<'static>>, theme: &Theme) {
     if !lines.is_empty() && !more.is_empty() {
         lines.push(rail_row(theme));
     }
@@ -99,10 +99,11 @@ pub(crate) fn live_rows(
 }
 
 /// A step that showed the user `page`: its title, which version it is at the right edge, and where it
-/// is open. An open one has the call and its result beneath them, as `told` has the two. The `key`
-/// opens the page, when it is the newest.
+/// is open. An app that came after text from `outside` says so, since that text can have had a hand in
+/// it. An open one has the call and its result beneath them, as `told` has the two. The `key` opens
+/// the page, when it is the newest.
 pub(crate) fn page_lines(
-    page: &ShownPage,
+    (page, outside): (&ShownPage, Option<&str>),
     told: (&str, &str),
     (detail, key): (Detail, Option<&str>),
     width: usize,
@@ -119,14 +120,25 @@ pub(crate) fn page_lines(
         vec![Span::styled(version, Style::new().fg(theme.faint))],
         width,
     );
-    let state = wrap(&page_state(page.opening, key), room).into_iter();
-    let state = state.map(|words| {
-        rail_spans(
-            vec![Span::styled(words, Style::new().fg(theme.quiet))],
-            theme,
+    let state = match page.kind {
+        PageKind::Document => page_state(page.opening, key),
+        PageKind::App => app_state(page.opening, key),
+    };
+    let warning = outside.map(|source| {
+        format!(
+            "This session has read {}. Text from outside can steer the model, and an app can send \
+             what is on it to another computer. /pages shows its file.",
+            in_one_row(source)
         )
     });
-    let mut lines: Vec<Line<'static>> = [heading].into_iter().chain(state).collect();
+    let mut lines = vec![heading];
+    let warning = warning.map(|words| (words, theme.amber));
+    for (words, colour) in std::iter::once((state, theme.quiet)).chain(warning) {
+        lines.extend(wrap(&words, room).into_iter().map(|row| {
+            let row = Span::styled(row, Style::new().fg(colour));
+            rail_spans(vec![row], theme)
+        }));
+    }
     if detail == Detail::Open {
         lines.extend(detail_lines(told.0, theme.quiet, width, theme));
         lines.extend(detail_lines(told.1, theme.quiet, width, theme));
@@ -144,9 +156,9 @@ fn page_state(opening: PageOpening, key: Option<&str>) -> String {
         ),
         PageOpening::OnKey => ("It didn't open by itself.", "opens it in your browser."),
         PageOpening::Failed => ("Your browser didn't open it.", "tries again."),
-        PageOpening::NoBrowser => {
-            return "Halter can't open a browser here. /pages has an address for yours.".to_owned();
-        }
+        // Only an app waits for a click.
+        PageOpening::OnClick => ("A newer version waits in your browser.", "opens it."),
+        PageOpening::NoBrowser => return NO_BROWSER.to_owned(),
     };
     match (opening, key) {
         (PageOpening::OnKey | PageOpening::Failed, None) => format!("{state} /pages opens it."),
@@ -156,9 +168,34 @@ fn page_state(opening: PageOpening, key: Option<&str>) -> String {
     }
 }
 
+const NO_BROWSER: &str = "Halter can't open a browser here. /pages has an address for yours.";
+
+const CLICK: &str = "Your browser had an older version open. A click there gets this one.";
+
+/// How the user opens an app, which never opens by itself.
+fn app_state(opening: PageOpening, key: Option<&str>) -> String {
+    match opening {
+        PageOpening::NoBrowser => NO_BROWSER.to_owned(),
+        PageOpening::OnClick => key.map_or_else(
+            || CLICK.to_owned(),
+            |key| format!("{CLICK} {key} opens it too."),
+        ),
+        PageOpening::OnKey | PageOpening::Opened | PageOpening::Changed | PageOpening::Failed => {
+            key.map_or_else(
+                || "An app waits for you. /pages opens it.".to_owned(),
+                |key| format!("An app waits for you. Press {key} to open it."),
+            )
+        }
+    }
+}
+
 /// Which version of what kind `page` is.
-fn page_version(page: &ShownPage) -> String {
-    format!("document, version {}", page.version)
+pub(crate) fn page_version(page: &ShownPage) -> String {
+    let kind = match page.kind {
+        PageKind::Document => "document",
+        PageKind::App => "app",
+    };
+    format!("{kind}, version {}", page.version)
 }
 
 /// What stands below the `row` of an edit that is open: its diff, or why it failed.
@@ -393,7 +430,12 @@ pub(crate) fn command_output<'a>(output: &'a str, mark: &str) -> &'a str {
 }
 
 /// The lines of `text` beside the rail, with the long ones broken to fit.
-fn detail_lines(text: &str, colour: Color, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn detail_lines(
+    text: &str,
+    colour: Color,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let text = plain(text);
     text.lines()
         .flat_map(|line| pieces(line, text_width(width)))
@@ -739,7 +781,7 @@ mod tests {
     use halter_core::event::ToolStatus;
 
     use super::*;
-    use crate::ui::step_row::{command_row, edit_row, not_run_row};
+    use crate::ui::step_row::{KnownOfCommand, command_row, edit_row, not_run_row};
     use crate::ui::theme::DARK;
 
     /// The row of the step `label` that has ended with `end`, or else still runs, and what stands below it
@@ -753,7 +795,15 @@ mod tests {
     ) -> Vec<String> {
         let at = Timestamp::UNIX_EPOCH;
         let now = Unended::Running(at);
-        let row = command_row((mark, label), at, end, now, None, width, &DARK);
+        let row = command_row(
+            (mark, label),
+            at,
+            end,
+            now,
+            KnownOfCommand::default(),
+            width,
+            &DARK,
+        );
         let below = command_lines(&row, command, &Run { mark, live }, end, width, &DARK);
         let rows = [row].into_iter().chain(below);
         rows.map(|row| row.to_string()).collect()
@@ -913,6 +963,7 @@ mod tests {
     fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> StepEnd {
         StepEnd {
             page: None,
+            outside_source: None,
             status,
             exit_code,
             duration_ms: Some(800),
@@ -938,10 +989,67 @@ mod tests {
             page: "report-1a2b3c4d".to_owned(),
             version: 3,
             title: "How the small models did in December".to_owned(),
+            kind: PageKind::Document,
             opening,
         };
         let told = ("show report.md", "What the model was told.");
-        shown_rows(&page_lines(&page, told, (detail, key), width, &DARK))
+        shown_rows(&page_lines(
+            (&page, None),
+            told,
+            (detail, key),
+            width,
+            &DARK,
+        ))
+    }
+
+    /// The same of an app.
+    fn app_rows(opening: PageOpening, outside: Option<&str>, key: Option<&str>) -> Vec<String> {
+        let page = ShownPage {
+            page: "budget-1a2b3c4d".to_owned(),
+            version: 1,
+            title: "Retry budget calculator".to_owned(),
+            kind: PageKind::App,
+            opening,
+        };
+        let told = ("show budget.html", "What the model was told.");
+        let place = (Detail::Closed, key);
+        shown_rows(&page_lines((&page, outside), told, place, 80, &DARK))
+    }
+
+    #[test]
+    fn an_app_waits_for_the_user_and_says_what_can_have_had_a_hand_in_it() {
+        let key = Some("ctrl+s");
+        let rows = app_rows(PageOpening::OnKey, None, key);
+        assert!(rows[0].ends_with("  app, version 1"), "{}", rows[0]);
+        assert_eq!(
+            rows[1..],
+            ["   │  An app waits for you. Press ctrl+s to open it."]
+        );
+        let rows = app_rows(PageOpening::OnKey, None, None);
+        assert_eq!(rows[1..], ["   │  An app waits for you. /pages opens it."]);
+        let click = "Your browser had an older version open. A click there gets this one.";
+        let rows = app_rows(PageOpening::OnClick, None, None);
+        assert_eq!(rows[1..], [format!("   │  {click}")]);
+        let rows = app_rows(PageOpening::OnClick, None, key);
+        assert_eq!(rows[1], format!("   │  {click}"));
+        assert_eq!(rows[2..], ["   │  ctrl+s opens it too."]);
+        let rows = app_rows(PageOpening::NoBrowser, None, key);
+        assert_eq!(
+            rows[1..],
+            ["   │  Halter can't open a browser here. /pages has an address for yours."]
+        );
+
+        let rows = app_rows(PageOpening::OnKey, Some("a\u{1b}[2J\u{202e}\nb.pdf"), key);
+        assert_eq!(
+            rows[1],
+            "   │  An app waits for you. Press ctrl+s to open it."
+        );
+        let warning = rows[2..].concat();
+        assert!(warning.contains("has read "), "{warning}");
+        assert!(warning.contains("b.pdf."), "{warning}");
+        for hidden in ['\u{1b}', '\u{202e}'] {
+            assert!(!warning.contains(hidden), "{warning}");
+        }
     }
 
     #[test]
@@ -1003,9 +1111,10 @@ mod tests {
             page: "report-1a2b3c4d".to_owned(),
             version: 1,
             title: "Costs \u{202e}rebmeceD".to_owned(),
+            kind: PageKind::Document,
             opening: PageOpening::Opened,
         };
-        let rows = page_lines(&page, ("", ""), (Detail::Closed, None), 80, &DARK);
+        let rows = page_lines((&page, None), ("", ""), (Detail::Closed, None), 80, &DARK);
         let row = rows[0].to_string();
         assert!(row.contains(r"Costs \u{202e}rebmeceD"), "{row}");
     }
@@ -1186,7 +1295,15 @@ mod tests {
         let called = (marks::TOOL, "Wait for job 17");
         let at = Timestamp::UNIX_EPOCH;
 
-        let row = command_row(called, at, Some(&end), Unended::CutOff, None, 40, &DARK);
+        let row = command_row(
+            called,
+            at,
+            Some(&end),
+            Unended::CutOff,
+            KnownOfCommand::default(),
+            40,
+            &DARK,
+        );
 
         let tells =
             |span: &Span| span.style.fg == Some(DARK.red) && span.content.contains("SIGKILL");
@@ -1252,7 +1369,15 @@ mod tests {
         end.result = Some(result);
         end.passed = result.verdict == CommandVerdict::Passed;
         let (at, called) = (Timestamp::UNIX_EPOCH, (marks::COMMAND, command));
-        let row = command_row(called, at, Some(&end), Unended::CutOff, None, 120, &DARK);
+        let row = command_row(
+            called,
+            at,
+            Some(&end),
+            Unended::CutOff,
+            KnownOfCommand::default(),
+            120,
+            &DARK,
+        );
         let words = row.spans[5..].iter().map(|span| span.content.as_ref());
         (words.collect(), row.spans[5].style.fg.unwrap())
     }

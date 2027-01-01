@@ -9,7 +9,8 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::page_comments::{PageComment, PageComments};
 use halter_core::page_store::{NotKept, PageStore};
-use halter_pages::{ServedPage, served_page, way_in};
+use halter_core::shown_page::PageKind;
+use halter_pages::{ServedPage, app_in_its_frame, served_app, served_page, way_in};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes};
 use hyper::header::{
@@ -20,8 +21,8 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::ui::page_server::SentComments;
 use crate::ui::page_server::guests::{Guests, TabState};
+use crate::ui::page_server::{Destination, SentComments};
 
 /// The most bytes of what a tab says of itself.
 const MOST_NEWS: usize = 1024;
@@ -130,13 +131,13 @@ impl<C: Clock> Pages<C> {
         }
     }
 
-    pub(super) fn address_of(&self, page: &str) -> String {
-        let code = self.guests().invite(page, self.clock.awake());
+    pub(super) fn address_of(&self, to: &Destination) -> String {
+        let code = self.guests().invite(to, self.clock.awake());
         self.way_in(&code)
     }
 
-    pub(super) async fn file_to_reach(&self, page: &str) -> Result<Option<PathBuf>, NotKept> {
-        let address = self.address_of(page);
+    pub(super) async fn file_to_reach(&self, to: &Destination) -> Result<Option<PathBuf>, NotKept> {
+        let (page, address) = (to.page(), self.address_of(to));
         let made = self.store.file_to_reach(page, &address, &self.clock).await;
         if !matches!(made, Ok(Some(_))) {
             self.guests().expect_nobody(page);
@@ -161,7 +162,25 @@ impl<C: Clock> Pages<C> {
                 self.let_in(code).await
             }
             (&Method::GET, ["page", page]) if self.may_read(headers, "document") => {
-                self.page(page).await
+                self.document(page).await
+            }
+            // A page of another server on this machine gets the cookie along, and can send its tab
+            // here. The user didn't ask for the app then.
+            (&Method::GET, ["page", page, version])
+                if self.may_read(headers, "document")
+                    && ["same-origin", "none"]
+                        .iter()
+                        .any(|from| says(headers, &FETCH_SITE, from)) =>
+            {
+                self.app_page(page, version).await
+            }
+            // Only a page of Halter's own has such a frame, and the app in one that asks for another
+            // comes from no site.
+            (&Method::GET, ["app", page, version])
+                if self.may_read(headers, "iframe")
+                    && says(headers, &FETCH_SITE, "same-origin") =>
+            {
+                self.app(page, version).await
             }
             (&Method::GET, ["page", page, "newest", tab, said, state])
                 if self.may_read(headers, "empty") && says(headers, &FETCH_SITE, "same-origin") =>
@@ -183,8 +202,8 @@ impl<C: Clock> Pages<C> {
     async fn let_in(&self, code: &str) -> Option<Answer> {
         let (page, answer) = {
             let mut guests = self.guests();
-            let page = guests.let_in(code, self.clock.awake())?;
-            let mut answer = html(way_in(guests.tab_secret(), &format!("/page/{page}")));
+            let Destination { page, path } = guests.let_in(code, self.clock.awake())?;
+            let mut answer = html(way_in(guests.tab_secret(), &path));
             let cookie = format!(
                 "{}={}; HttpOnly; SameSite=Strict; Path=/",
                 self.cookie_name(),
@@ -203,17 +222,49 @@ impl<C: Clock> Pages<C> {
         Some(answer)
     }
 
-    /// The newest version of `page`, or none when the store has none or can't be read.
-    async fn page(&self, page: &str) -> Option<Answer> {
+    /// The newest version of `page`, or none when the store has no such document.
+    async fn document(&self, page: &str) -> Option<Answer> {
         let name = page.to_owned();
         let read = move |store: &PageStore| {
             let Some(version) = store.newest(&name)? else {
                 return Ok(None);
             };
+            if store.kind(&name, version)? != PageKind::Document {
+                return Ok(None);
+            }
             let title = store.title(&name, version)?;
             let content = store.content(&name, version)?;
             Ok(content.map(|content| served_page(&name, version, &title, &content)))
         };
+        self.served(read).await
+    }
+
+    /// The page around `version` of `page`, or none when the store has no such app.
+    async fn app_page(&self, page: &str, version: &str) -> Option<Answer> {
+        let (name, version) = (page.to_owned(), version.parse().ok()?);
+        let read = move |store: &PageStore| {
+            let content = app_content(store, &name, version)?;
+            let title = store.title(&name, version)?;
+            Ok(content.map(|_| served_app(&name, version, &title)))
+        };
+        self.served(read).await
+    }
+
+    /// What runs in the frame of `version` of `page`, or none when the store has no such app.
+    async fn app(&self, page: &str, version: &str) -> Option<Answer> {
+        let (name, version) = (page.to_owned(), version.parse().ok()?);
+        let read = move |store: &PageStore| {
+            let content = app_content(store, &name, version)?;
+            Ok(content.map(|content| app_in_its_frame(&content)))
+        };
+        self.served(read).await
+    }
+
+    /// The answer with what `read` finds in the store.
+    async fn served(
+        &self,
+        read: impl FnOnce(&PageStore) -> io::Result<Option<ServedPage>> + Send + 'static,
+    ) -> Option<Answer> {
         match self.read(read).await {
             Ok(page) => page.map(html),
             Err(error) => Some(failed(&error)),
@@ -370,6 +421,15 @@ where
 {
     let body = Limited::new(body, most).collect().await.ok()?;
     serde_json::from_slice(&body.to_bytes()).ok()
+}
+
+/// The HTML of `version` of `page` when that is an app, and it is there.
+fn app_content(store: &PageStore, page: &str, version: u32) -> io::Result<Option<String>> {
+    let Some(content) = store.content(page, version)? else {
+        return Ok(None);
+    };
+    let is_app = store.kind(page, version)? == PageKind::App;
+    Ok(is_app.then_some(content))
 }
 
 /// Whether the one header `name` is `wanted`.

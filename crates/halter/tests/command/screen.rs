@@ -1134,6 +1134,9 @@ fn a_title_tells_what_a_command_changed_as_the_snapshots_around_it_show() {
     let mut again = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
     again.written.wait_for_a_row("Changed made.txt");
     again.written.wait_for_a_row("+2 −0");
+    // So does the command, once its title is open.
+    again.press("\u{f}");
+    again.written.wait_for_a_row("changed made.txt +2 −0");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

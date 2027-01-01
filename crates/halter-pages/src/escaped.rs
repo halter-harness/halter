@@ -1,4 +1,4 @@
-//! Writes text so that a browser reads none of it as HTML.
+//! Writes text so that a browser reads none of it as HTML, and reads such text back.
 
 /// `text` as it stands in HTML, between tags and in an attribute in double quotes, without the
 /// characters that turn the text around.
@@ -15,6 +15,26 @@ pub(crate) fn escaped(text: &str) -> String {
         }
     }
     html
+}
+
+/// `html` with each of the usual escapes as the character that it stands for.
+pub(crate) fn without_escapes(html: &str) -> String {
+    let escapes = [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+        ("&nbsp;", " "),
+        ("&ndash;", "\u{2013}"),
+        ("&mdash;", "\u{2014}"),
+        // Last, since what it leaves is no escape.
+        ("&amp;", "&"),
+    ];
+    let text = html.to_owned();
+    escapes.iter().fold(text, |text, (escape, character)| {
+        text.replace(escape, character)
+    })
 }
 
 /// Whether `character` starts or ends a stretch of text with a direction of its own. Enough of them

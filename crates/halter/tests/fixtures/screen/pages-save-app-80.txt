@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Save a copy of Retry budget calculator
+
+      ~/budget.html▏
+
+      Version 1 goes to /home/maya/budget.html as one HTML file, which works
+      without Halter.
+      The copy can send what is on it to another computer, as any app can.
+      Whoever opens it should know that.
+
+
+
+
+
+
+
+
+
+      return   save it
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

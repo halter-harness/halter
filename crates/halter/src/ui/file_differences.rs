@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 
 use crate::meter_line::grouped;
 use crate::ui::checkpoint_words::size;
-use crate::ui::edit_diff::whole_file_diff;
+use crate::ui::edit_diff::{EditDiff, whole_file_diff};
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::rewind_receipt::BROUGHT_BACK;
 use crate::ui::step_lines::diff_lines;
@@ -94,6 +94,53 @@ pub(crate) fn lines_changed(files: &[FileDifference]) -> Option<LinesChanged> {
     })
 }
 
+/// What changed in one file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FileChange {
+    /// What there is to say besides the lines of its text, each in a row of its own.
+    pub(crate) notes: Vec<String>,
+    /// The change of its text, where both sides are text and differ.
+    pub(crate) diff: Option<EditDiff>,
+}
+
+/// What changed in a file that goes from `before` to `after`.
+pub(crate) fn file_change(
+    (before, after): (Option<&HeldFile>, Option<&HeldFile>),
+    sides: &Sides,
+) -> FileChange {
+    let mut change = FileChange::default();
+    if let (Some(HeldFile::File { mode: old, .. }), Some(HeldFile::File { mode: new, .. })) =
+        (before, after)
+        && old != new
+    {
+        change.notes.push(format!(
+            "permissions {:o} {}, {:o} {}",
+            old & 0o7777,
+            sides.before,
+            new & 0o7777,
+            sides.after
+        ));
+    }
+    match (text_of(before), text_of(after)) {
+        (Some(old), Some(new)) if old == new => {
+            if old.is_empty() {
+                change.notes.push("an empty file".to_owned());
+            } else if change.notes.is_empty() {
+                let hidden = "only a credential that is hidden here changes";
+                change.notes.push(hidden.to_owned());
+            }
+        }
+        (Some(old), Some(new)) => change.diff = Some(whole_file_diff(old, new)),
+        _ => {
+            for (when, held) in [(sides.before, before), (sides.after, after)] {
+                let held = held.map_or("nothing".to_owned(), about);
+                change.notes.push(format!("{when}: {held}"));
+            }
+        }
+    }
+    change
+}
+
 /// The rows for the change of one file.
 pub(crate) struct ChangeRows {
     pub(crate) lines: Vec<Line<'static>>,
@@ -109,43 +156,15 @@ pub(crate) fn change_rows(
     theme: &Theme,
 ) -> ChangeRows {
     let quiet = Style::new().fg(theme.quiet);
-    let mut lines = Vec::new();
-    let mut counted = None;
-    if let (Some(HeldFile::File { mode: old, .. }), Some(HeldFile::File { mode: new, .. })) =
-        (before, after)
-        && old != new
-    {
-        let modes = format!(
-            "permissions {:o} {}, {:o} {}",
-            old & 0o7777,
-            sides.before,
-            new & 0o7777,
-            sides.after
-        );
-        lines.extend(said(&modes, width, quiet));
+    let change = file_change((before, after), sides);
+    let notes = change.notes.iter();
+    let mut lines: Vec<_> = notes.flat_map(|note| said(note, width, quiet)).collect();
+    let diff = change.diff.as_ref();
+    lines.extend(diff.map_or_else(Vec::new, |diff| diff_lines(diff, width, theme)));
+    ChangeRows {
+        lines,
+        counted: diff.map(|diff| (diff.added, diff.removed)),
     }
-    match (text_of(before), text_of(after)) {
-        (Some(old), Some(new)) if old == new => {
-            if old.is_empty() {
-                lines.extend(said("an empty file", width, quiet));
-            } else if lines.is_empty() {
-                let hidden = "only a credential that is hidden here changes";
-                lines.extend(said(hidden, width, quiet));
-            }
-        }
-        (Some(old), Some(new)) => {
-            let diff = whole_file_diff(old, new);
-            lines.extend(diff_lines(&diff, width, theme));
-            counted = Some((diff.added, diff.removed));
-        }
-        _ => {
-            for (when, held) in [(sides.before, before), (sides.after, after)] {
-                let held = held.map_or("nothing".to_owned(), about);
-                lines.extend(said(&format!("{when}: {held}"), width, quiet));
-            }
-        }
-    }
-    ChangeRows { lines, counted }
 }
 
 /// `path` with no line break in it, which could pass for a row of Halter's own.
@@ -154,7 +173,7 @@ pub(crate) fn one_row(path: &str) -> String {
 }
 
 /// The text to compare, where no file counts as an empty one. None when there is no text.
-fn text_of(held: Option<&HeldFile>) -> Option<&str> {
+pub(crate) fn text_of(held: Option<&HeldFile>) -> Option<&str> {
     match held {
         None => Some(""),
         Some(HeldFile::File {

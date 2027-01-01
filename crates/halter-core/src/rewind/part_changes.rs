@@ -1,4 +1,4 @@
-//! Reads which files one part of the work changed, and how many lines of each.
+//! Reads which files one part of the work changed, how many lines of each, and what they held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -61,6 +61,16 @@ pub struct ChangedLines {
     pub removed: usize,
 }
 
+/// The files that a part of the work changed, with what they held before and after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartDifferences {
+    /// Which they are.
+    pub changes: PartChanges,
+    /// What those held that the store can tell of, sorted by path. `then` is before the part and `now`
+    /// after it.
+    pub held: Vec<FileDifference>,
+}
+
 /// What the part of the work with these `snapshots` changed. None when the process has no checkpoint
 /// store, or the store no longer has one of them.
 ///
@@ -73,18 +83,50 @@ pub async fn part_changes(
     clock: &impl Clock,
 ) -> Result<Option<PartChanges>, CheckpointFailure> {
     let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
-    masked_changes(snapshots, checkpoints.jobs(), &mask, clock)
+    // Only the number of lines leaves here, so nothing in them has to be hidden.
+    let masks = Masks {
+        paths: &mask,
+        texts: &Mask::default(),
+    };
+    masked_differences(snapshots, checkpoints.jobs(), masks, clock)
+        .await
+        .map(|read| read.map(|read| read.changes))
+        .map_err(|failure| masked_failure(failure, &mask))
+}
+
+/// The same as [`part_changes`], with what the files held. A credential is hidden in that too.
+pub async fn part_differences(
+    snapshots: &PartSnapshots,
+    checkpoints: &CheckpointSetup,
+    sandbox: Option<&SessionSandbox>,
+    clock: &impl Clock,
+) -> Result<Option<PartDifferences>, CheckpointFailure> {
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
+    let masks = Masks {
+        paths: &mask,
+        texts: &mask,
+    };
+    masked_differences(snapshots, checkpoints.jobs(), masks, clock)
         .await
         .map_err(|failure| masked_failure(failure, &mask))
 }
 
-async fn masked_changes(
+/// What hides the credentials.
+#[derive(Clone, Copy)]
+struct Masks<'a> {
+    /// Those in the paths of the files.
+    paths: &'a Mask,
+    /// Those in what the files hold.
+    texts: &'a Mask,
+}
+
+async fn masked_differences(
     snapshots: &PartSnapshots,
     jobs: Option<&StoreJobs>,
-    mask: &Mask,
+    masks: Masks<'_>,
     clock: &impl Clock,
-) -> Result<Option<PartChanges>, CheckpointFailure> {
-    let mut changes = PartChanges::default();
+) -> Result<Option<PartDifferences>, CheckpointFailure> {
+    let mut read = PartDifferences::default();
     let needs_the_store = snapshots.has_other_steps || !snapshots.around_steps.is_empty();
     let mut unseen: BTreeSet<String> = BTreeSet::new();
     if let Some(ends) = snapshots.ends.as_ref().filter(|_| needs_the_store) {
@@ -95,22 +137,23 @@ async fn masked_changes(
             return Ok(None);
         };
         let edited = compared.edited(&snapshots.edits);
-        changes = changes_between(&compared, &edited.seen, jobs, clock).await?;
-        changes.may_be_more |= compared.leaves_out_more && snapshots.has_other_steps;
+        read = differences_between(&compared, &edited.seen, jobs, masks.texts, clock).await?;
+        read.changes.may_be_more |= compared.leaves_out_more && snapshots.has_other_steps;
         unseen = edited.unseen;
     } else {
         unseen.extend(snapshots.edits.iter().map(|edit| edit.path.clone()));
     }
+    let changes = &mut read.changes;
     let listed: BTreeSet<_> = changes.files.iter().map(|file| file.path.clone()).collect();
     let unseen = unseen.into_iter().filter(|path| !listed.contains(path));
     changes
         .files
         .extend(unseen.map(|path| ChangedFile { path, lines: None }));
     for file in &mut changes.files {
-        file.path = mask.text(&file.path);
+        file.path = masks.paths.text(&file.path);
     }
     changes.files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Some(changes))
+    Ok(Some(read))
 }
 
 /// What differs between the ends of a part, and what its steps changed.
@@ -234,13 +277,15 @@ async fn compared(
     Ok(Some(compared))
 }
 
-/// The changes that `compared` shows. Those in ignored files count only for the `edited` ones.
-async fn changes_between(
+/// The changes that `compared` shows, with what `mask` knows hidden in what the files held. Those in
+/// ignored files count only for the `edited` ones.
+async fn differences_between(
     compared: &Compared,
     edited: &BTreeSet<WorkspacePath>,
     jobs: &StoreJobs,
+    mask: &Mask,
     clock: &impl Clock,
-) -> Result<PartChanges, CheckpointFailure> {
+) -> Result<PartDifferences, CheckpointFailure> {
     let by_steps: BTreeSet<&WorkspacePath> = compared.by_steps.iter().flatten().collect();
     let changed = compared.ends.changes.iter();
     let changed = changed.filter(|change| by_steps.contains(&change.path));
@@ -276,16 +321,27 @@ async fn changes_between(
             });
         }
     }
-    // Only the number of lines leaves here, so nothing in them has to be hidden.
+    // The lines are counted before anything is hidden, since a line can look the same once its credential is.
     let read = differences_at(&readable, jobs, &Mask::default(), clock).await?;
-    files.extend(read.files.iter().map(|file| ChangedFile {
-        path: file.path.clone(),
-        lines: changed_lines(file),
-    }));
-    Ok(PartChanges {
-        files,
-        more: read.more,
-        may_be_more: compared.has_untold,
+    let mut held = Vec::new();
+    for file in read.files {
+        // Comparing large files takes a while, and the session goes on between them.
+        tokio::task::yield_now().await;
+        let lines = changed_lines(&file);
+        let file = file.hidden_by(mask);
+        files.push(ChangedFile {
+            path: file.path.clone(),
+            lines,
+        });
+        held.push(file);
+    }
+    Ok(PartDifferences {
+        changes: PartChanges {
+            files,
+            more: read.more,
+            may_be_more: compared.has_untold,
+        },
+        held,
     })
 }
 
@@ -310,11 +366,14 @@ fn changed_lines(file: &FileDifference) -> Option<ChangedLines> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::fs;
 
     use super::*;
-    use crate::checkpoint_store::difference::Untold;
+    use crate::checkpoint_store::difference::{AtPath, Untold};
     use crate::checkpoint_store::not_known::NotKnown;
+    use crate::checkpoint_store::serve_job::StorePaths;
     use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, LeftOutReason};
+    use crate::checkpoint_store::store_jobs::StorePlace;
     use crate::clock::ManualClock;
     use crate::grant::mask_for;
     use crate::rewind::differences::{FileContents, HeldFile};
@@ -414,6 +473,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_line_where_only_a_credential_changed_is_counted_and_told_without_it() {
+        let token = OsString::from("example/secret-value");
+        let names = ["CI_TOKEN".to_owned()];
+        let mask = mask_for(&names, &[(OsString::from("CI_TOKEN"), token)]);
+        let store = std::env::temp_dir().join(format!("halter-part-{}", std::process::id()));
+        fs::create_dir_all(&store).unwrap();
+        let answer = ["example%2Fsecret-value\n", "example/secret-value\n"]
+            .map(|text| format!("{{\"bytes\":{}}}\n{text}", text.len()));
+        fs::write(store.join("contents"), answer.concat()).unwrap();
+        let stand_in = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/stored_contents_stand_in.sh");
+        let paths = StorePaths {
+            git: "/nowhere/git".into(),
+            store: store.clone(),
+            workspace: "/nowhere/workspace".into(),
+        };
+        let jobs = StoreJobs::new(StorePlace::Outside(stand_in), paths);
+        let path = WorkspacePath::new("settings.ini").unwrap();
+        let file = |digit: &str| AtPath::File {
+            contents: digit.repeat(40),
+            mode: 0o644,
+        };
+        let change = Difference {
+            changes: vec![PathChange {
+                path: path.clone(),
+                before: file("1"),
+                after: file("2"),
+            }],
+            ..Difference::default()
+        };
+        let mut compared = Compared::of_the_ends(change.clone());
+        compared.add_step(change);
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+
+        let read = differences_between(&compared, &BTreeSet::new(), &jobs, &mask, &clock).await;
+
+        fs::remove_dir_all(&store).unwrap();
+        let read = read.unwrap();
+        let counted = read.changes.files[0].lines;
+        assert_eq!(
+            counted,
+            Some(ChangedLines {
+                added: 1,
+                removed: 1
+            })
+        );
+        assert_eq!(text_of(read.held[0].then.as_ref()), Some("[CI_TOKEN]\n"));
+        assert_eq!(text_of(read.held[0].now.as_ref()), Some("[CI_TOKEN]\n"));
+    }
+
+    #[tokio::test]
     async fn a_file_that_no_snapshot_covers_is_named_without_what_is_secret_in_its_path() {
         let names = ["CI_TOKEN".to_owned()];
         let token = OsString::from("example-secret-value");
@@ -426,8 +536,12 @@ mod tests {
             ..PartSnapshots::default()
         };
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
-        let changes = masked_changes(&snapshots, None, &mask, &clock).await;
-        let files = changes.unwrap().unwrap().files;
+        let masks = Masks {
+            paths: &mask,
+            texts: &mask,
+        };
+        let read = masked_differences(&snapshots, None, masks, &clock).await;
+        let files = read.unwrap().unwrap().changes.files;
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, "/tmp/[CI_TOKEN].txt");
         assert_eq!(files[0].lines, None);

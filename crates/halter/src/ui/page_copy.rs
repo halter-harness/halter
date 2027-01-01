@@ -55,7 +55,7 @@ pub(crate) fn save(copy: &Copy, store: &PageStore) -> Result<Saved, String> {
     }
     let (page, version) = (copy.page.as_str(), copy.version);
     let text = if copy.is_markdown() {
-        store.markdown(page, version)
+        store.text(page, version)
     } else {
         store.whole_file(page, version)
     };
@@ -179,6 +179,7 @@ mod tests {
 
     use halter_core::clock::ManualClock;
     use halter_core::page_store::{NewVersion, PageLimits};
+    use halter_core::shown_page::PageKind;
 
     use super::*;
 
@@ -199,7 +200,8 @@ mod tests {
             let version = NewVersion {
                 source: PathBuf::from("/made-up/report.md"),
                 title: "Report".to_owned(),
-                markdown: "# Report\n".to_owned(),
+                kind: PageKind::Document,
+                text: "# Report\n".to_owned(),
                 content: "<h1>Report</h1>".to_owned(),
             };
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a valid time"));
@@ -213,6 +215,7 @@ mod tests {
 
         fn copy(&self, place: &str) -> Copy {
             Copy {
+                kind: PageKind::Document,
                 page: self.page.clone(),
                 version: 1,
                 place: self.folder.join(place),
