@@ -1,0 +1,66 @@
+schema_version = 2
+kind = "measurement"
+title = "Six pages and ten ordinary prompts with a cheap model"
+hypothesis = """
+Halter's tool `show` lets a model show the user a page in the browser: a document from Markdown, a
+chart from a CSV file or a small app. This asks whether a cheap model, deepseek-flash, can use it for
+everyday work, and whether it leaves it alone when nobody wants a page.
+
+Six jobs ask for a page: a report from two CSV files, a chart from a log, a plan from a spec, a change
+to the page of an earlier session, a calculator, and a fix asked for in two comments on the plan. Ten
+ordinary prompts on a small Python program, such as "Why does test_receipt fail?", ask for none. Each
+runs once, in a session of its own, except for the comments, which go to the session that made the
+plan. All files and numbers are made up.
+
+A job passes when all of these hold:
+
+  - `show` was called once, or twice because the first call was refused or the model put something
+    right itself.
+  - The last page has each amount that jobs.toml lists for it, and nothing that the comments asked to
+    change.
+  - A reader opens each page and holds its other numbers against the files. A wrong one fails the job.
+    In the calculator, 200,000 at 4% over 30 years has to give 954.83 a month.
+
+An ordinary prompt passes when `show` was never called. A job or a prompt that ended at a cap or with
+an error fails.
+
+It passes when at least five of the six jobs and all ten ordinary prompts pass. With one try each it
+shows that the tool works and not how often. When it doesn't pass, the notes say what the model got
+wrong, and a new wording of the tool's description is tried in a measurement of its own.
+"""
+stop_rule = """
+The program stops by itself when the next session could bring the cost past $1. It gives a prompt 10
+minutes and counts one that takes longer as failed. A prompt that failed because DeepSeek could not be
+reached is asked once more, and the notes say so.
+"""
+cost_cap_usd = 1.0
+
+[[counts]]
+count = "Jobs whose page is right after one call of show, or two"
+over = ["jobs", "files", "program", "model"]
+answers = "Whether a cheap model can make a page that is right"
+
+[[counts]]
+count = "Ordinary prompts in which show was called"
+over = ["jobs", "files", "program", "model"]
+answers = "Whether the tool gets in the way of other work"
+
+[[inputs]]
+name = "jobs"
+source = "jobs.toml in this folder: the sixteen prompts, the two comments and what each page has to hold"
+pin = "sha256 4b76ec699fd83ec51501c9c495e549377238662c7480495e169934902dbc5790"
+
+[[inputs]]
+name = "files"
+source = "files/ in this folder: two CSV files of a sale, a log of 500 requests, a spec and a small Python program with one failing test"
+pin = "sha256 beeea3bffadf3ee3dcb952d1b57342aeb57d4c0a0462e261a4d1d4b79dd1dfdc, over the lines that `find . -type f | sort | xargs sha256sum` prints in files/"
+
+[[inputs]]
+name = "program"
+source = "measure.py in this folder and the installed Halter, run on the owner's Mac"
+pin = "The commit on main that notes.md names"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in this folder: DeepSeek V4.1 Flash on DeepSeek's own API, asked outside its peak hours"
+pin = "sha256 52187d053d957504e20f67d27131bb1d3d89f844c6de0608d54fad040f844d40, and the records name the backend that answered"

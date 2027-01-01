@@ -103,12 +103,30 @@ impl UserFolders {
             .then_some(NeverOffered::Settings)
     }
 
-    /// Whether the user may be asked to open `folder`, whose links are followed, to every command of
-    /// a session with these `rules`. More is closed here than for one copied file: a folder with
-    /// anything in it that the rules treat in another way stays shut, since a command could move
-    /// what lies around that. So does one that Halter's own program or a profile is reached through,
-    /// since a command could put another in its place. It looks at the disk.
-    pub(crate) fn can_open(&self, folder: &Path, rules: &FileRules) -> bool {
+    /// Those of `folders`, whose links are followed, that the user may be asked to open to every
+    /// command of a session with these `rules`. It looks at the disk, at the links that the computer
+    /// goes by once for all of them.
+    pub(crate) fn that_can_open(
+        &self,
+        mut folders: Vec<PathBuf>,
+        rules: &FileRules,
+    ) -> Vec<PathBuf> {
+        folders.retain(|folder| self.rules_let_open(folder, rules));
+        if !folders.is_empty() {
+            let trusted = self.where_trusted_links_lead(rules);
+            folders.retain(|folder| {
+                let mut trusted = trusted.iter();
+                !trusted.any(|real| real.starts_with(folder) || folder.starts_with(real))
+            });
+        }
+        folders
+    }
+
+    /// Whether `folder` may be opened as far as the rules and what Halter relies on go. More is closed
+    /// here than for one copied file: a folder with anything in it that the rules treat in another way
+    /// stays shut, since a command could move what lies around that. So does one that Halter's own
+    /// program or a profile is reached through, since a command could put another in its place.
+    fn rules_let_open(&self, folder: &Path, rules: &FileRules) -> bool {
         let kept = rules
             .all_writable()
             .chain([rules.workspace.as_path()])
@@ -122,7 +140,6 @@ impl UserFolders {
             && self.never_offers(folder, rules).is_none()
             && !kept.into_iter().any(|path| path.starts_with(folder))
             && self.stays_reliable(folder, rules)
-            && !self.holds_what_a_link_trusts(folder, rules)
     }
 
     /// Whether nothing that Halter relies on, a file or all that a folder holds, could be changed or
@@ -136,45 +153,63 @@ impl UserFolders {
         })
     }
 
-    /// Whether a link leads to something in `folder` or around it from a name with a dot in front in the
-    /// home folder, from `.config` there, or from a folder that programs are started from. Many people
-    /// keep the settings of their shell or their own programs in such a folder, and what a command
-    /// put there would run outside the sandbox later.
-    fn holds_what_a_link_trusts(&self, folder: &Path, rules: &FileRules) -> bool {
+    /// What is led to by each link with a dot in front of its name in the home folder, in `.config`
+    /// there, or in a folder that programs are started from. Many people keep the settings of their
+    /// shell or their own programs in another folder that way, and what a command put there would run
+    /// outside the sandbox later.
+    fn where_trusted_links_lead(&self, rules: &FileRules) -> Vec<PathBuf> {
         let has_dot = |path: &PathBuf| {
             let name = path.file_name().unwrap_or_default();
             name.as_encoded_bytes().starts_with(b".")
         };
         let config = self.home.join(".config");
-        names_in(&self.home)
+        let links = links_in(&self.home)
             .filter(has_dot)
-            .chain(names_in(&config))
-            .chain(self.programs.iter().flat_map(|place| names_in(place)))
-            .filter(|path| path.is_symlink())
-            .map(|link| rules.real_outside_hidden(&link))
-            .any(|real| real.starts_with(folder) || folder.starts_with(&real))
+            .chain(links_in(&config))
+            .chain(self.programs.iter().flat_map(|place| links_in(place)));
+        rules.all_real_outside_hidden(links).collect()
     }
 
     /// The folder to ask the user about after a command named `file`, which it could not write: the
     /// nearest one that is there around what the name leads to. None when that one is never opened. It
     /// looks at the disk.
     pub(crate) fn to_open_for(&self, file: &Path, rules: &FileRules) -> Option<PathBuf> {
-        // What a hidden folder holds is not looked at.
-        if !file.is_absolute() || rules.hides_by_name(file) {
-            return None;
+        self.to_open_for_all(&[file.to_owned()], rules).pop()
+    }
+
+    /// The folders to ask the user about for `files`, each once, as [`UserFolders::to_open_for`] gives
+    /// them.
+    pub(crate) fn to_open_for_all(&self, files: &[PathBuf], rules: &FileRules) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in files.iter().filter_map(|file| folder_around(file, rules)) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
         }
-        let real = rules.real_outside_hidden(file);
-        let around = real.ancestors().skip(1).find(|folder| folder.is_dir())?;
-        let folder = around.canonicalize().ok()?;
-        // The record and the question hold it as text.
-        (folder.to_str().is_some() && self.can_open(&folder, rules)).then_some(folder)
+        self.that_can_open(folders, rules)
     }
 }
 
-/// What lies in `folder`, or nothing when it can't be read.
-fn names_in(folder: &Path) -> impl Iterator<Item = PathBuf> {
+/// The nearest folder that is there around what `file` leads to. None when its name leads into a
+/// hidden folder or can't be written as text.
+fn folder_around(file: &Path, rules: &FileRules) -> Option<PathBuf> {
+    // What a hidden folder holds is not looked at.
+    if !file.is_absolute() || rules.hides_by_name(file) {
+        return None;
+    }
+    let real = rules.real_outside_hidden(file);
+    let around = real.ancestors().skip(1).find(|folder| folder.is_dir())?;
+    let folder = around.canonicalize().ok()?;
+    // The record and the question hold it as text.
+    folder.to_str().is_some().then_some(folder)
+}
+
+/// The links in `folder`, or nothing when it can't be read.
+fn links_in(folder: &Path) -> impl Iterator<Item = PathBuf> {
     let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    found.map(|entry| entry.path())
+    found
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .map(|entry| entry.path())
 }
 
 #[cfg(test)]
@@ -195,7 +230,10 @@ mod tests {
         };
         let programs = Some("/no-such/sam/tools/bin");
         let folders = UserFolders::new(Path::new("/no-such/sam"), programs, &[]);
-        let opens = |folder: &str, rules: &FileRules| folders.can_open(Path::new(folder), rules);
+        let opens = |folder: &str, rules: &FileRules| {
+            let folder = PathBuf::from(folder);
+            folders.that_can_open(vec![folder.clone()], rules) == [folder]
+        };
         assert!(opens("/no-such/sam/Desktop", &rules));
         assert!(opens("/no-such/sam/plans/2026", &rules));
         for closed in [
@@ -245,9 +283,15 @@ mod tests {
         };
         let opened = |file: &str| {
             let folders = UserFolders::new(&home, None, &[home.join(file)]);
-            let mut names = vec!["builds", "builds/halter", "links", "Desktop"];
-            names.retain(|name| folders.can_open(&home.join(name), &rules));
-            names
+            let names = vec!["builds", "builds/halter", "links", "Desktop"];
+            let all = names.iter().map(|name| home.join(name)).collect();
+            let opened = folders.that_can_open(all, &rules);
+            let below = opened
+                .iter()
+                .map(|folder| folder.strip_prefix(&home).unwrap());
+            below
+                .map(|folder| folder.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
         };
         assert_eq!(opened("builds/halter/halter"), ["links", "Desktop"]);
         // A command could change the link on the way as well as the file.
@@ -297,9 +341,15 @@ mod tests {
         let programs = home.join("bin");
         let folders = UserFolders::new(&home, programs.to_str(), &[]);
         let opened = || {
-            let mut names = vec!["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
-            names.retain(|name| folders.can_open(&home.join(name), &rules));
-            names
+            let names = vec!["dotfiles", "dotfiles/editor", "tools", "mine", "Desktop"];
+            let all = names.iter().map(|name| home.join(name)).collect();
+            let opened = folders.that_can_open(all, &rules);
+            let below = opened
+                .iter()
+                .map(|folder| folder.strip_prefix(&home).unwrap());
+            below
+                .map(|folder| folder.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
         };
         assert_eq!(opened().len(), 5);
         // A link with a plain name leads to nothing that a program goes by.

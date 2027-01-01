@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Full output
+
+      One title for each part of the work. Open a title to see its steps.
+
+
+      Step titles    Now
+      Descriptive    current
+   ❯  File names
+
+      A title names the files and commands of its steps. Halter writes it, at
+      no cost.
+
+      How it looks
+   ▪  Read dates.py                       ✗ 1 failed, passed later    2 steps
+   ▪  Changed dates.py                            +1 −1   8 passed    2 steps
+
+      ↑ ↓      choose a row
+      return   use it from now on
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
