@@ -10,6 +10,8 @@ pub(crate) enum ToOpen {
     Picture(SavedPicture),
     /// A page, in their browser.
     Page(ShownPage),
+    /// One version of the page with this name, in their browser, which it never changes in.
+    OnePageVersion(String, u32),
 }
 
 impl ToOpen {
@@ -17,7 +19,7 @@ impl ToOpen {
     pub(crate) fn opening(&self) -> &'static str {
         match self {
             ToOpen::Picture(_) => "Opening the picture in your viewer.",
-            ToOpen::Page(_) => "Opening the page in your browser.",
+            ToOpen::Page(_) | ToOpen::OnePageVersion(..) => "Opening the page in your browser.",
         }
     }
 }

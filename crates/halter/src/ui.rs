@@ -57,8 +57,10 @@ mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
 pub(crate) mod page_browser;
+mod page_copy;
 mod page_server;
 mod pager;
+mod pages_page;
 mod part_answers;
 mod part_title;
 mod picture_viewer;
@@ -171,6 +173,7 @@ use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::sandbox_setting;
+use crate::show_setup::Pages;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::skills_here::SkillsHere;
@@ -461,6 +464,8 @@ struct Begins {
     before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
     notes: Result<ProjectNotes, String>,
+    /// The pages of the project, or none when it can show none.
+    pages: Option<Pages>,
     /// Its public hosts, or none when it runs without Halter's sandbox.
     public_hosts: Option<PublicHosts>,
     /// Its place for skills, or none when it has none.
@@ -868,11 +873,9 @@ fn ready_again(
         setup,
         model,
         reviewer,
-        no_checkpoints: _,
-        flag: _,
-        extension_notices: _,
         credentials,
         pages,
+        ..
     } = ready;
     let manifest = stopped.manifest();
     let workspace = Path::new(&manifest.workspace);
@@ -895,7 +898,7 @@ fn ready_again(
         workspace,
         &folder,
         &setup.checkpoints,
-        pages.clone(),
+        pages.as_ref(),
     )?;
     let session = ForSession::of(session_id, recorded_sandbox(manifest));
     let inspector = inspector_of(&setup.policy, &manifest.profile, &model, &session);
@@ -915,7 +918,7 @@ fn ready_again(
             model: settings,
             inspector,
             title_model,
-            page_browser: pages,
+            page_browser: pages.as_ref().map(|pages| pages.browser.clone()),
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -923,6 +926,7 @@ fn ready_again(
             held,
             before: Before::Earlier(earlier),
             notes,
+            pages,
             public_hosts,
             skills,
             hooks,
@@ -1163,7 +1167,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
         &setup.checkpoints,
-        pages.clone(),
+        pages.as_ref(),
     )?;
     let session = ForSession::of(&setup.session_id, setup.sandbox);
     let inspector = inspector_of(&setup.policy, &setup.profile, &model, &session);
@@ -1180,7 +1184,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             model: settings,
             inspector,
             title_model,
-            page_browser: pages,
+            page_browser: pages.as_ref().map(|pages| pages.browser.clone()),
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -1190,6 +1194,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             held,
             before: Before::Nothing,
             notes,
+            pages,
             public_hosts,
             skills,
             hooks,
@@ -1886,6 +1891,7 @@ fn show_session(
             std::env::var(name).ok()
         }),
         notes: begins.notes,
+        pages: begins.pages,
         runtime: Handle::current(),
         profile: ProfilePlace::of(&args.session),
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
@@ -1898,6 +1904,9 @@ fn show_session(
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };
+    if let Some(pages) = &handover.pages {
+        pages.browser.opens_by_itself(drawn.state.open_pages);
+    }
     drawn.state.skills = skills;
     let inspector = shown.inspector.as_ref();
     drawn.state.inspector = inspector

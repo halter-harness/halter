@@ -8,13 +8,21 @@ use halter_core::clock::SystemClock;
 use halter_core::manifest::Manifest;
 use halter_core::person_at::PersonAt;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
-use halter_core::show_tool::{is_offered, show_tool};
+use halter_core::show_tool::{PageEditor, is_offered, show_tool};
 
 use crate::ui::page_browser::PageBrowser;
 
-/// The tool, and what opens its pages. The screen opens them with the same one, so both know which
-/// pages are open.
-pub(crate) type ShowSetup = (AddedTool, Arc<PageBrowser>);
+/// The tool, and what the screen does with its pages.
+pub(crate) type ShowSetup = (AddedTool, Pages);
+
+/// What the screen does with the pages of a session.
+#[derive(Debug, Clone)]
+pub(crate) struct Pages {
+    /// Opens them. The tool opens them with the same one, so both know which pages are open.
+    pub(crate) browser: Arc<PageBrowser>,
+    /// Writes what the user changed in one.
+    pub(crate) editor: Arc<PageEditor<SystemClock>>,
+}
 
 /// The tool for a new session in `session_folder` whose commands start in `workspace`. Only a session
 /// with a folder for pages has it, which is one at the terminal in Halter's sandbox.
@@ -35,7 +43,7 @@ fn show_with(
     session_folder: &Path,
 ) -> Option<ShowSetup> {
     let store = browser.store();
-    let tool = show_tool(
+    let (tool, editor) = show_tool(
         sandbox,
         workspace,
         session_folder,
@@ -43,7 +51,8 @@ fn show_with(
         browser.clone(),
         SystemClock,
     )?;
-    Some((tool, browser))
+    let editor = Arc::new(editor);
+    Some((tool, Pages { browser, editor }))
 }
 
 /// The tool that a session which began as `manifest` says can still use, when a `person` at the

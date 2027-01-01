@@ -173,8 +173,8 @@ function closeBox() {
   box.hidden = true;
 }
 
-// The comments as Halter writes them in a prompt. Pasted into another session, the text of the page
-// doesn't pass for the user's own words there.
+// The comments as Halter writes them in a prompt. Pasted unchanged into another session, the text of
+// the page doesn't pass for the user's own words there.
 function asPrompt() {
   const title = part("bar").querySelector("b").textContent;
   const own = comments.map(({ words }, index) => {
