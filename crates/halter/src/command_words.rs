@@ -40,6 +40,20 @@ pub(crate) fn result_words(result: &CommandResult) -> String {
     }
 }
 
+/// How a command went in the fewest words: how many tests failed where some did, or else how many
+/// passed, unless the exit code says something else or a pipe hid it.
+pub(crate) fn fewest_words(result: &CommandResult) -> String {
+    let has_failed_tests = result.tests.is_some_and(|tests| tests.is_failure());
+    if !has_failed_tests && result.verdict == CommandVerdict::NotKnown {
+        return NOT_KNOWN.to_owned();
+    }
+    if !has_failed_tests && result.tests_and_exit_code_disagree() {
+        return format!("exit code {}", result.exit_code);
+    }
+    let words = result_words(result);
+    words.split(',').next().unwrap_or_default().to_owned()
+}
+
 /// What to add after the exit code where that is always told, or nothing when it says it all.
 pub(crate) fn beside_exit_code(result: &CommandResult) -> String {
     let counts = result.tests.as_ref().map(count_words);
@@ -124,6 +138,25 @@ mod tests {
             let result = CommandResult::new(command, code, output);
             assert_eq!(result_words(&result), words, "{command}: {output}");
             assert_eq!(beside_exit_code(&result), beside, "{command}: {output}");
+        }
+    }
+
+    #[test]
+    fn the_fewest_words_never_make_a_result_look_better_than_it_is() {
+        for (command, output, code, words) in [
+            ("pytest", "2 failed, 5 passed in 0.1s", 1, "2 failed"),
+            ("pytest | tail", "2 failed, 5 passed in 0.1s", 0, "2 failed"),
+            ("pytest", "5 passed, 1 skipped in 0.1s", 0, "5 passed"),
+            ("pytest", "5 passed in 0.1s", 1, "exit code 1"),
+            (
+                "make test | tail",
+                "5 passed in 0.1s",
+                0,
+                "result not known",
+            ),
+        ] {
+            let result = CommandResult::new(command, code, output);
+            assert_eq!(fewest_words(&result), words, "{command}: {output}");
         }
     }
 }

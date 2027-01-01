@@ -120,13 +120,6 @@ fn quoted(line: &str) -> Option<&str> {
     Some(words.strip_prefix(' ').unwrap_or(words))
 }
 
-/// A reply's line without the marks that format it, for a place that shows only one line.
-pub(crate) fn unmarked(line: &str, theme: &Theme) -> String {
-    let runs = inline(heading(line).unwrap_or(line), Style::new(), theme);
-    let words: String = runs.into_iter().map(|(text, _)| text).collect();
-    words.replace('\n', " ")
-}
-
 /// Whether a code block is coloured. One still streaming waits for its closing fence, so
 /// its growing text isn't coloured again on every draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
