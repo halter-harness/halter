@@ -269,6 +269,7 @@ mod tests {
                 .map(|code| CommandResult::new("make", code, "")),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
             picture: None,
+            page: None,
         }
     }
 
@@ -339,6 +340,7 @@ mod tests {
             duration_ms: Some(30_020),
             output: "timed out after 30 s and was stopped\nslow".to_owned(),
             picture: None,
+            page: None,
         };
 
         let line = command_row(
@@ -434,6 +436,7 @@ mod tests {
                 "no such file ".repeat(10)
             ),
             picture: None,
+            page: None,
         };
 
         let line = command_row(

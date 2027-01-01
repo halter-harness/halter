@@ -91,6 +91,7 @@ impl Record {
     /// A result whose output is `bytes` long. Returns its `seq`.
     fn result(&mut self, bytes: usize) -> u64 {
         self.push(Entry::ToolCallFinished {
+            page: None,
             call_id: "call_1".to_owned(),
             status: ToolStatus::Completed,
             output: "x".repeat(bytes),

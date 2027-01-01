@@ -1059,6 +1059,7 @@ mod tests {
 
     fn call_finished() -> Event {
         recorded(Entry::ToolCallFinished {
+            page: None,
             call_id: "call_1".to_owned(),
             status: ToolStatus::Completed,
             output: "done".to_owned(),

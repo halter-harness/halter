@@ -298,6 +298,7 @@ fn rows_in_sight(
                 view: state.view,
                 spacing,
                 picture_hint,
+                page_key: Some(look.keys.open_picture),
             },
             theme: look.theme,
         };
@@ -2128,6 +2129,7 @@ pub(crate) mod tests {
     use crate::ui::settings_page::tests::{file as policy_file, in_force};
     use crate::ui::state::{Action, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
+    use crate::ui::to_open::ToOpen;
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -7577,7 +7579,7 @@ pub(crate) mod tests {
     /// The file of the picture that the screen asks to have opened.
     fn opened(state: &mut State) -> Option<String> {
         match state.due() {
-            Some(Action::OpenPicture(picture)) => Some(picture.file),
+            Some(Action::Open(ToOpen::Picture(picture))) => Some(picture.file),
             None => None,
             other => panic!("{other:?}"),
         }
@@ -7692,18 +7694,60 @@ pub(crate) mod tests {
         assert!(matches!(state.screen_action, Some(ScreenAction::Copy(_))));
     }
 
+    /// A session that looked at a picture and then showed two versions of a page.
+    fn with_a_page() -> State {
+        let mut state = with_pictures();
+        for (version, opening) in [(1, "opened"), (2, "on_key")] {
+            let input = json!({"path": "report.md"});
+            let call_id = format!("page-{version}");
+            let at = format!("00:0{}.000", version + 2);
+            let started = own_call_started(5 + 2 * version, &at, &call_id, ("show", &input));
+            state.take_event(started);
+            let end = json!({
+                "call_id": call_id, "status": "completed", "duration_ms": 300, "bytes_left_out": 0,
+                "output": "What the model was told.",
+                "page": {
+                    "page": "report-1a2b3c4d", "version": version, "title": "Three small models",
+                    "opening": opening
+                }
+            });
+            state.take_event(line(6 + 2 * version, &at, "tool_call_finished", end));
+        }
+        state
+    }
+
+    #[test]
+    fn a_page_is_a_step_with_its_title_in_every_size() {
+        for (width, height) in SIZES {
+            let buffer = drawn(&mut with_a_page(), width, height, "00:05.000");
+            assert_fixture(&format!("page-steps-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn control_s_opens_a_page_that_is_newer_than_the_pictures() {
+        let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let mut state = with_a_page();
+        let Some(Action::Open(ToOpen::Page(page))) = state.take_key(control_s) else {
+            panic!("the key opens a page");
+        };
+        assert_eq!((page.page.as_str(), page.version), ("report-1a2b3c4d", 2));
+        let note = "Opening the page in your browser.";
+        assert_eq!(state.note.as_deref(), Some(note));
+    }
+
     #[test]
     fn control_s_opens_the_newest_picture_and_says_when_there_is_none() {
         let control_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
         let mut state = with_pictures();
-        let Some(Action::OpenPicture(picture)) = state.take_key(control_s) else {
+        let Some(Action::Open(ToOpen::Picture(picture))) = state.take_key(control_s) else {
             panic!("the key opens a picture");
         };
         assert_eq!(picture.file, "outputs/page-2.png");
         let note = "Opening the picture in your viewer.";
         assert_eq!(state.note.as_deref(), Some(note));
 
-        state.picture_not_opened("The picture is at /made/up.png".to_owned());
+        state.not_opened("The picture is at /made/up.png".to_owned());
         assert_eq!(state.note, None);
         assert!(text(&drawn(&mut state, 100, 40, "00:03.000")).contains("/made/up.png"));
 
@@ -7711,7 +7755,7 @@ pub(crate) mod tests {
         assert_eq!(state.take_key(control_s), None);
         assert_eq!(
             state.note.as_deref(),
-            Some("There is no picture to open yet.")
+            Some("There is no picture and no page to open yet.")
         );
     }
 

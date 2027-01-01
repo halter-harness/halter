@@ -1,11 +1,13 @@
 //! Tests of the folder where commands write the files of pages.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
+use crate::named_files::desktop;
 use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
 
@@ -72,6 +74,68 @@ fn a_session_at_the_terminal_writes_pages_that_the_next_one_can_change() {
     );
     let second = result(&server, 3);
     assert!(second.contains("one\ntwo\n"), "{second}");
+    // The model of a session keeps the tools it was told of.
+    let tools = |request: usize| server.requests()[request].body["tools"].clone();
+    assert!(tools(0).to_string().contains("\"show\""), "{}", tools(0));
+    assert_eq!(tools(2), tools(0));
+}
+
+#[test]
+fn a_document_opens_in_the_browser_and_again_on_a_key() {
+    let write = "printf '# Three agents\\n\\nWords\\n' > \"$HALTER_PAGES/report.md\"";
+    let show = json!({"path": "$HALTER_PAGES/report.md"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": write})),
+        tool_call("call_2", "show", &show),
+        text("It is there."),
+        tool_call("call_3", "show", &show),
+        text("It is there again."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let (programs, opened) = desktop(&scratch);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{path}", programs.display());
+    let profile = scratch.path().join("profile.toml");
+    let args = ["--sandbox", "os", "--no-checkpoints", "--profile"];
+    let args: Vec<&str> = args.into_iter().chain(profile.to_str()).collect();
+    let env = [
+        ("PATH", path.as_str()),
+        ("SSH_CONNECTION", ""),
+        ("DISPLAY", ":0"),
+    ];
+    let mut halter = OnTerminal::start_with_env(&scratch, &args, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("write a report\r");
+    halter.written.wait_for_a_row("Opened in your browser.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    // Only the user can read the file, and it holds the page.
+    let place = PathBuf::from(fs::read_to_string(&opened).unwrap());
+    let mode = fs::metadata(&place).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let page = fs::read_to_string(&place).unwrap();
+    assert!(page.contains("<title>Three agents</title>"), "{page}");
+    assert!(page.contains("<p>Words</p>"), "{page}");
+    fs::remove_file(&opened).unwrap();
+
+    // The second version waits for the key.
+    halter.press("once more\r");
+    halter.written.wait_for_a_row("opens it in your browser.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(!opened.exists());
+    halter.press("\u{13}");
+    halter
+        .written
+        .wait_until("the page in the browser", || opened.exists());
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(
+        fs::read_to_string(&opened).unwrap(),
+        place.to_str().unwrap()
+    );
+    let told = result(&server, 2);
+    let start = "Three agents: document, version 1. It is open in the user's browser.";
+    assert_eq!(told, start);
 }
 
 #[test]
@@ -96,6 +160,9 @@ fn a_run_with_nobody_there_has_no_folder_for_pages() {
     for request in [1, 3] {
         let result = result(&server, request);
         assert!(result.contains("[]"), "{result}");
+        // Nor the tool that shows them.
+        let tools = server.requests()[request].body["tools"].to_string();
+        assert!(!tools.contains("\"show\""), "{tools}");
     }
     assert_eq!(project(&scratch), None);
 }

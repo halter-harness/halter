@@ -14,6 +14,7 @@ mod code_colours;
 mod columns;
 mod credential_question;
 mod cut_off_bar;
+mod desktop_opener;
 pub(crate) mod download_words;
 mod driver;
 mod dropped_files;
@@ -52,6 +53,7 @@ mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
+pub(crate) mod page_browser;
 mod pager;
 mod part_answers;
 mod part_title;
@@ -81,6 +83,7 @@ pub(crate) mod step_lines;
 mod step_row;
 mod terminal;
 pub(crate) mod theme;
+mod to_open;
 mod tool_question;
 mod web_question;
 mod wrapped_runs;
@@ -2045,7 +2048,7 @@ fn in_place_of(
             | Action::ListFiles(_)
             | Action::FindDropped { .. }
             | Action::TakePicture { .. }
-            | Action::OpenPicture(_)
+            | Action::Open(_)
             | Action::ReadPart(_)
             | Action::CarryOn
             | Action::Cancel
@@ -2220,7 +2223,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         | Action::ListFiles(_)
         | Action::FindDropped { .. }
         | Action::TakePicture { .. }
-        | Action::OpenPicture(_)
+        | Action::Open(_)
         | Action::ReadPart(_) => return None,
     })
 }

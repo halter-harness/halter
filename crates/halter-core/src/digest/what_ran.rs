@@ -14,6 +14,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::rewind::message::line_ends_written_out;
+use crate::show_tool::{SHOW, asked_for};
 use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
@@ -245,7 +246,7 @@ pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
         let name = one_line(name, most);
         format!("{name} {}", one_line(input, most))
     };
-    // Both tools with a file are Halter's own, so their names are short.
+    // The tools with a file are Halter's own, so their names are short.
     let with_file = |name: &str, file: &str| format!("{name} {}", file_name(file, most));
     match block {
         Block::Text { .. } => (String::new(), None),
@@ -255,6 +256,7 @@ pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
         Block::ToolCall { name, input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => (one_line(&command, most), None),
             Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
+            Checked::Other { .. } if name == SHOW => (with_file(name, &asked_for(input)), None),
             Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {

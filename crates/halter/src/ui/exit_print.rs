@@ -43,6 +43,7 @@ pub(crate) fn exit_print(
         view: state.view,
         spacing: Spacing::Roomy,
         picture_hint: None,
+        page_key: None,
     };
     let look = ItemLook {
         width,
@@ -251,6 +252,7 @@ mod tests {
                 view: View::default(),
                 spacing: Spacing::Roomy,
                 picture_hint: None,
+                page_key: None,
             },
             theme: DARK,
         };

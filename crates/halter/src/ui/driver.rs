@@ -198,7 +198,7 @@ pub(crate) enum News {
         taken: Result<Taken, String>,
     },
     /// A picture was opened in the user's viewer, or the user is told this.
-    PictureOpened(Result<(), String>),
+    Opened(Result<(), String>),
     /// Which files a part of the work changed was read.
     PartRead {
         /// The part.
@@ -259,8 +259,8 @@ pub(crate) fn run_screen(
                         News::PictureTaken { arrival, taken } => {
                             state.picture_taken(arrival, taken);
                         }
-                        News::PictureOpened(Ok(())) => {}
-                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
+                        News::Opened(Ok(())) => {}
+                        News::Opened(Err(why)) => state.not_opened(why),
                         News::PartRead { of, read } => state.part_read(&of, &read),
                         News::BranchSwitched(branch) => facts.branch = branch,
                     }
@@ -479,6 +479,7 @@ fn whole_conversation(
             view: View::Full,
             spacing: Spacing::Roomy,
             picture_hint: None,
+            page_key: None,
         },
         theme,
     };

@@ -536,14 +536,15 @@ fn answer_before_checks(items: &[Item], start: usize, places: &[usize]) -> Optio
     after.all(is_check).then_some(answer)
 }
 
-/// Whether `item` needs the user, or is what runs, so that it stays in sight in a closed part.
+/// Whether `item` needs the user, is made for them to look at, or is what runs, so that it stays in
+/// sight in a closed part.
 fn stays_in_sight(item: &Item) -> bool {
     match item {
         Item::Notice { .. } | Item::Message { .. } | Item::Rewound { .. } => true,
         Item::NotRun { status, .. } => *status == ToolStatus::RefusedByBoundary,
         Item::Command { end, .. } | Item::Edit { end, .. } => end
             .as_ref()
-            .is_none_or(|end| end.status == ToolStatus::RefusedByBoundary),
+            .is_none_or(|end| end.page.is_some() || end.status == ToolStatus::RefusedByBoundary),
         Item::Prompt { .. } | Item::Reply { .. } | Item::End { .. } => false,
     }
 }
@@ -654,6 +655,7 @@ mod tests {
                 view: View::Summary,
                 spacing: Spacing::Compact,
                 picture_hint: None,
+                page_key: None,
             },
             theme: DARK,
         };
@@ -750,6 +752,31 @@ mod tests {
         for words in ["I look first.", "cat notes.txt", "No such tool.", "b.py"] {
             assert!(!has(words), "{words}: {shown:#?}");
         }
+    }
+
+    #[test]
+    fn a_page_stays_in_sight_in_a_closed_part() {
+        let mut state = at_work();
+        let input = json!({"path": "report.md"});
+        let page = json!({
+            "page": "report-1a2b3c4d", "version": 1, "title": "December report", "opening": "opened"
+        });
+        let finished = json!({
+            "call_id": "page", "status": "completed", "output": "It is open.", "exit_code": null,
+            "duration_ms": 40, "bytes_left_out": 0, "page": page
+        });
+        state.take_event(own_call_started(2, "00:01.000", "page", ("show", &input)));
+        state.take_event(line(3, "00:01.000", "tool_call_finished", finished));
+        run(&mut state, "cat notes.txt", "a note", 0, None);
+        end(&mut state);
+
+        let shown = rows(&state);
+
+        let has = |words: &str| shown.iter().any(|row| row.contains(words));
+        assert!(has("December report document, version 1"), "{shown:#?}");
+        assert!(has("Opened in your browser."), "{shown:#?}");
+        assert!(!has("It is open."), "{shown:#?}");
+        assert!(!has("cat notes.txt"), "{shown:#?}");
     }
 
     #[test]
@@ -1102,6 +1129,7 @@ mod tests {
                 view: View::Summary,
                 spacing: Spacing::Compact,
                 picture_hint: None,
+                page_key: None,
             },
             theme: DARK,
         };

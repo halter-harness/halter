@@ -18,21 +18,21 @@
       ⌃V             add the picture on the        return         read the digest, if nothing
                      clipboard                                    is typed
       tab            complete a command or a       ⌃Y             copy the latest reply
-                     file's name                   ⌃S             open the newest picture
-      esc esc        rewind, if nothing is typed   drag           select and copy text
+                     file's name                   ⌃S             open the newest picture or
+      esc esc        rewind, if nothing is typed                  page
+                                                   drag           select and copy text
                                                    ⧉              click it to copy the text
-                                                                  beside it
-      While Halter works                           ⌃L             redraw the screen
-                                                   ?              show this list
-      return         add a message
+      While Halter works                                          beside it
+                                                   ⌃L             redraw the screen
+      return         add a message                 ?              show this list
       esc esc        stop the run
-      ⌃C             stop the run with one press   Leaving
+      ⌃C             stop the run with one press
+                                                   Leaving
 
                                                    ⌃D             quit, if nothing is typed
                                                    ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
-
 
 
    esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041

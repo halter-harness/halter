@@ -40,6 +40,7 @@ use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings}
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
+use crate::show_setup::show_for_a_new_session;
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
@@ -252,7 +253,12 @@ pub(crate) fn added_tools(
     let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
-    let tools = view.chain(servers.tools).chain(web.tools).chain(proposals);
+    let show = show_for_a_new_session(sandbox, workspace, &session_folder);
+    let tools = view
+        .chain(show)
+        .chain(servers.tools)
+        .chain(web.tools)
+        .chain(proposals);
     Ok(Added {
         servers: servers.offered,
         search: web.service,

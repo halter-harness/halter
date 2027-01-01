@@ -3,11 +3,13 @@
 
 use halter_core::command_result::CommandVerdict;
 use halter_core::receipt::{Receipt, RewindKind};
+use halter_core::shown_page::{PageOpening, ShownPage};
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::command_words::result_words;
+use crate::skill_page::in_one_row;
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::{Detail, PictureHint};
@@ -87,6 +89,64 @@ pub(crate) fn live_rows(
     let newest = newest_lines(live, most);
     let rows = newest.iter().map(|text| live_row(text, width, theme));
     rows.collect()
+}
+
+/// A step that showed the user `page`: its title, which version it is at the right edge, and where it
+/// is open. An open one has the call and its result beneath them, as `told` has the two. The `key`
+/// opens the page, when it is the newest.
+pub(crate) fn page_lines(
+    page: &ShownPage,
+    told: (&str, &str),
+    (detail, key): (Detail, Option<&str>),
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let room = text_width(width);
+    let title = in_one_row(&page.title);
+    let fits = |version: &String| display_width(&title) + 3 + display_width(version) <= room;
+    let version = Some(page_version(page)).filter(fits);
+    let version = version.unwrap_or_else(|| format!("version {}", page.version));
+    let title = cut(&title, room.saturating_sub(display_width(&version) + 3));
+    let gap = room.saturating_sub(display_width(&title) + display_width(&version));
+    let mut heading = step_heading(marks::PAGE, &title, theme);
+    heading.push_span(Span::raw(" ".repeat(gap)));
+    heading.push_span(Span::styled(version, Style::new().fg(theme.faint)));
+    let state = wrap(&page_state(page.opening, key), room).into_iter();
+    let state = state.map(|words| {
+        rail_spans(
+            vec![Span::styled(words, Style::new().fg(theme.quiet))],
+            theme,
+        )
+    });
+    let mut lines: Vec<Line<'static>> = [heading].into_iter().chain(state).collect();
+    if detail == Detail::Open {
+        lines.extend(detail_lines(told.0, width, theme));
+        lines.extend(detail_lines(told.1, width, theme));
+    }
+    lines
+}
+
+/// Where a page is open, and what its `key` does.
+fn page_state(opening: PageOpening, key: Option<&str>) -> String {
+    let (state, on_key) = match opening {
+        PageOpening::Opened => ("Opened in your browser.", "opens it again."),
+        PageOpening::OnKey => ("It didn't open by itself.", "opens it in your browser."),
+        PageOpening::Failed => ("Your browser didn't start.", "tries again."),
+        PageOpening::NoBrowser => (
+            "Halter can't open a browser here.",
+            "says where the page is.",
+        ),
+    };
+    match (opening, key) {
+        (_, None) => state.to_owned(),
+        (PageOpening::OnKey, Some(key)) => format!("{key} {on_key}"),
+        (_, Some(key)) => format!("{state} {key} {on_key}"),
+    }
+}
+
+/// Which version of what kind `page` is.
+fn page_version(page: &ShownPage) -> String {
+    format!("document, version {}", page.version)
 }
 
 /// A label from the recorded invocation, not a guess about what it did.
@@ -308,9 +368,9 @@ fn header(mark: &'static str, rows: Vec<Vec<Span<'static>>>, theme: &Theme) -> V
 }
 
 /// The user's messages are amber, as their prompt is, and so are Halter's own notices, since
-/// they ask for the user's attention. Its tools are teal.
+/// they ask for the user's attention. A page does too. Its tools are teal.
 fn mark_colour(mark: &str, theme: &Theme) -> ratatui::style::Color {
-    if mark == marks::NOTICE || mark == marks::MESSAGE {
+    if [marks::NOTICE, marks::MESSAGE, marks::PAGE].contains(&mark) {
         theme.amber
     } else {
         theme.teal
@@ -923,6 +983,7 @@ mod tests {
 
     fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> StepEnd {
         StepEnd {
+            page: None,
             status,
             exit_code,
             duration_ms: Some(800),
@@ -934,6 +995,98 @@ mod tests {
             passed: status == ToolStatus::Completed && exit_code == Some(0),
             picture: None,
         }
+    }
+
+    /// The rows of a call that showed a page, as open as `detail` says, on a screen of `width` columns.
+    fn page_rows(
+        opening: PageOpening,
+        detail: Detail,
+        key: Option<&str>,
+        width: usize,
+    ) -> Vec<String> {
+        let page = ShownPage {
+            page: "report-1a2b3c4d".to_owned(),
+            version: 3,
+            title: "How the small models did in December".to_owned(),
+            opening,
+        };
+        let told = ("show report.md", "What the model was told.");
+        shown_rows(&page_lines(&page, told, (detail, key), width, &DARK))
+    }
+
+    #[test]
+    fn a_page_has_its_title_its_version_and_how_to_open_it() {
+        for (opening, newest, older) in [
+            (
+                PageOpening::Opened,
+                "Opened in your browser. ctrl+s opens it again.",
+                "Opened in your browser.",
+            ),
+            (
+                PageOpening::OnKey,
+                "ctrl+s opens it in your browser.",
+                "It didn't open by itself.",
+            ),
+            (
+                PageOpening::Failed,
+                "Your browser didn't start. ctrl+s tries again.",
+                "Your browser didn't start.",
+            ),
+            (
+                PageOpening::NoBrowser,
+                "Halter can't open a browser here. ctrl+s says where the page is.",
+                "Halter can't open a browser here.",
+            ),
+        ] {
+            let rows = page_rows(opening, Detail::Closed, Some("ctrl+s"), 80);
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let title = "   ▤  How the small models did in December ";
+            assert!(rows[0].starts_with(title), "{}", rows[0]);
+            assert!(rows[0].ends_with("  document, version 3"), "{}", rows[0]);
+            assert_eq!(rows[0].chars().count(), 80 - MARGIN);
+            assert_eq!(rows[1], format!("   │  {newest}"));
+            let rows = page_rows(opening, Detail::Closed, None, 80);
+            assert_eq!(rows[1], format!("   │  {older}"));
+        }
+        let full = page_rows(PageOpening::Opened, Detail::Open, None, 80);
+        assert_eq!(full[2], "   │  show report.md");
+        assert_eq!(full[3], "   │  What the model was told.");
+    }
+
+    #[test]
+    fn a_page_on_a_narrow_screen_keeps_its_version_and_its_key() {
+        let rows = page_rows(PageOpening::NoBrowser, Detail::Closed, Some("ctrl+s"), 40);
+        assert!(rows.iter().all(|row| row.chars().count() <= 40), "{rows:?}");
+        assert!(rows[0].contains("…   version 3"), "{}", rows[0]);
+        assert_eq!(rows[0].chars().count(), 40 - MARGIN);
+        assert!(rows.concat().contains("ctrl+s"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_pages_title_can_not_turn_its_row_around() {
+        let page = ShownPage {
+            page: "report-1a2b3c4d".to_owned(),
+            version: 1,
+            title: "Costs \u{202e}rebmeceD".to_owned(),
+            opening: PageOpening::Opened,
+        };
+        let rows = page_lines(&page, ("", ""), (Detail::Closed, None), 80, &DARK);
+        let row = rows[0].to_string();
+        assert!(row.contains(r"Costs \u{202e}rebmeceD"), "{row}");
+    }
+
+    #[test]
+    fn a_page_says_that_it_is_a_document_only_beside_its_whole_title() {
+        let mut closest = usize::MAX;
+        for width in 40..100 {
+            let rows = page_rows(PageOpening::Opened, Detail::Closed, None, width);
+            let Some((title, _)) = rows[0].split_once("document, version 3") else {
+                continue;
+            };
+            assert!(title.contains("did in December "), "{width}: {title}");
+            closest = closest.min(title.len() - title.trim_end().len());
+        }
+        assert_eq!(closest, 3);
     }
 
     #[test]

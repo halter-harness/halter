@@ -1968,6 +1968,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
         "edit",
         "job",
         "view",
+        "show",
         "web_search",
         "web_fetch",
         "propose_note",
@@ -1981,7 +1982,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter.written.wait_for(PROMPT_END_MARK);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let without = ["shell", "edit", "job", "view", "propose_note"];
+    let without = ["shell", "edit", "job", "view", "show", "propose_note"];
     assert_eq!(offered(&server.requests()[2].body), without);
 }
 
@@ -2933,7 +2934,7 @@ fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_ke
     let run = output(scratch.run("say hello", &["--sandbox", "os"]));
     assert_eq!(run.status.code(), Some(0));
     let requests = server.requests();
-    let with_the_tool = ["shell", "edit", "job", "view", "propose_note"];
+    let with_the_tool = ["shell", "edit", "job", "view", "show", "propose_note"];
     assert_eq!(offered(&requests[0].body), with_the_tool);
     assert_eq!(offered(&requests[2].body), ["shell", "edit", "job", "view"]);
     let sent = user_texts(&requests[2].body);
@@ -3004,7 +3005,7 @@ fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
         (
             "[search]\nenabled = false\n[notes]\npropose = false",
             &[][..],
-            &["shell", "edit", "job", "view"][..],
+            &["shell", "edit", "job", "view", "show"][..],
         ),
         (
             "[search]\nenabled = false",

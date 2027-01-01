@@ -72,6 +72,16 @@ impl Boundary {
             .find(|folder| folder.ends_with(&temporary))
             .and_then(|folder| folder.ancestors().nth(2))
     }
+
+    /// The folder where commands of the session `session_id` write the files of pages, or none when
+    /// they have none.
+    #[must_use]
+    pub fn pages_folder(&self, session_id: &str) -> Option<&String> {
+        let pages = self.halter_home(session_id)?.join("pages");
+        self.writable
+            .iter()
+            .find(|folder| Path::new(folder).starts_with(&pages))
+    }
 }
 
 /// The reviewer a session was set up with.

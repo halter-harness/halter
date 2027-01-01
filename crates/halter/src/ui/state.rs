@@ -62,6 +62,8 @@ use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
 use halter_core::session_skills::SessionSkill;
+use halter_core::show_tool::{self, SHOW};
+use halter_core::shown_page::ShownPage;
 use halter_core::skills::FoundSkill;
 use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
@@ -135,6 +137,7 @@ use crate::ui::settings_page::{
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
+use crate::ui::to_open::ToOpen;
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
 const PAGE_ROWS: usize = 10;
@@ -331,6 +334,8 @@ pub(crate) struct StepEnd {
     pub(crate) passed: bool,
     /// The picture that the model was shown, if it was shown one.
     pub(crate) picture: Option<SavedPicture>,
+    /// The page that the user was shown, if they were shown one.
+    pub(crate) page: Option<ShownPage>,
 }
 
 /// What a key press asks the session to do.
@@ -358,8 +363,8 @@ pub(crate) enum Action {
         /// The names that are taken.
         taken: BTreeSet<String>,
     },
-    /// Open this picture in the user's viewer.
-    OpenPicture(SavedPicture),
+    /// Open this outside the terminal.
+    Open(ToOpen),
     /// Read which files a part of the work changed.
     ReadPart(FilesOfPart),
     /// Carry on a prompt that was cut off.
@@ -668,9 +673,6 @@ pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and eac
 
 /// The result of a run of the check that nobody saw end.
 const CHECK_CUT_OFF: &str = "Halter stopped before the check ended";
-
-/// The note while a picture opens.
-const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
 
 /// The note when a copy reached no clipboard.
 const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
@@ -1808,6 +1810,7 @@ impl State {
                     result: None,
                     passed: false,
                     picture: None,
+                    page: None,
                 },
             );
         }
@@ -1836,6 +1839,7 @@ impl State {
             exit_code,
             duration_ms,
             pictures,
+            page,
             ..
         } = &line.entry
         {
@@ -1853,6 +1857,7 @@ impl State {
                         .flatten(),
                     passed: false,
                     picture: pictures.last().cloned(),
+                    page: page.as_deref().cloned(),
                 },
             );
         }
@@ -1880,6 +1885,7 @@ impl State {
                 result: None,
                 passed: false,
                 picture: None,
+                page: None,
             },
         );
         self.check_said = Some(CheckSaid::new(*status, *exit_code, result));
@@ -2047,6 +2053,7 @@ impl State {
                 mark: match name {
                     "shell" => marks::COMMAND,
                     VIEW => marks::PICTURE,
+                    SHOW => marks::PAGE,
                     _ => marks::TOOL,
                 },
                 call_id: call_id.to_owned(),
@@ -2059,6 +2066,7 @@ impl State {
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     EXPLORE | ASK_ADVISOR => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
+                    SHOW => format!("{name} {}", show_tool::asked_for(input)),
                     _ => format!("{name} {input}"),
                 },
                 started: at,
@@ -3193,7 +3201,7 @@ impl State {
                 None
             }
             KeyCode::Char('v') if control => self.paste_picture(),
-            KeyCode::Char('s') if control => self.open_newest_picture(),
+            KeyCode::Char('s') if control => self.open_newest(),
             KeyCode::Char('o') if control => {
                 self.change_view(self.view.next());
                 None
@@ -4375,23 +4383,24 @@ impl State {
         let Some((picture, _)) = self.clicked_picture.take_if(|(_, then)| is_over(*then)) else {
             return changed;
         };
-        self.note = Some(OPENING_PICTURE.to_owned());
-        self.asked.push_back(Action::OpenPicture(picture));
+        let picture = ToOpen::Picture(picture);
+        self.note = Some(picture.opening().to_owned());
+        self.asked.push_back(Action::Open(picture));
         true
     }
 
-    fn open_newest_picture(&mut self) -> Option<Action> {
-        let newest = self.items.iter().rev().find_map(newest_picture).cloned();
-        let said = match newest {
-            Some(_) => OPENING_PICTURE,
-            None => "There is no picture to open yet.",
-        };
+    fn open_newest(&mut self) -> Option<Action> {
+        let newest = self.items.iter().rev().find_map(newest_to_open);
+        let said = newest.as_ref().map_or(
+            "There is no picture and no page to open yet.",
+            ToOpen::opening,
+        );
         self.note = Some(said.to_owned());
-        newest.map(Action::OpenPicture)
+        newest.map(Action::Open)
     }
 
-    /// Takes in what the user is told of a picture that was not opened.
-    pub(crate) fn picture_not_opened(&mut self, why: String) {
+    /// Takes in what the user is told of something that was not opened.
+    pub(crate) fn not_opened(&mut self, why: String) {
         self.note = None;
         self.notice(why);
         self.follow_the_newest();
@@ -4720,13 +4729,17 @@ impl State {
     }
 }
 
-/// `receipt` without the folders in Halter's `home`. Commands can always write to those, so they
-/// say nothing about this rewind.
+/// `receipt` without the folders in Halter's `home` where commands can always write, since those say
+/// nothing about this rewind. The folder for pages is there only when something went into it.
 fn without_own_folders(receipt: &Receipt, home: Option<&Path>) -> Receipt {
     let mut receipt = receipt.clone();
     if let Some(home) = home {
         let folders = &mut receipt.not_tracked.outside_folders;
-        folders.retain(|folder| !Path::new(folder).starts_with(home));
+        let pages = home.join("pages");
+        folders.retain(|folder| {
+            let folder = Path::new(folder);
+            !folder.starts_with(home) || folder.starts_with(&pages)
+        });
     }
     receipt
 }
@@ -4965,6 +4978,22 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
         Some(server) => format!("{} {}", server.name, server.tool),
         None => name.to_owned(),
     }
+}
+
+/// The last thing in `item` that opens outside the terminal.
+fn newest_to_open(item: &Item) -> Option<ToOpen> {
+    if let Item::Command { end: Some(end), .. } = item
+        && let Some(page) = &end.page
+    {
+        return Some(ToOpen::Page(page.clone()));
+    }
+    newest_picture(item).cloned().map(ToOpen::Picture)
+}
+
+/// Whether `item` has something that opens outside the terminal.
+pub(crate) fn opens(item: &Item) -> bool {
+    let page = matches!(item, Item::Command { end: Some(end), .. } if end.page.is_some());
+    page || newest_picture(item).is_some()
 }
 
 /// The last picture of `item`, if the model got one there.
@@ -5913,6 +5942,7 @@ mod tests {
             view: state.view,
             spacing: Spacing::Roomy,
             picture_hint: None,
+            page_key: None,
         });
         state.conversation_in_sight(10, two_seconds_in(), &look);
     }
@@ -6170,6 +6200,7 @@ mod tests {
                     view,
                     spacing: Spacing::Compact,
                     picture_hint: None,
+                    page_key: None,
                 };
                 let shown = all_rows(&mut state, layout);
                 let copied = shown.copies.last().unwrap();
@@ -6250,6 +6281,18 @@ mod tests {
         assert_eq!(*mark, marks::PICTURE);
         assert_eq!(end.output, "scan.pdf, page 3: sent at 952x1232.");
         assert!(end.passed);
+    }
+
+    #[test]
+    fn a_page_that_is_being_made_is_named_by_its_file() {
+        use crate::ui::sample::own_call_started;
+        let mut state = working();
+        let input = serde_json::json!({"path": "report.md"});
+        state.take_event(own_call_started(3, "00:01.000", "call-1", ("show", &input)));
+        let Some(Item::Command { mark, command, .. }) = state.items.last() else {
+            panic!("{:?}", state.items.last());
+        };
+        assert_eq!((*mark, command.as_str()), (marks::PAGE, "show report.md"));
     }
 
     #[test]
@@ -7068,6 +7111,7 @@ mod tests {
                 view: View::Steps,
                 spacing: Spacing::Compact,
                 picture_hint: None,
+                page_key: None,
             };
             let shown = all_rows(&mut state, layout);
             let copied = shown.copies.last().unwrap();
@@ -9085,6 +9129,7 @@ mod tests {
         let folders = [
             format!("{home}/temp/{}", manifest.session_id),
             format!("{home}/cache/dates"),
+            format!("{home}/pages/dates/files"),
             "/srv/data".to_owned(),
         ];
         let mut boundary = os_boundary();
@@ -9114,13 +9159,14 @@ mod tests {
         let (page, _) = rewind_page(&state).lines(Timestamp::UNIX_EPOCH, 100, &DARK);
         let page: String = page.iter().map(ToString::to_string).collect();
         assert!(page.contains("/srv/data"), "{page}");
-        assert!(!page.contains(home), "{page}");
+        assert!(!page.contains("cache/dates"), "{page}");
+        assert!(page.contains("pages/dates/files"), "{page}");
 
         state.take_event(Event::Recorded(rewound.expect("line 19 is the rewind")));
         let Some(Item::Rewound { receipt, .. }) = state.items.last() else {
             panic!("the rewind is shown last");
         };
-        assert_eq!(receipt.not_tracked.outside_folders, ["/srv/data"]);
+        assert_eq!(receipt.not_tracked.outside_folders, folders[2..]);
     }
 
     #[test]
@@ -10122,6 +10168,7 @@ mod tests {
             view: View::Summary,
             spacing: Spacing::Compact,
             picture_hint: None,
+            page_key: None,
         };
         let mut shown = |at: Option<u64>| {
             if let Some(seq) = at {
@@ -10886,7 +10933,7 @@ mod tests {
         state.take_key(control('s'));
         assert_eq!(
             state.note.as_deref(),
-            Some("There is no picture to open yet.")
+            Some("There is no picture and no page to open yet.")
         );
         state.take_key(control('o'));
         assert_eq!(state.view, View::Steps);

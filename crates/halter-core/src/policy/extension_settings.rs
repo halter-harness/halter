@@ -19,6 +19,7 @@ use crate::extensions::{HookTime, SearchService};
 use crate::policy::project_extensions::ProjectExtensions;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
+use crate::show_tool::SHOW;
 use crate::tool_word::ToolWord;
 
 /// The only MCP endpoint that receives a managed GitHub access token.
@@ -43,7 +44,7 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 8] = [
+const OWN_TOOLS: [&str; 9] = [
     "shell",
     "edit",
     "view",
@@ -52,6 +53,7 @@ const OWN_TOOLS: [&str; 8] = [
     "propose_note",
     EXPLORE,
     ASK_ADVISOR,
+    SHOW,
 ];
 
 /// Programs that look up or download the code they run each time they start.

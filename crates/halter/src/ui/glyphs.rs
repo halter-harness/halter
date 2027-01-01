@@ -88,7 +88,7 @@ fn stand_in(character: char) -> Option<char> {
         '·' => '.',
         '⌃' | '↑' => '^',
         '⇧' => 'S',
-        '⧉' | '◫' => '#',
+        '⧉' | '◫' | '▤' => '#',
         _ => return None,
     };
     Some(plain)
@@ -139,6 +139,7 @@ mod tests {
             marks::END,
             marks::HALTER,
             marks::PICTURE,
+            marks::PAGE,
             marks::METER,
             marks::METER_HALF,
             marks::CHOSEN,

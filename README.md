@@ -369,6 +369,16 @@ reads_pictures = true
 
 A session with `--sandbox outside` gets the tool only when your policy file says `view_in_container = true`, on a line above the first table. The container is then the only boundary around the decoder, and the profile has to say `reads_pictures = true`, since Halter looks nothing up there.
 
+## Pages
+
+Ask for a report, a document or a chart, and Halter shows it as a page in your browser. The model writes a Markdown file and calls its tool `show`. A `chart` block draws lines or bars from a CSV file, and a `table` block shows its rows, so the model doesn't copy the numbers. Pictures beside the file are put into the page.
+
+A page opens by itself the first time a session shows it. After a change it has a new version, and `ctrl+s` opens that one. Over SSH, where no browser can open, `ctrl+s` says where the page is.
+
+The browser gets one file with everything in it. Nothing in it runs, it loads nothing from the internet, and HTML in the document shows as text. An address you click opens as usual. Halter keeps the last 20 versions of each page and at most 200 MB for a project, in `~/.halter/pages`. The model's own files for new pages are there too, so a later session can go on with them.
+
+Only a session in the terminal UI with the `os` sandbox has the tool. A browser that is installed as a snap can't read files in hidden folders such as `~/.halter`, so there you open a copy of the file yourself.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. In the terminal UI it can also write in the project's folder for pages, `$HALTER_PAGES`, which is under `~/.halter/pages` and stays when the session ends. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. On Linux it can't reach the sockets that Colima, Rancher Desktop and the SSH agents of 1Password and Bitwarden keep in your home folder either. `.git/hooks`, `.git/config`, `.git/config.worktree` and `.halter/` stay read-only. It gets a clean environment with no keys in it. On macOS, `PATH` names the folders of Apple's developer tools right before `/usr/bin`, since the `cc`, `swiftc` and `git` there only look for the real ones and need a folder that is closed to commands. A command reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
