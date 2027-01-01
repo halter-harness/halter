@@ -1535,8 +1535,11 @@ mod tests {
             std::env::temp_dir().join(format!("halter-session-sandbox-{}", std::process::id()));
         let halter_home = scratch.join(".halter");
         let temp = halter_home.join("temp").join("s1");
+        let workspace = scratch.join("work");
+        std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&temp).unwrap();
         let paths = SessionPaths {
+            workspace,
             temp: temp.clone(),
             halter_home: halter_home.clone(),
             ..paths()

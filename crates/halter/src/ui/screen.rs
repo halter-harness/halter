@@ -5975,7 +5975,7 @@ pub(crate) mod tests {
         let mut state = with_jobs();
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        assert!(state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000")));
+        assert!(state.look_at_jobs(&outputs.0, at("43:10.000")));
         for (name, width, height) in [
             ("jobs", 100, 30),
             ("jobs-80", 80, 24),
@@ -6066,7 +6066,7 @@ pub(crate) mod tests {
         typed(&mut state, "/jobs");
         state.take_key(KeyEvent::from(KeyCode::Enter));
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000"));
+        state.look_at_jobs(&outputs.0, at("43:10.000"));
         for (name, width, height) in [
             ("job-output", 100, 30),
             ("job-output-80", 80, 24),
@@ -6076,7 +6076,7 @@ pub(crate) mod tests {
         }
 
         outputs.print(1, 1..120);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:11.000"));
+        state.look_at_jobs(&outputs.0, at("43:11.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:11.000"));
         assert!(shown.contains("/page/119 "), "{shown}");
 
@@ -6090,13 +6090,13 @@ pub(crate) mod tests {
             at("43:11.000"),
         );
         outputs.print(1, 1..140);
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:12.000"));
+        state.look_at_jobs(&outputs.0, at("43:12.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:12.000"));
         assert!(!shown.contains("/page/119 "), "{shown}");
         assert!(shown.contains("/page/110 "), "{shown}");
 
         state.take_key(KeyEvent::from(KeyCode::End));
-        state.look_at_jobs(&outputs.0, &outputs.0, at("43:13.000"));
+        state.look_at_jobs(&outputs.0, at("43:13.000"));
         let shown = text(&drawn(&mut state, 80, 24, "43:13.000"));
         assert!(shown.contains("/page/139 "), "{shown}");
 

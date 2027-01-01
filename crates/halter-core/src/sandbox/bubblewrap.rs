@@ -17,8 +17,8 @@ use crate::sandbox::file_rules::{
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
 use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, make_stand_in,
-    open_parent_to_owner, remove_stand_in,
+    HeldStandIns, STAND_IN_FOLDERS, StandInLock, is_left_stand_in, make_stand_in,
+    make_stand_in_folder, open_parent_to_owner, remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -518,24 +518,23 @@ impl Bubblewrap {
             .and_then(|home| without_hidden(home, &self.rules))
             .unwrap_or_default();
         let git = self.rules.workspace.join(".git");
-        let closes_git = self.rules.protected.contains(&git);
-        let made_git = (closes_git && !git.exists()).then(|| git.clone());
+        let made_folders: Vec<PathBuf> = STAND_IN_FOLDERS
+            .iter()
+            .map(|name| self.rules.workspace.join(name))
+            .filter(|folder| self.rules.protected.contains(folder) && !folder.exists())
+            .collect();
         let settings = self.rules.workspace.join(GIT_WORKTREE_SETTINGS);
         let closes_settings = self.rules.protected.contains(&settings);
         let is_missing = fs::symlink_metadata(&settings).is_err();
         let made_settings = (closes_settings && is_missing && git.is_dir()).then_some(settings);
-        let made: Vec<PathBuf> = made_git.iter().chain(&made_settings).cloned().collect();
+        let made: Vec<PathBuf> = made_folders.iter().chain(&made_settings).cloned().collect();
         let held = match held {
             Some(held) => Some(held.list(&made).map_err(cannot_lock)?),
             None => None,
         };
-        let cannot_make =
-            |path: &Path, error: io::Error| format!("{} cannot be made: {error}", path.display());
-        if let Some(git) = &made_git {
-            make_git_folder(git).map_err(|error| cannot_make(git, error))?;
-        }
-        if let Some(settings) = &made_settings {
-            make_stand_in(settings).map_err(|error| cannot_make(settings, error))?;
+        if let Err(why) = make_all(&made_folders, made_settings.as_deref()) {
+            remove_stand_ins(held, &made);
+            return Err(why);
         }
         let mut mounts = mounts(&self.rules);
         mounts.retain(|mount| !home.left_out.iter().any(|path| path == mount.path()));
@@ -637,16 +636,35 @@ impl BubblewrapStart {
     ///
     /// Returns whether the command had made anything where nothing may be made.
     pub fn restore_protected(self) -> bool {
-        match self.held {
-            Some(held) => held.remove(),
-            None => self.leftovers.iter().for_each(|path| remove_stand_in(path)),
-        }
+        remove_stand_ins(self.held, &self.leftovers);
         let mut made = false;
         for path in &self.undone {
             open_parent_to_owner(path);
             made |= remove_made(path);
         }
         made
+    }
+}
+
+/// Makes an empty folder at each of `folders` and an empty file at `settings`, or says what can't be
+/// made and why.
+fn make_all(folders: &[PathBuf], settings: Option<&Path>) -> Result<(), String> {
+    let cannot_make =
+        |path: &Path, error: io::Error| format!("{} cannot be made: {error}", path.display());
+    for folder in folders {
+        make_stand_in_folder(folder).map_err(|error| cannot_make(folder, error))?;
+    }
+    settings.map_or(Ok(()), |settings| {
+        make_stand_in(settings).map_err(|error| cannot_make(settings, error))
+    })
+}
+
+/// Removes the stand-ins at `listed` and lets the lock go that is `held` for them. With a lock, the last
+/// sandbox in the workspace to end removes them.
+fn remove_stand_ins(held: Option<HeldStandIns>, listed: &[PathBuf]) {
+    match held {
+        Some(held) => held.remove(),
+        None => listed.iter().for_each(|path| remove_stand_in(path)),
     }
 }
 
@@ -843,7 +861,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
             // Another session's stand-in is blocked again and not bound as it is, since Git
             // stops at an empty `.git` file and passes over a blocked one.
             _ => {
-                mounts.push(Mount::Blocked(folder));
+                mounts.extend(blocked(rules, folder));
                 return mounts;
             }
         };
@@ -865,9 +883,18 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
         mounts.push(Mount::Protected(path.to_owned()));
     } else {
-        mounts.push(Mount::Blocked(path.to_owned()));
+        mounts.extend(blocked(rules, path.to_owned()));
     }
     mounts
+}
+
+/// The mount that keeps the missing `path` from being made. None where a folder above it is read-only as a
+/// whole: nothing can be made there, and bubblewrap can't put its file there either.
+fn blocked(rules: &FileRules, path: PathBuf) -> Option<Mount> {
+    let is_closed = path
+        .parent()
+        .is_some_and(|folder| is_protected(rules, folder) && !rules.is_open_for_writing(folder));
+    (!is_closed).then_some(Mount::Blocked(path))
 }
 
 #[cfg(test)]
@@ -1157,6 +1184,56 @@ mod tests {
         let mounts = mounts(&rules);
         assert!(!mounts.contains(&Mount::Pinned(scratch.0.join(".git/hooks"))));
         assert!(mounts.contains(&Mount::Protected(scratch.0.join(".git/hooks"))));
+    }
+
+    #[test]
+    fn nothing_is_put_at_a_missing_path_inside_a_folder_that_is_read_only_as_a_whole() {
+        let scratch = Scratch::new("missing-inside");
+        let settings = scratch.0.join(".halter");
+        fs::create_dir(&settings).unwrap();
+        let mut rules = rules(&scratch.0);
+        let inside = [
+            settings.join("policy.toml"),
+            settings.join("skills/one/SKILL.md"),
+        ];
+        rules.protected = [settings.clone()].into_iter().chain(inside).collect();
+        let mounts = mounts(&rules);
+        assert!(mounts.contains(&Mount::Protected(settings)));
+        let is_blocked = |mount: &Mount| matches!(mount, Mount::Blocked(_));
+        assert!(!mounts.iter().any(is_blocked), "{mounts:?}");
+    }
+
+    #[test]
+    fn a_missing_path_is_blocked_in_a_writable_folder_inside_a_read_only_one() {
+        let scratch = Scratch::new("writable-inside");
+        let out = scratch.0.join("deploy/out");
+        fs::create_dir_all(&out).unwrap();
+        let mut rules = rules(&scratch.0);
+        rules.writable = vec![out.clone()];
+        rules.protected = vec![
+            scratch.0.join("deploy"),
+            out.join("release.sh"),
+            out.join("later/release.sh"),
+        ];
+        let mounts = mounts(&rules);
+        assert!(mounts.contains(&Mount::Blocked(out.join("release.sh"))));
+        assert!(mounts.contains(&Mount::Blocked(out.join("later"))));
+    }
+
+    #[test]
+    fn a_start_that_cannot_make_its_stand_ins_keeps_no_lock_and_leaves_nothing() {
+        let scratch = Scratch::new("cannot-make");
+        let workspace = scratch.0.join("work");
+        let mut rules = rules(&workspace);
+        rules.protected = vec![workspace.join(".halter")];
+        let lock = StandInLock::new(&scratch.0.join("home"), &workspace);
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules)
+            .sharing_the_workspace(lock.clone());
+        // The project has become a file, and nothing can be made below one.
+        fs::write(&workspace, "").unwrap();
+        let refused = bubblewrap.start_with_rules().unwrap_err();
+        assert!(refused.contains("cannot be made"), "{refused}");
+        assert!(lock.is_free());
     }
 
     #[test]
