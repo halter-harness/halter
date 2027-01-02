@@ -17,7 +17,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::grant_use::GrantUse;
+use crate::held_key::LoginHeader;
 use crate::host_rule::{check_host, is_public_host};
+use crate::key_reach::KeyRule;
+use crate::key_server::KeyServer;
 use crate::manifest::Credit;
 use crate::profile::{is_variable_name, type_problem};
 use crate::sandbox::changeable_link::follow_unchangeable;
@@ -122,6 +125,9 @@ pub struct Policy {
     /// How each credential named by a project table that applies is used once granted. When
     /// two tables name one credential, `Ask` wins. A name here grants nothing.
     pub grant_use: BTreeMap<String, GrantUse>,
+    /// The servers that may receive each credential the user's file names. Only that file says so,
+    /// since a stranger may have written the project's. A name here grants nothing.
+    pub keys: BTreeMap<String, KeyRule>,
     /// The rules of both files, the user's first.
     pub rules: Vec<SourcedRule>,
     /// The servers, the hooks, the search and the notes, which only the user's file sets up.
@@ -236,6 +242,10 @@ pub enum PolicyRule {
     Ask(Vec<String>),
 }
 
+/// What is wrong with the name of a credential that no variable would have.
+const NOT_A_VARIABLE_NAME: &str =
+    "its name is not a variable name: capital letters, digits and '_', in short words";
+
 /// A key of a policy file, and what is wrong with its value.
 type BadValue = (String, String);
 
@@ -346,6 +356,8 @@ struct UserFile {
     #[serde(default)]
     files: FilesTable,
     #[serde(default)]
+    keys: BTreeMap<String, KeyTable>,
+    #[serde(default)]
     project: Vec<ProjectTable>,
     #[serde(default)]
     rules: RulesTable,
@@ -423,6 +435,14 @@ struct EnvironmentTable {
 struct FilesTable {
     #[serde(default)]
     hidden: Vec<String>,
+}
+
+/// Where one credential may go.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyTable {
+    hosts: Vec<String>,
+    header: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -718,6 +738,7 @@ fn apply_user_file(
         let hidden = expand(hidden, home).map_err(|problem| bad(&key, problem))?;
         policy.hidden.push(hidden);
     }
+    policy.keys = key_rules(file.keys).map_err(|(key, problem)| bad(&key, problem))?;
     apply_extension_tables(file.mcp, file.hooks, file.search, &file.notes, home, policy)
         .map_err(|(key, problem)| bad(&key, problem))?;
     let mut switches = ServerSwitches::default();
@@ -749,6 +770,58 @@ fn apply_user_file(
     }
     policy.only_local.by_user = file.rules.local_only;
     add_rules(file.rules, path, &mut policy.rules)
+}
+
+/// What the `[keys]` tables say about each credential. Fails with the key and what is wrong with its
+/// value.
+fn key_rules(tables: BTreeMap<String, KeyTable>) -> Result<BTreeMap<String, KeyRule>, BadValue> {
+    let mut rules = BTreeMap::new();
+    for (entry, (name, table)) in tables.into_iter().enumerate() {
+        if !is_variable_name(&name) {
+            return Err((
+                format!("keys, entry {entry}"),
+                NOT_A_VARIABLE_NAME.to_owned(),
+            ));
+        }
+        if table.hosts.is_empty() {
+            return Err((
+                format!("keys.{name}.hosts"),
+                "it names no server, and the key goes only to those it names".to_owned(),
+            ));
+        }
+        let mut servers = Vec::new();
+        for (index, host) in table.hosts.iter().enumerate() {
+            let server = KeyServer::read(host).ok_or_else(|| {
+                (
+                    format!("keys.{name}.hosts[{index}]"),
+                    "it is not one exact host name, with an optional port from 1 to 65535. A key \
+                     goes to no address and to no `*.` and a domain name"
+                        .to_owned(),
+                )
+            })?;
+            servers.push(server);
+        }
+        let header = match table.header {
+            Some(header) if is_header_name(&header) => LoginHeader::Named(header),
+            Some(_) => {
+                return Err((
+                    format!("keys.{name}.header"),
+                    "it is not the name of a header: letters, digits, '-' and '_'".to_owned(),
+                ));
+            }
+            None => LoginHeader::AnyUsual,
+        };
+        rules.insert(name, KeyRule { servers, header });
+    }
+    Ok(rules)
+}
+
+/// Whether `name` has the usual shape of the name of a header.
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// The place of the profile that a table names as `named`, or what is wrong with it. No command may be
@@ -824,9 +897,7 @@ fn apply_project_table(
         if !is_variable_name(name) {
             return Err((
                 format!("grant_use, entry {entry}"),
-                "its name is not a variable name: capital letters, digits and '_', in short \
-                 words"
-                    .to_owned(),
+                NOT_A_VARIABLE_NAME.to_owned(),
             ));
         }
     }

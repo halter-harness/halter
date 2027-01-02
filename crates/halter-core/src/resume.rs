@@ -19,6 +19,7 @@ use crate::compaction::can_shorten;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
 use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
+use crate::first_key_use::{KeyUse, uses_of};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
 use crate::hook::Hook;
@@ -38,7 +39,6 @@ use crate::reviewer::Reviewer;
 use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
-use crate::session::key_question::grants_of;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     added_tools_in, answering_reviewer, boundary_with_sandbox, checks_finish, end_after,
@@ -1157,7 +1157,10 @@ fn take_approval<'a>(
                     script_files,
                     ..
                 } => (findings.clone(), script_files.clone()),
-                Question::Keys { names } => (grants_of(names), Vec::new()),
+                Question::Keys { names, servers } => {
+                    let uses = uses_of(names, servers);
+                    (uses.iter().map(KeyUse::finding).collect(), Vec::new())
+                }
                 Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
                 Question::Hosts { .. } | Question::Folder { .. } => (Vec::new(), Vec::new()),
             };
@@ -1318,6 +1321,8 @@ pub fn allows_an_open_call(asked: &str, lines: &[Line], decision: Option<&Resume
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use jiff::Timestamp;
     use serde_json::json;
 
@@ -2370,6 +2375,7 @@ mod tests {
             },
             Finding::Grant {
                 name: "DEPLOY_TOKEN".to_owned(),
+                servers: Vec::new(),
             },
         ]
     }
@@ -2405,6 +2411,7 @@ mod tests {
             };
             *question = Question::Keys {
                 names: vec!["EX_KEY".to_owned()],
+                servers: BTreeMap::new(),
             };
             let decided = Entry::ApprovalDecided {
                 call_id: call_id.clone(),
@@ -2431,6 +2438,7 @@ mod tests {
         );
         let findings = vec![Finding::Grant {
             name: "EX_KEY".to_owned(),
+            servers: Vec::new(),
         }];
         assert_eq!(
             asked_after(&about_the_key(Decision::Refused)),
@@ -2466,6 +2474,7 @@ mod tests {
         };
         *question = Question::Keys {
             names: vec!["EX_KEY".to_owned()],
+            servers: BTreeMap::new(),
         };
         let yes = Entry::ApprovalDecided {
             call_id: call_id.clone(),

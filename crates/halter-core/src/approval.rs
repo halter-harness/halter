@@ -1,6 +1,8 @@
 //! The questions a session asks before a call runs or a refused host is allowed, the
 //! reviewer's answers and the decisions, as the record keeps them.
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,10 @@ pub enum Question {
     Keys {
         /// The credentials' variable names, each once. Never their values.
         names: Vec<String>,
+        /// The servers that may receive each credential, by its name. One that is missing here goes to
+        /// the command itself.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        servers: BTreeMap<String, Vec<String>>,
     },
     /// Whether to allow, for the rest of the session, hosts the proxy refused while the call
     /// ran. Asked after the command ended and before its result is written.
@@ -104,6 +110,10 @@ pub enum Finding {
     Grant {
         /// The credential's variable name. Never its value.
         name: String,
+        /// The servers that may receive it, while the command holds a stand-in. Empty when the command
+        /// gets the credential itself.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
     },
     /// The command matches one of the user's or the project's ask rules.
     AskRule {

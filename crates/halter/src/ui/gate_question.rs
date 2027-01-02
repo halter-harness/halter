@@ -169,7 +169,7 @@ impl GateQuestion {
                     more_changed_beside,
                     runs_unshown_code,
                 ),
-                Question::Keys { names } => return key_question(call_id, names, command),
+                Question::Keys { names, .. } => return key_question(call_id, names, command),
                 Question::Hosts { hosts } => return hosts_question(call_id, hosts),
                 Question::Folder { folder } => return folder_question(call_id, folder),
                 Question::ToolCall {
@@ -527,6 +527,7 @@ mod tests {
                 },
                 Finding::Grant {
                     name: "DEPLOY_TOKEN".to_owned(),
+                    servers: Vec::new(),
                 },
             ],
             script_files: vec![ScriptFile {
@@ -573,6 +574,7 @@ mod tests {
             let question = Question::Command {
                 findings: vec![Finding::Grant {
                     name: "DEPLOY_TOKEN".to_owned(),
+                    servers: Vec::new(),
                 }],
                 script_files: files,
                 changed_beside: beside.iter().map(|path| (*path).to_owned()).collect(),

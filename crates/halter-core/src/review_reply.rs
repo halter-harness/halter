@@ -495,6 +495,7 @@ mod tests {
         let findings = [
             Finding::Grant {
                 name: "EXAMPLE_TOKEN".to_owned(),
+                servers: Vec::new(),
             },
             Finding::Unreadable {
                 reason: crate::approval::UnreadableReason::WordNotLiteral,

@@ -592,7 +592,7 @@ fn approval_requested(question: &Question) -> String {
                 found.join("; ")
             )
         }
-        Question::Keys { names } => format!(
+        Question::Keys { names, .. } => format!(
             "  needs a decision on the first use of: {}\n",
             shown(&names.join(", "))
         ),
@@ -613,7 +613,7 @@ fn approval_requested(question: &Question) -> String {
 /// A finding in a few words, such as `infrastructure_teardown (terraform destroy)`.
 pub(crate) fn finding_words(finding: &Finding) -> String {
     match finding {
-        Finding::Grant { name } => format!("asks for {}", shown(name)),
+        Finding::Grant { name, .. } => format!("asks for {}", shown(name)),
         Finding::AskRule { words, .. } => format!("ask rule ({})", shown(&words.join(" "))),
         Finding::Listed { effect, words } => {
             format!("{} ({})", wire_name(effect), shown(&words.join(" ")))
@@ -903,6 +903,7 @@ mod tests {
         let question = Question::Command {
             findings: vec![Finding::Grant {
                 name: "DEPLOY_TOKEN".to_owned(),
+                servers: Vec::new(),
             }],
             script_files: Vec::new(),
             changed_beside: vec!["lib/util.py".to_owned()],
@@ -922,6 +923,7 @@ mod tests {
             findings: vec![
                 Finding::Grant {
                     name: "DEPLOY_TOKEN".to_owned(),
+                    servers: Vec::new(),
                 },
                 Finding::AskRule {
                     words: vec!["npm".to_owned(), "publish".to_owned()],

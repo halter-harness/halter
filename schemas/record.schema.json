@@ -3400,6 +3400,13 @@
             "name": {
               "description": "The credential's variable name. Never its value.",
               "type": "string"
+            },
+            "servers": {
+              "description": "The servers that may receive it, while the command holds a stand-in. Empty when the command\ngets the credential itself.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
@@ -5696,6 +5703,16 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            },
+            "servers": {
+              "description": "The servers that may receive each credential, by its name. One that is missing here goes to\nthe command itself.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           },

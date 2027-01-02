@@ -38,6 +38,8 @@ pub(crate) fn key_question(call_id: &str, names: &[String], command: &str) -> Ga
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use halter_core::approval::Question;
 
     use super::*;
@@ -46,6 +48,7 @@ mod tests {
     fn it_names_the_keys_and_the_command_and_says_how_far_a_yes_goes() {
         let asked = Question::Keys {
             names: vec!["SHOP_TOKEN".to_owned(), "CI_TOKEN".to_owned()],
+            servers: BTreeMap::new(),
         };
         let question = GateQuestion::new("call_1", &asked, "curl \u{202e}x", None, None);
         assert_eq!(question.command, "curl \\u{202e}x");

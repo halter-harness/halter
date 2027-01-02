@@ -806,6 +806,7 @@ mod tests {
         let mut findings = vec![
             Finding::Grant {
                 name: "{name}".to_owned(),
+                servers: Vec::new(),
             },
             Finding::AskRule {
                 words: words(),

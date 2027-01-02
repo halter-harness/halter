@@ -248,6 +248,7 @@ mod tests {
             input_sha256: "0".repeat(64),
             question: Question::Keys {
                 names: vec!["EX_KEY".to_owned()],
+                servers: BTreeMap::new(),
             },
         };
         let yes = decided(Decision::Allowed, DecidedBy::Person);
@@ -339,6 +340,7 @@ mod tests {
         let text = "force push feature-x";
         let grant = Finding::Grant {
             name: "EXAMPLE_TOKEN".to_owned(),
+            servers: Vec::new(),
         };
         let no_answer = ReviewAnswer::None {
             reason: NoAnswerReason::QuoteUsedBefore,

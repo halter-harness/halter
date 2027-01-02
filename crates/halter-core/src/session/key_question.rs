@@ -2,9 +2,9 @@
 //! a reviewer answers what comes after.
 
 use super::{Answer, AskedAbout, Session, SessionError, Shown};
-use crate::approval::{DecidedBy, Decision, Finding, Question};
+use crate::approval::{DecidedBy, Decision, Finding};
 use crate::clock::Clock;
-use crate::first_key_use::{REFUSED_KEY, first_used, just_refused};
+use crate::first_key_use::{KeyUse, REFUSED_KEY, first_used, just_refused, question_about};
 use crate::model::ModelClient;
 use crate::person_at::PersonAt;
 use crate::reviewer::Fallback;
@@ -29,19 +29,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if !self.is_in_allow_mode() {
             return Ok(None);
         }
-        let names = first_used(&self.log.lines, findings);
-        let refused = just_refused(&self.log.lines, &names);
+        let keys = first_used(&self.log.lines, findings);
+        let refused = just_refused(&self.log.lines, &keys);
         if !refused.is_empty() {
             let text = REFUSED_KEY.replace("{names}", &refused.join(", "));
             self.refuse(call_id, text).await?;
             return Ok(Some(Answer::Refused(None)));
         }
         let asked = Shown {
-            findings: grants_of(&names),
+            findings: keys.iter().map(KeyUse::finding).collect(),
             script_files: Vec::new(),
         };
         if !self
-            .write_question(call_id, input, Question::Keys { names })
+            .write_question(call_id, input, question_about(&keys))
             .await?
         {
             return Ok(Some(Answer::Refused(None)));
@@ -74,12 +74,4 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         self.fallback_answer(call_id, findings).await
     }
-}
-
-/// The findings that a question about the credentials `names` stands for.
-pub(crate) fn grants_of(names: &[String]) -> Vec<Finding> {
-    names
-        .iter()
-        .map(|name| Finding::Grant { name: name.clone() })
-        .collect()
 }

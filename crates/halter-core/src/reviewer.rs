@@ -1256,6 +1256,7 @@ mod tests {
         let findings = [
             Finding::Grant {
                 name: "DEPLOY_TOKEN".to_owned(),
+                servers: Vec::new(),
             },
             Finding::SharesCutOffGrant {
                 names: vec!["DEPLOY_TOKEN".to_owned()],
