@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Prepares a fresh Ubuntu 24.04 machine for the test. Usage: setup.sh <folder for everything>
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; work="$1"; mkdir -p "$work"; cd "$work"
+command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh
+python3 -m venv venv 2>/dev/null || { apt-get update -q && apt-get install -y -q python3-venv && python3 -m venv venv; }
+venv/bin/pip install -q agentenv-framework==0.9.1719
+venv/bin/python - <<'P'
+from huggingface_hub import snapshot_download
+import os, time
+for turn in range(8):
+    try:
+        path = snapshot_download("earakely-scale/cua-driver-bench", repo_type="dataset", revision="573d8903c3f21a56ef943b0ee6bd2befce0cd6a6", local_dir="benchmark", max_workers=4)
+        break
+    except Exception as failure:
+        print("the download stopped, trying again:", str(failure)[:200]); time.sleep(40)
+else:
+    raise SystemExit("the benchmark could not be downloaded")
+P
+rm -rf bundle; python3 "$here/build-bundle.py" benchmark bundle "$here/../code-tool"
+echo "setup done"

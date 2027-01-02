@@ -1,0 +1,4 @@
+{"c": [["desktop", {"code": "const w = windows().find((x) => /BenchLab/i.test(x.title + x.app)) || windows()[0]; print(windows()); print(w.look());"}],
+       ["desktop", {"code": "w.hover(\"Actions\"); wait(0.5); print(w.look()); w.click(\"Export\");"}]],
+ "b": [["apps", {}], ["computer", {}]],
+ "a": [["list_windows", {}], ["computer_screenshot", {}]]}
