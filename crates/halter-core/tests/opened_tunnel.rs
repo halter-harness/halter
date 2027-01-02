@@ -6,13 +6,15 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use halter_core::clock::ManualClock;
 use halter_core::held_key::{HeldKey, LoginHeader};
 use halter_core::host_rule::HostRule;
 use halter_core::key_server::KeyServer;
 use halter_core::network_log::NetworkLog;
 use halter_core::proxy::certificates::{CertificateAuthority, TrustedServers};
-use halter_core::proxy::keys_in_use::KeysInUse;
+use halter_core::proxy::keys_in_use::{KeysInUse, Pushes};
 use halter_core::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Proxy};
 use jiff::Timestamp;
 use rustls::crypto::aws_lc_rs;
@@ -181,13 +183,17 @@ impl Running {
 
     /// Starts a command that holds the stand-in of a key for `servers`, and gives the stand-in.
     fn start_command(&self, servers: &[&str]) -> String {
+        self.start_command_that(Pushes::Refused, servers)
+    }
+
+    fn start_command_that(&self, pushes: Pushes, servers: &[&str]) -> String {
         let key = held_key();
         let stand_in = key.stand_in().to_owned();
         let servers = servers
             .iter()
             .map(|server| KeyServer::read(server).expect("the test server is valid"))
             .collect();
-        self.keys.start_command(vec![(key, servers)]);
+        self.keys.start_command(vec![(key, servers)], pushes);
         stand_in
     }
 
@@ -510,6 +516,59 @@ async fn a_request_that_is_refused_gets_the_reason_and_never_reaches_the_server(
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
         assert!(answer.contains("TRACE"), "{answer}");
         assert!(server.requests.try_recv().is_err());
+    })
+    .await;
+}
+
+/// What a program gets that asks for `target` with a login, in a command whose pushes are `pushes`,
+/// and what the server got of it.
+async fn asked_with_the_stand_in(pushes: Pushes, target: &str, has_login: bool) -> (String, bool) {
+    let mut server = Server::start().await;
+    let proxy = Running::start(&server, &server.certificate).await;
+    let stand_in = proxy.start_command_that(pushes, &[&server.named()]);
+    let tunnel = proxy.tunnel(&server).await;
+    let mut client = Client::trusting(&proxy.authority)
+        .encrypt(tunnel, NAME)
+        .await
+        .expect("the client trusts the certificate");
+    // Git sends a token as the password of a basic login.
+    let login = STANDARD.encode(format!("x-access-token:{stand_in}"));
+    let login = if has_login {
+        format!("Authorization: Basic {login}\r\n")
+    } else {
+        String::new()
+    };
+    let request = format!(
+        "GET {target} HTTP/1.1\r\nHost: {}\r\n{login}\r\n",
+        server.named()
+    );
+    let answer = exchange(&mut client, &request).await;
+    (answer, server.requests.try_recv().is_ok())
+}
+
+#[tokio::test]
+async fn a_command_fetches_with_its_key_and_does_not_push_with_it() {
+    within_3_seconds(async {
+        let fetch = "/you/app.git/info/refs?service=git-upload-pack";
+        let push = "/you/app.git/info/refs?service=git-receive-pack";
+        for (pushes, target, has_login, arrives) in [
+            (Pushes::Refused, fetch, true, true),
+            (Pushes::Refused, push, true, false),
+            (
+                Pushes::Refused,
+                "/you/app.git/git-receive-pack",
+                true,
+                false,
+            ),
+            // Git first asks with no login, and the server then wants one.
+            (Pushes::Refused, push, false, true),
+            (Pushes::PassedOn, push, true, true),
+        ] {
+            let (answer, arrived) = asked_with_the_stand_in(pushes, target, has_login).await;
+            assert_eq!(arrived, arrives, "{pushes:?} {target} {answer}");
+            let refused = answer.starts_with("HTTP/1.1 403 ") && answer.contains("tool `push`");
+            assert_eq!(refused, !arrives, "{pushes:?} {target} {answer}");
+        }
     })
     .await;
 }

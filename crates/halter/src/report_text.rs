@@ -19,7 +19,7 @@ use halter_core::web_tools::WebTool;
 use crate::command_words::beside_exit_code;
 use crate::meter_line::grouped;
 use crate::receipt_text::counted;
-use crate::text_log::{finding_words, in_one_row};
+use crate::text_log::{finding_words, in_one_row, keys_text};
 use crate::ui::file_differences::{LinesChanged, lines_changed};
 use crate::ui::item_lines::{dollars, why_it_ended};
 use crate::ui::theme::marks;
@@ -235,7 +235,9 @@ fn waiting(question: Option<&OpenQuestion>) -> Vec<ReportRow> {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
             format!("May it run? It {}.", found.join("; "))
         }
-        Question::Keys { names, .. } => format!("May commands have {}?", names.join(", ")),
+        Question::Keys { names, servers } => {
+            format!("May commands use {}?", keys_text(names, servers))
+        }
         Question::Hosts { hosts } => format!("May it reach {}?", hosts.join(", ")),
         Question::Folder { folder } => format!("May commands write in {folder}?"),
     };

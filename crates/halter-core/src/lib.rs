@@ -87,6 +87,7 @@ pub mod key_store;
 pub mod last_command;
 pub mod limits;
 mod linked_libraries;
+mod listed_keys;
 pub mod live_copy;
 pub mod looked_at;
 mod loopback_target;

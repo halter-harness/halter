@@ -14,8 +14,8 @@ use tokio_rustls::{LazyConfigAcceptor, TlsConnector, client, server};
 
 use crate::clock::Clock;
 use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
-use crate::proxy::keys_in_use::{KeysForServer, KeysInUse};
-use crate::proxy::opened_request::OpenedRequest;
+use crate::proxy::keys_in_use::{KeysForServer, KeysInUse, Pushes};
+use crate::proxy::opened_request::{OpenedRequest, RequestRefusal};
 use crate::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Reply, host_text, reply};
 use crate::request_target::{Target, TargetHost};
 
@@ -100,6 +100,10 @@ impl TunnelOpener {
             }
         };
         let request = match read {
+            Ok(request) if keys.pushes == Pushes::Refused && request.pushes_with(&keys.keys) => {
+                reply(client, Reply::RequestRefused(RequestRefusal::Push)).await;
+                return Ok(());
+            }
             Ok(request) => request,
             Err(refusal) => {
                 reply(client, Reply::RequestRefused(refusal)).await;

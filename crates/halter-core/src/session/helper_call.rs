@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::{
-    Command, Event, Parts, Session, SessionError, SessionHandle, StartedBy, Watched, granted_uses,
+    Command, Event, Parts, Session, SessionError, SessionHandle, StartedBy, Watched, granted_terms,
     only_when_sent, spawn, until_done,
 };
 use crate::added_tool::{CallEnding, ToolAnswer};
@@ -351,7 +351,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let gate = CallGate {
             when_asked: WhenAsked::Refuse,
             refuses_unreadable: self.gate_now().asks_about_unreadable(),
-            grants: granted_uses(sandbox.as_ref()),
+            grants: granted_terms(sandbox.as_ref()),
             ..self.gate.clone()
         };
         let manifest = Manifest {

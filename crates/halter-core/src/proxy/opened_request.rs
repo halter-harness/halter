@@ -13,6 +13,7 @@ use crate::proxy::body_reader::{BodyLength, BodyReader};
 use crate::proxy::cleaned_answer::AnswerHead;
 use crate::proxy::key_cleaner::KeyCleaner;
 use crate::proxy::message_text::{MessageText, write_now};
+use crate::proxy::push_request::is_of_a_push;
 use crate::proxy::request_head::{HOP_HEADERS, RequestHead, read_head};
 use crate::proxy::{Reply, logged_host, reply};
 use crate::request_target::{Target, read_host, split_port};
@@ -63,6 +64,12 @@ pub enum RequestRefusal {
          pass on where it fills in a key"
     )]
     Upgrade,
+    /// It is one of `git push` with a key, in a session where Halter pushes itself.
+    #[error(
+        "a command can't push with a key that the user granted. Halter itself pushes to GitHub, \
+         after it has read the commits: call the tool `push`, or ask the user to push"
+    )]
+    Push,
 }
 
 /// One request that may be passed on.
@@ -145,6 +152,11 @@ impl OpenedRequest {
                 .collect(),
             rest: head.rest,
         })
+    }
+
+    /// Whether this is a request of `git push` that one of `keys` would be filled in to.
+    pub(crate) fn pushes_with(&self, keys: &[HeldKey]) -> bool {
+        is_of_a_push(&self.path) && keys.iter().any(|key| key.would_fill_in(&self.headers))
     }
 
     /// Sends the request to `server` and the server's answer to `client`, and then ends what it

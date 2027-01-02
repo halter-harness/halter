@@ -3580,6 +3580,13 @@
             "name": {
               "description": "The credential's variable name. Never its value.",
               "type": "string"
+            },
+            "servers": {
+              "description": "The servers that may receive it, as in [`Finding::Grant`].",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [

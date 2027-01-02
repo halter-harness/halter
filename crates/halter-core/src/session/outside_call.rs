@@ -5,6 +5,7 @@ use crate::approval::Finding;
 use crate::call_gate::{CallGate, Earlier, GateStep};
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::listed_keys::ListedKeys;
 use crate::model::ModelClient;
 use crate::run_outside::{
     OutsideInput, REFUSED_NOT_IN_BYPASS, REFUSED_NOT_TRIED, REFUSED_OTHER_VALUE,
@@ -70,6 +71,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             sandbox: SandboxSetting::Outside,
             ..self.gate_now()
         };
-        gate.check(command, &[], &Earlier::of(&self.log.lines))
+        gate.check(
+            command,
+            &ListedKeys::default(),
+            &Earlier::of(&self.log.lines),
+        )
     }
 }
