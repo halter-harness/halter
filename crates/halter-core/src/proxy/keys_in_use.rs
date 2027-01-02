@@ -1,8 +1,8 @@
 //! The keys of the command that runs now, each with the servers that may receive it.
 
-use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use std::{fmt, mem};
 
 use tokio::sync::{mpsc, watch};
 
@@ -51,13 +51,24 @@ pub struct TurnedDown {
 }
 
 /// What the proxy saw of one command's keys.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct KeysEnded {
     /// The servers whose certificate a program of the command turned down, each once.
     pub turned_down: Vec<TurnedDown>,
     /// The requests that went to the keys' servers. Their paths are as the command wrote them, with
     /// what follows a `?`, so a secret can stand in them.
     pub requests: Vec<KeyRequests>,
+}
+
+// A path can hold a secret, so `Debug` leaves the requests out and says how many kinds there are.
+impl fmt::Debug for KeysEnded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeysEnded")
+            .field("turned_down", &self.turned_down)
+            .field("requests", &self.requests.len())
+            .finish()
+    }
 }
 
 /// How long a program that ended may have left the proxy with its answer to a certificate unread.
@@ -310,8 +321,10 @@ mod tests {
         keys.handshake = None;
         let ended = in_use.end_command().expect("the command was running");
 
-        let in_time = keys.note_request("api.shop.example", "GET", "/orders");
+        let in_time = keys.note_request("api.shop.example", "GET", "/orders/made-up-secret");
         assert!(in_time.is_some());
+        let shown = format!("{ended:?}");
+        assert!(!shown.contains("made-up-secret"), "{shown}");
         let clock = ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
         assert_eq!(ended.seen(&clock).await.requests.len(), 1);
         let too_late = keys.note_request("api.shop.example", "DELETE", "/orders/7");

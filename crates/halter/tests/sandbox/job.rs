@@ -253,7 +253,7 @@ async fn a_job_in_a_folder_with_no_repository_can_t_make_one_and_the_user_can() 
         beside(&mut shell, &command, async |clock| {
             let before = git_of_the_user(&place, &["status"]);
             let mut other = place.scratch.sandboxed();
-            let command_beside = run(&mut other, "echo beside").await;
+            let command_beside = Box::pin(run(&mut other, "echo beside")).await;
             let made = git_of_the_user(&place, &["init", "-q"]);
             let after = git_of_the_user(&place, &["status", "--short"]);
             clock.advance_through_sleep(LOOK_PAUSE).await;
