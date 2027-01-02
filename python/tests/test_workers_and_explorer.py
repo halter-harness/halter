@@ -394,6 +394,54 @@ def test_a_check_that_breaks_or_is_stopped_loses_the_try(tmp_path: Path) -> None
         checked(stops)
 
 
+@pytest.mark.parametrize("is_stopped", [True, False])
+def test_a_check_that_has_to_end_leaves_nothing_of_its_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_stopped: bool
+) -> None:
+    shared = check_that(tmp_path, "")
+    started = tmp_path / "started"
+    os.mkfifo(started)
+    # As bwrap does just after its start: the second process outlives the first.
+    ignores = "" if sys.platform == "darwin" else "trap '' TERM; "
+    second = f"({ignores}echo > {started}; sleep 2 && echo went on) & wait"
+    monkeypatch.setattr(port_tries, "contained", lambda *_: ["sh", "-c", second])
+    watch = shared.watch
+
+    def watch_once_started(*watched: Any) -> None:
+        started.read_text()
+        watch(*watched)
+
+    monkeypatch.setattr(shared, "watch", watch_once_started)
+    if is_stopped:
+        shared.stop_all()
+        with pytest.raises(TryLost):
+            checked(shared)
+    else:
+        assert checked(shared, most_seconds=0)["css"] == [0, 2]
+    assert (tmp_path / "tries/a1/1/check-of-inputs.txt").read_text() == ""
+
+
+def test_a_trial_of_the_check_that_is_broken_off_leaves_nothing_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen[str]] = []
+    trial = ["sleep", "60"]
+
+    class BrokenOff(subprocess.Popen[str]):
+        def communicate(self, *args: Any, **limits: Any) -> tuple[str, str]:
+            if self.args == trial and self not in started:
+                started.append(self)
+                raise KeyboardInterrupt
+            return super().communicate(*args, **limits)
+
+    monkeypatch.setattr(port_tries, "contained", lambda *_: trial)
+    monkeypatch.setattr(subprocess, "Popen", BrokenOff)
+    with pytest.raises(KeyboardInterrupt):
+        port_tries.try_the_check(bench(tmp_path, "a1"))
+    assert [one.returncode is None for one in started] == [False]
+    assert not (tmp_path / "trying-the-check").exists()
+
+
 @pytest.fixture
 def seen_folder(tmp_path: Path) -> Iterator[Path]:
     """A folder that a check would see if nothing hid it. On Linux it has an empty /tmp, where the

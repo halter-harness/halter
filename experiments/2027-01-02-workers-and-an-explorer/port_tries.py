@@ -1,6 +1,7 @@
 """Three libraries ported to Rust: by one agent, by one that is told how to be quick, or by three
 workers at the same time whose ports a script puts together."""
 
+import contextlib
 import json
 import os
 import re
@@ -222,18 +223,34 @@ def try_the_check(bench: Bench) -> None:
     steps = '! cat "$0" && "$1" -B -c "" && cargo build --release --offline && target/release/small'
     held_out = bench.out / "held-out" / f"{LIBRARIES[0]}.json"
     command = ["bash", "-c", steps, str(held_out), _PYTHON]
-    ran = subprocess.run(
-        contained(command, place, hidden_from_a_check(bench, place)),
+    trying = _started(command, place, hidden_from_a_check(bench, place), subprocess.PIPE)
+    try:
+        _, problem = trying.communicate()
+    except BaseException:
+        _ended(trying)
+        raise
+    finally:
+        shutil.rmtree(place, ignore_errors=True)
+    if trying.returncode:
+        raise NotAsked(f"ports can't be checked safely here: {problem[-1000:]}")
+
+
+def _started(
+    command: list[str], place: Path, hidden: list[str], errors_to: int
+) -> subprocess.Popen[str]:
+    """Starts `command` in `place`, `contained` and in a process group of its own, which is how
+    `_end_all_of` finds all of it."""
+    return subprocess.Popen(
+        contained(command, place, hidden),
         cwd=place,
         env=_environment(place),
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=errors_to,
         text=True,
         errors="replace",
+        start_new_session=True,
     )
-    shutil.rmtree(place, ignore_errors=True)
-    if ran.returncode:
-        raise NotAsked(f"ports can't be checked safely here: {ran.stderr[-1000:]}")
 
 
 def _environment(place: Path) -> dict[str, str]:
@@ -311,22 +328,9 @@ def compared(
     shutil.copytree(texts, place / "inputs")
     if ports.exists():
         shutil.copytree(ports, place / "rust", dirs_exist_ok=True)
-    checking = subprocess.Popen(
-        contained(
-            [_PYTHON, "-B", "check.py"],
-            place,
-            hidden_from_a_check(bench, attempt),
-        ),
-        cwd=place,
-        env=_environment(place),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        start_new_session=True,
-    )
-    bench.watch(checking)
+    command = [_PYTHON, "-B", "check.py"]
+    checking = _started(command, place, hidden_from_a_check(bench, attempt), subprocess.STDOUT)
+    bench.watch(checking, lambda: _end_all_of(checking))
     is_too_slow = False
     try:
         said, _ = checking.communicate(timeout=most_seconds)
@@ -358,13 +362,31 @@ def _counts_in(said: str, totals: dict[str, int]) -> dict[str, int]:
     return counts
 
 
+def _end_all_of(checking: subprocess.Popen[str]) -> None:
+    """Ends a check with everything in its sandbox.
+
+    On Linux bwrap has a second process, which ignores SIGTERM and only some time after its start
+    ends with the first one. Killing both ends all they contain. A Mac has nothing of that kind, so
+    there the check is asked to end, and it ends its own build first.
+    """
+    if checking.poll() is None:
+        number = signal.SIGTERM if sys.platform == "darwin" else signal.SIGKILL
+        _signal_all_of(checking, number)
+
+
+def _signal_all_of(checking: subprocess.Popen[str], number: signal.Signals) -> None:
+    # A Mac refuses a signal to a group in which everything has ended already.
+    with contextlib.suppress(PermissionError):
+        os.killpg(checking.pid, number)
+
+
 def _ended(checking: subprocess.Popen[str]) -> str:
-    """Ends a check that runs too long, and returns what it said. It ends its own build first."""
-    checking.terminate()
+    """Ends a check, and returns what it said."""
+    _end_all_of(checking)
     try:
         return checking.communicate(timeout=10)[0]
     except subprocess.TimeoutExpired:
-        os.killpg(checking.pid, signal.SIGKILL)
+        _signal_all_of(checking, signal.SIGKILL)
         return checking.communicate()[0]
 
 

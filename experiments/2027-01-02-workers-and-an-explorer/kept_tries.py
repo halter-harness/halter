@@ -61,28 +61,29 @@ class Bench:
     profiles: Path
     names: list[str]
     stop: threading.Event = field(default_factory=threading.Event)
-    running: set[subprocess.Popen[Any]] = field(default_factory=set)
+    running: dict[subprocess.Popen[Any], Callable[[], None]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def watch(self, process: subprocess.Popen[Any]) -> None:
-        """Has `process` end when everything stops."""
+    def watch(self, process: subprocess.Popen[Any], end: Callable[[], None] | None = None) -> None:
+        """Has `process` end when everything stops: by `end`, or by asking it to."""
+        end = end or (lambda: _end(process))
         with self.lock:
-            self.running.add(process)
+            self.running[process] = end
         if self.stop.is_set():
-            _end(process)
+            end()
 
     def unwatch(self, process: subprocess.Popen[Any]) -> None:
         """Takes back `watch` for a process that has ended."""
         with self.lock:
-            self.running.discard(process)
+            self.running.pop(process, None)
 
     def stop_all(self) -> None:
-        """Starts nothing more and asks each Halter to end. Their records stay."""
+        """Starts nothing more, asks each Halter to end and ends each check. Their records stay."""
         self.stop.set()
         with self.lock:
-            running = list(self.running)
-        for process in running:
-            _end(process)
+            ends = list(self.running.values())
+        for end in ends:
+            end()
 
     def environment(self, home: Path, key: str) -> dict[str, str]:
         """What a Halter with its home at `home` gets of this program's environment."""
