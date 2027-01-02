@@ -353,6 +353,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
                     "HALTER_OUTPUTS",
                     "HOME",
                     "PATH",
+                    "SSL_CERT_FILE",
                 ]
                 .map(str::to_owned)
                 .to_vec(),

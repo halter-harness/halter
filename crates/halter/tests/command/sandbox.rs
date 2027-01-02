@@ -914,12 +914,8 @@ fn a_grant_that_cannot_be_kept_stops_the_run_and_says_why() {
 fn certificates_of_this_machine_that_cannot_be_read_are_told_of() {
     let server = ModelServer::start(vec![text("Done.")]);
     let scratch = scratch_with_key(&server.base_url);
-    let made = rcgen::generate_simple_self_signed(vec!["shop.example".to_owned()]).unwrap();
-    let file = scratch.path().join("certificates.pem");
-    fs::write(&file, made.cert.pem()).unwrap();
     let mut run = scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]);
     run.env("CI_TOKEN", TOKEN);
-    run.env("SSL_CERT_FILE", &file);
     run.env("SSL_CERT_DIR", scratch.path().join("gone"));
     let run = output(run);
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
