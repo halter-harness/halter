@@ -9,8 +9,8 @@ The run 2027-01-02-three-new-models starts only when these hold for every model:
 - No try ends on a refused request, a refused key or a reply that Halter can't read.
 - Every session makes at least one well-formed tool call, and fewer than 1 in 10 calls are
   malformed.
-- From each session's third call on, cache reads are at least half of the input. Less would cost
-  more than the plan expects.
+- From each session's third call on, cache reads are at least half of the input, counted over all
+  four sessions of the model. Less would cost more than the plan expects.
 
 How many tries pass is not read: 4 tries say nothing of a model. Expected cost: under $1.
 """
