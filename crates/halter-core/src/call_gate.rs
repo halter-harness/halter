@@ -10,9 +10,14 @@ use crate::approval::{DecidedBy, Effect, Finding, ScriptFile, UnreadableReason};
 use crate::cut_off_commands::{CutOffCommand, cut_off_commands};
 use crate::disk_wipe::disk_wipe;
 use crate::event::Line;
+use crate::first_key_use::{AllowedKeys, KeyUse, allowed_keys};
 use crate::gate::{HOME_VARIABLE, Verdict, read_command_with};
 use crate::gate_environment::GateEnvironment;
+use crate::grant::{Given, Terms};
 use crate::grant_use::GrantUse;
+use crate::key_reach::{NamedBy, NoKeyReach, reach_of};
+use crate::key_server::KeyServer;
+use crate::listed_keys::ListedKeys;
 use crate::policy::SourcedRule;
 use crate::repository_write::repository_write;
 use crate::sandbox_setting::SandboxSetting;
@@ -44,6 +49,27 @@ thing; tell the user what you wanted to do.";
 pub(crate) const REFUSED_UNKNOWN_GRANT: &str = "Halter did not run this command. Its call \
 lists the credential {name}, which the user did not grant to this session. Do not try another \
 way to get it; tell the user what you need it for.";
+
+/// The result of a call that lists a credential for which nobody named a server. `{name}` is filled
+/// in.
+pub(crate) const REFUSED_WITH_NO_SERVER: &str = "Halter did not run this command. A command gets \
+only a stand-in for the credential {name}, and Halter does not know the server that the credential \
+itself may go to. If you know its exact host name, list it in `grants` with the credential, as in \
+`{name}@api.example.com`. Otherwise ask the user.";
+
+/// The result of a call with a credential that only the model named a server for, where nobody would be
+/// asked about it. `{name}` and `{servers}` are filled in.
+pub(crate) const REFUSED_SERVER_UNSEEN: &str = "Halter did not run this command. Only this call \
+names {servers} as the server for the credential {name}, and this session runs commands with no \
+question, so nobody would see where the credential goes. Tell the user, who can name the server \
+under `[keys.{name}]` in their own policy file. Do not try another way to send it there.";
+
+/// The result of a call that names a server for a credential that has others. `{name}` and
+/// `{servers}` are filled in.
+pub(crate) const REFUSED_OTHER_SERVER: &str = "Halter did not run this command. The credential \
+{name} goes only to {servers}, and the call names another server for it. To use it there, list \
+`{name}` alone in `grants`. If it has to go to another server, tell the user, whose policy file can \
+name it.";
 
 /// The result of a call whose question was open when the prompt was stopped.
 pub(crate) const REFUSED_BY_A_STOP: &str = "Halter did not run this command: the prompt was stopped while it waited for the user's answer.";
@@ -164,8 +190,8 @@ pub(crate) struct CallGate {
     pub(crate) workspace: PathBuf,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
-    /// The credentials granted to the session, each with its use setting.
-    pub(crate) grants: BTreeMap<String, GrantUse>,
+    /// The credentials granted to the session, each with the terms it is given on.
+    pub(crate) grants: BTreeMap<String, Terms>,
     /// The workspace whose repository every command has to leave as it is, or none when they may
     /// change it.
     pub(crate) keeps_repository_of: Option<PathBuf>,
@@ -178,6 +204,8 @@ pub(crate) struct Earlier {
     pub(crate) cut_off: Vec<CutOffCommand>,
     /// Whether the session has read text from a website or an MCP server.
     pub(crate) has_outside_text: bool,
+    /// What the user has let commands do with each credential.
+    pub(crate) allowed_keys: AllowedKeys,
 }
 
 impl Earlier {
@@ -186,6 +214,7 @@ impl Earlier {
         Earlier {
             cut_off: cut_off_commands(lines),
             has_outside_text: has_outside_text(lines),
+            allowed_keys: allowed_keys(lines),
         }
     }
 }
@@ -218,11 +247,14 @@ impl CallGate {
     /// command that writes where the repository has to stay as it is, and in the mode bypass one that
     /// deletes the home folder or wipes a disk. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
-    /// once the session has read outside text. An unreadable command needs a decision
+    /// once the session has read outside text, or while only the model has named a server that it
+    /// would go to. One with no server, or with another than the user or Halter named, refuses the
+    /// call. An unreadable command needs a decision
     /// only where [`CallGate::asks_about_unreadable`] says so. A
     /// command that repeats one that was cut off needs a decision whatever its grants' use settings.
-    pub(crate) fn check(&self, command: &str, listed: &[String], earlier: &Earlier) -> GateStep {
-        if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
+    pub(crate) fn check(&self, command: &str, listed: &ListedKeys, earlier: &Earlier) -> GateStep {
+        let names = &listed.names;
+        if let Some(unknown) = names.iter().find(|name| !self.grants.contains_key(*name)) {
             return GateStep::Refuse(REFUSED_UNKNOWN_GRANT.replace("{name}", unknown));
         }
         if let Some(workspace) = &self.keeps_repository_of
@@ -239,23 +271,20 @@ impl CallGate {
             }
         }
         let mut asked: Vec<Finding> = Vec::new();
-        for name in listed {
-            let finding = match self.grants.get(name) {
-                Some(GrantUse::Ask) => Finding::Grant {
-                    name: name.clone(),
-                    servers: Vec::new(),
-                },
-                Some(GrantUse::Free) if earlier.has_outside_text => {
-                    Finding::GrantAfterOutsideText { name: name.clone() }
-                }
-                Some(GrantUse::Free) | None => continue,
+        for (index, name) in names.iter().enumerate() {
+            let Some(terms) = self.grants.get(name) else {
+                continue;
             };
-            if !asked.contains(&finding) {
-                asked.push(finding);
+            if names[..index].contains(name) {
+                continue;
+            }
+            match self.key_findings(name, terms, listed.proposed(name), earlier) {
+                Ok(findings) => asked.extend(findings),
+                Err(refused) => return GateStep::Refuse(refused),
             }
         }
         let environment = |name: &str| self.environment.get(name);
-        let findings = match read_command_with(command, listed, &self.rules, &environment) {
+        let findings = match read_command_with(command, names, &self.rules, &environment) {
             Verdict::Clear => Vec::new(),
             Verdict::Refused { words, from } => {
                 return GateStep::Refuse(
@@ -282,7 +311,7 @@ impl CallGate {
                 started_at: repeated.started_at,
             });
         } else if !asked.is_empty() {
-            asked.extend(shared_with_cut_off(listed, &earlier.cut_off));
+            asked.extend(shared_with_cut_off(names, &earlier.cut_off));
         }
         if asked.is_empty() {
             GateStep::Run
@@ -290,6 +319,80 @@ impl CallGate {
             GateStep::Ask(asked)
         }
     }
+}
+
+impl CallGate {
+    /// What stops a command that gets the credential `name` on `terms`, for which the model `proposed`
+    /// servers. Nothing does when it may run. Fails with the result of a call that is refused.
+    fn key_findings(
+        &self,
+        name: &str,
+        terms: &Terms,
+        proposed: &[KeyServer],
+        earlier: &Earlier,
+    ) -> Result<Vec<Finding>, String> {
+        let (servers, named_by) = match &terms.given {
+            Given::Itself => (Vec::new(), None),
+            Given::StandIn { rule } => match reach_of(name, rule.as_ref(), proposed) {
+                Ok(reach) => (written(&reach.servers), Some(reach.named_by)),
+                Err(NoKeyReach::NotNamed) => {
+                    return Err(REFUSED_WITH_NO_SERVER.replace("{name}", name));
+                }
+                Err(NoKeyReach::AlreadyNamed { servers }) => {
+                    return Err(REFUSED_OTHER_SERVER
+                        .replace("{name}", name)
+                        .replace("{servers}", &written(&servers).join(", ")));
+                }
+            },
+        };
+        let used = KeyUse {
+            name: name.to_owned(),
+            servers,
+        };
+        let is_unseen = named_by == Some(NamedBy::Model) && !earlier.allowed_keys.cover(&used);
+        if is_unseen && self.asks_nobody() {
+            return Err(REFUSED_SERVER_UNSEEN
+                .replace("{name}", name)
+                .replace("{servers}", &used.servers.join(", ")));
+        }
+        let (asks, asks_after_outside_text) = match terms.used {
+            GrantUse::Ask => (true, false),
+            GrantUse::Free => (is_unseen, earlier.has_outside_text),
+        };
+        let mut findings = Vec::new();
+        if asks {
+            findings.push(used.finding());
+        }
+        if asks_after_outside_text {
+            findings.push(Finding::GrantAfterOutsideText {
+                name: used.name,
+                servers: used.servers,
+            });
+        }
+        Ok(findings)
+    }
+
+    /// Whether a call runs with what would be a question in another setting.
+    fn asks_nobody(&self) -> bool {
+        match self.when_asked {
+            WhenAsked::Allow | WhenAsked::Bypass => true,
+            WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Review => false,
+        }
+    }
+
+    /// Whether the credential `name` has no server but those that the model names.
+    pub(crate) fn only_the_model_names_servers_of(&self, name: &str) -> bool {
+        self.grants
+            .get(name)
+            .is_some_and(|terms| match &terms.given {
+                Given::Itself => false,
+                Given::StandIn { rule } => reach_of(name, rule.as_ref(), &[]).is_err(),
+            })
+    }
+}
+
+fn written(servers: &[KeyServer]) -> Vec<String> {
+    servers.iter().map(ToString::to_string).collect()
 }
 
 /// The finding that a call listing `listed` asks for a credential one of `cut_off` held. When
@@ -407,7 +510,9 @@ pub fn findings_text(findings: &[Finding]) -> String {
 /// What one finding says, from `FINDING_PHRASES`.
 fn finding_phrase(finding: &Finding) -> String {
     let (index, words) = match finding {
-        Finding::Grant { name, .. } => return FINDING_PHRASES[0].replace("{name}", name),
+        Finding::Grant { name, servers } => {
+            return FINDING_PHRASES[0].replace("{name}", &key_text(name, servers));
+        }
         Finding::AskRule { words, .. } => (1, words),
         Finding::Listed { effect, words } => (listed_index(*effect), words),
         Finding::Unreadable { reason } => {
@@ -426,8 +531,8 @@ fn finding_phrase(finding: &Finding) -> String {
         }
         Finding::ToolAsks => return FINDING_PHRASES[16].to_owned(),
         Finding::ToolAsksAfterOutsideText => return FINDING_PHRASES[17].to_owned(),
-        Finding::GrantAfterOutsideText { name } => {
-            return FINDING_PHRASES[19].replace("{name}", name);
+        Finding::GrantAfterOutsideText { name, servers } => {
+            return FINDING_PHRASES[19].replace("{name}", &key_text(name, servers));
         }
         Finding::SearchNotChosen => return FINDING_PHRASES[20].to_owned(),
         Finding::AddressNotGiven => return FINDING_PHRASES[21].to_owned(),
@@ -447,6 +552,15 @@ fn finding_phrase(finding: &Finding) -> String {
     FINDING_PHRASES[index].replace("{words}", &quoted_line(&words.join(" ")))
 }
 
+/// The credential `name` with the servers that may receive it, as a question names it.
+pub fn key_text(name: &str, servers: &[String]) -> String {
+    if servers.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} at {}", servers.join(" and "))
+    }
+}
+
 /// `text` with the credentials and the start of a cut-off command filled in.
 fn cut_off_text(text: &str, names: &[String], started_at: Timestamp) -> String {
     text.replace("{names}", &names.join(" and "))
@@ -463,8 +577,11 @@ fn minute(time: Timestamp) -> String {
 /// which the reviewer is never asked about.
 pub fn step_text(finding: &Finding) -> Option<String> {
     Some(match finding {
-        Finding::Grant { name, .. } | Finding::GrantAfterOutsideText { name } => {
-            format!("the credential {name}, which the command uses")
+        Finding::Grant { name, servers } | Finding::GrantAfterOutsideText { name, servers } => {
+            format!(
+                "the credential {}, which the command uses",
+                key_text(name, servers)
+            )
         }
         Finding::AskRule { words, .. } => format!(
             "the words `{}`, which match the user's rule to ask first",
@@ -523,6 +640,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::held_key::LoginHeader;
+    use crate::key_reach::KeyRule;
     use crate::policy::PolicyRule;
     use crate::push::push_facts::Erased;
     use crate::push::push_facts::tests::made_up_push;
@@ -544,13 +663,20 @@ mod tests {
         let mut gate = gate(SandboxSetting::Os, WhenAsked::Ask);
         gate.grants = uses
             .iter()
-            .map(|(name, used)| ((*name).to_owned(), *used))
+            .map(|(name, used)| {
+                let terms = Terms {
+                    used: *used,
+                    given: Given::Itself,
+                };
+                ((*name).to_owned(), terms)
+            })
             .collect();
         gate
     }
 
-    fn listed(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
+    fn listed(names: &[&str]) -> ListedKeys {
+        let entries = names.iter().map(|name| (*name).to_owned());
+        ListedKeys::read(entries.collect()).expect("each entry can be read")
     }
 
     #[test]
@@ -568,7 +694,7 @@ mod tests {
             }])
         );
         assert_eq!(
-            gate.check("make release", &[], &Earlier::default()),
+            gate.check("make release", &ListedKeys::default(), &Earlier::default()),
             GateStep::Run
         );
     }
@@ -606,6 +732,7 @@ mod tests {
         };
         let asks = |name: &str| Finding::GrantAfterOutsideText {
             name: name.to_owned(),
+            servers: Vec::new(),
         };
         assert_eq!(
             gate.check(
@@ -622,7 +749,167 @@ mod tests {
                 servers: Vec::new(),
             }])
         );
-        assert_eq!(gate.check("make report", &[], &earlier), GateStep::Run);
+        assert_eq!(
+            gate.check("make report", &ListedKeys::default(), &earlier),
+            GateStep::Run
+        );
+    }
+
+    /// A gate whose commands get a stand-in for `SHOP_KEY`, which only the model can name a server for,
+    /// and for `NPM_TOKEN`, whose server is known, both with the use setting `used`.
+    fn giving_stand_ins(used: GrantUse) -> CallGate {
+        let mut gate = granted(&[("SHOP_KEY", used), ("NPM_TOKEN", used)]);
+        for terms in gate.grants.values_mut() {
+            terms.given = Given::StandIn { rule: None };
+        }
+        gate
+    }
+
+    fn sent_to(name: &str, servers: &[&str]) -> Finding {
+        Finding::Grant {
+            name: name.to_owned(),
+            servers: servers.iter().map(|server| (*server).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_server_that_only_the_model_named_gets_nothing_where_nobody_is_asked() {
+        for (when_asked, runs) in [
+            (WhenAsked::Allow, false),
+            (WhenAsked::Bypass, false),
+            (WhenAsked::Review, true),
+            (WhenAsked::Ask, true),
+        ] {
+            let gate = CallGate {
+                when_asked,
+                ..giving_stand_ins(GrantUse::Free)
+            };
+            let entry = listed(&["SHOP_KEY@api.shop.example"]);
+            let asked = gate.check("./deploy.sh", &entry, &Earlier::default());
+            match asked {
+                GateStep::Ask(_) => assert!(runs, "{when_asked:?}"),
+                GateStep::Refuse(said) => {
+                    assert!(!runs, "{when_asked:?}");
+                    assert!(
+                        said.contains("names api.shop.example as the server"),
+                        "{said}"
+                    );
+                    assert!(said.contains("`[keys.SHOP_KEY]`"), "{said}");
+                }
+                GateStep::Run => panic!("{when_asked:?}: the server was not seen by anybody"),
+            }
+            let known = gate.check("npm publish", &listed(&["NPM_TOKEN"]), &Earlier::default());
+            assert_eq!(known, GateStep::Run, "{when_asked:?}");
+
+            // A person has seen the server when they said yes to it before.
+            let mut seen = Earlier::default();
+            seen.allowed_keys.add(KeyUse {
+                name: "SHOP_KEY".to_owned(),
+                servers: vec!["api.shop.example".to_owned()],
+            });
+            let step = gate.check("./deploy.sh", &entry, &seen);
+            assert_eq!(step, GateStep::Run, "{when_asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_stand_in_names_the_servers_of_its_credential() {
+        let gate = giving_stand_ins(GrantUse::Ask);
+        let entries = [
+            "SHOP_KEY@api.shop.example",
+            "NPM_TOKEN",
+            "SHOP_KEY@b.example:8443",
+        ];
+        let step = gate.check("make", &listed(&entries), &Earlier::default());
+        let findings = vec![
+            sent_to("SHOP_KEY", &["api.shop.example", "b.example:8443"]),
+            sent_to("NPM_TOKEN", &["registry.npmjs.org"]),
+        ];
+        assert_eq!(
+            findings_text(&findings),
+            "uses the credential SHOP_KEY at api.shop.example and b.example:8443, and it uses the \
+             credential NPM_TOKEN at registry.npmjs.org"
+        );
+        assert_eq!(
+            step_text(&findings[1]).as_deref(),
+            Some("the credential NPM_TOKEN at registry.npmjs.org, which the command uses")
+        );
+        assert_eq!(step, GateStep::Ask(findings));
+    }
+
+    #[test]
+    fn a_rule_of_the_users_names_the_server_of_a_stand_in() {
+        let mut gate = giving_stand_ins(GrantUse::Ask);
+        let rule = KeyRule {
+            servers: vec![KeyServer::read("npm.shop.example").expect("the server is valid")],
+            header: LoginHeader::AnyUsual,
+        };
+        let terms = gate.grants.get_mut("NPM_TOKEN").expect("it is granted");
+        terms.given = Given::StandIn { rule: Some(rule) };
+        assert_eq!(
+            gate.check("npm publish", &listed(&["NPM_TOKEN"]), &Earlier::default()),
+            GateStep::Ask(vec![sent_to("NPM_TOKEN", &["npm.shop.example"])])
+        );
+    }
+
+    #[test]
+    fn a_stand_in_with_no_server_or_another_than_its_own_is_refused() {
+        for used in [GrantUse::Ask, GrantUse::Free] {
+            let gate = giving_stand_ins(used);
+            for (entry, said) in [
+                ("SHOP_KEY", "`SHOP_KEY@api.example.com`"),
+                (
+                    "NPM_TOKEN@npm.shop.example",
+                    "NPM_TOKEN goes only to registry.npmjs.org",
+                ),
+            ] {
+                let step = gate.check("make", &listed(&[entry]), &Earlier::default());
+                let GateStep::Refuse(text) = step else {
+                    panic!("{entry}: {step:?}");
+                };
+                assert!(text.contains(said), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_grant_asks_until_the_user_has_allowed_the_server_that_the_model_named() {
+        let gate = giving_stand_ins(GrantUse::Free);
+        let entry = listed(&["SHOP_KEY@api.shop.example"]);
+        let asks = GateStep::Ask(vec![sent_to("SHOP_KEY", &["api.shop.example"])]);
+        assert_eq!(gate.check("make", &entry, &Earlier::default()), asks);
+        // A server that Halter knows needs no yes.
+        let known = gate.check("make", &listed(&["NPM_TOKEN"]), &Earlier::default());
+        assert_eq!(known, GateStep::Run);
+
+        let mut earlier = Earlier::default();
+        let used = |server: &str| KeyUse {
+            name: "SHOP_KEY".to_owned(),
+            servers: vec![server.to_owned()],
+        };
+        earlier.allowed_keys.add(used("files.shop.example"));
+        assert_eq!(gate.check("make", &entry, &earlier), asks);
+        earlier.allowed_keys.add(used("api.shop.example"));
+        assert_eq!(gate.check("make", &entry, &earlier), GateStep::Run);
+
+        earlier.has_outside_text = true;
+        let after_outside_text = Finding::GrantAfterOutsideText {
+            name: "SHOP_KEY".to_owned(),
+            servers: vec!["api.shop.example".to_owned()],
+        };
+        assert_eq!(
+            gate.check("make", &entry, &earlier),
+            GateStep::Ask(vec![after_outside_text.clone()])
+        );
+        // The question about a new server says too that text from outside may be behind it.
+        earlier.allowed_keys = AllowedKeys::default();
+        assert_eq!(
+            gate.check("make", &entry, &earlier),
+            GateStep::Ask(vec![
+                sent_to("SHOP_KEY", &["api.shop.example"]),
+                after_outside_text
+            ])
+        );
     }
 
     #[test]
@@ -679,7 +966,7 @@ mod tests {
     fn cut_off(command: &str, held: &[&str]) -> CutOffCommand {
         CutOffCommand {
             command: command.to_owned(),
-            grants: listed(held),
+            grants: listed(held).names,
             started_at: cut_off_start(),
         }
     }
@@ -690,14 +977,14 @@ mod tests {
 
     fn repeats(held: &[&str]) -> Finding {
         Finding::RepeatsCutOff {
-            held: listed(held),
+            held: listed(held).names,
             started_at: cut_off_start(),
         }
     }
 
     fn shares(names: &[&str], command: &str) -> Finding {
         Finding::SharesCutOffGrant {
-            names: listed(names),
+            names: listed(names).names,
             started_at: cut_off_start(),
             command: command.to_owned(),
         }
@@ -706,7 +993,7 @@ mod tests {
     fn after_cut_off(cut_off: impl Into<Vec<CutOffCommand>>) -> Earlier {
         Earlier {
             cut_off: cut_off.into(),
-            has_outside_text: false,
+            ..Earlier::default()
         }
     }
 
@@ -715,7 +1002,7 @@ mod tests {
         let gate = granted(&[("DEPLOY_TOKEN", GrantUse::Free)]);
         let earlier = after_cut_off([cut_off("./deploy.sh", &["DEPLOY_TOKEN"])]);
         // It asks also when the repeat lists no credential, since the first one held it.
-        for now in [listed(&["DEPLOY_TOKEN"]), Vec::new()] {
+        for now in [listed(&["DEPLOY_TOKEN"]), ListedKeys::default()] {
             assert_eq!(
                 gate.check("./deploy.sh", &now, &earlier),
                 GateStep::Ask(vec![repeats(&["DEPLOY_TOKEN"])])
@@ -853,7 +1140,11 @@ mod tests {
         ] {
             for sandbox in [SandboxSetting::Outside, SandboxSetting::Os] {
                 assert_eq!(
-                    gate(sandbox, when_asked).check("terraform destroy", &[], &Earlier::default()),
+                    gate(sandbox, when_asked).check(
+                        "terraform destroy",
+                        &ListedKeys::default(),
+                        &Earlier::default()
+                    ),
                     GateStep::Ask(vec![teardown()]),
                     "{when_asked:?} {sandbox:?}"
                 );
@@ -869,7 +1160,7 @@ mod tests {
         assert_eq!(
             gate(SandboxSetting::Outside, WhenAsked::Ask).check(
                 "eval \"$X\"",
-                &[],
+                &ListedKeys::default(),
                 &Earlier::default()
             ),
             unreadable
@@ -877,7 +1168,7 @@ mod tests {
         assert_eq!(
             gate(SandboxSetting::Outside, WhenAsked::Allow).check(
                 "eval \"$X\"",
-                &[],
+                &ListedKeys::default(),
                 &Earlier::default()
             ),
             unreadable
@@ -885,13 +1176,17 @@ mod tests {
         assert_eq!(
             gate(SandboxSetting::Outside, WhenAsked::Refuse).check(
                 "eval \"$X\"",
-                &[],
+                &ListedKeys::default(),
                 &Earlier::default()
             ),
             GateStep::Run
         );
         assert_eq!(
-            gate(SandboxSetting::Os, WhenAsked::Ask).check("eval \"$X\"", &[], &Earlier::default()),
+            gate(SandboxSetting::Os, WhenAsked::Ask).check(
+                "eval \"$X\"",
+                &ListedKeys::default(),
+                &Earlier::default()
+            ),
             GateStep::Run
         );
     }
@@ -911,7 +1206,7 @@ mod tests {
                 from: PathBuf::from("/home/me/.halter/policy.toml"),
             }];
             assert_eq!(
-                gate.check("make deploy", &[], &Earlier::default()),
+                gate.check("make deploy", &ListedKeys::default(), &Earlier::default()),
                 GateStep::Refuse(
                     "Halter did not run this command. It matches the user's rule to refuse \
                      `make deploy`, from /home/me/.halter/policy.toml. Do not try another way \
@@ -927,7 +1222,11 @@ mod tests {
     fn the_environment_points_a_database_client_elsewhere() {
         let mut gate = gate(SandboxSetting::Outside, WhenAsked::Ask);
         assert_eq!(
-            gate.check("psql -c 'DROP TABLE t'", &[], &Earlier::default()),
+            gate.check(
+                "psql -c 'DROP TABLE t'",
+                &ListedKeys::default(),
+                &Earlier::default()
+            ),
             GateStep::Run
         );
         gate.environment = GateEnvironment::new(BTreeMap::from([(
@@ -935,7 +1234,11 @@ mod tests {
             "db.example".to_owned(),
         )]));
         assert!(matches!(
-            gate.check("psql -c 'DROP TABLE t'", &[], &Earlier::default()),
+            gate.check(
+                "psql -c 'DROP TABLE t'",
+                &ListedKeys::default(),
+                &Earlier::default()
+            ),
             GateStep::Ask(_)
         ));
     }
@@ -950,7 +1253,7 @@ mod tests {
             }];
             gate.environment =
                 GateEnvironment::new([("HOME".to_owned(), "/home/sam".to_owned())].into());
-            gate.check(command, &[], &Earlier::default())
+            gate.check(command, &ListedKeys::default(), &Earlier::default())
         };
         let GateStep::Refuse(said) = bypass("cd .. && rm -rf ../sam") else {
             panic!("it is refused");
@@ -961,7 +1264,7 @@ mod tests {
         assert_eq!(bypass("rm -rf build"), GateStep::Run);
         for when_asked in [WhenAsked::Ask, WhenAsked::Allow, WhenAsked::Review] {
             let gate = gate(SandboxSetting::Os, when_asked);
-            let step = gate.check("rm -rf ~", &[], &Earlier::default());
+            let step = gate.check("rm -rf ~", &ListedKeys::default(), &Earlier::default());
             assert_eq!(step, GateStep::Run, "the sandbox holds it: {when_asked:?}");
         }
     }
@@ -1101,6 +1404,7 @@ mod tests {
         }));
         said.push(finding_phrase(&Finding::GrantAfterOutsideText {
             name: "TOKEN".to_owned(),
+            servers: Vec::new(),
         }));
         said.push(finding_phrase(&Finding::SearchNotChosen));
         said.push(finding_phrase(&Finding::AddressNotGiven));

@@ -175,7 +175,7 @@ fn command_of<'a>(
     match check(name, input) {
         Checked::Shell {
             command, grants, ..
-        } => Some((command, grants, boundary)),
+        } => Some((command, grants.names, boundary)),
         _ => None,
     }
 }

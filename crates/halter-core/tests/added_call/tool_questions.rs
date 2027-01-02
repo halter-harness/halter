@@ -608,7 +608,13 @@ async fn a_credential_marked_free_asks_once_the_session_has_read_text_from_outsi
         } => Some(findings.clone()),
         _ => None,
     });
-    assert_eq!(asked, Some(vec![Finding::GrantAfterOutsideText { name }]));
+    assert_eq!(
+        asked,
+        Some(vec![Finding::GrantAfterOutsideText {
+            name,
+            servers: Vec::new()
+        }])
+    );
 }
 
 #[tokio::test]

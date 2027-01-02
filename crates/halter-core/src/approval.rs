@@ -166,6 +166,9 @@ pub enum Finding {
     GrantAfterOutsideText {
         /// The credential's variable name. Never its value.
         name: String,
+        /// The servers that may receive it, as in [`Finding::Grant`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
     },
     /// The call is to a web tool, and the user has not said yet whether the web search is on.
     SearchNotChosen,
