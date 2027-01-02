@@ -450,6 +450,44 @@ def test_nothing_is_paid_for_where_ports_cannot_be_checked(
     assert not (shared.out / "trying-the-check").exists()
 
 
+@pytest.mark.parametrize(
+    ("way", "sessions", "seconds"),
+    [(ONE, [port_tries.LIBRARIES], 60), (WORKERS, [("css",), ("markdown",), ("sql",)], 100)],
+)
+def test_the_time_of_workers_goes_on_until_their_ports_have_passed_together(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+    sessions: list[tuple[str, ...]],
+    seconds: int,
+) -> None:
+    shared, given = check_that(tmp_path, ""), []
+    (tmp_path / "held-out").mkdir()
+
+    def session(bench: Bench, one: Try, libraries: tuple[str, ...], place: Path) -> None:
+        given.append(libraries)
+        write_record(place / "halter", {"type": "prompt_ended", "reason": "completed"})
+        for library in libraries:
+            (place / "work/rust" / library).mkdir(parents=True)
+            (place / "work/rust" / library / "main.rs").write_text("made up")
+
+    def compared(bench: Bench, attempt: Path, ports: Path, texts: Path) -> dict[str, list[int]]:
+        assert sorted(path.name for path in ports.iterdir()) == ["css", "markdown", "sql"]
+        # One of the texts that were held out is wrong, which is still enough.
+        return {library: [9 if texts.name == "held-out" else 10, 10] for library in ("css", "sql")}
+
+    # The start, the end of the last session and the end of the first check.
+    times = iter([1000.0, 1060.0, 1100.0])
+    monkeypatch.setattr(port_tries, "_run", session)
+    monkeypatch.setattr(port_tries, "compared", compared)
+    monkeypatch.setattr(port_tries.time, "monotonic", lambda: next(times))
+    attempt = tmp_path / "tries/a1/2"
+    attempt.mkdir()
+    found = port_tries.play(shared, Try("ports", "deepseek-flash", way, 1, "a1"), attempt)
+    assert (sorted(given), found["seconds"], found["passed"]) == (sessions, seconds, True)
+    assert not list(attempt.glob("part-*/work"))
+
+
 def test_only_the_plain_files_of_a_port_are_taken(tmp_path: Path) -> None:
     work, ports, secret = tmp_path / "work", tmp_path / "ports", tmp_path / "secret"
     (work / "rust/css/target").mkdir(parents=True)
