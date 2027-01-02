@@ -2,7 +2,6 @@
 
 import json
 import re
-import socket
 import sys
 import tarfile
 import threading
@@ -66,7 +65,6 @@ TOOLS = [
 ]
 
 
-# Has the host below send the bytes of an answer as they are and hang up.
 NO_STATUS = 0
 
 
@@ -82,7 +80,10 @@ class Host(ThreadingHTTPServer):
 
 @contextmanager
 def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[Json]]]:
-    """A host on this machine that gives each request the status and the body of `answer`."""
+    """A host on this machine that gives each request the status and the body of `answer`.
+
+    With NO_STATUS it sends the body alone, as it is, and hangs up.
+    """
     asked: list[Json] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -742,10 +743,9 @@ def test_a_call_cut_off_is_made_again_and_stays_at_its_highest_price(
 def test_a_host_out_of_reach_is_asked_again_and_then_loses_the_session(tmp_path: Path) -> None:
     purse = hosts.Purse(tmp_path / "cost", 1.0)
     waits: list[float] = []
-    # Nothing listens on this port, and holding it keeps another program from taking it.
-    with socket.socket() as held, pytest.raises(hosts.Lost):
-        held.bind(("127.0.0.1", 0))
-        asked_of(f"http://127.0.0.1:{held.getsockname()[1]}", purse, waits=waits)
+    # No program can listen on port 0, so Linux and macOS both refuse the call at once.
+    with pytest.raises(hosts.Lost):
+        asked_of("http://127.0.0.1:0", purse, waits=waits)
     assert waits == [5, 20, 60]
     assert purse.spent_usd > 4 * 1000 * 10 / 1e6
 
