@@ -53,6 +53,10 @@ const NOT_ON_A_MAC: &str = "(deny job-creation lsopen appleevent-send mach-priv-
 (allow process-info* (target same-sandbox))
 (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))";
 
+/// Closes each folder of the program `screen`, which takes orders through a named pipe in it: `.screen` in
+/// the user's temporary folder or in the home folder.
+const SCREEN_ON_A_MAC: &str = "(deny file-write* (regex #\"/[.]screen(/|$)\"))";
+
 /// How to start programs behind the wall.
 ///
 /// A program behind it can neither read nor change a closed folder, nor move it, and neither can
@@ -162,6 +166,9 @@ impl ThinWall {
             "(deny network-outbound (remote unix-socket (subpath PLACE)))",
             &tmux,
         );
+        // Under another name no rule would know it.
+        add("(deny file-write-unlink (subpath PLACE))", &tmux);
+        profile.push_str(SCREEN_ON_A_MAC);
         arguments.extend(["-p".into(), profile.into()]);
         Ok(ThinWall {
             program: SANDBOX_EXEC.into(),

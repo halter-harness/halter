@@ -143,24 +143,6 @@ pub(crate) fn worktrees(text: &[u8]) -> Vec<String> {
     worktrees.map(|setting| setting.value.clone()).collect()
 }
 
-/// What the settings in `text` name that can change what Git runs: programs, and files with more settings,
-/// which come first. Lines that Git itself would not write are left out.
-pub(crate) fn named_by_settings(text: &[u8]) -> (Vec<String>, Vec<String>) {
-    let lines = lines(text);
-    // A folder that the user trusts is no program.
-    let counts = |setting: &&Setting| setting.section != "safe" && !starts_no_program(setting);
-    let (included, others): (Vec<_>, Vec<_>) =
-        settings(&lines).filter(counts).partition(|setting| {
-            matches!(setting.section.as_str(), "include" | "includeif") && setting.key == "path"
-        });
-    let values = |settings: Vec<&Setting>| {
-        let values = settings.into_iter();
-        let values = values.map(|setting| setting.value.trim_matches('"').to_owned());
-        values.filter(|value| !value.is_empty()).collect()
-    };
-    (values(included), values(others))
-}
-
 /// Whether a repository with the settings `text` could fetch from or push to a folder on this
 /// machine, or nobody can say.
 pub(crate) fn can_name_a_folder(text: &[u8]) -> bool {

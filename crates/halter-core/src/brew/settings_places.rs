@@ -1,12 +1,13 @@
 //! Finds the files and folders that settings of the user have Homebrew go by, so that Halter can tell
 //! whether commands could change one of them.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::nested_git::settings::named_by_settings;
+use crate::nested_git::whole_settings::named_by_settings;
 use crate::sandbox::file_rules::resolved;
 
-/// The most files with settings that are read, since one can name the next.
+/// The most files with settings of Homebrew that are read, since one can name the next.
 const MOST_SETTINGS_FILES: usize = 10;
 
 /// Where Homebrew reads settings that go before the variables it is started with: one file for the whole
@@ -57,28 +58,31 @@ pub(super) fn places_in_git_settings(home: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = GIT_SETTINGS.iter().map(|name| home.join(name)).collect();
     let in_home = |value: &str| value.strip_prefix("~/").map(|rest| home.join(rest));
     let mut programs = Vec::new();
-    let mut read = 0;
-    while let Some(file) = files.get(read).cloned() {
-        read += 1;
+    // One can name itself, also in a roundabout way.
+    let mut seen = BTreeSet::new();
+    let mut at = 0;
+    while let Some(file) = files.get(at).cloned() {
+        at += 1;
+        if !seen.insert(resolved(&file)) {
+            continue;
+        }
         // Git reads nothing from one that can't be read either.
         let settings = std::fs::read(&file).unwrap_or_default();
-        let (included, named) = named_by_settings(&settings);
-        for value in included {
-            if files.len() < MOST_SETTINGS_FILES {
-                let beside = || file.with_file_name(&value);
-                files.push(in_home(&value).unwrap_or_else(beside));
-            }
-        }
-        let paths = named
-            .iter()
-            .map(|value| in_home(value).unwrap_or_else(|| PathBuf::from(value)));
-        programs.extend(paths.filter(|path| path.is_absolute()));
+        let named = named_by_settings(&settings);
+        let beside = |value: &String| file.with_file_name(value);
+        let more = named.files.iter();
+        files.extend(more.map(|value| in_home(value).unwrap_or_else(|| beside(value))));
+        let paths = named.programs.iter();
+        programs.extend(paths.map(|value| in_home(value).unwrap_or_else(|| value.into())));
     }
-    files
+    let mut places: Vec<PathBuf> = files
         .iter()
         .chain(&programs)
         .map(|path| resolved(path))
-        .collect()
+        .collect();
+    let mut told = BTreeSet::new();
+    places.retain(|place| told.insert(place.clone()));
+    places
 }
 
 #[cfg(test)]
@@ -129,7 +133,7 @@ mod tests {
         );
         write(
             ".config/git/config",
-            "[include]\n\tpath = more\n[pull]\n\trebase = true\n",
+            "[include] # mine\n\tpath = more\n[pull]\n\trebase = true\n",
         );
         write(
             ".config/git/more",
@@ -145,6 +149,22 @@ mod tests {
         ];
         let expected = expected.map(|name| resolved(&home.join(name)));
         assert_eq!(places_in_git_settings(&home), expected);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn each_of_many_files_with_settings_of_git_counts_and_one_that_names_itself_does_once() {
+        let home = std::env::temp_dir().join(format!("halter-brew-many-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("sub")).unwrap();
+        let lines = (0..20).map(|number| format!("[include] path = ~/more{number}\n"));
+        let all: Vec<String> = lines.collect();
+        std::fs::write(home.join(".gitconfig"), all.concat()).unwrap();
+        let last = "[include]\n\tpath = sub/../more19\n[core]\n\tpager = !/no-such/last\n";
+        std::fs::write(home.join("more19"), last).unwrap();
+        let places = places_in_git_settings(&home);
+        // The two of the home folder, the twenty and the program.
+        assert_eq!(places.len(), 23, "{places:?}");
+        assert!(places.contains(&"/no-such/last".into()), "{places:?}");
         std::fs::remove_dir_all(home).unwrap();
     }
 }

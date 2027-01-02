@@ -178,12 +178,30 @@ fn a_program_behind_the_wall_reaches_no_tmux_of_the_user() {
     );
     let open = home.printed(Command::new("/bin/sh"), &connect);
     let behind = home.behind_the_wall(&connect);
-    fs::remove_file(&socket).unwrap();
+    let moved = home.0.join("moved");
+    let move_it = format!("mv {} {} 2>/dev/null", socket.display(), moved.display());
+    home.behind_the_wall(&move_it);
+    let stayed = !moved.exists() && socket.exists();
+    let _ = fs::remove_file(&socket);
     if is_new {
         // Another one can have begun in it since.
         let _ = fs::remove_dir(&folder);
     }
     assert_eq!([open, behind], ["reached", "closed"]);
+    assert!(stayed, "the socket went to another place");
+}
+
+/// `screen` runs any program for whoever can write in its named pipe.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_behind_the_wall_writes_to_no_screen_of_the_user() {
+    let home = Home::new();
+    let pipe = home.0.join(".screen/1.work");
+    fs::create_dir(home.0.join(".screen")).unwrap();
+    fs::write(&pipe, "").unwrap();
+    let write = "echo run > .screen/1.work; mv .screen other; echo run > other/1.work";
+    home.behind_the_wall(&format!("({write}) 2>/dev/null"));
+    assert_eq!(fs::read_to_string(&pipe).unwrap(), "");
 }
 
 #[cfg(target_os = "macos")]
