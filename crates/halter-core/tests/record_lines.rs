@@ -198,7 +198,8 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
     assert_eq!(
         findings[1],
         Finding::Grant {
-            name: "DEPLOY_TOKEN".to_owned()
+            name: "DEPLOY_TOKEN".to_owned(),
+            servers: Vec::new(),
         }
     );
     assert_eq!(script_files[0].path, "Makefile");

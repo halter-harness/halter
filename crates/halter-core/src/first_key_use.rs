@@ -1,6 +1,7 @@
-//! Which of the user's credentials they let this session's commands have, as its record tells.
+//! Which of the user's credentials they let this session's commands have, and for which servers, as its
+//! record tells.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::active_path::active_path;
 use crate::approval::{Decision, Finding, Question};
@@ -12,58 +13,149 @@ pub(crate) const REFUSED_KEY: &str = "Halter did not run this command. The user 
 {names} to the commands of this session, and has written nothing since. Go on without it, or ask the \
 user how to go on.";
 
+/// One credential that a command uses, and the servers that may receive it meanwhile. With no servers
+/// the command gets the credential itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyUse {
+    pub(crate) name: String,
+    pub(crate) servers: Vec<String>,
+}
+
+impl KeyUse {
+    /// The finding that stops a command for it.
+    pub(crate) fn finding(&self) -> Finding {
+        Finding::Grant {
+            name: self.name.clone(),
+            servers: self.servers.clone(),
+        }
+    }
+}
+
+/// What a yes, or several, let commands do with one credential.
+#[derive(Default)]
+struct Allowed {
+    itself: bool,
+    servers: BTreeSet<String>,
+}
+
+/// What the answers so far let commands do with each credential, by its name.
+#[derive(Default)]
+struct AllowedKeys(BTreeMap<String, Allowed>);
+
+impl AllowedKeys {
+    fn add(&mut self, used: KeyUse) {
+        let allowed = self.0.entry(used.name).or_default();
+        allowed.itself |= used.servers.is_empty();
+        allowed.servers.extend(used.servers);
+    }
+
+    /// Whether a yes named this credential with each of these servers, or gave it out itself if that
+    /// is what the command gets now.
+    fn cover(&self, used: &KeyUse) -> bool {
+        self.0.get(&used.name).is_some_and(|allowed| {
+            if used.servers.is_empty() {
+                allowed.itself
+            } else {
+                let mut servers = used.servers.iter();
+                servers.all(|server| allowed.servers.contains(server))
+            }
+        })
+    }
+}
+
 /// The credentials among `findings` whose first use in the session of `lines` this would be: no person
-/// has said yes to one of them, nor to a command that was given it. A yes on a branch that they rewound
-/// away from does not count.
-pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<String> {
-    let mut allowed = BTreeSet::new();
+/// has said yes to one of them for all the servers that may receive it now, nor to a command that was
+/// given it that way. A yes on a branch that they rewound away from does not count.
+pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<KeyUse> {
+    let mut allowed = AllowedKeys::default();
     for answered in answered_by_a_person(active_path(lines)) {
         if answered.decision == Decision::Allowed {
-            allowed.extend(names_in(answered.question));
+            for used in used_by(answered.question) {
+                allowed.add(used);
+            }
         }
     }
     let mut first = Vec::new();
-    for finding in findings {
-        if let Finding::Grant { name } = finding
-            && !allowed.contains(name)
-            && !first.contains(name)
-        {
-            first.push(name.clone());
+    for used in used_in(findings) {
+        if !allowed.cover(&used) && !first.contains(&used) {
+            first.push(used);
         }
     }
     first
 }
 
-/// Those of `names` that the user said no to since they last wrote.
-pub(crate) fn just_refused(lines: &[Line], names: &[String]) -> Vec<String> {
+/// Whether a yes to a question that showed the findings `shown` covers each credential that
+/// `findings` name, with the servers that may receive it now.
+pub(crate) fn shown_keys_cover(shown: &[Finding], findings: &[Finding]) -> bool {
+    let mut allowed = AllowedKeys::default();
+    for used in used_in(shown) {
+        allowed.add(used);
+    }
+    used_in(findings).iter().all(|used| allowed.cover(used))
+}
+
+/// Those of `keys` that the user said no to since they last wrote, by name. Another server makes no
+/// new question of it.
+pub(crate) fn just_refused(lines: &[Line], keys: &[KeyUse]) -> Vec<String> {
     let mut refused = BTreeSet::new();
     for answered in since_the_user_wrote(lines) {
-        if let (Decision::Refused, Question::Keys { names }) =
+        if let (Decision::Refused, Question::Keys { names, .. }) =
             (answered.decision, answered.question)
         {
             refused.extend(names);
         }
     }
-    names
-        .iter()
-        .filter(|name| refused.contains(name))
-        .cloned()
+    keys.iter()
+        .filter(|used| refused.contains(&used.name))
+        .map(|used| used.name.clone())
         .collect()
 }
 
-/// The credentials that a yes to `question` gave to a command.
-fn names_in(question: &Question) -> Vec<String> {
+/// The question whether commands may use `keys`.
+pub(crate) fn question_about(keys: &[KeyUse]) -> Question {
+    let servers = keys
+        .iter()
+        .filter(|used| !used.servers.is_empty())
+        .map(|used| (used.name.clone(), used.servers.clone()))
+        .collect();
+    Question::Keys {
+        names: keys.iter().map(|used| used.name.clone()).collect(),
+        servers,
+    }
+}
+
+/// The uses that a question about the credentials `names`, with their `servers`, stands for.
+pub(crate) fn uses_of(names: &[String], servers: &BTreeMap<String, Vec<String>>) -> Vec<KeyUse> {
+    names
+        .iter()
+        .map(|name| KeyUse {
+            name: name.clone(),
+            servers: servers.get(name).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The credentials that a yes to `question` gives to a command.
+fn used_by(question: &Question) -> Vec<KeyUse> {
     match question {
-        Question::Keys { names } => names.clone(),
-        Question::Command { findings, .. } => findings
-            .iter()
-            .filter_map(|finding| match finding {
-                Finding::Grant { name } => Some(name.clone()),
-                _ => None,
-            })
-            .collect(),
+        Question::Keys { names, servers } => uses_of(names, servers),
+        Question::Command { findings, .. } => used_in(findings),
         Question::Hosts { .. } | Question::Folder { .. } | Question::ToolCall { .. } => Vec::new(),
     }
+}
+
+/// The credentials that `findings` name.
+fn used_in(findings: &[Finding]) -> Vec<KeyUse> {
+    findings
+        .iter()
+        .filter_map(|finding| match finding {
+            Finding::Grant { name, servers } => Some(KeyUse {
+                name: name.clone(),
+                servers: servers.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -77,13 +169,30 @@ mod tests {
     fn grant(name: &str) -> Finding {
         Finding::Grant {
             name: name.to_owned(),
+            servers: Vec::new(),
         }
     }
 
     fn about_the_key() -> Question {
         Question::Keys {
             names: vec!["KEY".to_owned()],
+            servers: BTreeMap::new(),
         }
+    }
+
+    fn used(name: &str, servers: &[&str]) -> KeyUse {
+        KeyUse {
+            name: name.to_owned(),
+            servers: servers.iter().map(|server| (*server).to_owned()).collect(),
+        }
+    }
+
+    fn names(keys: &[KeyUse]) -> Vec<&str> {
+        keys.iter().map(|used| used.name.as_str()).collect()
+    }
+
+    fn yes_to(question: Question) -> [Entry; 2] {
+        answered(question, Decision::Allowed, DecidedBy::Person)
     }
 
     fn about_a_command_with_it() -> Question {
@@ -151,7 +260,64 @@ mod tests {
             ),
         ] {
             let lines = recorded(answered(question, decision, by));
-            assert_eq!(first_used(&lines, &findings), first, "{lines:?}");
+            assert_eq!(names(&first_used(&lines, &findings)), first, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_yes_to_a_key_holds_only_for_the_servers_it_named() {
+        let yes_to_two = question_about(&[used("KEY", &["a.example", "b.example"])]);
+        let with_the_command = Question::Command {
+            findings: vec![used("KEY", &["c.example"]).finding()],
+            script_files: Vec::new(),
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
+        };
+        let lines = recorded(
+            yes_to(yes_to_two)
+                .into_iter()
+                .chain(yes_to(with_the_command)),
+        );
+        for (servers, is_first) in [
+            (&["a.example"][..], false),
+            (&["b.example", "a.example"], false),
+            (&["a.example", "c.example"], false),
+            (&["d.example"], true),
+            (&["a.example", "d.example"], true),
+            (&["a.example:8443"], true),
+            // The command would get the key itself.
+            (&[], true),
+        ] {
+            let now = used("KEY", servers);
+            let first = first_used(&lines, &[now.finding()]);
+            assert_eq!(first, if is_first { vec![now] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn a_yes_to_giving_out_a_key_itself_names_no_server() {
+        let lines = recorded(yes_to(about_the_key()));
+        assert_eq!(first_used(&lines, &[grant("KEY")]), []);
+        let now = used("KEY", &["a.example"]);
+        assert_eq!(first_used(&lines, &[now.finding()]), [now]);
+    }
+
+    #[test]
+    fn what_a_question_showed_covers_the_same_keys_and_servers_only() {
+        let shown = [
+            Finding::ToolAsks,
+            used("KEY", &["a.example"]).finding(),
+            grant("OTHER"),
+        ];
+        for (now, covered) in [
+            (&[][..], true),
+            (&[used("KEY", &["a.example"]), used("OTHER", &[])], true),
+            (&[used("KEY", &["b.example"])], false),
+            (&[used("KEY", &["a.example"]), used("THIRD", &[])], false),
+        ] {
+            let findings: Vec<_> = now.iter().map(KeyUse::finding).collect();
+            assert_eq!(shown_keys_cover(&shown, &findings), covered, "{now:?}");
         }
     }
 
@@ -174,18 +340,15 @@ mod tests {
             ts: Timestamp::UNIX_EPOCH,
             entry: again,
         });
-        assert_eq!(first_used(&lines, &[grant("KEY")]), ["KEY"]);
+        assert_eq!(first_used(&lines, &[grant("KEY")]), [used("KEY", &[])]);
     }
 
     #[test]
     fn only_a_no_to_the_key_since_the_user_wrote_holds() {
-        let names = ["KEY".to_owned(), "OTHER".to_owned()];
+        let keys = [used("KEY", &["a.example"]), used("OTHER", &[])];
         let no = |question| recorded(answered(question, Decision::Refused, DecidedBy::Person));
-        assert_eq!(just_refused(&no(about_the_key()), &names), ["KEY"]);
-        assert_eq!(
-            just_refused(&no(about_a_command_with_it()), &names),
-            [""; 0]
-        );
+        assert_eq!(just_refused(&no(about_the_key()), &keys), ["KEY"]);
+        assert_eq!(just_refused(&no(about_a_command_with_it()), &keys), [""; 0]);
         let written = Entry::UserMessage {
             prompt: 1,
             text: "use it".to_owned(),
@@ -194,6 +357,6 @@ mod tests {
         };
         let asked = answered(about_the_key(), Decision::Refused, DecidedBy::Person);
         let then_wrote = recorded(asked.into_iter().chain([written]));
-        assert_eq!(just_refused(&then_wrote, &names), [""; 0]);
+        assert_eq!(just_refused(&then_wrote, &keys), [""; 0]);
     }
 }

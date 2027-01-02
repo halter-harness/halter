@@ -71,7 +71,7 @@ use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, T
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
-use crate::first_key_use::first_used;
+use crate::first_key_use::{first_used, shown_keys_cover};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
@@ -2500,9 +2500,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             findings.extend_from_slice(&unsaved);
         }
+        // The servers that may receive a key can be others than those that the yes named.
+        let still_allowed = allowed.filter(|shown| shown_keys_cover(&shown.findings, &findings));
         let shown = if findings.is_empty() {
             None
-        } else if let Some(shown) = allowed {
+        } else if let Some(shown) = still_allowed {
             Some(shown)
         } else {
             // The files may change while the question is open.

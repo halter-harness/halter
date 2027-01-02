@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 
 use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::clock::ManualClock;
@@ -103,6 +104,7 @@ async fn answer(session: &OpenSessionHandle, call_id: &str, decision: Decision) 
 fn about_the_key() -> Question {
     Question::Keys {
         names: vec![KEY.to_owned()],
+        servers: BTreeMap::new(),
     }
 }
 
@@ -396,6 +398,54 @@ async fn a_command_asked_about_before_the_mode_allow_still_needs_a_person_for_it
                     _ => None,
                 });
                 assert_eq!(asked_last, Some(&about_the_key()));
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_yes_that_named_a_server_gives_no_command_the_key_itself_after_a_resume() {
+    while_it_goes_on(async {
+        for (servers, runs) in [("", true), (",\"servers\":[\"a.example\"]", false)] {
+            let scratch = Scratch::new();
+            let mut first = setup(&scratch);
+            first.when_asked = WhenAsked::Wait;
+            let model = ScriptedModel::new(vec![with_the_key("call_1")]);
+            let task = "look at the build".to_owned();
+            let session =
+                halter_core::session::start(first, task, model, None).expect("the session starts");
+            end_of(session).await.expect_err("the session waits");
+            let record = scratch.sessions().join(SESSION).join("record.jsonl");
+            let text = fs::read_to_string(&record).expect("the session has a record");
+            let named = text.replace(
+                "\"finding\":\"grant\",\"name\":\"CI_TOKEN\"",
+                &format!("\"finding\":\"grant\",\"name\":\"CI_TOKEN\"{servers}"),
+            );
+            assert_eq!(named == text, runs);
+            fs::write(&record, named).expect("the record is written");
+
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
+            setup.os_sandbox = setup.os_sandbox.map(granting);
+            setup.decision = Some(ResumeDecision {
+                call_id: "call_1".to_owned(),
+                decision: Decision::Allowed,
+            });
+            let model = ScriptedModel::new(vec![done()]);
+            let session = resume(stopped, setup, None, model, None::<Reviewer<ScriptedModel>>)
+                .expect("the session resumes");
+            let end = end_of(session).await;
+            if runs {
+                assert_eq!(end.expect("the prompt runs"), EndReason::Completed);
+                assert!(outputs(&scratch)[0].contains("it is set."));
+            } else {
+                assert!(
+                    matches!(&end, Err(SessionError::WaitingForDecision { .. })),
+                    "{end:?}"
+                );
+                assert_eq!(outputs(&scratch), [""; 0]);
             }
         }
     })

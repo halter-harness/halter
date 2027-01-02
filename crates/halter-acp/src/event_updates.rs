@@ -757,6 +757,8 @@ mod tests {
     use halter_core::page_comments::{PageComment, PageComments};
     use serde_json::json;
 
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -1513,6 +1515,7 @@ mod tests {
         let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Review);
         let about_a_key = Question::Keys {
             names: vec!["DEPLOY_TOKEN".to_owned()],
+            servers: BTreeMap::new(),
         };
         let told = updates.of(recorded(requested("call_1", about_a_key)));
         assert!(matches!(&told[..], [Told::Question(_)]), "{told:?}");
@@ -1564,6 +1567,7 @@ mod tests {
         assert_eq!(left_open(about_the_search(), ask, true), again);
         let about_a_key = || Question::Keys {
             names: vec!["DEPLOY_TOKEN".to_owned()],
+            servers: BTreeMap::new(),
         };
         assert_eq!(left_open(about_a_key(), ask, false), again);
         assert_eq!(left_open(about_a_key(), WhenAsked::Review, false), again);

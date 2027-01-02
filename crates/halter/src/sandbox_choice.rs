@@ -53,11 +53,13 @@ pub(crate) fn setting_of(sandbox: Option<&SessionSandbox>) -> SandboxSetting {
 /// them all.
 pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Vec<&'static str> {
     match setting {
-        SandboxSetting::Os => Vec::new(),
+        // A granted credential goes to the command itself, which can send it to any server it reaches.
+        SandboxSetting::Os => Vec::from_iter((!policy.keys.is_empty()).then_some("keys")),
         SandboxSetting::Outside => [
             ("network.allowed_hosts", !policy.allowed_hosts.is_empty()),
             ("project.public_hosts", !policy.public_hosts.is_empty()),
             ("environment.pass", !policy.pass.is_empty()),
+            ("keys", !policy.keys.is_empty()),
             ("files.hidden", !policy.hidden.is_empty()),
             ("project.writable", !policy.writable.is_empty()),
             ("project.loopback", policy.loopback),
@@ -109,9 +111,13 @@ pub(crate) fn unapplied_settings_warning(
     policy: &Policy,
 ) -> Option<String> {
     let unapplied = unapplied_settings(setting, policy);
+    let why = match setting {
+        SandboxSetting::Os => "a command gets a granted credential itself",
+        SandboxSetting::Outside => "the sandbox is outside",
+    };
     (!unapplied.is_empty()).then(|| {
         format!(
-            "the sandbox is outside, so Halter does not apply the policy's {}",
+            "{why}, so Halter does not apply the policy's {}",
             unapplied.join(", ")
         )
     })
@@ -136,8 +142,8 @@ mod tests {
 
     use super::*;
 
-    /// The names left unapplied outside the sandbox when the user's file holds `text`.
-    fn unapplied(name: &str, text: &str) -> Vec<&'static str> {
+    /// What the user's file says when it holds `text`.
+    fn policy_of(name: &str, text: &str) -> Policy {
         let folder =
             std::env::temp_dir().join(format!("halter-choice-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -146,7 +152,12 @@ mod tests {
         std::fs::write(&file, text.replace("HERE", folder.to_str().unwrap())).unwrap();
         let policy = read_policy(Some(&file), &folder, None::<&Path>);
         std::fs::remove_dir_all(&folder).unwrap();
-        unapplied_settings(SandboxSetting::Outside, &policy.unwrap())
+        policy.unwrap()
+    }
+
+    /// The names left unapplied outside the sandbox when the user's file holds `text`.
+    fn unapplied(name: &str, text: &str) -> Vec<&'static str> {
+        unapplied_settings(SandboxSetting::Outside, &policy_of(name, text))
     }
 
     const TABLES: &str = r#"
@@ -174,5 +185,24 @@ public_hosts = ["docs.example"]
             .replace("enabled = true", "enabled = false")
             .replace("public_hosts = [\"docs.example\"]", "mcp_off = [\"docs\"]");
         assert_eq!(unapplied("off", &switched_off), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_servers_of_a_key_are_named_as_not_applied_in_every_sandbox() {
+        let policy = policy_of("keys", "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\"]\n");
+        for (setting, why) in [
+            (
+                SandboxSetting::Os,
+                "a command gets a granted credential itself",
+            ),
+            (SandboxSetting::Outside, "the sandbox is outside"),
+        ] {
+            assert_eq!(
+                unapplied_settings_warning(setting, &policy),
+                Some(format!("{why}, so Halter does not apply the policy's keys"))
+            );
+            let without = policy_of("no-keys", "");
+            assert_eq!(unapplied_settings_warning(setting, &without), None);
+        }
     }
 }

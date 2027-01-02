@@ -247,6 +247,7 @@ mod tests {
         };
         let key = Finding::Grant {
             name: "EXAMPLE_TOKEN".to_owned(),
+            servers: Vec::new(),
         };
         assert_eq!(at_least(&[]), WhatItDoes::OnlyReads);
         assert_eq!(at_least(std::slice::from_ref(&key)), WhatItDoes::OnlyReads);

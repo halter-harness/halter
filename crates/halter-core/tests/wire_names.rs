@@ -3,6 +3,8 @@
 //! Clients and the Python tools match on these names, so a rename is a change to the record
 //! format. Each list names every variant, so a new one fails to compile until it is added here.
 
+use std::collections::BTreeMap;
+
 use halter_core::approval::{
     DecidedBy, Decision, Effect, Finding, NoAnswerReason, Question, ReviewAnswer, SettledBy,
     UnreadableReason,
@@ -359,11 +361,27 @@ fn answer_settings_have_their_written_names() {
 }
 
 #[test]
+fn a_granted_key_is_written_with_the_servers_it_may_go_to() {
+    let finding = Finding::Grant {
+        name: "SHOP_KEY".to_owned(),
+        servers: vec!["api.shop.example".to_owned()],
+    };
+    let expected = json!({"finding": "grant", "name": "SHOP_KEY",
+                          "servers": ["api.shop.example"]});
+    assert_eq!(written(&finding), expected);
+    assert_eq!(
+        serde_json::from_value::<Finding>(expected).unwrap(),
+        finding
+    );
+}
+
+#[test]
 fn findings_are_written_under_finding_with_their_details() {
     for (finding, expected) in [
         (
             Finding::Grant {
                 name: "DEPLOY_TOKEN".to_owned(),
+                servers: Vec::new(),
             },
             json!({"finding": "grant", "name": "DEPLOY_TOKEN"}),
         ),
@@ -545,11 +563,21 @@ fn questions_are_written_under_kind() {
     );
     let keys = Question::Keys {
         names: vec!["DEPLOY_TOKEN".to_owned()],
+        servers: BTreeMap::new(),
     };
     assert_eq!(
         written(&keys),
         json!({"kind": "keys", "names": ["DEPLOY_TOKEN"]})
     );
+    let servers = vec!["api.shop.example".to_owned()];
+    let keys = Question::Keys {
+        names: vec!["DEPLOY_TOKEN".to_owned(), "SHOP_KEY".to_owned()],
+        servers: BTreeMap::from([("SHOP_KEY".to_owned(), servers)]),
+    };
+    let expected = json!({"kind": "keys", "names": ["DEPLOY_TOKEN", "SHOP_KEY"],
+                          "servers": {"SHOP_KEY": ["api.shop.example"]}});
+    assert_eq!(written(&keys), expected);
+    assert_eq!(serde_json::from_value::<Question>(expected).unwrap(), keys);
     let folder = Question::Folder {
         folder: "/home/user/Desktop".to_owned(),
     };

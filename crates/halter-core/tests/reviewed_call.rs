@@ -1263,6 +1263,7 @@ async fn a_measured_review_with_the_step_named_names_each_finding_and_checks_the
         },
         Finding::Grant {
             name: "EXAMPLE_TOKEN".to_owned(),
+            servers: Vec::new(),
         },
         Finding::Unreadable {
             reason: UnreadableReason::WordNotLiteral,

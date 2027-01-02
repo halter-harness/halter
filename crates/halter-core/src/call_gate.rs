@@ -241,7 +241,10 @@ impl CallGate {
         let mut asked: Vec<Finding> = Vec::new();
         for name in listed {
             let finding = match self.grants.get(name) {
-                Some(GrantUse::Ask) => Finding::Grant { name: name.clone() },
+                Some(GrantUse::Ask) => Finding::Grant {
+                    name: name.clone(),
+                    servers: Vec::new(),
+                },
                 Some(GrantUse::Free) if earlier.has_outside_text => {
                     Finding::GrantAfterOutsideText { name: name.clone() }
                 }
@@ -404,7 +407,7 @@ pub fn findings_text(findings: &[Finding]) -> String {
 /// What one finding says, from `FINDING_PHRASES`.
 fn finding_phrase(finding: &Finding) -> String {
     let (index, words) = match finding {
-        Finding::Grant { name } => return FINDING_PHRASES[0].replace("{name}", name),
+        Finding::Grant { name, .. } => return FINDING_PHRASES[0].replace("{name}", name),
         Finding::AskRule { words, .. } => (1, words),
         Finding::Listed { effect, words } => (listed_index(*effect), words),
         Finding::Unreadable { reason } => {
@@ -460,7 +463,7 @@ fn minute(time: Timestamp) -> String {
 /// which the reviewer is never asked about.
 pub fn step_text(finding: &Finding) -> Option<String> {
     Some(match finding {
-        Finding::Grant { name } | Finding::GrantAfterOutsideText { name } => {
+        Finding::Grant { name, .. } | Finding::GrantAfterOutsideText { name } => {
             format!("the credential {name}, which the command uses")
         }
         Finding::AskRule { words, .. } => format!(
@@ -560,7 +563,8 @@ mod tests {
                 &Earlier::default()
             ),
             GateStep::Ask(vec![Finding::Grant {
-                name: "CI_TOKEN".to_owned()
+                name: "CI_TOKEN".to_owned(),
+                servers: Vec::new(),
             }])
         );
         assert_eq!(
@@ -614,7 +618,8 @@ mod tests {
         assert_eq!(
             gate.check("make report", &listed(&["CI_TOKEN"]), &earlier),
             GateStep::Ask(vec![Finding::Grant {
-                name: "CI_TOKEN".to_owned()
+                name: "CI_TOKEN".to_owned(),
+                servers: Vec::new(),
             }])
         );
         assert_eq!(gate.check("make report", &[], &earlier), GateStep::Run);
@@ -631,7 +636,8 @@ mod tests {
             ),
             GateStep::Ask(vec![
                 Finding::Grant {
-                    name: "CLOUD_TOKEN".to_owned()
+                    name: "CLOUD_TOKEN".to_owned(),
+                    servers: Vec::new(),
                 },
                 teardown()
             ])
@@ -742,6 +748,7 @@ mod tests {
         ]);
         let grant = |name: &str| Finding::Grant {
             name: name.to_owned(),
+            servers: Vec::new(),
         };
         // Each quotation mark and each letter outside ASCII counts for two columns.
         let quoted = format!("cd 'site' && ./deploy.sh {}…", "é".repeat(16));
@@ -1049,6 +1056,7 @@ mod tests {
         let mut said: Vec<String> = [
             Finding::Grant {
                 name: "TOKEN".to_owned(),
+                servers: Vec::new(),
             },
             Finding::AskRule {
                 words: words.clone(),

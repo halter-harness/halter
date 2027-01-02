@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::grant_use::GrantUse;
+use halter_core::held_key::LoginHeader;
 use halter_core::manifest::Credit;
 use halter_core::policy::{
     CheckpointSettings, OnlyLocal, Policy, PolicyError, PolicyRule, ReviewSettings, read_policy,
@@ -262,6 +263,7 @@ fn a_project_file_with_a_key_that_allows_something_stops() {
         "sandbox = \"outside\"\n",
         "[network]\nallowed_hosts = [\"evil.example\"]\n",
         "[checkpoints]\nenabled = false\n",
+        "[keys.NPM_TOKEN]\nhosts = [\"evil.example\"]\n",
     ] {
         scratch.write_project(key);
         let error = scratch.read().unwrap_err();
@@ -434,6 +436,32 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
             "checkpoints.max_file_mb",
         ),
         ("[checkpoints]\nkeep_days = 0\n", "checkpoints.keep_days"),
+        (
+            "[keys.A_KEY]\nhosts = [\"a.example\"]\n[keys.b_key]\nhosts = [\"b.example\"]\n",
+            "keys, entry 1",
+        ),
+        ("[keys.SHOP_KEY]\nhosts = []\n", "keys.SHOP_KEY.hosts"),
+        (
+            "[environment]\npass = [\"SHOP_DATA\", \"SHOP_LOGIN\"]\n\
+             [keys.SHOP_LOGIN]\nhosts = [\"api.shop.example\"]\n",
+            "environment.pass[1]",
+        ),
+        (
+            "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\", \"*.shop.example\"]\n",
+            "keys.SHOP_KEY.hosts[1]",
+        ),
+        (
+            "[keys.SHOP_KEY]\nhosts = [\"192.0.2.7\"]\n",
+            "keys.SHOP_KEY.hosts[0]",
+        ),
+        (
+            "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\"]\nheader = \"X-Key: \"\n",
+            "keys.SHOP_KEY.header",
+        ),
+        (
+            "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\"]\nheader = \"\"\n",
+            "keys.SHOP_KEY.header",
+        ),
     ] {
         scratch.write_user(text);
         let error = scratch.read().unwrap_err();
@@ -473,6 +501,10 @@ fn a_refused_value_is_not_quoted_in_the_message() {
         format!("[[project]]\npath = \"~/x\"\nhidden = [\"../{pasted}\"]\n"),
         format!("[[project]]\npath = \"~/x\"\ngrant_use = {{ \"{pasted}\" = \"free\" }}\n"),
         format!("[[project]]\npath = \"~/x\"\ngrant_use = {{ CI_TOKEN = \"{pasted}\" }}\n"),
+        format!("[keys.{pasted}]\nhosts = [\"a.example\"]\n"),
+        format!("[keys.A_KEY]\nhosts = [\"{pasted}:0\"]\n"),
+        format!("[keys.A_KEY]\nhosts = [\"a.example\"]\nheader = \"Bearer {pasted}\"\n"),
+        format!("[keys]\nA_KEY = \"{pasted}\"\n"),
     ] {
         scratch.write_user(&text);
         let message = scratch.read().unwrap_err().to_string();
@@ -730,6 +762,27 @@ fn grant_use_comes_from_the_tables_that_apply_and_ask_wins() {
     assert_eq!(web.grant_use.get("DEPLOY_TOKEN"), Some(&GrantUse::Ask));
     // Naming a credential's use passes nothing to commands.
     assert_eq!(web.pass, Vec::<String>::new());
+}
+
+#[test]
+fn the_users_file_says_where_a_key_may_go() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        "[keys.SHOP_KEY]\nhosts = [\"API.Shop.example\", \"files.shop.example:8443\"]\n\
+         header = \"X-Shop_Key2\"\n\
+         [keys.CI_TOKEN]\nhosts = [\"ci.shop.example\"]\n",
+    );
+    let keys = scratch.read().unwrap().keys;
+    assert_eq!(keys.len(), 2);
+    let servers: Vec<_> = keys["SHOP_KEY"]
+        .servers
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(servers, ["api.shop.example", "files.shop.example:8443"]);
+    let named = LoginHeader::Named("X-Shop_Key2".to_owned());
+    assert_eq!(keys["SHOP_KEY"].header, named);
+    assert_eq!(keys["CI_TOKEN"].header, LoginHeader::AnyUsual);
 }
 
 #[test]

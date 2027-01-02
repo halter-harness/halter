@@ -235,7 +235,7 @@ fn waiting(question: Option<&OpenQuestion>) -> Vec<ReportRow> {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
             format!("May it run? It {}.", found.join("; "))
         }
-        Question::Keys { names } => format!("May commands have {}?", names.join(", ")),
+        Question::Keys { names, .. } => format!("May commands have {}?", names.join(", ")),
         Question::Hosts { hosts } => format!("May it reach {}?", hosts.join(", ")),
         Question::Folder { folder } => format!("May commands write in {folder}?"),
     };
