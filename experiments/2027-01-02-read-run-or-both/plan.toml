@@ -1,0 +1,108 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether a reviewer that reads finds more in good work than one that only runs"
+hypothesis = """
+Halter's inspector may only run the work. It reads no more code than it needs for that. Work that
+passes every hidden test still has faults that a person would meet in ordinary use, and a person who
+asks for a review wants to hear of those. This asks two things before a review command is designed.
+
+OPUS: may Halter offer a stronger reviewer? Claude Opus 5.6 inspected 58 pieces of work in
+2026-12-24-what-inspectors-find, 19 that passed and 39 that failed, and nobody judged its 158 findings.
+A judge now does. When at least 9 in 10 are true, a review offers Opus as the stronger reviewer, with
+its price. Otherwise it can only be chosen in the settings. Of five failed works the judge doesn't see
+which tests failed, since their grader left no report.
+
+WAYS: does reading find more? The 54 pieces of work that passed, of 12 tasks, are reviewed in two new
+ways. `reads.md` has the reviewer read the change and the code around it, and run nothing.
+`reads-then-runs.md` has it read in the same way, write down what it suspects and then run a command
+that settles each suspicion. deepseek-flash and qwen4-35b-a3b each review all 54 once in each way.
+Today's way, `tries-the-points.md`, is not run again. deepseek-flash did it twice on the same work,
+with the same Halter, on 24 and 26 Dec 2026, and qwen4-35b-a3b once.
+
+One question to the judge holds the findings of every arm on one piece of work, the saved ones too. It
+isn't told whose they are. Besides what it was asked before, it says of each finding whether a person
+would meet the fault in ordinary use. A work counts as found when an arm has a true finding of that
+kind in it, and as blamed when an arm has a finding that isn't true.
+
+For deepseek-flash a new way passes when all of these hold:
+
+- It finds at least 7 more works than today's way does on average over its two runs.
+- It blames 5 of the 54 works or fewer.
+- A review costs at most twice what one of 26 Dec did, at the same prices.
+
+If one way passes, the review command is designed around it. If both do, it is reading and then
+running, since a user can then see each fault happen, unless reading alone finds 4 works more. If
+neither does, a review keeps today's inspector and only learns to look at more things, such as a branch
+or a commit.
+
+Seven is a lead that luck alone gives in about 1 of 25 such comparisons, by our estimate. The notes put
+it beside how many works the two saved runs differ on.
+
+qwen4-35b-a3b doesn't choose the way. When it finds fewer than half as many works as deepseek-flash does
+in the way that is chosen, a session on a model of its size is told to let another model review.
+
+What this can't say: each work is reviewed once in each new way, and the 54 are of 12 tasks. The judge
+can't run the work. It can often tell from a finding whether its reviewer read or ran, and it may trust
+one that ran more. The messages in between are the ones of the Halter that made the saved runs. They
+ask the reviewer to try points and to read little, and the new instructions tell it otherwise, so a way
+that fails may still do well with messages of its own. measure.py counts in how many reviews each arm
+ran the work, which shows whether reading alone was only that. Whether a session gets better when it
+mends what was found is another test.
+
+Expected: nearly all findings of Opus are true. Reading and then running finds 7 to 12 works more and
+blames no more than today's way. Reading alone finds about as many and blames more.
+"""
+stop_rule = """
+A review stops at 400 turns, $1 or the time that its task allows, which are there to end a loop. The
+judge stops at $5 for OPUS and at $12 for WAYS. Nothing else stops the batch at its cap: a person checks
+the spend, and the prepaid balance of each key is the hard stop.
+
+A way of deepseek-flash is read only when 9 in 10 of its 54 works were rebuilt with their old grade and
+reviewed to the end. Otherwise the missing ones are run again before the judge is asked anything.
+"""
+cost_cap_usd = 35.0
+
+[[counts]]
+count = "Findings of Claude Opus 5.6 that are true, and failed works where it names what failed"
+over = ["finished work", "saved findings", "judge"]
+answers = "Whether a review offers a stronger model or leaves it to the settings"
+
+[[counts]]
+count = "Good works with a true finding of ordinary use, and good works blamed for what isn't true"
+over = ["finished work", "saved findings", "instructions", "Halter build", "models", "judge"]
+answers = "Which way of reviewing a review command is designed around"
+
+[[counts]]
+count = "What a review costs, and in how many reviews of each way the work was run"
+over = ["finished work", "saved findings", "instructions", "Halter build", "models"]
+answers = "Whether the better way pays, and whether the reviewers did as they were told"
+
+[[inputs]]
+name = "finished work"
+source = "The 54 good works of the second half of 2026-12-24-what-inspectors-find, numbered anew, and the 39 failed ones that Opus inspected. Kept out of the repo, since they hold model output"
+pin = "The archive's sha256 is e151d884f1c4e64e9784655807596a2751e015976e83c68e0e25144634113ccc. inspector.toml holds the one of its list"
+
+[[inputs]]
+name = "saved findings"
+source = "saved.json in the same archive: what deepseek-flash, qwen4-35b-a3b and claude-opus-5-6 found on 24 and 25 Dec 2026, and deepseek-flash again on 26 Dec in 2026-12-26-settling-doubts-on-other-tasks"
+pin = "The archive's sha256, as above"
+
+[[inputs]]
+name = "instructions"
+source = "reads.md and reads-then-runs.md in this folder"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter at the commit in inspector.toml, the one of the saved findings"
+pin = "Every review's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml and qwen4-35b-a3b-deepinfra.toml in this folder, the profiles of the saved findings. Neither host names a dated release"
+pin = "Every reply in a record holds the backend id that the host gave. For deepseek-flash it was 73542ed2c8053d571c85d712aa4ac397 before, and the notes say whether it is another one now"
+
+[[inputs]]
+name = "judge"
+source = "claude-sonnet-5-6 with judge.md in this folder, asked by measure.py"
+pin = "Each answer is kept with the sha256 of its question"

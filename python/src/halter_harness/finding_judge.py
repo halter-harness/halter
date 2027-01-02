@@ -102,13 +102,20 @@ class Judging:
 Judge = Callable[[str], Reply]
 
 
-def claude(model: str, input_usd: float, output_usd: float) -> Judge:
-    """A judge on the Claude model `model`, at these prices for a million tokens. Raises
-    JudgeStopped when there is no key, and when the host refuses the key or knows no such model."""
+def claude(
+    model: str,
+    input_usd: float,
+    output_usd: float,
+    told: Path = _INSTRUCTIONS,
+    answer: type[Judged] = Judged,
+) -> Judge:
+    """A judge on the Claude model `model`, at these prices for a million tokens. It gets the
+    instructions in the file `told` and replies in the form of `answer`. Raises JudgeStopped when
+    there is no key, and when the host refuses the key or knows no such model."""
     if not os.environ.get(KEY_VARIABLE):
         raise JudgeStopped(f"{KEY_VARIABLE} is not set")
     client = anthropic.Anthropic(max_retries=5)
-    instructions = _INSTRUCTIONS.read_text()
+    instructions = told.read_text()
 
     def ask(question: str) -> Reply:
         # With no other model to fall back on, every verdict is one model's. A refused question
@@ -123,7 +130,7 @@ def claude(model: str, input_usd: float, output_usd: float) -> Judge:
                     "effort": "high",
                     "format": {
                         "type": "json_schema",
-                        "schema": anthropic.transform_schema(Judged),
+                        "schema": anthropic.transform_schema(answer),
                     },
                 },
                 messages=[{"role": "user", "content": question}],
@@ -140,7 +147,7 @@ def claude(model: str, input_usd: float, output_usd: float) -> Judge:
             return Reply(None, cost, reply.stop_reason)
         said = "".join(block.text for block in reply.content if block.type == "text")
         try:
-            return Reply(Judged.model_validate_json(said), cost)
+            return Reply(answer.model_validate_json(said), cost)
         except ValidationError:
             return Reply(None, cost)
 
