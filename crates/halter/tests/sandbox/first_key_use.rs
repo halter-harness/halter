@@ -199,65 +199,76 @@ fn giving_a_stand_in(sandbox: SessionSandbox) -> SessionSandbox {
     granted.giving_stand_ins(&BTreeMap::new())
 }
 
-#[tokio::test]
-async fn a_server_that_only_the_model_named_needs_one_yes_though_the_key_is_free_to_use() {
+/// Checks that under `when_asked` the person is asked once about each server that only the model named
+/// for a key, and that a second call for the same server runs without a question. A reviewer counts the
+/// user's words by `words_count`.
+async fn asks_once_for_each_server(when_asked: WhenAsked, words_count: WordsCount) {
     while_it_goes_on(async {
-        for (when_asked, words_count) in [
-            (WhenAsked::Ask, WordsCount::Always),
-            (WhenAsked::Review, WordsCount::Once),
-            (WhenAsked::Review, WordsCount::Always),
-        ] {
-            let scratch = Scratch::new();
-            let (mut reviewer, asked) = reviewer(&scratch, 2, Fallback::Person);
-            reviewer.words_count = words_count;
-            let mut setup = setup_with(&scratch, giving_a_stand_in);
-            setup.when_asked = when_asked;
-            let model = ScriptedModel::new(vec![
-                with_a_stand_in("call_1", "ci.shop.example"),
-                with_a_stand_in("call_2", "ci.shop.example"),
-                with_a_stand_in("call_3", "files.shop.example"),
-                done(),
-            ]);
-            let is_reviewed = when_asked == WhenAsked::Review;
-            let reviewer = is_reviewed.then_some(reviewer);
-            let mut session = open(setup, model, reviewer).expect("the session opens");
-            send(&session, Command::Message("look at the build".to_owned())).await;
+        let scratch = Scratch::new();
+        let (mut reviewer, asked) = reviewer(&scratch, 2, Fallback::Person);
+        reviewer.words_count = words_count;
+        let mut setup = setup_with(&scratch, giving_a_stand_in);
+        setup.when_asked = when_asked;
+        let model = ScriptedModel::new(vec![
+            with_a_stand_in("call_1", "ci.shop.example"),
+            with_a_stand_in("call_2", "ci.shop.example"),
+            with_a_stand_in("call_3", "files.shop.example"),
+            done(),
+        ]);
+        let is_reviewed = when_asked == WhenAsked::Review;
+        let reviewer = is_reviewed.then_some(reviewer);
+        let mut session = open(setup, model, reviewer).expect("the session opens");
+        send(&session, Command::Message("look at the build".to_owned())).await;
 
-            for (call_id, server) in [
-                ("call_1", "ci.shop.example"),
-                ("call_3", "files.shop.example"),
-            ] {
-                let servers = vec![server.to_owned()];
-                let finding = Finding::Grant {
-                    name: KEY.to_owned(),
-                    servers: servers.clone(),
-                };
-                match next_question(&mut session).await {
-                    Some(Question::Keys { servers: named, .. }) if is_reviewed => {
-                        assert_eq!(named, BTreeMap::from([(KEY.to_owned(), servers)]));
-                        answer(&session, call_id, Decision::Allowed).await;
-                        // The reviewer then reads the command.
-                        let next = next_question(&mut session).await;
-                        assert!(matches!(next, Some(Question::Command { .. })), "{next:?}");
-                    }
-                    Some(Question::Command { findings, .. }) if !is_reviewed => {
-                        assert_eq!(findings, [finding]);
-                        answer(&session, call_id, Decision::Allowed).await;
-                    }
-                    other => panic!("{when_asked:?} {call_id}: {other:?}"),
+        for (call_id, server) in [
+            ("call_1", "ci.shop.example"),
+            ("call_3", "files.shop.example"),
+        ] {
+            let servers = vec![server.to_owned()];
+            let finding = Finding::Grant {
+                name: KEY.to_owned(),
+                servers: servers.clone(),
+            };
+            match next_question(&mut session).await {
+                Some(Question::Keys { servers: named, .. }) if is_reviewed => {
+                    assert_eq!(named, BTreeMap::from([(KEY.to_owned(), servers)]));
+                    answer(&session, call_id, Decision::Allowed).await;
+                    // The reviewer then reads the command.
+                    let next = next_question(&mut session).await;
+                    assert!(matches!(next, Some(Question::Command { .. })), "{next:?}");
                 }
+                Some(Question::Command { findings, .. }) if !is_reviewed => {
+                    assert_eq!(findings, [finding]);
+                    answer(&session, call_id, Decision::Allowed).await;
+                }
+                other => panic!("{when_asked:?} {call_id}: {other:?}"),
             }
-            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-            send(&session, Command::Close).await;
-            session.finish().await.expect("the session ends cleanly");
-            assert_eq!(asked.requests().len(), if is_reviewed { 2 } else { 0 });
-            assert_eq!(outputs(&scratch).len(), 3);
-            for output in outputs(&scratch) {
-                assert!(output.contains("done"), "{output}");
-            }
+        }
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        assert_eq!(asked.requests().len(), if is_reviewed { 2 } else { 0 });
+        assert_eq!(outputs(&scratch).len(), 3);
+        for output in outputs(&scratch) {
+            assert!(output.contains("done"), "{output}");
         }
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_server_that_only_the_model_named_needs_one_yes_though_the_key_is_free_to_use() {
+    asks_once_for_each_server(WhenAsked::Ask, WordsCount::Always).await;
+}
+
+#[tokio::test]
+async fn in_the_mode_allow_the_person_says_yes_to_a_server_that_only_the_model_named() {
+    asks_once_for_each_server(WhenAsked::Review, WordsCount::Once).await;
+}
+
+#[tokio::test]
+async fn the_older_reviewer_setting_leaves_a_server_that_only_the_model_named_to_the_person() {
+    asks_once_for_each_server(WhenAsked::Review, WordsCount::Always).await;
 }
 
 #[tokio::test]
