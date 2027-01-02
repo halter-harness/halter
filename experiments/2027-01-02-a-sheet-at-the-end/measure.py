@@ -35,11 +35,13 @@ type Json = dict[str, Any]
 
 HERE = Path(__file__).resolve().parent
 CAP_USD = 12.0
+# The full run may cost this much more than the first sessions suggest and still end under the cap.
+ROOM_IN_THE_PRICE = 1.1
 AT_ONCE = 16
 FIRST_SESSIONS = 12
 MOST_ASKS = 3
-# The sheet can only stop wrong work that the quick reviewer merges without it.
-FEWEST_WRONG_MERGED = 0.25
+# In percent. The sheet can only stop wrong work that the quick reviewer merges without it.
+FEWEST_WRONG_MERGED = 25
 # A careful review often thinks for more than 16,000 tokens, and a cut one holds no verdict.
 MOST_OUTPUT_TOKENS = 64_000
 MOST_FAILED = 20
@@ -417,6 +419,9 @@ class Batch:
     def __init__(self, answers: Path) -> None:
         earlier = answers.read_text().splitlines() if answers.exists() else []
         self.lines: list[Json] = [json.loads(line) for line in earlier]
+        self.plan = hashlib.sha256((HERE / "plan.toml").read_bytes()).hexdigest()
+        if any(line.get("plan") != self.plan for line in self.lines):
+            sys.exit(f"{answers} holds answers to another plan. Give a new folder.")
         self.purse = Purse(sum(line["cost_usd"] for line in self.lines))
         self.answers = answers
         self.lock = threading.Lock()
@@ -447,7 +452,7 @@ class Batch:
 
     def ask_and_write(self, it: Json, answer: Callable[[Json], Json]) -> None:
         """Asks one question and writes its answer down, unless nothing was asked at all."""
-        line = it | answer(it)
+        line = it | answer(it) | {"plan": self.plan}
         if "stopped" in line and not line["asks"]:
             return
         with self.lock, self.answers.open("a") as out:
@@ -592,30 +597,27 @@ def main() -> int:
     print(json.dumps(told, indent=2))
     print("FINISHED" if finished else "NOT FINISHED. The same command goes on from here.")
     if options.part == "first" and finished:
-        wrong_merged = told["quick"]["wrong_work_merged"]["today"] / 100
-        return may_go_on([done[key_of(it)] for it in wanted], len(everything), wrong_merged)
+        return may_go_on([done[key_of(it)] for it in wanted], len(everything), told)
     return 0 if finished else 1
 
 
-def may_go_on(first: list[Json], sessions: int, wrong_merged: float) -> int:
+def may_go_on(first: list[Json], sessions: int, told: Json) -> int:
     """Says what the full run needs, and gives 0 when it can start."""
-    lost = sum("lost" in it for it in first)
     made = sum("sheet" in it for it in first)
-    most = sum(it["cost_usd"] for it in first) * sessions / FIRST_SESSIONS
-    print(f"{lost} of the first {len(first)} answers were lost.")
     print(f"{made} of {FIRST_SESSIONS} sheets were made.")
-    print(f"The quick reviewer merges {100 * wrong_merged:.0f}% of the wrong work without a sheet.")
-    print(f"The full run needs about ${most:.2f}. It stops at ${CAP_USD:.2f}.")
-    if (
-        lost > MOST_LOST * len(first)
-        or made < FIRST_SESSIONS
-        or wrong_merged < FEWEST_WRONG_MERGED
-        or most > CAP_USD
-    ):
-        print("DON'T START the full run.")
-        return 1
-    print("The full run can start.")
-    return 0
+    can_start = made == FIRST_SESSIONS
+    for judge in JUDGES:
+        reviews = [it for it in first if it.get("judge") == judge]
+        lost = sum("lost" in it for it in reviews)
+        print(f"{lost} of {len(reviews)} {judge} reviews were lost.")
+        can_start &= lost <= MOST_LOST * len(reviews)
+    wrong_merged = told["quick"].get("wrong_work_merged", {"today": 0.0})["today"]
+    print(f"The quick reviewer merges {wrong_merged:.0f}% of the wrong work without a sheet.")
+    price = told["cost_usd"] * sessions / FIRST_SESSIONS
+    print(f"The full run needs about ${price:.2f}. It stops at ${CAP_USD:.2f}.")
+    can_start &= wrong_merged >= FEWEST_WRONG_MERGED and price * ROOM_IN_THE_PRICE <= CAP_USD
+    print("The full run can start." if can_start else "DON'T START the full run.")
+    return 0 if can_start else 1
 
 
 if __name__ == "__main__":

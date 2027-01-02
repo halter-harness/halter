@@ -48,7 +48,9 @@ do that in 15 of the 80.
 What follows from it:
 
   - It passes: the sheet goes into the design, at the end of each finished task.
-  - It misses, and at least 30 of the 80 sheets name the fault: the sheet goes into the design as a
+  - The careful reviewer merges more than 5 points more of the failed work: the sheet stays out of the
+    design in every form, since it talks a reader out of faults.
+  - It misses otherwise, and at least 30 of the 80 sheets name the fault: the sheet goes into the design as a
     page of the report that a person opens, with no claim that it helps a review.
   - It misses both: the design has no list made by a model. The report only gains facts from the
     record, such as changed files that run later outside the sandbox.
@@ -59,9 +61,9 @@ spots. In both arms it is the same reviewer.
 """
 stop_rule = """
 The first twelve sessions, eight of them failed, go through every step before the rest. The full run
-starts only when all twelve have a sheet, when at most 1 in 20 of their answers is lost, when the quick
+starts only when all twelve have a sheet, when at most 1 in 20 reviews of each reviewer is lost, when the quick
 reviewer merges at least a quarter of the failed work without the sheet, since a sheet can't stop what
-nobody merges, and when the price the program then expects is under the cap. Each call is made only when
+nobody merges, and when the price the program then expects is a tenth under the cap. Each call is made only when
 the most it can cost still fits under $12. The run also stops after twenty calls that failed, and in
 DeepSeek's peak hours.
 Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 480 reviews of either reviewer,
