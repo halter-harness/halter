@@ -205,6 +205,41 @@ def test_a_missing_profile_is_refused(tmp_path: Path):
         batch_inputs(experiment)
 
 
+def measurement(*arms: str) -> str:
+    return (
+        'kind = "measurement"\n'
+        + "".join(f"[[arms]]\n{arm}\n" for arm in arms)
+        + '[tasks]\nsplit_file = "splits/pool.json"\nsplit = "dev"\nbenchmark = "other-bench"\n'
+    )
+
+
+def test_a_measurement_needs_its_arms_keys_and_build_and_only_its_own_dataset(tmp_path: Path):
+    plan = measurement(halter(COMMIT_A), halter(COMMIT_A, "other.toml"))
+    experiment = write_experiment(tmp_path, plan)
+    write_profile(tmp_path, "other.toml", "OTHER_HOST_API_KEY")
+
+    assert batch_inputs(experiment) == [
+        "key EXAMPLE_API_KEY",
+        "key OTHER_HOST_API_KEY",
+        f"build {COMMIT_A}",
+        "dataset other-bench example-org/other-bench 1.2",
+    ]
+
+
+def test_a_measurement_of_the_first_dataset_needs_no_later_one(tmp_path: Path):
+    plan = measurement(halter(COMMIT_A)).replace('"other-bench"', '"made-up-bench"')
+
+    needs = batch_inputs(write_experiment(tmp_path, plan))
+
+    assert [need.split()[1] for need in needs if need.startswith("dataset ")] == ["made-up-bench"]
+
+
+def test_a_measurement_with_no_arms_needs_nothing_fetched(tmp_path: Path):
+    experiment = write_experiment(tmp_path, 'kind = "measurement"\n')
+
+    assert batch_inputs(experiment) == []
+
+
 def test_task_checks_need_nothing_fetched(tmp_path: Path):
     experiment = write_experiment(tmp_path, 'kind = "task-checks"\n')
 

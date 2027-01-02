@@ -120,8 +120,8 @@ def measurement_problems(plan: dict[str, Any], label: str) -> list[str]:
 def split_file_of(plan: dict[str, Any]) -> str | None:
     """The split file a plan names, or None for a plan that names none.
 
-    Only a version 2 comparison or run graded twice has one: a task-check or measurement plan has
-    no tasks table, and a version 1 plan's tasks table names a dataset instead.
+    Only a version 2 comparison, run graded twice or measurement with arms has one: any other
+    version 2 plan has no tasks table, and a version 1 plan's names a dataset instead.
     """
     tasks = plan.get("tasks")
     split_file = tasks.get("split_file") if isinstance(tasks, dict) else None

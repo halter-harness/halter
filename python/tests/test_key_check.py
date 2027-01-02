@@ -11,6 +11,7 @@ from test_batch_inputs import (
     comparison,
     graded_twice,
     halter,
+    measurement,
     reference,
     write_experiment,
 )
@@ -236,6 +237,21 @@ def test_hosts_follow_the_profile_harbor_and_the_judge(tmp_path: Path):
     ]
 
 
+def test_an_openrouter_key_is_checked_on_its_own_since_the_models_list_is_open_to_anyone(
+    tmp_path: Path,
+):
+    experiment = experiment_with(
+        tmp_path, halter(COMMIT_A, "router.toml"), halter(COMMIT_A, "other.toml")
+    )
+    profile(tmp_path, "router.toml", "openai-compatible", "https://openrouter.ai/api/v1")
+    profile(tmp_path, "other.toml", "openai-compatible", "https://openrouter.ai.example.org/v1")
+
+    assert [host.check_url for host in key_hosts(experiment)] == [
+        "https://openrouter.ai/api/v1/key",
+        "https://openrouter.ai.example.org/v1/models",
+    ]
+
+
 def test_an_anthropic_profile_with_no_base_url_is_checked_at_anthropic(tmp_path: Path):
     experiment = experiment_with(
         tmp_path, halter(COMMIT_A, "claude.toml"), halter(COMMIT_A, "claude.toml")
@@ -279,6 +295,18 @@ def test_each_arms_key_is_checked_at_its_own_host(tmp_path: Path, host: str):
         "SECOND_API_KEY: 127.0.0.1 refused the key (status 401)"
     ]
     assert [path for path, _, _ in ModelsList.seen] == ["/one/models", "/two/models"]
+
+
+def test_the_key_of_every_arm_of_a_measurement_is_checked(tmp_path: Path, host: str):
+    plan = measurement(halter(COMMIT_A, "first.toml"), halter(COMMIT_A, "second.toml"))
+    experiment = write_experiment(tmp_path, plan)
+    profile(tmp_path, "first.toml", "openai-compatible", f"{host}/one")
+    profile(tmp_path, "second.toml", "openai-compatible", f"{host}/two")
+    model_env = settings(tmp_path, f"FIRST_API_KEY={GOOD_KEY}\nSECOND_API_KEY={BAD_KEY}\n")
+
+    assert check_keys([experiment], [model_env]) == [
+        "SECOND_API_KEY: 127.0.0.1 refused the key (status 401)"
+    ]
 
 
 def test_a_profile_of_another_provider_is_not_checked_at_its_base_url(

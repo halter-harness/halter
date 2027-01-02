@@ -376,7 +376,7 @@ def test_a_batch_refuses_a_short_commit_and_a_broken_file(experiment: Path) -> N
 
 
 def test_the_keys_of_the_arms_and_of_the_judge_are_checked(experiment: Path) -> None:
-    hosts = {(one.variable, one.models_url, one.anthropic) for one in key_hosts(experiment)}
+    hosts = {(one.variable, one.check_url, one.anthropic) for one in key_hosts(experiment)}
     assert hosts == {
         ("EXAMPLE_API_KEY", "https://api.example.com/v1/models", False),
         ("ANTHROPIC_API_KEY", "https://api.anthropic.com/v1/models", True),

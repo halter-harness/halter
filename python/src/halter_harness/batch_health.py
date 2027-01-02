@@ -8,8 +8,9 @@ job stopped waits for the job's resume. A comparison job is a problem when:
 
 - any ended trial can't be counted, such as a class the table does not list;
 - more than 1 in 40 of its planned trials were lost, or of its ended ones while its lock can't
-  be read. A run is void past 1 in 20 of one arm's tries, and both arms share a job, so 1 in 40
-  of the job is that limit if every lost try falls in the same arm;
+  be read. A run is void past 1 in 20 of one arm's tries, and two arms share a job, so 1 in 40
+  of the job is that limit if every lost try falls in the same arm. A job with more arms has a
+  tighter limit for the same reason, such as 1 in 60 for three;
 - 10 or more trials ended and none passed. A job of inspectors is never a problem for this, since
   it rebuilds work that failed.
 
@@ -26,10 +27,12 @@ from pathlib import Path
 
 from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
 from halter_harness.job_files import CARRIED_ON, CHECK_AGENTS, INSPECTOR
-from halter_harness.job_folder import planned_trial_count, read_trial, trial_end
+from halter_harness.job_folder import planned_trials, read_trial, trial_end
 
-# One lost try in this many planned trials is the most a job can hold and stay clear of the void.
-LOST_ONE_IN = 40
+# One lost try in this many of an arm's own is the most a run can hold and not be void.
+LOST_ONE_IN_OF_AN_ARM = 20
+# The arms a job is taken to have when it has fewer, or when its lock can't be read.
+FEWEST_ARMS = 2
 # Ended trials after which a job with no pass is a problem rather than bad luck.
 ENDED_BEFORE_A_PASS = 10
 # Reasons shown for trials that can't be counted, so one bad class doesn't flood the output.
@@ -42,6 +45,7 @@ class JobHealth:
 
     name: str
     planned: int | None
+    arms: int = FEWEST_ARMS
     running: int = 0
     cancelled: int = 0
     task_check: bool = False
@@ -61,7 +65,12 @@ class JobHealth:
 
 def job_health(folder: Path) -> JobHealth:
     """Count one job folder's trials, ended or still running."""
-    health = JobHealth(name=folder.name, planned=planned_trial_count(folder))
+    planned = planned_trials(folder)
+    if planned is None:
+        health = JobHealth(name=folder.name, planned=None)
+    else:
+        arms = max(planned.arms, FEWEST_ARMS)
+        health = JobHealth(name=folder.name, planned=planned.trials, arms=arms)
     for trial_folder in sorted(folder.iterdir()):
         # Harbor keeps its own state in dot folders and never names a trial so.
         if not trial_folder.is_dir() or trial_folder.name.startswith("."):
@@ -112,8 +121,9 @@ def problems(health: JobHealth) -> list[str]:
         base, of = health.planned, "planned"
     else:
         base, of = health.ended, "ended"
-    if lost * LOST_ONE_IN > base:
-        found.append(f"{lost} lost of {base} {of}, over 1 in {LOST_ONE_IN}")
+    lost_one_in = LOST_ONE_IN_OF_AN_ARM * health.arms
+    if lost * lost_one_in > base:
+        found.append(f"{lost} lost of {base} {of}, over 1 in {lost_one_in}")
     none_passed = health.ended >= ENDED_BEFORE_A_PASS and health.passed == 0
     if none_passed and not health.begins_finished:
         found.append(f"{health.ended} ended and none passed")

@@ -128,11 +128,14 @@ def write_job(
     planned: int | None = None,
     finished: bool = True,
     name: str = "example-job",
+    arms: int = 1,
 ) -> Path:
-    """Write a job folder holding the trials, with `planned` trials in its lock."""
+    """Write a job folder holding the trials, with `planned` trials of `arms` arms in its lock."""
     job = tmp_path / name
     job.mkdir()
-    planned_trials = [trial_lock(MadeUpTrial())] * (len(trials) if planned is None else planned)
+    locks = [trial_lock(MadeUpTrial(agent=f"example-agent-{arm}")) for arm in range(arms)]
+    count = len(trials) if planned is None else planned
+    planned_trials = [locks[index % arms] for index in range(count)]
     lock = JobLock(
         created_at=START,
         harbor=HarborLockInfo(version="0.28.0"),

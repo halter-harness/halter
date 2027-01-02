@@ -1,4 +1,4 @@
-"""The Harbor job files of a plan: one per benchmark of its split, or one per dataset for checks.
+"""The Harbor job files of a plan: one per benchmark it runs, or one per dataset for checks.
 
 Each file is checked by Harbor's own config model before it is returned, so a file Harbor would
 refuse is never written.
@@ -34,6 +34,9 @@ HALTER_FORM = {
     "baseline": "halter_harness.harbor_agent:HalterBaseline",
     "candidate": "halter_harness.harbor_agent:HalterCandidate",
 }
+
+# The adapter's form for the arms of a measurement, which are told apart by their profiles.
+MEASURED_FORM = "halter_harness.harbor_agent:HalterAgent"
 
 # Harbor's agents that do nothing and that run the task's own solution.
 CHECK_AGENTS = ("nop", "oracle")
@@ -118,6 +121,15 @@ def comparison_job(
         _agent(arm_name, arm, max_seconds, trial_cost_cap_usd)
         for arm_name, arm in (("baseline", baseline), ("candidate", candidate))
     ]
+    return _checked_job(run, tasks.benchmark, agents, {"datasets": [_dataset(tasks)]})
+
+
+def measurement_job(
+    run: RunSettings, tasks: BenchmarkTasks, arms: Sequence[HalterArm], trial_cost_cap_usd: float
+) -> dict[str, Any]:
+    """The job of a measurement with all its arms, so the last tries of one don't run alone."""
+    max_seconds = _most_seconds(tasks)
+    agents = [_halter_agent(MEASURED_FORM, arm, max_seconds, trial_cost_cap_usd) for arm in arms]
     return _checked_job(run, tasks.benchmark, agents, {"datasets": [_dataset(tasks)]})
 
 
@@ -206,21 +218,28 @@ def _agent(
     """One arm as a Harbor agent."""
     match arm:
         case HalterArm():
-            return {
-                "import_path": HALTER_FORM[arm_name],
-                "kwargs": {
-                    "binaries": str(arm.binaries),
-                    "profile": str(arm.profile),
-                    "max_seconds": max_seconds,
-                    "max_cost_usd": trial_cost_cap_usd,
-                },
-                # A sealed task lets through only the model's host, which Harbor can't work out
-                # from a profile.
-                "extra_allowed_hosts": [arm.model_host],
-            }
+            return _halter_agent(HALTER_FORM[arm_name], arm, max_seconds, trial_cost_cap_usd)
         case ReferenceArm():
             # Harbor works out the model's host from the model name itself.
             return {"name": arm.agent, "model_name": arm.model, "kwargs": {"version": arm.version}}
+
+
+def _halter_agent(
+    form: str, arm: HalterArm, max_seconds: int, trial_cost_cap_usd: float
+) -> dict[str, Any]:
+    """A Halter arm as a Harbor agent, run by the adapter's `form`."""
+    return {
+        "import_path": form,
+        "kwargs": {
+            "binaries": str(arm.binaries),
+            "profile": str(arm.profile),
+            "max_seconds": max_seconds,
+            "max_cost_usd": trial_cost_cap_usd,
+        },
+        # A sealed task lets through only the model's host, which Harbor can't work out from a
+        # profile.
+        "extra_allowed_hosts": [arm.model_host],
+    }
 
 
 def _checked_job(

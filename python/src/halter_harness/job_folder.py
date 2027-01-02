@@ -221,12 +221,24 @@ def _read_check_try(folder: Path) -> CheckTry | str:
     )
 
 
-def planned_trial_count(folder: Path) -> int | None:
-    """How many trials a job's lock plans, or None while the lock can't be read."""
+@dataclass(frozen=True)
+class Planned:
+    """What a job's lock plans: how many trials, and how many arms share them."""
+
+    trials: int
+    arms: int
+
+
+def planned_trials(folder: Path) -> Planned | None:
+    """What a job's lock plans, or None while the lock can't be read.
+
+    Each arm of a job is an agent with settings of its own.
+    """
     try:
-        return len(JobLock.model_validate_json((folder / LOCK_FILENAME).read_text()).trials)
+        trials = JobLock.model_validate_json((folder / LOCK_FILENAME).read_text()).trials
     except (OSError, UnicodeDecodeError, ValidationError):
         return None
+    return Planned(len(trials), len({trial.agent.model_dump_json() for trial in trials}))
 
 
 @dataclass(frozen=True)

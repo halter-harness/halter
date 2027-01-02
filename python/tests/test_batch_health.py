@@ -154,6 +154,19 @@ def test_one_lost_in_forty_planned_is_fine_and_one_more_is_a_problem(tmp_path: P
     assert problems(one_in_fewer) == ["1 lost of 39 planned, over 1 in 40"]
 
 
+@pytest.mark.parametrize("arms, one_in", [(1, 40), (2, 40), (3, 60), (4, 80)])
+def test_a_job_with_more_than_two_arms_may_lose_a_smaller_share(
+    tmp_path: Path, arms: int, one_in: int
+):
+    """All lost tries can be of one arm, whose own limit is 1 in 20."""
+    lost = trials(3, "lost", rewards=None, exception="ApiRateLimitError")
+    fine = job_health(write_job(tmp_path, lost, name="fine", planned=3 * one_in, arms=arms))
+    fewer = job_health(write_job(tmp_path, lost, name="fewer", planned=3 * one_in - 1, arms=arms))
+
+    assert problems(fine) == []
+    assert problems(fewer) == [f"3 lost of {3 * one_in - 1} planned, over 1 in {one_in}"]
+
+
 def test_without_a_readable_lock_the_lost_limit_counts_the_ended_trials(tmp_path: Path):
     lost = {"rewards": None, "exception": "ApiRateLimitError"}
     one = write_job(tmp_path, name="one", trials=trials(39, "pass") + trials(1, "lost", **lost))

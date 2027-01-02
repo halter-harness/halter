@@ -85,6 +85,31 @@ GRADED_TWICE = (
     .replace("[candidate]", "[addition]")
 )
 
+SECOND_PROFILE = "harbor/example-model-2.toml"
+
+MEASUREMENT = (
+    (FIXTURES / "measurement.toml").read_text()
+    + f"""
+[[arms]]
+kind = "halter"
+commit = "{BASELINE_COMMIT}"
+profile = "harbor/example-model.toml"
+
+[[arms]]
+kind = "halter"
+commit = "{BASELINE_COMMIT}"
+profile = "{SECOND_PROFILE}"
+
+[tasks]
+split_file = "splits/example-pool.json"
+split = "dev"
+benchmark = "beta-bench"
+"""
+).replace(
+    "cost_cap_usd = 0\n",
+    'cost_cap_usd = 30\ntrial_cost_cap_usd = 1.5\ntries_per_task = 3\nsandbox = "docker"\n',
+)
+
 TASK_CHECKS = """
 schema_version = 2
 kind = "task-checks"
@@ -548,7 +573,94 @@ def test_a_plan_that_is_not_toml_is_refused(repository: Repository):
 def test_a_measurement_plan_is_refused_as_having_no_jobs(repository: Repository):
     repository.plan = (FIXTURES / "measurement.toml").read_text()
 
-    assert "a measurement runs no Harbor jobs" in repository.refusal()
+    assert "the measurement names no arms" in repository.refusal()
+
+
+def measure(repository: Repository) -> Path:
+    """Give the repository a measurement of two arms, and return the second arm's profile."""
+    repository.plan = MEASUREMENT
+    profile = repository.root / SECOND_PROFILE
+    profile.write_text(
+        PROFILE.replace("example-model-1", "example-model-2").replace(
+            "models.example.com:8443", "inference.example.org"
+        )
+    )
+    return profile
+
+
+def test_a_measurement_runs_every_arm_in_one_job_on_its_one_benchmark(repository: Repository):
+    second = measure(repository)
+    # Nothing of the other benchmark is needed.
+    del repository.task_folders["alpha-bench"]
+
+    written = repository.write()
+
+    assert [job.path.name for job in written] == [f"{repository.experiment.name}-beta-bench.json"]
+    assert written[0].grade is None
+    job = repository.job("beta-bench")
+    assert job["n_samples"] == 3
+    assert job["n_concurrent_trials"] == 12
+    assert job["datasets"] == [
+        {"name": "example/beta", "version": "1.0", "task_names": ["beta/two", "beta/one"]}
+    ]
+    assert job["agents"] == [
+        {
+            "import_path": "halter_harness.harbor_agent:HalterAgent",
+            "kwargs": {
+                "binaries": str(repository.builds / BASELINE_COMMIT),
+                "profile": str(profile),
+                "max_seconds": 1500,
+                "max_cost_usd": 1.5,
+            },
+            "extra_allowed_hosts": [host],
+        }
+        for profile, host in (
+            (repository.profile, "models.example.com"),
+            (second, "inference.example.org"),
+        )
+    ]
+
+
+def test_a_measurement_of_the_first_benchmark_runs_no_later_one(repository: Repository):
+    measure(repository)
+    repository.plan = repository.plan.replace('"beta-bench"', '"alpha-bench"')
+    del repository.task_folders["beta-bench"]
+
+    (job,) = repository.write()
+
+    assert job.path.name == f"{repository.experiment.name}-alpha-bench.json"
+
+
+def test_a_measurement_may_run_the_first_tasks_of_its_benchmark(repository: Repository):
+    measure(repository)
+    repository.plan += "tasks_per_benchmark = 1\n"
+
+    repository.write()
+
+    assert repository.job("beta-bench")["datasets"][0]["task_names"] == ["beta/two"]
+
+
+def test_two_arms_of_a_measurement_with_one_profile_are_refused(repository: Repository):
+    measure(repository)
+    repository.plan = repository.plan.replace(SECOND_PROFILE, "harbor/example-model.toml")
+
+    assert "two arms run the profile harbor/example-model.toml" in repository.refusal()
+
+
+def test_a_measurement_on_a_benchmark_the_split_lacks_is_refused(repository: Repository):
+    measure(repository)
+    repository.plan = repository.plan.replace('"beta-bench"', '"gamma-bench"')
+
+    assert "holds no benchmark named 'gamma-bench'" in repository.refusal()
+
+
+def test_every_problem_of_a_measurements_arms_is_named(repository: Repository):
+    measure(repository).unlink()
+    repository.profile.unlink()
+
+    refusal = repository.refusal()
+    assert "harbor/example-model.toml: profile" in refusal
+    assert f"{SECOND_PROFILE}: profile" in refusal
 
 
 def test_a_plan_naming_a_missing_split_is_refused(repository: Repository):
