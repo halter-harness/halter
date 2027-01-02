@@ -1,4 +1,4 @@
 {"code": [["desktop", {"code": "const all = windows(); print(all); const w = all.find((x) => /BenchLab/i.test(x.title + x.app)); print(all.map((x) => x.look().slice(0, 1500)).join(\"\\n-----\\n\"));"}],
-          ["desktop", {"code": "w.hover(\"Actions\"); wait(0.5); print(w.look()); w.click(\"Export\");"}]],
+          ["desktop", {"code": "w.hover(\"Hover here to reveal actions\"); wait(0.5); print(w.look()); w.click(\"Export\");"}]],
  "three": [["apps", {}], ["computer", {}]],
  "old": [["list_windows", {}], ["computer_screenshot", {}]]}

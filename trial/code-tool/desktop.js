@@ -21,7 +21,7 @@ function win(name) {
 }
 function apps() {
   return __do("list_apps").data.apps.filter((a) => !a.running || a.windows.length)
-    .map((a) => ({ name: a.name, open: a.running, ...(a.launch_path ? { launch: a.launch_path } : {}) }));
+    .map((a) => a.name + (a.running ? " (open)" : ""));
 }
 function open(name, ...files) {
   const before = new Set(windows().map((w) => w.id));

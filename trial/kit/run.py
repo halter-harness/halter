@@ -23,7 +23,7 @@ SMALL = ["mb-09", "mb-10", "mb-11", "ir-01", "ir-02", "ir-03", "ir-04"]
 #: How often each tool tries each job, and how it is set up. "old" is how the public results were made.
 TOOLS = {"code": (10, {"driver": "code-tool", "tools": "driver"}), "three": (10, {"driver": "cua-three", "tools": "driver"}),
          "old": (5, {})}
-AT_ONCE = int(os.environ.get("AT_ONCE", "6"))
+AT_ONCE = int(os.environ.get("AT_ONCE", "8"))
 BUDGET_HOURS = float(os.environ.get("BUDGET_HOURS", "6.5"))
 LINES, LOCK, STARTED = WORK / "trials.jsonl", threading.Lock(), time.monotonic()
 
@@ -58,7 +58,7 @@ def attempt(tool: str, job: str, turn: int) -> dict:
                                "--model", "deepseek-flash", "--no-emulate", *settings], stdout=log, stderr=subprocess.STDOUT, cwd=folder,
                               env={**os.environ, "LITELLM_BASE_URL": f"{RELAY}/{name}", "LITELLM_API_KEY": "made-up"})
     text = (folder / "run.log").read_text(errors="replace")
-    found = re.findall(r"instance ([0-9a-zA-Z_-]{8,})", text)
+    found = re.findall(r"(?m), instance (@\S.*?)\s*$", text)
     row = {"tool": tool, "job": job, "turn": turn, "task": task, "exit": done.returncode, "seconds": round(time.monotonic() - began),
            "instance": found[-1] if found else None}
     if found:
