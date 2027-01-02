@@ -1,0 +1,3 @@
+Your booking
+
+Dear {name}, we look forward to seeing you on {day}.
