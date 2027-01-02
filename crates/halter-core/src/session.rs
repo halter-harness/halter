@@ -14,6 +14,7 @@ mod hooks_before;
 mod inspecting;
 mod job_call;
 mod kept_work;
+pub(crate) mod key_question;
 mod masked_line;
 mod push_call;
 mod rewinding;
@@ -68,6 +69,7 @@ use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, T
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
+use crate::first_key_use::first_used;
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
@@ -1317,9 +1319,10 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
         {
             let hosts = match question {
                 Question::Hosts { hosts } => Some(hosts.as_slice()),
-                Question::Command { .. } | Question::Folder { .. } | Question::ToolCall { .. } => {
-                    None
-                }
+                Question::Command { .. }
+                | Question::Keys { .. }
+                | Question::Folder { .. }
+                | Question::ToolCall { .. } => None,
             };
             open = Some((call_id, hosts));
         }
@@ -2300,6 +2303,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     findings,
                     script_files,
                     asked_at,
+                    about_keys,
                     reviewed: _,
                 },
                 Some(PersonsAnswer(decision)),
@@ -2307,6 +2311,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 findings,
                 script_files,
                 asked_at,
+                about_keys,
                 decided: self.decided(decision),
             },
             (asked, _) => asked,
@@ -2409,6 +2414,39 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(passed)
     }
 
+    /// Asks about a command stopped for `findings`: about the first use of a credential in it, and then
+    /// about the command. Returns what the question showed after a yes, or what the prompt ends with.
+    async fn ask_whether_to_start(
+        &mut self,
+        call_id: &str,
+        gated: GatedCommand<'_>,
+        findings: Vec<Finding>,
+    ) -> Result<ControlFlow<Option<EndReason>, Shown>, SessionError> {
+        let for_hooks = gated.for_hooks;
+        let still = self
+            .hold_jobs_for_a_question(call_id, &gated, &findings)
+            .await?;
+        if let ControlFlow::Break(over) = still {
+            return Ok(ControlFlow::Break(over));
+        }
+        if let Some(Answer::Refused(ends)) = self
+            .ask_about_first_use(call_id, gated.input, &findings)
+            .await?
+        {
+            return Ok(ControlFlow::Break(ends));
+        }
+        let shown = match self.ask(call_id, gated, findings).await? {
+            Answer::Allowed(shown) => shown,
+            Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
+        };
+        // What a hook looks at may have changed too.
+        let hooks = self.run_hooks_before(call_id, "shell", for_hooks).await?;
+        if let HookVerdict::Over(ends) = hooks {
+            return Ok(ControlFlow::Break(ends));
+        }
+        Ok(ControlFlow::Continue(shown))
+    }
+
     /// What [`Session::pass_gate`] does, except that jobs can still be paused when it breaks.
     async fn ready_to_start(
         &mut self,
@@ -2417,7 +2455,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         allowed: Option<Shown>,
     ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
         let GatedCommand {
-            for_hooks,
             command,
             grants,
             starts,
@@ -2458,22 +2495,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let still = self
-                .hold_jobs_for_a_question(call_id, &gated, &findings)
-                .await?;
-            if let ControlFlow::Break(over) = still {
-                return Ok(ControlFlow::Break(over));
+            match self.ask_whether_to_start(call_id, gated, findings).await? {
+                ControlFlow::Continue(shown) => Some(shown),
+                ControlFlow::Break(over) => return Ok(ControlFlow::Break(over)),
             }
-            let shown = match self.ask(call_id, gated, findings).await? {
-                Answer::Allowed(shown) => shown,
-                Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
-            };
-            // What a hook looks at may have changed too.
-            let hooks = self.run_hooks_before(call_id, "shell", for_hooks).await?;
-            if let HookVerdict::Over(ends) = hooks {
-                return Ok(ControlFlow::Break(ends));
-            }
-            Some(shown)
         };
         if before.is_none() {
             before = match self.checkpoint_before(Some(call_id), &losses, &[]).await? {
@@ -2577,14 +2602,24 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     findings,
                     script_files,
                     asked_at,
+                    about_keys,
                     reviewed,
                 } => {
                     let spent = self.prompt_time();
                     let decided = match &call.checked {
+                        _ if about_keys => self.answer_about_keys(&call.id, &findings).await?,
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.when_asked() == WhenAsked::Ask =>
                         {
                             self.wait_for_person(&call.id).await?
+                        }
+                        // The mode `allow` came after this question, and there a credential has one of
+                        // its own. So the call is looked at anew, which asks it.
+                        Checked::Shell { .. } | Checked::Job { .. }
+                            if self.is_in_allow_mode()
+                                && !first_used(&self.log.lines, &findings).is_empty() =>
+                        {
+                            return Ok(None);
                         }
                         Checked::Shell { input, .. } | Checked::Job { input, .. } => {
                             let ports = ports_of_a_start(&call.name, input);
@@ -2613,6 +2648,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         findings,
                         script_files,
                         asked_at,
+                        about_keys,
                         decided,
                     };
                 }
@@ -2804,6 +2840,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// Whether the mode `allow` is on now. The older setting that names the reviewer is not it.
+    fn is_in_allow_mode(&self) -> bool {
+        self.when_asked() == WhenAsked::Review
+            && self.review.as_ref().is_some_and(|review| {
+                self.words_count(review.reviewer.words_count) == WordsCount::Once
+            })
+    }
+
+    /// How often the user's words count now, when the session was opened with `opened_with`. A person
+    /// who switched is in the mode `allow`.
+    fn words_count(&self, opened_with: WordsCount) -> WordsCount {
+        recorded_when_asked(&self.log.lines).map_or(opened_with, |_| WordsCount::Once)
+    }
+
     /// Who answers what the reviewer doesn't, or none when the session has no reviewer. A person who
     /// switched is at the terminal.
     fn fallback(&self) -> Option<Fallback> {
@@ -2847,8 +2897,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
         };
-        let switched = recorded_when_asked(&self.log.lines);
-        let words_count = switched.map_or(review.reviewer.words_count, |_| WordsCount::Once);
+        let words_count = self.words_count(review.reviewer.words_count);
         let folder = self.workspace.display().to_string();
         let scripts = scripts_for_review(
             &self.workspace,
@@ -2957,6 +3006,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             findings,
             script_files,
             asked_at,
+            about_keys,
             decided: (decision, decided_by),
         } = asked
         else {
@@ -2971,6 +3021,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(match decision {
+            // The gate then reads the command as one that nobody was asked about.
+            Decision::Allowed if about_keys => Asked::Nothing,
             Decision::Allowed => Asked::Allowed(Shown {
                 findings,
                 script_files,
@@ -4500,6 +4552,9 @@ pub(crate) enum Asked {
         findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
+        /// Whether it is about the call's credentials alone, so that a yes says nothing about the
+        /// command.
+        about_keys: bool,
         /// What the reviewer already kept about it, when a review line follows the question.
         reviewed: Option<ReviewAnswer>,
     },
@@ -4508,6 +4563,7 @@ pub(crate) enum Asked {
         findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
+        about_keys: bool,
         decided: (Decision, DecidedBy),
     },
 }

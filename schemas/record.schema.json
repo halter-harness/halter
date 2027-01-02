@@ -5630,6 +5630,27 @@
           ]
         },
         {
+          "description": "Whether commands of this session may be given these credentials, before the first command that\nneeds them. What the command does with them is a question of its own.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "keys"
+            },
+            "names": {
+              "description": "The credentials' variable names, each once. Never their values.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "names"
+          ]
+        },
+        {
           "description": "Whether to allow, for the rest of the session, hosts the proxy refused while the call\nran. Asked after the command ended and before its result is written.",
           "type": "object",
           "properties": {

@@ -72,6 +72,7 @@ pub(crate) fn opened_in<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<Op
                 let folder = match question {
                     Question::Folder { folder } => Some(folder),
                     Question::Command { .. }
+                    | Question::Keys { .. }
                     | Question::Hosts { .. }
                     | Question::ToolCall { .. } => None,
                 };

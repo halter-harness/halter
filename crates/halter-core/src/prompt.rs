@@ -190,6 +190,7 @@ mod tests {
     use crate::earlier_no::REFUSED_BEFORE;
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
+    use crate::first_key_use::REFUSED_KEY;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
         CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT,
@@ -846,6 +847,10 @@ mod tests {
             (
                 "Refusal by the reviewer",
                 REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a credential the user kept back",
+                REFUSED_KEY.as_bytes().to_vec(),
             ),
             (
                 "Refusal of a credential not granted",

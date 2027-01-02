@@ -185,7 +185,9 @@ impl<'a> Questions<'a> {
             } => {
                 self.asked = match question {
                     Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
-                    Question::Hosts { .. } | Question::Folder { .. } => None,
+                    Question::Keys { .. } | Question::Hosts { .. } | Question::Folder { .. } => {
+                        None
+                    }
                 };
             }
             Entry::ApprovalDecided {

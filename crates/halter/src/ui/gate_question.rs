@@ -19,6 +19,7 @@ use crate::ui::copy_question::copy_question;
 use crate::ui::folder_question::{KEEP_IT_CLOSED, OPEN_IT, folder_question};
 use crate::ui::install_question::install_question;
 use crate::ui::key_hints::KeyHint;
+use crate::ui::key_question::{KEEP_IT_FROM_THEM, LET_COMMANDS_HAVE_IT, key_question};
 use crate::ui::push_question::push_question;
 use crate::ui::tool_question::tool_question;
 use crate::ui::web_question::web_question;
@@ -66,6 +67,8 @@ const FILES_NAMED: usize = 3;
 pub(crate) enum Asking {
     /// Whether a command the gate stopped may run once.
     Command,
+    /// Whether commands may have credentials for the rest of the session.
+    Keys,
     /// Whether the hosts the proxy refused may be reached for the rest of the session.
     Hosts,
     /// Whether commands may write in a folder for the rest of the session.
@@ -166,6 +169,7 @@ impl GateQuestion {
                     more_changed_beside,
                     runs_unshown_code,
                 ),
+                Question::Keys { names } => return key_question(call_id, names, command),
                 Question::Hosts { hosts } => return hosts_question(call_id, hosts),
                 Question::Folder { folder } => return folder_question(call_id, folder),
                 Question::ToolCall {
@@ -210,6 +214,7 @@ impl GateQuestion {
     pub(crate) fn answers(&self) -> (&'static str, &'static str) {
         match self.asking {
             Asking::Command | Asking::ToolCall => (RUN_IT, DONT_RUN_IT),
+            Asking::Keys => (LET_COMMANDS_HAVE_IT, KEEP_IT_FROM_THEM),
             Asking::Hosts => (ALLOW_THEM, KEEP_REFUSING_THEM),
             Asking::Folder => (OPEN_IT, KEEP_IT_CLOSED),
             Asking::Search => (
@@ -226,7 +231,7 @@ impl GateQuestion {
     /// What the arrows do when some of the question is out of sight.
     pub(crate) fn more(&self) -> &'static str {
         match self.asking {
-            Asking::Command => "show more of the command",
+            Asking::Command | Asking::Keys => "show more of the command",
             Asking::ToolCall => "show more of the arguments",
             Asking::Hosts => "show more of the hosts",
             Asking::Folder => "show more of the folder",

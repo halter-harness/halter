@@ -54,7 +54,10 @@ fn search_choice(question: &Question, decision: Decision) -> Option<PolicyChange
         Question::ToolCall { findings, .. } => findings
             .contains(&Finding::SearchNotChosen)
             .then_some(PolicyChange::Search(decision == Decision::Allowed)),
-        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => None,
+        Question::Command { .. }
+        | Question::Keys { .. }
+        | Question::Hosts { .. }
+        | Question::Folder { .. } => None,
     }
 }
 
@@ -79,6 +82,7 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         Asking::Copy => WHAT_STAYS.to_owned(),
         Asking::Command
         | Asking::Folder
+        | Asking::Keys
         | Asking::ToolCall
         | Asking::Search
         | Asking::Address

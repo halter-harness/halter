@@ -539,6 +539,13 @@ fn questions_are_written_under_kind() {
         written(&hosts),
         json!({"kind": "hosts", "hosts": ["cdn.example.org"]})
     );
+    let keys = Question::Keys {
+        names: vec!["DEPLOY_TOKEN".to_owned()],
+    };
+    assert_eq!(
+        written(&keys),
+        json!({"kind": "keys", "names": ["DEPLOY_TOKEN"]})
+    );
     let folder = Question::Folder {
         folder: "/home/user/Desktop".to_owned(),
     };
@@ -587,6 +594,7 @@ fn questions_are_written_under_kind() {
     );
     match command {
         Question::Command { .. }
+        | Question::Keys { .. }
         | Question::Hosts { .. }
         | Question::Folder { .. }
         | Question::ToolCall { .. } => {}

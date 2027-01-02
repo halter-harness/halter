@@ -175,7 +175,10 @@ pub(super) fn was_answered_with(lines: &[Line], call_id: &str, finding: &Finding
         Question::ToolCall { findings, .. } => {
             matches!(&**findings, [asked] if asked == finding)
         }
-        Question::Command { .. } | Question::Hosts { .. } | Question::Folder { .. } => false,
+        Question::Command { .. }
+        | Question::Keys { .. }
+        | Question::Hosts { .. }
+        | Question::Folder { .. } => false,
     };
     is_yes == Some(true) && asked.is_some_and(is_about_it)
 }
