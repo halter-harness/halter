@@ -274,7 +274,8 @@ def contained(command: list[str], folder: Path, hidden: list[str]) -> list[str]:
 def _contained_on_a_mac(
     command: list[str], folder: Path, home: Path, opened: list[Path], hidden: list[str]
 ) -> list[str]:
-    """`contained` with sandbox-exec. The last rule that fits a path decides."""
+    """`contained` with sandbox-exec. The last rule that fits a path decides, but one for
+    `file-read-data` beats a later one for `file-read*`, so the rules that read name both."""
     rules = (HERE / "mac_check.sb").read_text()
     named = []
 
@@ -287,12 +288,12 @@ def _contained_on_a_mac(
     # The disk has a name of its own for the same files.
     add("deny file-read-data", f"{_DATA_DISK}{os.path.realpath(home)}")
     for path in opened:
-        add("allow file-read*", path)
+        add("allow file-read* file-read-data", path)
     for path in hidden:
         # A program looks at each folder above its own, though it can't list or read them.
         is_above = folder.is_relative_to(os.path.realpath(path))
-        add("deny file-read-data" if is_above else "deny file-read*", path)
-    add("allow file-read* file-write*", folder)
+        add("deny file-read-data" if is_above else "deny file-read* file-read-data", path)
+    add("allow file-read* file-read-data file-write*", folder)
     return ["/usr/bin/sandbox-exec", "-p", rules, *named, *command]
 
 

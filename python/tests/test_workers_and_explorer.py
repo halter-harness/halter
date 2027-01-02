@@ -405,20 +405,22 @@ def test_the_check_writes_in_its_own_folder_alone_and_sees_nothing_of_the_home(
     home, hidden = seen_folder / "home", seen_folder / "hidden"
     own = home / "results/own"
     files = [home / name for name in (".ssh/id", ".halter-keys", ".cargo/credentials.toml")]
-    files += [hidden / "answers", home / "results/results.json"]
-    for file in (*files, home / ".cargo/config.toml", own / "check.py"):
+    files += [hidden / "answers", home / "results/results.json", home / ".rustup/hidden/key"]
+    for file in (*files, home / ".cargo/config.toml", home / ".rustup/set", own / "check.py"):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("made-up ")
     monkeypatch.setenv("HOME", str(home))
     reads = f"cat {' '.join(str(file) for file in files)}"
     writes = f"echo x > {seen_folder}/outside; echo x > inside"
     sends = f"kill -0 {os.getpid()} && echo sent"
-    allowed = "echo; cat ~/.cargo/config.toml check.py"
+    allowed = "echo; cat ~/.cargo/config.toml ~/.rustup/set check.py"
     command = port_tries.contained(
-        ["bash", "-c", f"{reads}; {writes}; {sends}; {allowed}"], own, [str(hidden)]
+        ["bash", "-c", f"{reads}; {writes}; {sends}; {allowed}"],
+        own,
+        [str(hidden), str(home / ".rustup/hidden")],
     )
     told = subprocess.run(command, cwd=own, capture_output=True, text=True).stdout
-    assert told == "\nmade-up made-up "
+    assert told == "\nmade-up made-up made-up "
     assert (own / "inside").exists()
     assert not (seen_folder / "outside").exists()
 
