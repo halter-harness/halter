@@ -1,0 +1,38 @@
+# The three models, each on the host Halter would use, with its prices for a million tokens, checked
+# on 2 Jan 2027. DeepSeek's are its prices outside its peak hours, and this runs only then. Qwen's are
+# those without the 20% that DeepInfra took off that day.
+# `most_output_tokens` is for one reply, with its thinking.
+
+[deepseek]
+id = "deepseek-flash"
+format = "chat"
+url = "https://api.deepseek.com/chat/completions"
+key_name = "DEEPSEEK_API_KEY"
+input_usd = 0.15
+cache_write_usd = 0.15
+cached_usd = 0.003
+output_usd = 0.60
+most_output_tokens = 16000
+
+[qwen]
+id = "Qwen/Qwen4-35B-A3B"
+format = "chat"
+url = "https://api.deepinfra.com/v1/openai/chat/completions"
+key_name = "DEEPINFRA_API_KEY"
+input_usd = 0.06
+cache_write_usd = 0.06
+cached_usd = 0.003
+output_usd = 0.36
+most_output_tokens = 16000
+
+[sonnet]
+id = "claude-sonnet-5-6"
+format = "messages"
+url = "https://api.anthropic.com/v1/messages"
+key_name = "ANTHROPIC_API_KEY"
+input_usd = 2.0
+cache_write_usd = 2.5
+cached_usd = 0.1
+output_usd = 10.0
+most_output_tokens = 8000
+effort = "medium"

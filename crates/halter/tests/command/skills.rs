@@ -478,7 +478,14 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
 
     let mut run = scratch.run(
         "Say hello.",
-        &["--sandbox", "os", "--grant", "CI_TOKEN", "--grant", "PIN"],
+        &[
+            "--sandbox",
+            "os",
+            "--hand-over",
+            "CI_TOKEN",
+            "--hand-over",
+            "PIN",
+        ],
     );
     run.env("CI_TOKEN", "made-up-token-01").env("PIN", "4930");
     let run = output(run);

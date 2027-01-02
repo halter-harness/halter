@@ -2602,7 +2602,7 @@ mod tests {
         assert!(
             matches!(&waiting, Err(SessionError::WaitingForDecision { call_id, finding })
                 if call_id == "call_3"
-                    && finding == "matches the user's rule to ask first (`make deploy`), and it uses the credential DEPLOY_TOKEN"),
+                    && finding == "matches the user's rule to ask first (`make deploy`), and it uses the credential DEPLOY_TOKEN itself"),
             "{waiting:?}"
         );
 

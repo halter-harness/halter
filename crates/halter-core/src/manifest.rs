@@ -108,8 +108,10 @@ pub enum Credit {
 /// `outside` setting's prompt ignores it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptFacts {
-    /// The names of the credentials the user granted to the session.
-    pub granted: Vec<String>,
+    /// The names of the credentials of the user that commands can get themselves.
+    pub handed_over: Vec<String>,
+    /// The names of those that commands can get a stand-in for.
+    pub stood_in_for: Vec<String>,
     /// Whether commands and edits may change the workspace.
     pub workspace_access: WorkspaceAccess,
     /// Whom commits and pull requests credit beside the user. A read-only session is not told,

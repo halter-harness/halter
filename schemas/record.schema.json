@@ -3155,6 +3155,13 @@
             "type": "string"
           }
         },
+        "handed_over": {
+          "description": "Those of them that commands get themselves. The others get a stand-in.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "held_back": {
           "description": "The variables in Halter's environment that no command receives.",
           "type": "array",

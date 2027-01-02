@@ -23,10 +23,12 @@ use crate::grant_use::GrantUse;
 use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
+use crate::key_filler::{KeyFiller, KeyFilling, certificates_named_in};
 use crate::key_reach::KeyRule;
 use crate::manifest::{Credit, PromptFacts};
 use crate::page_store::PAGES_VARIABLE;
 use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerPlace, ServerWorkspace};
+use crate::proxy::certificates::CertificateError;
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
@@ -468,13 +470,49 @@ impl SessionSandbox {
         Ok(self)
     }
 
-    /// This sandbox for a session whose commands get a stand-in for each granted credential. The
-    /// credential itself goes only to its servers, which `rules`, the user's policy, name before
-    /// Halter's own list and the model do.
-    #[must_use]
-    pub fn giving_stand_ins(mut self, rules: &BTreeMap<String, KeyRule>) -> SessionSandbox {
-        self.grants = self.grants.with_stand_ins(rules);
-        self
+    /// This sandbox for a session whose commands get a stand-in for each granted credential that is
+    /// not in `handed_over`. The credential itself goes only to its servers, which `rules`, the user's
+    /// policy, name before Halter's own list and the model do. The session's proxy fills it in with
+    /// what `filling` makes, which is not called when no credential gets a stand-in.
+    ///
+    /// Commands then trust the certificates in a new file beside the session's temporary folder,
+    /// which they can read and not change. Call this once, before a shell is made.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a credential that no stand-in can take the place of, when `filling` fails, when a file
+    /// that the commands' environment names for certificates can't be read, and when the new file can't
+    /// be written.
+    pub fn giving_stand_ins(
+        mut self,
+        rules: &BTreeMap<String, KeyRule>,
+        handed_over: &[String],
+        filling: impl FnOnce() -> Result<KeyFilling, CertificateError>,
+    ) -> Result<SessionSandbox, GrantError> {
+        if !self.grants.can_be_stood_in_for(handed_over)? {
+            return Ok(self);
+        }
+        let filling = filling()?;
+        let more = certificates_named_in(&self.environment.passed, &self.rules.workspace)
+            .map_err(|(variable, why)| GrantError::CertificatesVariable { variable, why })?;
+        let certificates = filling.certificates_file(&self.rules.temp, &more);
+        certificates
+            .write_if_missing()
+            .map_err(|error| GrantError::CertificatesFile(error.to_string()))?;
+        let mut file_rules = self.rules.clone();
+        file_rules.readable.push(certificates.path.clone());
+        let (opened, look) = (self.opened.clone(), self.git_look.clone());
+        self = self.with_opened(file_rules, opened, look);
+        let KeyFilling {
+            authority,
+            trusted,
+            usual_certificates,
+            random,
+        } = filling;
+        let keys = self.proxy.fill_in_keys(authority, trusted);
+        let filler = KeyFiller::new(keys, random, certificates, usual_certificates.unread);
+        self.grants = self.grants.with_stand_ins(rules, handed_over, filler);
+        Ok(self)
     }
 
     /// This sandbox for a session whose commands may start Chromium for a test. On macOS that opens
@@ -539,8 +577,12 @@ impl SessionSandbox {
     /// What the session's prompt says about the grants and the workspace, with no word on added
     /// tools and on crediting Halter, which the sandbox does not know of.
     pub(crate) fn prompt_facts(&self) -> PromptFacts {
+        let handed_over = self.grants.handed_over();
+        let mut stood_in_for = self.grants.names();
+        stood_in_for.retain(|name| !handed_over.contains(name));
         PromptFacts {
-            granted: self.grants.names(),
+            handed_over,
+            stood_in_for,
             workspace_access: self.rules.workspace_access,
             credit: Credit::Nobody,
             has_added_tools: false,
@@ -1207,6 +1249,7 @@ impl SessionSandbox {
             .held_back
             .clone_from(&self.environment.held_back);
         boundary.environment.granted = self.grants.names();
+        boundary.environment.handed_over = self.grants.handed_over();
     }
 }
 
@@ -1506,7 +1549,8 @@ mod tests {
             .granting(&["CI_TOKEN".to_owned()], value, &BTreeMap::new(), &[])
             .unwrap();
         let facts = sandbox.prompt_facts();
-        assert_eq!(facts.granted, ["CI_TOKEN"]);
+        assert_eq!(facts.handed_over, ["CI_TOKEN"]);
+        assert_eq!(facts.stood_in_for, [] as [&str; 0]);
         assert_eq!(facts.workspace_access, WorkspaceAccess::ReadOnly);
     }
 

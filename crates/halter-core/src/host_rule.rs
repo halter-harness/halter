@@ -188,6 +188,23 @@ impl HostRule {
         }
     }
 
+    /// This rule, which also lets `target` in, a server that a key of the running command belongs to.
+    /// A refused host still wins over it. It may lead to a private network only when it is
+    /// `named_by_user`.
+    pub(crate) fn letting_in(&self, target: &Target, named_by_user: bool) -> HostRule {
+        let mut rule = self.clone();
+        rule.allowed.push(HostEntry {
+            pattern: Pattern::Exact(target.host.clone()),
+            port: Some(target.port),
+            reach: if named_by_user {
+                Reach::PrivateNetwork
+            } else {
+                Reach::Public
+            },
+        });
+        rule
+    }
+
     /// How much of `host`, written as a policy's allowed host, this rule lets through. No name is
     /// looked up, so a host whose name leads to an address the rule refuses counts as let
     /// through.

@@ -2,6 +2,7 @@
 //! explorers or an MCP server.
 
 use crate::adapter::{Adapter, ForSession};
+use crate::granted_keys::GrantedKeys;
 use halter_core::reviewer::Reviewer;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -82,7 +83,7 @@ pub(crate) fn check(
     additions: &BTreeSet<Addition>,
     sessions_dir: &Path,
     session_id: &str,
-    granted: &[String],
+    granted: &GrantedKeys,
     when_asked: Option<WhoAnswers>,
 ) -> Result<(), Outcome> {
     let lines = read_lines(sessions_dir, session_id).map_err(SessionError::from)?;
@@ -129,7 +130,7 @@ pub(crate) fn on_trial(
     manifest: &Manifest,
     lines: &[Line],
     sessions_dir: &Path,
-    granted: &[String],
+    granted: &GrantedKeys,
     credentials: &Credentials,
     when_asked: Option<WhoAnswers>,
     check: impl FnOnce(

@@ -553,7 +553,7 @@ mod tests {
         assert!(
             question
                 .finding
-                .ends_with("it uses the credential DEPLOY_TOKEN.")
+                .ends_with("it uses the credential DEPLOY_TOKEN itself.")
         );
         assert_eq!(
             question.script_files,

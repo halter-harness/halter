@@ -26,7 +26,7 @@
    ┃    terraform destroy -auto-approve
    ┃
    ┃  It would tear down infrastructure (`terraform destroy`), and it uses the credential
-   ┃  CLOUD_TOKEN.
+   ┃  CLOUD_TOKEN itself.
    ┃  There is no sandbox, so it can do anything you can on this machine.
    ┃  It runs deploy.sh (412 bytes, changed in this session).
    ┃

@@ -80,4 +80,4 @@ Commands then reach every port on your machine, and not only the database. A Pos
 
 ## Reach one on another machine
 
-On Linux, allow its exact name and port, such as `db.corp.example:5432`, and use the `socat` lines with that name in place of the first `localhost`. The server then looks like one on your machine, so Halter no longer asks before a command that wipes it. Give commands a role that can only read. They can't read `~/.pgpass`, so keep the password in a variable and start Halter with `--grant`.
+On Linux, allow its exact name and port, such as `db.corp.example:5432`, and use the `socat` lines with that name in place of the first `localhost`. The server then looks like one on your machine, so Halter no longer asks before a command that wipes it. Give commands a role that can only read. They can't read `~/.pgpass`, so keep the password in a variable and start Halter with `--hand-over` and its name. A database password can't have [a stand-in](keys.md).

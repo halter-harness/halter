@@ -1,10 +1,14 @@
 //! The keys of the command that runs now, each with the servers that may receive it.
 
-use std::sync::{Mutex, PoisonError};
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
+use crate::clock::Clock;
 use crate::held_key::HeldKey;
+use crate::key_reach::NamedBy;
 use crate::key_server::KeyServer;
 use crate::request_target::Target;
 
@@ -24,18 +28,90 @@ pub enum Pushes {
     Refused,
 }
 
+/// One key that the proxy fills in, and where.
+#[derive(Debug, Clone)]
+pub struct KeyInUse {
+    /// The key and its stand-in.
+    pub key: HeldKey,
+    /// The servers that may receive it. The command reaches them while it runs, also when no rule
+    /// for hosts allows them, unless one refuses them.
+    pub servers: Vec<KeyServer>,
+    /// Who named the servers. One that the user named may be in a private network.
+    pub named_by: NamedBy,
+}
+
+/// A server to which no key went because a program did not accept Halter's certificate for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnedDown {
+    /// The name of the server.
+    pub server: String,
+    /// The names of the keys that the server would have received.
+    pub keys: Vec<String>,
+}
+
+/// How long a program that ended may have left the proxy with its answer to a certificate unread.
+const LAST_HANDSHAKES: Duration = Duration::from_millis(500);
+
 /// One command's keys. Dropping them tells every connection opened for them.
 #[derive(Debug)]
 struct CommandKeys {
-    keys: Vec<(HeldKey, Vec<KeyServer>)>,
+    keys: Vec<KeyInUse>,
     pushes: Pushes,
+    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
     running: watch::Sender<()>,
+    handshakes: Handshakes,
+}
+
+/// Tells when the connections that were opened for a command's keys have all agreed on their
+/// encryption or given up. Each holds a copy of the sender until then, and nothing is ever sent.
+#[derive(Debug)]
+struct Handshakes {
+    each_holds: mpsc::Sender<()>,
+    all_let_go: mpsc::Receiver<()>,
+}
+
+/// Held by a connection until it has agreed on its encryption.
+#[derive(Debug)]
+pub(crate) struct Handshake(
+    #[expect(dead_code, reason = "dropping it is its use")] mpsc::Sender<()>,
+);
+
+/// A command whose keys are filled in no more.
+#[derive(Debug)]
+pub struct EndedCommand {
+    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
+    handshakes: mpsc::Receiver<()>,
+}
+
+impl EndedCommand {
+    /// The servers whose certificate a program of the command turned down, each once.
+    ///
+    /// A program can end before the proxy has read its last answer, so this waits by `clock` until
+    /// the connections under way have shown theirs, for half a second at most.
+    pub async fn turned_down(mut self, clock: &impl Clock) -> Vec<TurnedDown> {
+        tokio::select! {
+            biased;
+            _ = self.handshakes.recv() => {}
+            () = clock.sleep(LAST_HANDSHAKES) => {}
+        }
+        mem::take(
+            &mut *self
+                .turned_down
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
 }
 
 /// The keys of one command that one server may receive.
 pub(crate) struct KeysForServer {
     pub(crate) keys: Vec<HeldKey>,
     pub(crate) pushes: Pushes,
+    /// Whether the user named the server for one of them, so that it may be in a private network.
+    pub(crate) named_by_user: bool,
+    /// Gone once the connection has agreed on its encryption.
+    pub(crate) handshake: Option<Handshake>,
+    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
     running: watch::Receiver<()>,
 }
 
@@ -43,24 +119,40 @@ impl KeysInUse {
     /// Starts to fill in `keys`, each for its servers only, for a command that starts now and may use
     /// them for `pushes` or not. The keys of the last command end as with
     /// [`KeysInUse::end_command`].
-    pub fn start_command(&self, keys: Vec<(HeldKey, Vec<KeyServer>)>, pushes: Pushes) {
+    pub fn start_command(&self, keys: Vec<KeyInUse>, pushes: Pushes) {
         let (running, _) = watch::channel(());
         self.replace(Some(CommandKeys {
             keys,
             pushes,
+            turned_down: Arc::default(),
             running,
+            handshakes: {
+                let (each_holds, all_let_go) = mpsc::channel(1);
+                Handshakes {
+                    each_holds,
+                    all_let_go,
+                }
+            },
         }));
     }
 
     /// Stops filling in the command's keys, and closes every connection that was opened for them,
     /// also in the middle of a request. A program that outlives its command can use its stand-in no
     /// more.
-    pub fn end_command(&self) {
-        self.replace(None);
+    ///
+    /// Returns the command, unless none was running.
+    pub fn end_command(&self) -> Option<EndedCommand> {
+        self.replace(None).map(|ended| EndedCommand {
+            turned_down: ended.turned_down,
+            handshakes: ended.handshakes.all_let_go,
+        })
     }
 
-    fn replace(&self, keys: Option<CommandKeys>) {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+    fn replace(&self, keys: Option<CommandKeys>) -> Option<CommandKeys> {
+        mem::replace(
+            &mut *self.now.lock().unwrap_or_else(PoisonError::into_inner),
+            keys,
+        )
     }
 
     /// The keys that `target` may receive from the command that runs now, or none when it may
@@ -68,21 +160,36 @@ impl KeysInUse {
     pub(crate) fn for_server(&self, target: &Target) -> Option<KeysForServer> {
         let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         let command = now.as_ref()?;
-        let keys: Vec<_> = command
-            .keys
-            .iter()
-            .filter(|(_, servers)| servers.iter().any(|server| server.is(target)))
-            .map(|(key, _)| key.clone())
-            .collect();
+        let receives = |used: &&KeyInUse| used.servers.iter().any(|server| server.is(target));
+        let used: Vec<&KeyInUse> = command.keys.iter().filter(receives).collect();
+        let keys: Vec<_> = used.iter().map(|used| used.key.clone()).collect();
         (!keys.is_empty()).then(|| KeysForServer {
             keys,
             pushes: command.pushes,
+            named_by_user: used.iter().any(|used| used.named_by == NamedBy::Policy),
+            handshake: Some(Handshake(command.handshakes.each_holds.clone())),
+            turned_down: Arc::clone(&command.turned_down),
             running: command.running.subscribe(),
         })
     }
 }
 
 impl KeysForServer {
+    /// Notes that a program of the command did not accept Halter's certificate for `server`.
+    pub(crate) fn note_turned_down(&self, server: &str) {
+        let mut noted = self
+            .turned_down
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if noted.iter().all(|turned_down| turned_down.server != server) {
+            let names = self.keys.iter().map(|key| key.name().to_owned());
+            noted.push(TurnedDown {
+                server: server.to_owned(),
+                keys: names.collect(),
+            });
+        }
+    }
+
     /// Waits until the command that the keys were given to has ended.
     pub(crate) async fn command_ended(&self) {
         // Nothing is ever sent. The wait ends when the sender is dropped with the command's keys.

@@ -1,6 +1,6 @@
 //! The warnings before a session that was granted credentials.
 
-use halter_core::grant::{Grants, SHORTEST_MASKED};
+use halter_core::grant::{Given, Grant, Grants, SHORTEST_MASKED};
 use halter_core::grant_use::GrantUse;
 use halter_core::manifest::Manifest;
 
@@ -13,7 +13,7 @@ pub(crate) fn grant_warning(grants: &Grants) -> Vec<String> {
     if grants.is_empty() {
         return Vec::new();
     }
-    let named: Vec<String> = grants
+    let uses: Vec<String> = grants
         .iter()
         .map(|grant| match grant.used {
             GrantUse::Ask => format!("{} (each call that lists it asks first)", grant.name),
@@ -27,11 +27,37 @@ pub(crate) fn grant_warning(grants: &Grants) -> Vec<String> {
     let mut lines = vec![
         format!(
             "This session is granted {}. A command gets a credential only when its call lists it.",
-            named.join(", ")
+            uses.join(", ")
         ),
         "Grant a token made for the agent, with the narrowest scope it needs, that you can revoke."
             .to_owned(),
     ];
+    let (handed_over, stood_in_for): (Vec<&Grant>, Vec<&Grant>) = grants
+        .iter()
+        .partition(|grant| grant.given == Given::Itself);
+    let listed = |grants: &[&Grant]| {
+        let names: Vec<&str> = grants.iter().map(|grant| grant.name.as_str()).collect();
+        names.join(", ")
+    };
+    if !stood_in_for.is_empty() {
+        lines.push(format!(
+            "A command gets a stand-in for {}, and Halter puts the key itself into its requests to \
+             the key's servers.",
+            listed(&stood_in_for)
+        ));
+    }
+    if !handed_over.is_empty() {
+        lines.push(format!(
+            "A command gets {} itself, so every program it starts can read it and send it on.",
+            listed(&handed_over)
+        ));
+    }
+    if let Some(first) = grants.unread_certificates().first() {
+        lines.push(format!(
+            "Halter could not read all the certificates of this machine, so a command that gets a \
+             stand-in may not trust a server that it trusts elsewhere: {first}"
+        ));
+    }
     let short: Vec<&str> = grants
         .iter()
         .filter(|grant| !grant.is_masked())
@@ -131,6 +157,8 @@ mod tests {
                  credential only when its call lists it.",
                 "Grant a token made for the agent, with the narrowest scope it needs, that you \
                  can revoke.",
+                "A command gets CI_TOKEN, READ_TOKEN itself, so every program it starts can read \
+                 it and send it on.",
             ]
         );
     }

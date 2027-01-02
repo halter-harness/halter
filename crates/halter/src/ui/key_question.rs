@@ -14,6 +14,10 @@ const WHAT_A_YES_DOES: &str = "A yes holds for this session. What each command d
 const WHAT_A_COMMAND_HOLDS: &str = "The command gets a stand-in, and Halter puts the key in on the way \
     to its server. That server opens for commands that get the key. ";
 
+/// What it means that a command gets the key itself.
+const WHAT_THE_KEY_ITSELF_MEANS: &str =
+    "Every program that the command starts can read the key and send it on. ";
+
 /// The answer that gives commands the credential.
 pub(crate) const LET_COMMANDS_HAVE_IT: &str = "let commands use it for this session";
 
@@ -34,14 +38,20 @@ pub(crate) fn key_question(
         .iter()
         .map(|name| format!("May {} receive {name}?", servers[*name].join(" and ")))
         .collect();
-    if !given.is_empty() {
-        let given: Vec<_> = given.into_iter().map(String::as_str).collect();
-        asks.push(format!("May commands use {}?", given.join(" and ")));
-    }
+    asks.extend(
+        given
+            .iter()
+            .map(|name| format!("May commands have {name} itself?")),
+    );
     let holds = if held_back.is_empty() {
         ""
     } else {
         WHAT_A_COMMAND_HOLDS
+    };
+    let hands_over = if given.is_empty() {
+        ""
+    } else {
+        WHAT_THE_KEY_ITSELF_MEANS
     };
     let command = with_unseen_written_out(command);
     GateQuestion {
@@ -52,7 +62,7 @@ pub(crate) fn key_question(
         command,
         hanging: 0,
         finding: asks.join(" "),
-        reach: format!("{holds}{WHAT_A_YES_DOES}"),
+        reach: format!("{holds}{hands_over}{WHAT_A_YES_DOES}"),
         script_files: Vec::new(),
         files: Vec::new(),
         opens: None,
@@ -79,7 +89,7 @@ mod tests {
         assert_eq!(question.command, "curl \\u{202e}x");
         assert_eq!(
             question.finding,
-            "May commands use SHOP_TOKEN and CI_TOKEN?"
+            "May commands have SHOP_TOKEN itself? May commands have CI_TOKEN itself?"
         );
         assert_eq!(
             question.answers(),
@@ -87,6 +97,11 @@ mod tests {
         );
         assert!(
             question.reach.contains("still checked"),
+            "{}",
+            question.reach
+        );
+        assert!(
+            question.reach.contains("can read the key"),
             "{}",
             question.reach
         );
@@ -103,7 +118,7 @@ mod tests {
         let question = GateQuestion::new("call_1", &asked, "make", None, None);
         assert_eq!(
             question.finding,
-            "May api.shop.example and b.example:8443 receive SHOP_TOKEN? May commands use CI_TOKEN?"
+            "May api.shop.example and b.example:8443 receive SHOP_TOKEN? May commands have CI_TOKEN itself?"
         );
         for said in ["gets a stand-in", "A yes holds for this session"] {
             assert!(question.reach.contains(said), "{}", question.reach);

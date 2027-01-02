@@ -113,7 +113,14 @@ fn a_note_that_holds_a_granted_credential_is_not_sent_however_short_the_value() 
 
     let mut run = scratch.run(
         "say hello",
-        &["--sandbox", "os", "--grant", "CI_TOKEN", "--grant", "PIN"],
+        &[
+            "--sandbox",
+            "os",
+            "--hand-over",
+            "CI_TOKEN",
+            "--hand-over",
+            "PIN",
+        ],
     );
     run.env("CI_TOKEN", "made-up-token-01").env("PIN", "4930");
     let run = output(run);

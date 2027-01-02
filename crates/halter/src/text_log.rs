@@ -923,7 +923,7 @@ mod tests {
         };
         assert_eq!(
             approval_requested(&question),
-            "  needs a decision: asks for DEPLOY_TOKEN\n\
+            "  needs a decision: asks for DEPLOY_TOKEN itself\n\
              \x20 changed in this session beside them: lib/util.py\n"
         );
     }
@@ -980,7 +980,7 @@ mod tests {
         };
         assert_eq!(
             approval_requested(&question),
-            "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
+            "  needs a decision: asks for DEPLOY_TOKEN itself; ask rule (npm publish); \
              infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text; \
              repeats a command that was cut off with CI_TOKEN DEPLOY_TOKEN; \
              shares CI_TOKEN with a command that was cut off\n\

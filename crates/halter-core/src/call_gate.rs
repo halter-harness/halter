@@ -552,10 +552,11 @@ fn finding_phrase(finding: &Finding) -> String {
     FINDING_PHRASES[index].replace("{words}", &quoted_line(&words.join(" ")))
 }
 
-/// The credential `name` with the servers that may receive it, as a question names it.
+/// The credential `name` with the servers that may receive it, as a question names it. With none the
+/// command gets the credential itself.
 pub fn key_text(name: &str, servers: &[String]) -> String {
     if servers.is_empty() {
-        name.to_owned()
+        format!("{name} itself")
     } else {
         format!("{name} at {}", servers.join(" and "))
     }
@@ -1428,7 +1429,7 @@ mod tests {
             .iter()
             .map(|phrase| {
                 phrase
-                    .replace("{name}", "TOKEN")
+                    .replace("{name}", "TOKEN itself")
                     .replace("{names}", "TOKEN")
                     .replace("{time}", "1970-01-01 01:30 UTC")
                     .replace("{words}", "w")

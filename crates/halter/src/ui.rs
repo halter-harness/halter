@@ -158,9 +158,10 @@ use crate::adapter::{Adapter, ForSession};
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
-use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
+use crate::earlier_session::{first_line, flag_it_breaks, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
 use crate::github_grant::finish_renewals;
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::{
     ProfilePlace, halter_home, home_folder, profile_path, sessions_dir, ui_settings_path,
 };
@@ -244,7 +245,7 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         ready_again(
             &args,
             session_id,
-            &args.session.grant,
+            &args.session.granted,
             &BTreeSet::new(),
             None,
         )
@@ -854,7 +855,7 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
 fn ready_again(
     args: &OpenArgs,
     session_id: &str,
-    granted: &[String],
+    granted: &GrantedKeys,
     additions: &BTreeSet<Addition>,
     page_browser: Option<Arc<PageBrowser>>,
 ) -> Result<Opening, Outcome> {
@@ -1236,7 +1237,7 @@ fn earlier_in_place_of(
                  {command}"
             )));
         }
-        let granted = granted_in_both(&args.session.grant, &manifest);
+        let granted = args.session.granted.also_in(&manifest);
         let mut opening = ready_again(&args, &session_id, &granted, &BTreeSet::new(), None)?;
         let mut notices: Vec<_> = freer_than(limits, &opening.shown)
             .map(str::to_owned)
@@ -1260,7 +1261,7 @@ fn more_for(
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
-        let granted = granted_in_both(&args.session.grant, &manifest);
+        let granted = args.session.granted.also_in(&manifest);
         let flag = args.who_answers.given();
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithMore(additions)))
@@ -1280,7 +1281,7 @@ fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, 
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
-        let granted = granted_in_both(&args.session.grant, &manifest);
+        let granted = args.session.granted.also_in(&manifest);
         let (nothing, flag) = (BTreeSet::new(), args.who_answers.given());
         additions::check(&nothing, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithItsKey))
@@ -1301,7 +1302,7 @@ fn another_model_for(
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let opens_with = OpensWith {
-            granted: &granted_in_both(&args.session.grant, &manifest),
+            granted: &args.session.granted.also_in(&manifest),
             when_asked: args.who_answers.given(),
             has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         };
@@ -1513,7 +1514,7 @@ async fn started_again(
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
-        let granted = granted_in_both(&args.session.grant, &manifest);
+        let granted = args.session.granted.also_in(&manifest);
         let mut changed_model = None;
         let (additions, mut model_from, mut says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
@@ -1908,7 +1909,7 @@ fn show_session(
         skills: begins.skills,
         hooks: begins.hooks,
         credentials: RefCell::new(begins.credentials),
-        granted: args.session.grant.clone(),
+        granted: args.session.granted.clone(),
         has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),

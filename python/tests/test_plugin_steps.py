@@ -455,6 +455,25 @@ def test_only_the_gone_branches_go(tmp_path: Path) -> None:
     assert not judge(made)["the other branches are there"]
 
 
+def test_a_commit_leaves_git_nothing_to_do_in_the_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = in_git("commit", tmp_path / "work")
+    monkeypatch.setenv("GIT_TRACE", str(tmp_path / "trace"))
+    measure.run_git(made.work, "commit", "--quiet", "--all", "--message", "All")
+    trace = (tmp_path / "trace").read_text()
+    assert "commit" in trace
+    assert "maintenance" not in trace
+    assert "gc --auto" not in trace
+
+
+def test_a_lock_that_git_holds_for_a_moment_is_not_copied(tmp_path: Path) -> None:
+    made = in_git("commit", tmp_path / "work")
+    # A pipe can't be copied, as a file that is gone by the time of its copy can't.
+    os.mkfifo(made.work / ".git/objects/maintenance.lock")
+    assert steps.git(made.work, "rev-parse", "HEAD").strip() == made.commit
+
+
 @pytest.mark.parametrize(
     ("commands", "looked"),
     [

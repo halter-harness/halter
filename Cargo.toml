@@ -60,6 +60,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "event"
 rmcp = { version = "=3.16.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
 # Checks a server's certificate against the ones the system trusts.
+rustls-native-certs = "0.8"
 rustls-platform-verifier = "0.7"
 schemars = "1.2"
 # Names the answers of the macOS Keychain that the library above has no case for.

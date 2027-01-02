@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::event::{Entry, Line};
+use crate::first_key_use::used_by;
 use crate::push::push_facts::{PushFacts, push_in};
 
 /// The result of a call that the user refused before, word for word.
@@ -66,30 +67,52 @@ fn is_a_person(decided_by: DecidedBy) -> bool {
     }
 }
 
-/// `hosts` in two parts: those the user may be asked about, and those they refused earlier in the
-/// session of `lines`.
-///
-/// A no covers the host on every port. It counts on a branch that a rewind left too, since going
-/// back takes no answer back.
+/// The hosts that the user refused in a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RefusedHosts(BTreeSet<String>);
+
+impl RefusedHosts {
+    /// Those of the session of `lines`. The last answer about a host counts.
+    ///
+    /// A no covers the host on every port. It counts on a branch that a rewind left too, since going
+    /// back takes no answer back.
+    pub(crate) fn of(lines: &[Line]) -> RefusedHosts {
+        let mut refused = BTreeSet::new();
+        for answered in answered_by_a_person(lines) {
+            let hosts = if let Question::Hosts { hosts } = answered.question {
+                hosts.clone()
+            } else if answered.decision == Decision::Allowed {
+                // A yes that lets a server have a credential opens the server too. A no to that says
+                // only that the credential stays here.
+                let used = used_by(answered.question).into_iter();
+                used.flat_map(|used| used.servers).collect()
+            } else {
+                continue;
+            };
+            for host in &hosts {
+                match answered.decision {
+                    Decision::Refused => refused.insert(without_port(host)),
+                    Decision::Allowed => refused.remove(&without_port(host)),
+                };
+            }
+        }
+        RefusedHosts(refused)
+    }
+
+    /// Whether `host` is one of them, on any port.
+    pub(crate) fn hold(&self, host: &str) -> bool {
+        self.0.contains(&without_port(host))
+    }
+}
+
+/// `hosts` in two parts: those the user may be asked about, and those that [`RefusedHosts::of`] the
+/// session of `lines` holds.
 pub(crate) fn without_refused_hosts(
     lines: &[Line],
     hosts: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
-    let mut refused = BTreeSet::new();
-    for answered in answered_by_a_person(lines) {
-        let Question::Hosts { hosts } = answered.question else {
-            continue;
-        };
-        for host in hosts {
-            match answered.decision {
-                Decision::Refused => refused.insert(without_port(host)),
-                Decision::Allowed => refused.remove(&without_port(host)),
-            };
-        }
-    }
-    hosts
-        .into_iter()
-        .partition(|host| !refused.contains(&without_port(host)))
+    let refused = RefusedHosts::of(lines);
+    hosts.into_iter().partition(|host| !refused.hold(host))
 }
 
 /// Whether the user's last answer about `folder` in the session of `lines` was to keep it closed. As
@@ -182,14 +205,14 @@ fn is_the_same(one: &Question, other: &Question) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use jiff::Timestamp;
 
     use super::*;
     use crate::event::SessionChange;
     use crate::push::push_facts::tests::made_up_push;
 
-    fn recorded(entries: Vec<Entry>) -> Vec<Line> {
+    pub(crate) fn recorded(entries: Vec<Entry>) -> Vec<Line> {
         let entries = entries.into_iter().zip(0..);
         entries
             .map(|(entry, seq): (Entry, u64)| Line {
@@ -213,7 +236,11 @@ mod tests {
         }
     }
 
-    fn answered(question: Question, decision: Decision, decided_by: DecidedBy) -> [Entry; 2] {
+    pub(crate) fn answered(
+        question: Question,
+        decision: Decision,
+        decided_by: DecidedBy,
+    ) -> [Entry; 2] {
         [
             Entry::ApprovalRequested {
                 call_id: "c".to_owned(),
@@ -264,6 +291,34 @@ mod tests {
                 hosts(&["files.example", "FILES.example.:80", "[2001:db8::1]:8080"])
             )
         );
+    }
+
+    #[test]
+    fn a_yes_that_lets_a_server_have_a_credential_opens_it_again() {
+        let server = "a.example:8443";
+        let keys = || Question::Keys {
+            names: vec!["SHOP_KEY".to_owned()],
+            servers: [("SHOP_KEY".to_owned(), hosts(&[server]))].into(),
+        };
+        let no = || {
+            answered(
+                Question::Hosts {
+                    hosts: hosts(&[server]),
+                },
+                Decision::Refused,
+                DecidedBy::Person,
+            )
+        };
+        let after = |answers: [[Entry; 2]; 2]| {
+            let lines = recorded(answers.into_iter().flatten().collect());
+            RefusedHosts::of(&lines).hold(server)
+        };
+        let said = |decision| answered(keys(), decision, DecidedBy::Person);
+        assert!(!after([no(), said(Decision::Allowed)]));
+        assert!(after([no(), said(Decision::Refused)]));
+        assert!(after([said(Decision::Allowed), no()]));
+        let lines = recorded(said(Decision::Refused).into());
+        assert!(!RefusedHosts::of(&lines).hold(server));
     }
 
     #[test]
