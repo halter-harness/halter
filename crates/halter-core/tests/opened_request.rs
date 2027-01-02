@@ -66,7 +66,7 @@ impl PassedOn {
             server,
             passing: tokio::spawn(async move {
                 request
-                    .pass_on(&mut proxy_side, to_server, &[held_key()])
+                    .pass_on(&mut proxy_side, to_server, &[held_key()], |_| {})
                     .await
             }),
         }

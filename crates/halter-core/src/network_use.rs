@@ -14,6 +14,27 @@ pub struct NetworkUse {
     /// twice counts twice.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub left_out: u64,
+    /// What the command asked of the servers that one of its keys belongs to, by server and method.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with_keys: Vec<KeyRequests>,
+}
+
+/// The requests of one command to one server with one method, in which Halter may have put a key in
+/// place of its stand-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyRequests {
+    /// The server's host name, with its port unless that is 443.
+    pub server: String,
+    /// The requests' method, or `other` for one that is rarely used.
+    pub method: String,
+    /// How many requests went to the server.
+    pub requests: u64,
+    /// The status codes that the server answered with, each named once. A request that got no answer
+    /// adds none.
+    pub statuses: Vec<u16>,
+    /// The first 20 paths, each named once and cut after 200 characters. What came behind a `?` is
+    /// left out, since it can hold a secret.
+    pub paths: Vec<String>,
 }
 
 impl NetworkUse {
@@ -30,6 +51,7 @@ impl NetworkUse {
             }
         }
         self.left_out = self.left_out.saturating_add(later.left_out);
+        self.with_keys.extend(later.with_keys);
     }
 }
 
@@ -73,6 +95,16 @@ pub enum HostRefusal {
 mod tests {
     use super::*;
 
+    fn asked_of(server: &str) -> KeyRequests {
+        KeyRequests {
+            server: server.to_owned(),
+            method: "GET".to_owned(),
+            requests: 1,
+            statuses: vec![200],
+            paths: vec!["/orders".to_owned()],
+        }
+    }
+
     #[test]
     fn hosts_added_later_are_named_once_with_their_first_reason() {
         let refused = |host: &str, reason| RefusedHost {
@@ -83,6 +115,7 @@ mod tests {
             reached: vec!["a.example".to_owned()],
             refused: vec![refused("b.example", HostRefusal::Rule)],
             left_out: 1,
+            with_keys: Vec::new(),
         };
         all.add(NetworkUse {
             reached: vec!["c.example".to_owned(), "a.example".to_owned()],
@@ -91,6 +124,7 @@ mod tests {
                 refused("d.example", HostRefusal::NotAllowed),
             ],
             left_out: 2,
+            with_keys: vec![asked_of("api.shop.example")],
         });
         let expected = NetworkUse {
             reached: vec!["a.example".to_owned(), "c.example".to_owned()],
@@ -99,6 +133,7 @@ mod tests {
                 refused("d.example", HostRefusal::NotAllowed),
             ],
             left_out: 3,
+            with_keys: vec![asked_of("api.shop.example")],
         };
         assert_eq!(all, expected);
     }

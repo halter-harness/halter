@@ -19,7 +19,7 @@ use crate::clock::Clock;
 use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
 use crate::proxy::keys_in_use::{KeysForServer, KeysInUse, Pushes};
 use crate::proxy::opened_request::{OpenedRequest, RequestRefusal};
-use crate::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Reply, host_text, reply};
+use crate::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Reply, host_text, logged_host, reply};
 use crate::request_target::{Target, TargetHost};
 
 /// What the proxy opens tunnels with.
@@ -150,7 +150,13 @@ impl TunnelOpener {
                 return Ok(());
             }
         };
-        request.pass_on(client, server, &keys.keys).await
+        let (method, path) = request.method_and_target();
+        let Some(noted) = keys.note_request(&logged_host(target), method, path) else {
+            return Ok(());
+        };
+        request
+            .pass_on(client, server, &keys.keys, |status| noted.answered(status))
+            .await
     }
 
     /// Encrypts the connection to `client` with a certificate for `target`. The name that the

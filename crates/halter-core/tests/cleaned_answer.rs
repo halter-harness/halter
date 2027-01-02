@@ -28,6 +28,16 @@ fn stand_in() -> String {
 /// What a client that asked with `method` gets when the server sends `answer` in pieces of `size`
 /// bytes and then closes, with how passing it on ended.
 async fn answer_in_pieces(method: &str, answer: &str, size: usize) -> (String, io::Result<()>) {
+    let (got, ended, _) = exchanged(method, answer, size).await;
+    (got, ended)
+}
+
+/// As [`answer_in_pieces`], with the status code that was told of the answer.
+async fn exchanged(
+    method: &str,
+    answer: &str,
+    size: usize,
+) -> (String, io::Result<()>, Option<u16>) {
     let work = async {
         let (mut client, mut proxy_side) = duplex(1 << 20);
         let request = format!("{method} / HTTP/1.1\r\nHost: registry.example\r\n\r\n");
@@ -42,9 +52,13 @@ async fn answer_in_pieces(method: &str, answer: &str, size: usize) -> (String, i
         // The buffer holds one piece, so the proxy gets no two at once.
         let (mut server, to_server) = duplex(size);
         let passing = tokio::spawn(async move {
-            request
-                .pass_on(&mut proxy_side, to_server, &[held_key()])
-                .await
+            let mut told = None;
+            let ended = request
+                .pass_on(&mut proxy_side, to_server, &[held_key()], |status| {
+                    told = Some(status);
+                })
+                .await;
+            (ended, told)
         });
         for piece in answer.as_bytes().chunks(size) {
             // The proxy closes early when it refuses the answer.
@@ -58,7 +72,8 @@ async fn answer_in_pieces(method: &str, answer: &str, size: usize) -> (String, i
             .read_to_string(&mut got)
             .await
             .expect("the answer is text");
-        (got, passing.await.expect("no panic"))
+        let (ended, told) = passing.await.expect("no panic");
+        (got, ended, told)
     };
     tokio::time::timeout(Duration::from_secs(3), work)
         .await
@@ -300,5 +315,28 @@ async fn an_answer_that_breaks_off_does_not_end_as_a_whole_one() {
         assert!(!got.ends_with("0\r\n\r\n"), "{got}");
         // It could be the start of a key.
         assert!(!got.contains("npm_a"), "{got}");
+    }
+}
+
+#[tokio::test]
+async fn the_status_of_an_answer_is_told_also_when_it_is_not_passed_on() {
+    for (answer, status) in [
+        (
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+            Some(404),
+        ),
+        (
+            "HTTP/1.1 201 Created\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\nx",
+            Some(201),
+        ),
+        (
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: made-up\r\n\r\n",
+            Some(101),
+        ),
+        ("no answer at all\r\n\r\n", None),
+        ("", None),
+    ] {
+        let (_, _, told) = exchanged("POST", answer, 4096).await;
+        assert_eq!(told, status, "{answer}");
     }
 }

@@ -14,8 +14,9 @@ use halter_core::host_rule::HostRule;
 use halter_core::key_reach::NamedBy;
 use halter_core::key_server::KeyServer;
 use halter_core::network_log::NetworkLog;
+use halter_core::network_use::KeyRequests;
 use halter_core::proxy::certificates::{CertificateAuthority, TrustedServers};
-use halter_core::proxy::keys_in_use::{KeyInUse, KeysInUse, Pushes, TurnedDown};
+use halter_core::proxy::keys_in_use::{KeyInUse, KeysEnded, KeysInUse, Pushes, TurnedDown};
 use halter_core::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Proxy};
 use jiff::Timestamp;
 use rustls::crypto::aws_lc_rs;
@@ -794,7 +795,7 @@ async fn a_program_that_turns_halters_certificate_down_is_noted_until_the_comman
             keys: vec!["NPM_TOKEN".to_owned()],
         };
         let ended = proxy.keys.end_command().expect("the command was running");
-        assert_eq!(ended.turned_down(&proxy.clock).await, [expected]);
+        assert_eq!(ended.seen(&proxy.clock).await.turned_down, [expected]);
         assert!(proxy.keys.end_command().is_none());
     })
     .await;
@@ -830,7 +831,7 @@ async fn a_program_that_leaves_in_the_middle_of_its_first_words_turns_no_certifi
             .expect("the proxy takes them");
         let_go(tunnel).await;
         let ended = proxy.keys.end_command().expect("the command was running");
-        assert_eq!(ended.turned_down(&proxy.clock).await, []);
+        assert_eq!(ended.seen(&proxy.clock).await, KeysEnded::default());
     })
     .await;
 }
@@ -844,12 +845,9 @@ async fn a_certificate_turned_down_as_the_command_ends_is_still_noted() {
         let tunnel = proxy.tunnel(&server).await;
         let ended = proxy.keys.end_command().expect("the command was running");
         let client = Client::trusting(&server.certificate);
-        let (opened, turned_down) = tokio::join!(
-            client.encrypt(tunnel, NAME),
-            ended.turned_down(&proxy.clock)
-        );
+        let (opened, seen) = tokio::join!(client.encrypt(tunnel, NAME), ended.seen(&proxy.clock));
         assert!(opened.is_err());
-        assert_eq!(turned_down.len(), 1, "{turned_down:?}");
+        assert_eq!(seen.turned_down.len(), 1, "{seen:?}");
     })
     .await;
 }
@@ -862,7 +860,7 @@ async fn a_program_that_says_nothing_holds_the_end_of_its_command_up_for_half_a_
         proxy.start_command(&[&server.named()]);
         let _silent = proxy.tunnel(&server).await;
         let ended = proxy.keys.end_command().expect("the command was running");
-        let waiting = ended.turned_down(&proxy.clock);
+        let waiting = ended.seen(&proxy.clock);
         tokio::pin!(waiting);
         tokio::select! {
             biased;
@@ -870,7 +868,53 @@ async fn a_program_that_says_nothing_holds_the_end_of_its_command_up_for_half_a_
             () = tokio::task::yield_now() => {}
         }
         proxy.clock.advance(Duration::from_millis(500));
-        assert_eq!(waiting.await, []);
+        assert_eq!(waiting.await, KeysEnded::default());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_requests_of_a_command_are_counted_by_method_with_a_few_of_their_paths() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let proxy = Running::start(&server, &server.certificate).await;
+        proxy.start_command(&[&server.named()]);
+        let paths: Vec<String> = (0..22).map(|number| format!("/orders/{number}")).collect();
+        let asked = paths.iter().map(|path| ("GET", path.as_str())).chain([
+            ("GET", "/orders/0"),
+            ("PURGE", "/a"),
+            ("BREW", "/b"),
+        ]);
+        for (method, path) in asked {
+            let tunnel = proxy.tunnel(&server).await;
+            let mut client = Client::trusting(&proxy.authority)
+                .encrypt(tunnel, NAME)
+                .await
+                .expect("the client trusts the certificate");
+            let request = format!(
+                "{method} {path}?since=made-up HTTP/1.1\r\nHost: {}\r\n\r\n",
+                server.named()
+            );
+            let answer = exchange(&mut client, &request).await;
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        }
+
+        let noted = |method: &str, requests, paths: &[String]| KeyRequests {
+            server: server.named(),
+            method: method.to_owned(),
+            requests,
+            statuses: vec![200],
+            paths: paths
+                .iter()
+                .map(|path| format!("{path}?since=made-up"))
+                .collect(),
+        };
+        let rare = ["/a".to_owned(), "/b".to_owned()];
+        let ended = proxy.keys.end_command().expect("the command was running");
+        assert_eq!(
+            ended.seen(&proxy.clock).await.requests,
+            [noted("GET", 23, &paths[..20]), noted("other", 2, &rare)]
+        );
     })
     .await;
 }
