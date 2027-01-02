@@ -312,14 +312,15 @@ async fn a_file_that_a_command_could_not_read_is_on_no_page() {
 #[tokio::test]
 async fn the_files_of_a_page_have_a_limit_together() {
     let pages = Pages::new(PageOpening::Opened);
-    for name in 0..9 {
+    // Few and large: each file is read by a program of its own, and no event comes until all are read.
+    for name in 0..2 {
         pages.write(&format!("work/{name}.png"), "");
         let path = pages.scratch.0.join(format!("work/{name}.png"));
         let file = fs::OpenOptions::new().write(true).open(path).unwrap();
         // Takes no room on the disk.
-        file.set_len(9 * 1024 * 1024).unwrap();
+        file.set_len(41 * 1024 * 1024).unwrap();
     }
-    let markdown = (0..9).map(|name| format!("![]({name}.png)\n"));
+    let markdown = (0..2).map(|name| format!("![]({name}.png)\n"));
     pages.write("work/report.md", markdown.collect::<String>());
     assert_eq!(
         pages.refused("report.md").await,
