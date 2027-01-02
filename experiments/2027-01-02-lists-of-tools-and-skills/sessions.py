@@ -1,0 +1,122 @@
+"""One session: a model gets a request and a list, and runs until its first pick."""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import made_up_project
+from hosts import Call, CapReached, Chat, Lost, Messages, Refused, Reply, conversation
+
+MOST_CALLS = 6
+MOST_TEXT_CHARACTERS = 600
+
+type Json = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Session:
+    """One try of one request with one list and one model."""
+
+    part: str
+    model: str
+    way: str
+    request: str
+    attempt: int
+    # Sessions with the same one start with the same words, which a host then has in its cache.
+    shared_start: str
+
+    @property
+    def id(self) -> str:
+        """Its name in the answers."""
+        return f"{self.part}/{self.model}/{self.way}/{self.request}/{self.attempt}"
+
+
+@dataclass(frozen=True)
+class Pick:
+    """What a model went for, which ends the session: a tool, or the skills that one command opens.
+
+    It is right when one of `names` is accepted.
+    """
+
+    names: tuple[str, ...]
+    # The inputs that its definition requires and the call left out.
+    missing: tuple[str, ...] = ()
+
+
+@dataclass
+class Start:
+    """What a session starts with, and what each of its calls gives."""
+
+    system: str
+    tools: list[Json]
+    text: str
+    # Gives the pick that a call makes, or else the call's result.
+    watch: Callable[[Call], Pick | str]
+    # What is right as a pick. Nothing is when the request needs none.
+    accepted: list[str]
+    invented: list[str] = field(default_factory=list)
+
+
+def own_tool(call: Call, files: Mapping[str, str | None], skills: Sequence[str] = ()) -> str | None:
+    """What one of Halter's own two tools gives, or None when the call is for another."""
+    given = call.input or {}
+    if call.name == "shell":
+        return made_up_project.run(str(given.get("command", "")), files, skills)
+    if call.name == "edit":
+        return made_up_project.edit(given, files)
+    return None
+
+
+def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> Json | None:
+    """The record of a session that ran until its first pick, its last word or six replies.
+
+    `outcome` is one of:
+
+      right     the pick is accepted, or none was needed and none was made
+      wrong     another pick, or any at all when none was needed
+      none      no pick, though the request needs one
+      cut off   a reply reached its limit of tokens before a pick
+      refused   the host refused the request, as with a list that is too long for it
+      lost      no usable reply came
+
+    None means that the cap stopped it. What it had cost by then is in the purse.
+    """
+    talk = conversation(model, start.system, start.tools, start.text)
+    steps: list[Json] = []
+    record: Json = {"outcome": "none", "pick": None, "steps": steps, "invented": start.invented}
+    if not start.accepted:
+        record["outcome"] = "right"
+    while len(steps) < MOST_CALLS:
+        try:
+            reply = ask(talk)
+        except CapReached:
+            return None
+        except Refused as error:
+            return record | {"outcome": "refused", "problem": str(error), "status": error.status}
+        except Lost as error:
+            return record | {"outcome": "lost", "problem": str(error)}
+        steps.append(
+            {
+                "text": reply.text[:MOST_TEXT_CHARACTERS],
+                "calls": [{"name": call.name, "input": call.input} for call in reply.calls],
+                "tokens": reply.tokens,
+                "usd": reply.cost_usd,
+            }
+        )
+        results: dict[str, str] = {}
+        for call in reply.calls:
+            seen = start.watch(call)
+            if isinstance(seen, Pick):
+                right = not set(start.accepted).isdisjoint(seen.names)
+                return record | {
+                    "outcome": "right" if right else "wrong",
+                    "pick": list(seen.names),
+                    "missing": list(seen.missing),
+                }
+            results[call.id] = seen
+        if reply.cut_off:
+            return record | {"outcome": "cut off"}
+        if not results:
+            return record
+        talk.answer(results)
+    return record
