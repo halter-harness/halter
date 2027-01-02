@@ -312,7 +312,7 @@ def ask(
         except urllib.error.HTTPError as error:
             # A host takes no money for a call that it answers with an error.
             purse.settle(call, 0.0)
-            problem = f"status {error.code}: {_start_of(error).replace(key, '[key]')}"
+            problem = f"status {error.code}: {_start_of(error, key)}"
             if error.code not in {408, 409, 429} and error.code < 500:
                 raise Refused(error.code, problem) from None
         except (OSError, http.client.HTTPException, *UNREADABLE) as error:
@@ -334,8 +334,9 @@ def trusting_certifi() -> ssl.SSLContext:
     return trusted
 
 
-def _start_of(error: urllib.error.HTTPError) -> str:
+def _start_of(error: urllib.error.HTTPError, key: str) -> str:
+    """The start of what the host said, with the key taken out before the rest is cut off."""
     try:
-        return error.read(300).decode(errors="replace")
+        return error.read(20_000).decode(errors="replace").replace(key, "[key]")[:300]
     except (OSError, http.client.HTTPException):
         return ""

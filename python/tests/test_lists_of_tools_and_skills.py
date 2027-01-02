@@ -668,8 +668,8 @@ def test_a_busy_host_is_asked_again_and_costs_nothing(tmp_path: Path) -> None:
 
 def test_a_refusal_is_not_repeated_and_hides_the_key(tmp_path: Path) -> None:
     purse = hosts.Purse(tmp_path / "cost", 1.0)
-    with host(lambda body: (400, f"bad key {KEY}".encode())) as (url, asked):
-        with pytest.raises(hosts.Refused, match=r"status 400: bad key \[key\]") as refused:
+    with host(lambda body: (400, f"{'x' * 290} {KEY}".encode())) as (url, asked):
+        with pytest.raises(hosts.Refused, match=r"status 400: x+ \[key\]$") as refused:
             asked_of(url, purse)
     assert refused.value.status == 400
     assert len(asked) == 1
@@ -1201,6 +1201,8 @@ def test_the_first_run_says_what_keeps_the_full_one_from_starting(
             "cost-tools.jsonl",
             "cost-skills.jsonl",
         ]
+        # The archive is passed on, so it doesn't name the account that made it.
+        assert {(it.uid, it.gid, it.uname, it.gname) for it in held} == {(0, 0, "", "")}
     needs = {line["request"]: line["needs"] for line in it.lines.values()}
     assert (needs["one-1"], needs["several-1"], needs["none-1"]) == (True, True, False)
     assert json.loads((tmp_path / "results.json").read_text())["steps_left_out"] == []

@@ -342,8 +342,13 @@ def pack(it: Run) -> Path:
     with tarfile.open(packed, "w:gz") as out:
         for name in ("results.json", "answers.jsonl", "cost-tools.jsonl", "cost-skills.jsonl"):
             if (it.folder / name).exists():
-                out.add(it.folder / name, f"{NAME}/{name}")
+                out.add(it.folder / name, f"{NAME}/{name}", filter=_without_owner)
     return packed
+
+
+def _without_owner(file: tarfile.TarInfo) -> tarfile.TarInfo:
+    """Takes out the name of the account that made the file, since the archive is passed on."""
+    return file.replace(uid=0, gid=0, uname="", gname="")
 
 
 def catalogue_in(folder: Path) -> Catalogue:
