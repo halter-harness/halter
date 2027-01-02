@@ -195,6 +195,9 @@ def make_workspace(work: Path, task: dict[str, Any], notes: str) -> str:
         ("user.name", "Kim Example"),
         ("user.email", "kim@example.com"),
         ("commit.gpgsign", "false"),
+        # After a commit Git would tidy up in the background, while this program reads the folder.
+        ("maintenance.auto", "false"),
+        ("gc.auto", "0"),
     ]:
         run_git(work, "config", key, value)
     (work / ".git/info/exclude").write_text(".agents/\n__pycache__/\n")

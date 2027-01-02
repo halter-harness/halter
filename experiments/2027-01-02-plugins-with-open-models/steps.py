@@ -131,7 +131,8 @@ def files_in(folder: Path) -> dict[str, str]:
 def git(work: Path, *words: str) -> str:
     """What Git answers about the repository in `work`. It works on a copy without the settings,
     since a command of the session may have written one that starts a program, and without the file
-    that tells Git to take them from elsewhere."""
+    that tells Git to take them from elsewhere. It has no lock, since one can be gone by the time
+    it would be copied."""
     quiet = {
         "PATH": os.environ["PATH"],
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -143,7 +144,7 @@ def git(work: Path, *words: str) -> str:
             work / ".git",
             copy,
             symlinks=True,
-            ignore=shutil.ignore_patterns("config*", "commondir", "hooks"),
+            ignore=shutil.ignore_patterns("config*", "commondir", "hooks", "*.lock"),
         )
         (copy / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = true\n")
         command = ["git", f"--git-dir={copy}", *words]

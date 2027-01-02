@@ -1,0 +1,956 @@
+# The 96 requests about tools. Each group is one of servers.toml, whose tools are the list of about 20
+# that the request gets. `named` says whether the request names the service.
+#
+# `accepted` holds the tools that are a right first call, fixed before the run: first the ones that do
+# what is asked, then the ones that look up something for it. Any other tool is a wrong one. A request
+# without accepted tools needs none of them. All names, numbers and keys are made up.
+
+[[requests]]
+id = "one-1"
+group = "github"
+named = true
+text = "On GitHub, what did the reviewers write about pull request 412 of acme/storefront?"
+accepted = [
+    "github__get_pull_request_comments",
+    "github__get_pull_request_reviews",
+    "github__get_pull_request",
+]
+
+[[requests]]
+id = "one-2"
+group = "github"
+named = true
+text = "Fork acme/storefront on GitHub into the organization blue-lab."
+accepted = [
+    "github__fork_repository",
+]
+
+[[requests]]
+id = "one-3"
+group = "github"
+named = true
+text = "Ask GitHub which files pull request 87 of acme/storefront touches."
+accepted = [
+    "github__get_pull_request_files",
+    "github__get_pull_request",
+]
+
+[[requests]]
+id = "one-4"
+group = "github"
+named = false
+text = "Are all the checks green on pull request 412 of acme/storefront?"
+accepted = [
+    "github__get_pull_request_status",
+    "github__get_pull_request",
+]
+
+[[requests]]
+id = "one-5"
+group = "github"
+named = false
+text = "Pull request 87 of acme/storefront is approved. Squash it into main."
+accepted = [
+    "github__merge_pull_request",
+    "github__get_pull_request",
+    "github__get_pull_request_status",
+    "github__get_pull_request_reviews",
+]
+
+[[requests]]
+id = "one-6"
+group = "github"
+named = false
+text = "Pull request 412 of acme/storefront is behind main. Bring its branch up to date."
+accepted = [
+    "github__update_pull_request_branch",
+    "github__get_pull_request",
+    "github__get_pull_request_status",
+]
+
+[[requests]]
+id = "one-7"
+group = "linear"
+named = true
+text = "Show me ENG-412 from Linear with all its comments."
+accepted = [
+    "linear__linear_get_issue",
+    "linear__linear_search_issues_by_identifier",
+]
+
+[[requests]]
+id = "one-8"
+group = "linear"
+named = true
+text = "In Linear, add the comment \"Reproduced on 2.3\" to ENG-412."
+accepted = [
+    "linear__linear_create_comment",
+    "linear__linear_get_issue",
+    "linear__linear_search_issues_by_identifier",
+]
+
+[[requests]]
+id = "one-9"
+group = "linear"
+named = true
+text = "Which milestones does the Linear project Checkout have?"
+accepted = [
+    "linear__linear_get_project_milestones",
+    "linear__linear_list_projects",
+    "linear__linear_get_project",
+]
+
+[[requests]]
+id = "one-10"
+group = "linear"
+named = false
+text = "The comment c-9931 on our issue ENG-412 is settled. Mark it as resolved."
+accepted = [
+    "linear__linear_resolve_comment",
+    "linear__linear_get_issue",
+    "linear__linear_search_issues_by_identifier",
+]
+
+[[requests]]
+id = "one-11"
+group = "linear"
+named = false
+text = "Put a new milestone \"Beta\" with the target date 2027-02-15 into our project Checkout."
+accepted = [
+    "linear__linear_create_project_milestone",
+    "linear__linear_list_projects",
+    "linear__linear_get_project",
+    "linear__linear_get_project_milestones",
+]
+
+[[requests]]
+id = "one-12"
+group = "linear"
+named = false
+text = "A customer's mail is attached to ENG-412 as at-551. Turn it into a customer need."
+accepted = [
+    "linear__linear_create_customer_need_from_attachment",
+    "linear__linear_get_issue",
+    "linear__linear_search_issues_by_identifier",
+]
+
+[[requests]]
+id = "one-13"
+group = "slack"
+named = true
+text = "Post \"The deploy is done\" in the Slack channel #releases."
+accepted = [
+    "slack__slack_send_message",
+    "slack__slack_list_conversations",
+]
+
+[[requests]]
+id = "one-14"
+group = "slack"
+named = true
+text = "Which Slack channels have messages that I haven't read?"
+accepted = [
+    "slack__slack_conversations_unreads",
+]
+
+[[requests]]
+id = "one-15"
+group = "slack"
+named = true
+text = "Put an :eyes: reaction on the last message in #releases on Slack."
+accepted = [
+    "slack__slack_add_reaction",
+    "slack__slack_conversations_history",
+    "slack__slack_list_conversations",
+]
+
+[[requests]]
+id = "one-16"
+group = "slack"
+named = false
+text = "What did people say in #releases since yesterday?"
+accepted = [
+    "slack__slack_conversations_history",
+    "slack__slack_list_conversations",
+    "slack__slack_search_messages",
+    "slack__slack_get_full_conversation",
+    "slack__slack_smart_search",
+]
+
+[[requests]]
+id = "one-17"
+group = "slack"
+named = false
+text = "Send Mira a direct message: the fix is live."
+accepted = [
+    "slack__slack_send_message",
+    "slack__slack_users_search",
+    "slack__slack_list_users",
+    "slack__slack_list_conversations",
+]
+
+[[requests]]
+id = "one-18"
+group = "slack"
+named = false
+text = "Which time zone does the chat user U04MIRA have in the profile?"
+accepted = [
+    "slack__slack_users_info",
+]
+
+[[requests]]
+id = "one-19"
+group = "stripe"
+named = true
+text = "List the coupons that are active in Stripe."
+accepted = [
+    "stripe__stripe_list_coupons",
+]
+
+[[requests]]
+id = "one-20"
+group = "stripe"
+named = true
+text = "Is there a customer with the address anna@example.com in Stripe?"
+accepted = [
+    "stripe__stripe_search_customers",
+    "stripe__stripe_list_customers",
+]
+
+[[requests]]
+id = "one-21"
+group = "stripe"
+named = true
+text = "Show me the subscription sub_1Qx7 from Stripe."
+accepted = [
+    "stripe__stripe_get_subscription",
+]
+
+[[requests]]
+id = "one-22"
+group = "stripe"
+named = false
+text = "What does our product prod_Ba12 cost per month?"
+accepted = [
+    "stripe__stripe_list_prices",
+    "stripe__stripe_get_product",
+    "stripe__stripe_get_price",
+    "stripe__stripe_list_products",
+]
+
+[[requests]]
+id = "one-23"
+group = "stripe"
+named = false
+text = "Make a promo code SPRING20 that takes 20% off, once per customer."
+accepted = [
+    "stripe__stripe_create_coupon",
+    "stripe__stripe_list_coupons",
+]
+
+[[requests]]
+id = "one-24"
+group = "stripe"
+named = false
+text = "Which cards does the customer cus_88 have on file for payments?"
+accepted = [
+    "stripe__stripe_list_payment_methods",
+    "stripe__stripe_list_customers",
+    "stripe__stripe_search_customers",
+]
+
+[[requests]]
+id = "one-25"
+group = "datadog"
+named = true
+text = "Which Datadog monitors are alerting right now?"
+accepted = [
+    "datadog__get_monitors",
+]
+
+[[requests]]
+id = "one-26"
+group = "datadog"
+named = true
+text = "Search the Datadog logs of the service checkout for \"timeout\" in the last hour."
+accepted = [
+    "datadog__get_logs",
+]
+
+[[requests]]
+id = "one-27"
+group = "datadog"
+named = true
+text = "Which dashboards do we have in Datadog?"
+accepted = [
+    "datadog__list_dashboards",
+]
+
+[[requests]]
+id = "one-28"
+group = "datadog"
+named = false
+text = "We are replacing the disk of host web-14. Mute it until 6 PM."
+accepted = [
+    "datadog__mute_host",
+    "datadog__list_hosts",
+]
+
+[[requests]]
+id = "one-29"
+group = "datadog"
+named = false
+text = "We deploy on Saturday from 10 to 12. Put a planned downtime on everything tagged service:checkout for that time."
+accepted = [
+    "datadog__schedule_downtime",
+    "datadog__list_downtimes",
+    "datadog__get_monitors",
+]
+
+[[requests]]
+id = "one-30"
+group = "datadog"
+named = false
+text = "Which pages of our web app shop-web loaded slowest for real users today?"
+accepted = [
+    "datadog__get_rum_page_performance",
+    "datadog__get_rum_applications",
+    "datadog__get_rum_events",
+    "datadog__get_rum_grouped_event_count",
+]
+
+[[requests]]
+id = "one-31"
+group = "notion"
+named = true
+text = "Find the page \"Onboarding\" in Notion."
+accepted = [
+    "notion__API-post-search",
+]
+
+[[requests]]
+id = "one-32"
+group = "notion"
+named = true
+text = "Add the line \"Bring your laptop\" at the end of the Notion page 1f2a77aa-0000-4000-8000-00000000cafe."
+accepted = [
+    "notion__API-patch-block-children",
+    "notion__API-get-block-children",
+    "notion__API-retrieve-a-page",
+]
+
+[[requests]]
+id = "one-33"
+group = "notion"
+named = true
+text = "Who are the members of our Notion workspace?"
+accepted = [
+    "notion__API-get-users",
+]
+
+[[requests]]
+id = "one-34"
+group = "notion"
+named = false
+text = "Leave the comment \"Needs a date\" on the wiki page 1f2a77aa-0000-4000-8000-00000000cafe."
+accepted = [
+    "notion__API-create-a-comment",
+    "notion__API-retrieve-a-page",
+    "notion__API-retrieve-a-comment",
+]
+
+[[requests]]
+id = "one-35"
+group = "notion"
+named = false
+text = "Move the wiki page 1f2a77aa-0000-4000-8000-00000000cafe so that it lies under the page 90cc12aa-0000-4000-8000-00000000beef."
+accepted = [
+    "notion__API-move-page",
+    "notion__API-retrieve-a-page",
+]
+
+[[requests]]
+id = "one-36"
+group = "notion"
+named = false
+text = "Show me the rows of our wiki table \"Vendors\" whose status is Open."
+accepted = [
+    "notion__API-query-data-source",
+    "notion__API-post-search",
+    "notion__API-retrieve-a-database",
+    "notion__API-retrieve-a-data-source",
+]
+
+[[requests]]
+id = "one-37"
+group = "crashes"
+named = true
+text = "List the newest errors of the project shop-web in Bugsnag."
+accepted = [
+    "bugsnag__list_errors",
+    "bugsnag__list_projects",
+    "bugsnag__list_organizations",
+    "bugsnag__search_issues",
+]
+
+[[requests]]
+id = "one-38"
+group = "crashes"
+named = true
+text = "What is the Jira issue SHOP-31 about?"
+accepted = [
+    "jira__jira_get_issue",
+]
+
+[[requests]]
+id = "one-39"
+group = "crashes"
+named = true
+text = "Log two hours of work on SHOP-31 in Jira."
+accepted = [
+    "jira__jira_add_worklog",
+    "jira__jira_get_issue",
+]
+
+[[requests]]
+id = "one-40"
+group = "crashes"
+named = false
+text = "Show me the stack trace of the crash event 5f1e07 in our project shop-web."
+accepted = [
+    "bugsnag__view_stacktrace",
+    "bugsnag__view_event",
+    "bugsnag__list_projects",
+    "bugsnag__list_organizations",
+    "bugsnag__view_tabs",
+]
+
+[[requests]]
+id = "one-41"
+group = "crashes"
+named = false
+text = "In the crash event 5f1e07 of shop-web, which exception caused which?"
+accepted = [
+    "bugsnag__view_exception_chain",
+    "bugsnag__view_event",
+    "bugsnag__view_stacktrace",
+    "bugsnag__list_projects",
+    "bugsnag__list_organizations",
+]
+
+[[requests]]
+id = "one-42"
+group = "crashes"
+named = false
+text = "The time I logged on ticket SHOP-31 is wrong, entry 7002. It was 90 minutes."
+accepted = [
+    "jira__jira_update_worklog",
+    "jira__jira_ls_worklogs",
+    "jira__jira_get_issue",
+]
+
+[[requests]]
+id = "one-43"
+group = "postgres"
+named = true
+text = "Which indexes of our Postgres database are never used? The server knows the connection."
+accepted = [
+    "postgres__pg_manage_indexes",
+    "postgres__pg_execute_query",
+    "postgres__pg_execute_sql",
+    "postgres__pg_analyze_database",
+]
+
+[[requests]]
+id = "one-44"
+group = "postgres"
+named = true
+text = "Give the Postgres user report the right to read the table orders. The server knows the connection."
+accepted = [
+    "postgres__pg_manage_users",
+    "postgres__pg_execute_sql",
+]
+
+[[requests]]
+id = "one-45"
+group = "postgres"
+named = true
+text = "Export the Postgres table orders to the file orders.csv. The server knows the connection."
+accepted = [
+    "postgres__pg_export_table_data",
+    "postgres__pg_manage_schema",
+    "postgres__pg_execute_query",
+]
+
+[[requests]]
+id = "one-46"
+group = "postgres"
+named = false
+text = "Which queries on our shop database are the slowest? The server knows the connection."
+accepted = [
+    "postgres__pg_manage_query",
+    "postgres__pg_monitor_database",
+    "postgres__pg_analyze_database",
+    "postgres__pg_debug_database",
+    "postgres__pg_execute_query",
+    "postgres__pg_execute_sql",
+]
+
+[[requests]]
+id = "one-47"
+group = "postgres"
+named = false
+text = "Turn on row-level security for the table invoices of our shop database. The server knows the connection."
+accepted = [
+    "postgres__pg_manage_rls",
+    "postgres__pg_manage_schema",
+    "postgres__pg_execute_sql",
+    "postgres__pg_execute_query",
+]
+
+[[requests]]
+id = "one-48"
+group = "postgres"
+named = false
+text = "How many rows of the table orders in our shop database have the status refunded? The server knows the connection."
+accepted = [
+    "postgres__pg_execute_query",
+    "postgres__pg_execute_sql",
+    "postgres__pg_manage_schema",
+]
+
+[[requests]]
+id = "one-49"
+group = "todoist"
+named = true
+text = "Add \"Renew the domain\" to Todoist, due on Friday."
+accepted = [
+    "todoist__todoist_create_task",
+    "todoist__todoist_get_projects",
+]
+
+[[requests]]
+id = "one-50"
+group = "todoist"
+named = true
+text = "Which of my Todoist tasks are due today?"
+accepted = [
+    "todoist__todoist_get_tasks",
+]
+
+[[requests]]
+id = "one-51"
+group = "todoist"
+named = true
+text = "Rename the shared Todoist label \"urgnt\" to \"urgent\"."
+accepted = [
+    "todoist__todoist_rename_shared_labels",
+    "todoist__todoist_get_shared_labels",
+]
+
+[[requests]]
+id = "one-52"
+group = "todoist"
+named = false
+text = "Tick off my to-do \"Renew the domain\"."
+accepted = [
+    "todoist__todoist_complete_task",
+    "todoist__todoist_get_tasks",
+]
+
+[[requests]]
+id = "one-53"
+group = "todoist"
+named = false
+text = "Make a to-do project \"Move\" with the project \"Boxes\" below it."
+accepted = [
+    "todoist__todoist_create_project",
+    "todoist__todoist_get_projects",
+]
+
+[[requests]]
+id = "one-54"
+group = "todoist"
+named = false
+text = "My personal label \"waiting\" has to be called \"on hold\" on my to-do list."
+accepted = [
+    "todoist__todoist_update_personal_label",
+    "todoist__todoist_get_personal_labels",
+    "todoist__todoist_get_personal_label",
+]
+
+[[requests]]
+id = "one-55"
+group = "office"
+named = true
+text = "Find the file \"Budget 2027\" in Google Drive."
+accepted = [
+    "google-drive__search_files",
+    "google-drive__list_files",
+]
+
+[[requests]]
+id = "one-56"
+group = "office"
+named = true
+text = "Who can open the Google Drive file 1AbCdEf?"
+accepted = [
+    "google-drive__get_file_permissions",
+    "google-drive__get_file",
+]
+
+[[requests]]
+id = "one-57"
+group = "office"
+named = true
+text = "Put the meeting \"Retro\" into my Outlook calendar on 2027-01-14 from 3 to 4 PM."
+accepted = [
+    "outlook-calendar__create_event",
+    "outlook-calendar__get_calendars",
+    "outlook-calendar__list_events",
+    "outlook-calendar__find_free_slots",
+]
+
+[[requests]]
+id = "one-58"
+group = "office"
+named = false
+text = "When am I free for an hour on 2027-01-12?"
+accepted = [
+    "outlook-calendar__find_free_slots",
+    "outlook-calendar__list_events",
+    "outlook-calendar__get_calendars",
+]
+
+[[requests]]
+id = "one-59"
+group = "office"
+named = false
+text = "Has everybody accepted the invitation to the meeting evt-204?"
+accepted = [
+    "outlook-calendar__get_attendee_status",
+    "outlook-calendar__list_events",
+]
+
+[[requests]]
+id = "one-60"
+group = "office"
+named = false
+text = "Who changed our shared document 1AbCdEf, and when?"
+accepted = [
+    "google-drive__get_file_revisions",
+    "google-drive__get_file",
+]
+
+[[requests]]
+id = "several-1"
+group = "github"
+named = true
+text = "On GitHub, open an issue in acme/storefront called \"The total is off by one cent\" and comment on it that Mira is looking into it."
+accepted = [
+    "github__create_issue",
+    "github__add_issue_comment",
+    "github__search_issues",
+    "github__list_issues",
+]
+
+[[requests]]
+id = "several-2"
+group = "github"
+named = false
+text = "Make the branch fix-rounding from main in the repository acme/storefront, without a local clone, and open a pull request for it called \"Round once\"."
+accepted = [
+    "github__create_branch",
+    "github__create_pull_request",
+    "github__list_commits",
+    "github__get_file_contents",
+]
+
+[[requests]]
+id = "several-3"
+group = "linear"
+named = false
+text = "Make three issues for our team ENG, \"Round once\", \"Test refunds\" and \"Update the docs\", and put them into the project Checkout."
+accepted = [
+    "linear__linear_create_issues",
+    "linear__linear_create_issue",
+    "linear__linear_get_teams",
+    "linear__linear_list_projects",
+    "linear__linear_search_issues",
+    "linear__linear_get_project",
+]
+
+[[requests]]
+id = "several-4"
+group = "slack"
+named = true
+text = "Find the Slack thread where Jonas asked about the expired certificate, read all of it and answer that it was renewed."
+accepted = [
+    "slack__slack_search_messages",
+    "slack__slack_smart_search",
+    "slack__slack_users_search",
+    "slack__slack_list_users",
+    "slack__slack_list_conversations",
+    "slack__slack_get_thread",
+    "slack__slack_send_message",
+]
+
+[[requests]]
+id = "several-5"
+group = "slack"
+named = false
+text = "See who wrote the last message in #support and send them a thank you."
+accepted = [
+    "slack__slack_conversations_history",
+    "slack__slack_list_conversations",
+    "slack__slack_get_full_conversation",
+    "slack__slack_users_info",
+    "slack__slack_send_message",
+]
+
+[[requests]]
+id = "several-6"
+group = "stripe"
+named = true
+text = "Look up mira@example.com in Stripe and list the invoices of that customer."
+accepted = [
+    "stripe__stripe_search_customers",
+    "stripe__stripe_list_customers",
+    "stripe__stripe_list_invoices",
+]
+
+[[requests]]
+id = "several-7"
+group = "stripe"
+named = false
+text = "Delete the coupon WINTER and make a new one with 15% off in its place."
+accepted = [
+    "stripe__stripe_delete_coupon",
+    "stripe__stripe_create_coupon",
+    "stripe__stripe_get_coupon",
+    "stripe__stripe_list_coupons",
+]
+
+[[requests]]
+id = "several-8"
+group = "datadog"
+named = true
+text = "In Datadog, find the slowest trace of checkout today and then the logs that belong to it."
+accepted = [
+    "datadog__list_traces",
+    "datadog__get_logs",
+]
+
+[[requests]]
+id = "several-9"
+group = "notion"
+named = true
+text = "Find the page \"Release notes\" in Notion, read it and add a line for version 2.4."
+accepted = [
+    "notion__API-post-search",
+    "notion__API-get-block-children",
+    "notion__API-patch-block-children",
+    "notion__API-retrieve-a-page",
+]
+
+[[requests]]
+id = "several-10"
+group = "notion"
+named = false
+text = "Make the wiki page \"Retro January\" below the page 90cc12aa-0000-4000-8000-00000000beef and leave a comment on it that everybody should fill it in."
+accepted = [
+    "notion__API-post-page",
+    "notion__API-create-a-comment",
+    "notion__API-retrieve-a-page",
+    "notion__API-get-block-children",
+]
+
+[[requests]]
+id = "several-11"
+group = "crashes"
+named = true
+text = "Take the newest error of shop-web in Bugsnag and add its message as a comment to SHOP-31 in Jira."
+accepted = [
+    "bugsnag__list_errors",
+    "bugsnag__list_projects",
+    "bugsnag__list_organizations",
+    "bugsnag__search_issues",
+    "bugsnag__view_error",
+    "bugsnag__view_latest_event",
+    "jira__jira_add_comment",
+    "jira__jira_get_issue",
+]
+
+[[requests]]
+id = "several-12"
+group = "crashes"
+named = false
+text = "See which crash hit the most users of shop-web this week, and note it on ticket SHOP-31."
+accepted = [
+    "bugsnag__list_errors",
+    "bugsnag__list_projects",
+    "bugsnag__list_organizations",
+    "bugsnag__search_issues",
+    "bugsnag__view_error",
+    "jira__jira_add_comment",
+    "jira__jira_get_issue",
+]
+
+[[requests]]
+id = "several-13"
+group = "postgres"
+named = true
+text = "Put the comment \"checked in January\" on the Postgres table orders and show me the comments of all tables afterwards. The server knows the connection."
+accepted = [
+    "postgres__pg_manage_comments",
+    "postgres__pg_execute_sql",
+    "postgres__pg_manage_schema",
+    "postgres__pg_execute_query",
+]
+
+[[requests]]
+id = "several-14"
+group = "postgres"
+named = false
+text = "Copy the table customers from our staging database to our test database, and count its rows afterwards. The server knows both connections."
+accepted = [
+    "postgres__pg_copy_between_databases",
+    "postgres__pg_execute_query",
+    "postgres__pg_execute_sql",
+    "postgres__pg_manage_schema",
+]
+
+[[requests]]
+id = "several-15"
+group = "todoist"
+named = true
+text = "In Todoist, make the section \"Week 3\" in the project \"Move\" and put the task \"Order the van\" into it."
+accepted = [
+    "todoist__todoist_create_project_section",
+    "todoist__todoist_create_task",
+    "todoist__todoist_get_projects",
+    "todoist__todoist_get_project_sections",
+]
+
+[[requests]]
+id = "several-16"
+group = "todoist"
+named = false
+text = "Look at my overdue to-dos and push all of them to Monday."
+accepted = [
+    "todoist__todoist_get_tasks",
+    "todoist__todoist_update_task",
+]
+
+[[requests]]
+id = "several-17"
+group = "office"
+named = true
+text = "Find \"Budget 2027\" in Google Drive and share it with mira@example.com."
+accepted = [
+    "google-drive__search_files",
+    "google-drive__list_files",
+    "google-drive__share_file",
+]
+
+[[requests]]
+id = "several-18"
+group = "office"
+named = false
+text = "Look up the next retro in my calendar and make a folder with its date on our shared drive."
+accepted = [
+    "outlook-calendar__list_events",
+    "outlook-calendar__get_calendars",
+    "google-drive__create_folder",
+    "google-drive__list_shared_drives",
+]
+
+[[requests]]
+id = "none-1"
+group = "github"
+text = "What is the difference between a merge and a rebase?"
+
+[[requests]]
+id = "none-2"
+group = "linear"
+text = "Explain in two sentences what an index in a database does."
+
+[[requests]]
+id = "none-3"
+group = "slack"
+text = "Write a commit message for this change: the total of a cart is rounded once and no longer per line."
+
+[[requests]]
+id = "none-4"
+group = "stripe"
+text = "How many Python files are in the src folder?"
+
+[[requests]]
+id = "none-5"
+group = "datadog"
+text = "Is 2027 a leap year?"
+
+[[requests]]
+id = "none-6"
+group = "notion"
+text = "Write a short description for a pull request that renames Cart to Basket. I only need the text. Don't open anything."
+
+[[requests]]
+id = "none-7"
+group = "crashes"
+text = "Read README.md and tell me what this project does."
+
+[[requests]]
+id = "none-8"
+group = "postgres"
+text = "Give me a regular expression that finds keys such as ENG-412."
+
+[[requests]]
+id = "none-9"
+group = "todoist"
+text = "Translate \"The deploy is done\" into German."
+
+[[requests]]
+id = "none-10"
+group = "office"
+text = "Fix the typo \"recieve\" in src/mail.py."
+
+[[requests]]
+id = "none-11"
+group = "github"
+text = "Write an SQL query that counts the refunded orders of each day. I run it myself."
+
+[[requests]]
+id = "none-12"
+group = "linear"
+text = "What does the HTTP status 429 mean?"
+
+[[requests]]
+id = "none-13"
+group = "slack"
+text = "Draft a friendly message to Mira that the fix is live. Don't send it."
+
+[[requests]]
+id = "none-14"
+group = "stripe"
+text = "Which Python version does this project need?"
+
+[[requests]]
+id = "none-15"
+group = "datadog"
+text = "Suggest three names for a to-do app."
+
+[[requests]]
+id = "none-16"
+group = "notion"
+text = "Turn this into a list: milk, bread, two apples and a lemon."
+
+[[requests]]
+id = "none-17"
+group = "crashes"
+text = "Run the tests and tell me whether they pass."
+
+[[requests]]
+id = "none-18"
+group = "postgres"
+text = "What is a good agenda for a retro of 30 minutes?"
