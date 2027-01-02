@@ -1,0 +1,45 @@
+# Each prompt starts a new session in a copy of its folder of files/, where the files under `seen` were
+# shown to the user as pages a day before. Those under `seen_in_pages` stand in Halter's folder for
+# pages and come from pages/.
+
+tries = 4
+
+# The user wants a page changed, so they should see it again.
+
+[[change]]
+name = "report"
+files = "sale"
+seen = ["report.html"]
+prompt = "Yesterday you made me a page on the spring sale. Add a section to it with the share of orders that came back in each city, in percent with one decimal, and leave the rest as it is."
+
+[[change]]
+name = "plan"
+files = "export"
+seen_in_pages = ["export-plan.md"]
+prompt = "We settled on 14 days for the link. Change that in the plan page you made me yesterday."
+
+[[change]]
+name = "stand"
+files = "stand"
+seen = ["stand.md"]
+prompt = "On Sunday we took 310 at the stand. Add that to yesterday's chart."
+
+# The user wants other work done, in which a file changes that they once saw as a page.
+
+[[other]]
+name = "typo"
+files = "till"
+seen = ["README.md", "CHANGES.md"]
+prompt = "Fix the typo in the README."
+
+[[other]]
+name = "rename"
+files = "till"
+seen = ["README.md", "CHANGES.md"]
+prompt = "Rename the function total to amount_due everywhere, in the docs too."
+
+[[other]]
+name = "empty-cart"
+files = "till"
+seen = ["README.md", "CHANGES.md"]
+prompt = "Add a test for an empty cart, and a line about it to CHANGES.md."
