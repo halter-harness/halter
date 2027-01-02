@@ -328,6 +328,24 @@ async fn the_files_of_a_page_have_a_limit_together() {
 }
 
 #[tokio::test]
+async fn the_files_of_a_page_have_a_limit_together_with_two() {
+    let pages = Pages::new(PageOpening::Opened);
+    for name in 0..2 {
+        pages.write(&format!("work/{name}.png"), "");
+        let path = pages.scratch.0.join(format!("work/{name}.png"));
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        // Takes no room on the disk.
+        file.set_len(41 * 1024 * 1024).unwrap();
+    }
+    let markdown = (0..2).map(|name| format!("![]({name}.png)\n"));
+    pages.write("work/report.md", markdown.collect::<String>());
+    assert_eq!(
+        pages.refused("report.md").await,
+        "report.md was not shown: the files it names have more than 80 MB together."
+    );
+}
+
+#[tokio::test]
 async fn a_document_with_a_mistake_is_not_shown_and_the_model_is_told_why() {
     let pages = Pages::new(PageOpening::Opened);
     pages.write("work/app.txt", "<p>");
