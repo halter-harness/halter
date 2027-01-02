@@ -1,0 +1,39 @@
+# The models of this test, each with its host and its prices for a million tokens. DeepSeek's are its
+# prices outside its peak hours. The first two wrote the sessions and now write their sheets.
+# `flash` and `pro` review.
+
+[deepseek]
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+key_name = "DEEPSEEK_API_KEY"
+needs_reasoning = true
+input_usd = 0.15
+cached_usd = 0.003
+output_usd = 0.60
+
+[qwen]
+id = "Qwen/Qwen4-35B-A3B"
+base_url = "https://api.deepinfra.com/v1/openai"
+key_name = "DEEPINFRA_API_KEY"
+needs_reasoning = false
+input_usd = 0.06
+cached_usd = 0.003
+output_usd = 0.36
+
+[flash]
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+key_name = "DEEPSEEK_API_KEY"
+input_usd = 0.15
+cached_usd = 0.003
+output_usd = 0.60
+
+[pro]
+id = "deepseek-v4-pro"
+base_url = "https://api.deepseek.com"
+key_name = "DEEPSEEK_API_KEY"
+input_usd = 0.66
+cached_usd = 0.022
+output_usd = 1.98
+# It reads only so many sessions from the top of the list, once each way.
+sessions = 30
