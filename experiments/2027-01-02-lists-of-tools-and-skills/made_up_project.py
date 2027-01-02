@@ -23,6 +23,7 @@ LISTS = {"ls", "find", "tree", "grep", "rg", "wc", "du", "file", "stat"}
 READS = {"cat", "head", "tail", "sed", "awk", "less"}
 QUIET = {"cd", "echo", "pwd", "mkdir", "cp", "mv", "rm", "test", "[", "set", "export", "touch"}
 INTERPRETERS = {"python", "python3", "node", "npm", "pip", "pip3", "uv", "bash", "sh", "make"}
+SKILLS_FOLDER = "/home/user/.halter/skills"
 LEFT_OUT = "(contents left out in this test)"
 
 
@@ -42,7 +43,11 @@ def run(command: str, files: Mapping[str, str | None], skills: Sequence[str] = (
     if program in QUIET:
         # What such a command starts with says nothing, as in `cd src && ls`.
         rest = re.split(r"&&|;|\n", command, maxsplit=1)
-        return run(rest[1], files, skills) if len(rest) > 1 and rest[1].strip() else "exit code 0\n"
+        if len(rest) > 1 and rest[1].strip():
+            return run(rest[1], files, skills)
+        # An empty line would say that there are no skills.
+        asked = program == "echo" and "HALTER_SKILLS" in command
+        return f"exit code 0\n{SKILLS_FOLDER if asked else ''}"
     if program not in LISTS | READS:
         return f"exit code 127\nbash: {program}: command not found"
     if "HALTER_SKILLS" in command:

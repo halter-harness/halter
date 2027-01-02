@@ -17,8 +17,8 @@ PART = "tools"
 OPEN_MODELS = ("qwen", "deepseek")
 WAYS = ("full-20", "full-200", "lines-200", "lines-1000", "names-1000", "servers-1000")
 SONNET_WAYS = ("full-20", "lines-1000", "servers-1000")
-# The list of about 1,000 tools with a line each, beside the chosen list of skills.
-WITH_SKILLS = "with-skills"
+# The list of about 1,000 tools with a line each, beside a list of skills that is named after it.
+WITH_SKILLS = "with-skills-"
 MOST_WORSE_POINTS = 10
 # What Halter adds to its system prompt when a session has more tools than its own two.
 MORE_TOOLS = (
@@ -52,28 +52,28 @@ class ToolPart:
             for way in ways
         ]
 
-    def beside_skills(self) -> list[Session]:
-        """Both open models with the list of about 1,000 tools and 300 skills, once."""
+    def beside_skills(self, chosen: str) -> list[Session]:
+        """Both open models with about 1,000 tools and the chosen list of 300 skills, once."""
         return [
-            self._session(model, WITH_SKILLS, request, 1)
+            self._session(model, WITH_SKILLS + chosen, request, 1)
             for request in self.requests
             for model in OPEN_MODELS
         ]
 
-    def first(self) -> list[Session]:
+    def first(self, chosen: str) -> list[Session]:
         """One request of each kind in every way that the full run has."""
         asked = ("one-1", "several-1", "none-1")
-        every = [*self.compared(), *self.beside_skills()]
+        every = [*self.compared(), *self.beside_skills(chosen)]
         return [it for it in every if it.request in asked and it.attempt == 1]
 
     def _session(self, model: str, way: str, request: str, attempt: int) -> Session:
         group = self.requests[request]["group"] if way == "full-20" else ""
         return Session(PART, model, way, request, attempt, f"{model}/{way}/{group}")
 
-    def start(self, session: Session, chosen: str) -> Start:
-        """What the session starts with. `chosen` is the list of skills that WITH_SKILLS adds."""
+    def start(self, session: Session) -> Start:
+        """What the session starts with."""
         request = self.requests[session.request]
-        beside = session.way == WITH_SKILLS
+        beside = session.way.startswith(WITH_SKILLS)
         way, size = ("lines", "1000") if beside else session.way.split("-")
         tools = {
             "20": lambda: self.catalogue.about_20(request["group"]),
@@ -90,6 +90,7 @@ class ToolPart:
         if beside:
             # Each request keeps its own draw where a list of skills has one.
             asked = {"id": request["id"], "text": text}
+            chosen = session.way.removeprefix(WITH_SKILLS)
             system += "\n" + skill_lists.block(chosen, 300, asked)
             text += skill_lists.hint(chosen, asked, 300)
             skills = [skill["name"] for skill in skill_lists.SKILLS]
@@ -169,5 +170,4 @@ PAIRS = (
     ("servers-1000", "full-20"),
     ("names-1000", "lines-1000"),
     ("servers-1000", "lines-1000"),
-    (WITH_SKILLS, "lines-1000"),
 )

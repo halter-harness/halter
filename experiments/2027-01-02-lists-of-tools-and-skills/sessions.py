@@ -33,10 +33,7 @@ class Session:
 
 @dataclass(frozen=True)
 class Pick:
-    """What a model went for, which ends the session: a tool, or the skills that one command opens.
-
-    It is right when one of `names` is accepted.
-    """
+    """What one call of a model went for: a tool, or the skills that the command opens."""
 
     names: tuple[str, ...]
     # The inputs that its definition requires and the call left out.
@@ -70,10 +67,10 @@ def own_tool(call: Call, files: Mapping[str, str | None], skills: Sequence[str] 
 def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> Json | None:
     """The record of a session that ran until its first pick, its last word or six replies.
 
-    `outcome` is one of:
+    All that a reply picks counts together, since its calls are made at once. `outcome` is one of:
 
-      right     the pick is accepted, or none was needed and none was made
-      wrong     another pick, or any at all when none was needed
+      right     one of the picks is accepted, or none was needed and none was made
+      wrong     only other picks, or any at all when none was needed
       none      no pick, though the request needs one
       cut off   a reply reached its limit of tokens before a pick
       refused   the host refused the request, as with a list that is too long for it
@@ -104,16 +101,20 @@ def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> J
             }
         )
         results: dict[str, str] = {}
+        picks: list[Pick] = []
         for call in reply.calls:
             seen = start.watch(call)
             if isinstance(seen, Pick):
-                right = not set(start.accepted).isdisjoint(seen.names)
-                return record | {
-                    "outcome": "right" if right else "wrong",
-                    "pick": list(seen.names),
-                    "missing": list(seen.missing),
-                }
-            results[call.id] = seen
+                picks.append(seen)
+            else:
+                results[call.id] = seen
+        if picks:
+            names = [name for pick in picks for name in pick.names]
+            return record | {
+                "outcome": "wrong" if set(start.accepted).isdisjoint(names) else "right",
+                "pick": names,
+                "missing": [key for pick in picks for key in pick.missing],
+            }
         if reply.cut_off:
             return record | {"outcome": "cut off"}
         if not results:

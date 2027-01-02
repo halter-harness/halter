@@ -186,11 +186,14 @@ def hint(way, request, size):
 def opened(command):
     """The names of the skills that a shell command reads, in the order it names them.
 
-    A name counts as a part of a path beside SKILL.md or $HALTER_SKILLS. Looking for a file without
-    naming a skill, as in `grep -ril pdf $HALTER_SKILLS`, opens none.
+    A name counts as a part of a path or in the list of a `for` loop, beside SKILL.md or
+    $HALTER_SKILLS. A word that is only searched for, as in `grep -ril docx $HALTER_SKILLS`, opens
+    none, also when a skill has that name.
     """
     if "SKILL.md" not in command and "HALTER_SKILLS" not in command:
         return []
     names = {skill["name"] for skill in SKILLS}
-    parts = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", command)
+    parts = re.findall(r"(?<=[/{,])[A-Za-z0-9][\w-]*|[A-Za-z0-9][\w-]*(?=/)", command)
+    for listed in re.findall(r"\bfor\s+\w+\s+in\s+([^;\n]*)", command):
+        parts += listed.split()
     return list(dict.fromkeys(part for part in parts if part in names))

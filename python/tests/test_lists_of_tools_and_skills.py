@@ -1,7 +1,9 @@
 """The program of experiments/2027-01-02-lists-of-tools-and-skills, with made-up tools and hosts."""
 
 import json
+import re
 import sys
+import tarfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -63,12 +65,17 @@ def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[
         def log_message(self, format: str, *args: Any) -> None:
             """Print nothing."""
 
+        def do_GET(self) -> None:
+            self._send(*answer({}))
+
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             asked.append(
                 body | {"headers": {name.lower(): value for name, value in self.headers.items()}}
             )
-            status, given = answer(body)
+            self._send(*answer(body))
+
+        def _send(self, status: int, given: Any) -> None:
             self.send_response(status)
             self.end_headers()
             self.wfile.write(given if isinstance(given, bytes) else json.dumps(given).encode())
@@ -149,6 +156,36 @@ def test_exact_names_come_before_a_server_and_a_server_before_the_search() -> No
     assert catalogue.find(TOOLS, "weather") == "No tool fits these words."
 
 
+def test_a_search_puts_the_tool_that_is_most_about_the_words_first() -> None:
+    def order(query: str, *tools: catalogue.Tool) -> list[str]:
+        return [it.name for it in catalogue.best_five(tools, query)]
+
+    filler = [tool(f"x__other_{at}", "Show a page") for at in range(4)]
+    # A rare word says more than a common one.
+    assert order("show invoice", *filler, tool("a__b", "An invoice"))[0] == "a__b"
+    # The words of a name count twice.
+    assert order("invoice", tool("a__b", "Invoice list"), tool("a__invoice", "list"))[0] == (
+        "a__invoice"
+    )
+    # A short description that holds the word is more about it than a long one.
+    long = tool("a__long", "Invoice and customer with address, city, country, phone and email")
+    assert order("invoice", *filler, long, tool("a__short", "Invoice"))[0] == "a__short"
+    # Two of the words beat one of them said again and again.
+    often = tool("a__often", "Refund, refund, refund, refund, refund")
+    once = tool("a__once", "Refund invoice, by card, later")
+    assert order("refund invoice", *filler, often, once)[0] == "a__once"
+
+
+def test_words_meet_in_every_form() -> None:
+    assert catalogue.words_of("listOpenIssues of the API") == ["list", "open", "issu", "api"]
+    assert catalogue.words_of("issue, deleting, delete, red, x") == [
+        "issu",
+        "delet",
+        "delet",
+        "red",
+    ]
+
+
 def test_a_search_gives_at_most_five_tools() -> None:
     many = [tool(f"a__send_{at}", "Send it") for at in range(9)]
     assert len(catalogue.find(many, "send").splitlines()) == 5
@@ -158,6 +195,8 @@ def test_the_catalogue_keeps_each_group_and_holds_every_tool_once() -> None:
     def row(package: str, name: str) -> Json:
         return {"package": package, "tool_name": name, "tool_description": None, "input_schema": ""}
 
+    bare = catalogue.catalogue_from([row("one", "a")], {"groups": {}, "others": {"z": "one"}})
+    assert bare.others == [catalogue.Tool("z__a", "z", "", {"type": "object"})]
     rows = [row("one", "a"), row("two", "b"), row("three", "c"), row("unused", "d")]
     servers = {"groups": {"x": {"first": "one"}, "y": {"second": "two"}}, "others": {"z": "three"}}
     made = catalogue.catalogue_from(rows, servers)
@@ -203,6 +242,75 @@ def test_every_list_of_skills_names_each_one_and_keeps_to_its_room() -> None:
             assert used <= room and (size < 300 or used > room - 1500)
 
 
+def test_today_s_list_holds_whole_descriptions_or_none() -> None:
+    whole = {f"- {it['name']}: {it['description']}" for it in skill_lists.SKILLS}
+    bare = {f"- {it['name']}" for it in skill_lists.SKILLS}
+    kept = []
+    for request in REQUESTS[:2]:
+        lines = skill_lists.block("some-in-full", 300, request).splitlines()
+        assert lines[1].startswith(
+            "A skill is a folder with instructions for one kind of task. When"
+        )
+        own = {text for text in lines if text.startswith("- ")}
+        assert own <= whole | bare
+        kept.append(own & whole)
+    # Each request draws its own, and the same ones in every try.
+    assert kept[0] != kept[1]
+    again = skill_lists.block("some-in-full", 300, REQUESTS[0]).splitlines()
+    assert kept[0] == whole & set(again)
+
+
+def test_which_other_skills_a_request_meets_is_drawn() -> None:
+    first = [skill["name"] for skill in skill_lists.SKILLS[:20]]
+    drawn = [
+        [skill["name"] for skill in skill_lists.installed(it, 20)]
+        for it in (REQUESTS[0], REQUESTS[-1])
+    ]
+    assert drawn[0] != drawn[1]
+    assert first not in drawn
+    assert drawn[0] == [skill["name"] for skill in skill_lists.installed(REQUESTS[0], 20)]
+
+
+@pytest.mark.parametrize(
+    ("most", "text"),
+    [
+        (30, "Fill in forms, also scanned"),
+        (27, "Fill in forms, also scanned"),
+        (26, "Fill in forms, also"),
+        (14, "Fill in forms"),
+        (7, "Fill in"),
+        (6, "Fill"),
+        (3, "Fil"),
+    ],
+)
+def test_a_description_is_cut_at_the_end_of_a_word(most: int, text: str) -> None:
+    assert skill_lists.shortened("Fill in forms, also scanned", most) == text
+
+
+def test_every_description_is_cut_to_the_longest_length_that_fits() -> None:
+    skills = [{"name": "a", "description": "one two"}, {"name": "b", "description": "six ten"}]
+    # "- a: one two" and its line break take 13 bytes, and "- a: one" takes 9.
+    assert skill_lists.all_shortened(skills, 26) == "- a: one two\n- b: six ten\n"
+    assert skill_lists.all_shortened(skills, 25) == "- a: one\n- b: six\n"
+
+
+def test_the_hint_puts_the_skill_that_is_most_about_the_words_first() -> None:
+    def order(text: str, *skills: tuple[str, str]) -> list[str]:
+        made = [{"name": name, "description": told} for name, told in skills]
+        return [skill["name"] for skill in skill_lists.likely(text, made)]
+
+    filler = [(f"other-{at}", "Show a page") for at in range(4)]
+    assert order("show invoice", *filler, ("bills", "An invoice"))[0] == "bills"
+    assert order("invoice", ("bills", "Invoice list"), ("invoice", "list")) == ["invoice", "bills"]
+    long = ("long", "Invoice and customer with address, city, country, phone and email")
+    assert order("invoice", *filler, long, ("short", "Invoice")) == ["short", "long"]
+    often = ("often", "Refund, refund, refund, refund, refund")
+    once = ("once", "Refund invoice, by card, later")
+    assert order("refund invoice", *filler, often, once) == ["once", "often"]
+    assert len(order("show", *filler, ("x", "show"), ("y", "show"))) == 5
+    assert skill_lists.words("The reds, filling a PDF x") == ["red", "fill", "pdf"]
+
+
 def test_only_one_way_gives_a_hint() -> None:
     request = next(it for it in REQUESTS if it["id"] == "own-image")
     assert "- dockerfile-hardening: " in skill_lists.hint("with-hint", request, 300)
@@ -215,9 +323,11 @@ def test_only_one_way_gives_a_hint() -> None:
         ("cat $HALTER_SKILLS/trl/SKILL.md", ["trl"]),
         ("cd $HALTER_SKILLS/trl && cat SKILL.md", ["trl"]),
         ("cat $HALTER_SKILLS/{trl,grpo}/SKILL.md", ["trl", "grpo"]),
+        ("for s in trl grpo; do cat $HALTER_SKILLS/$s/SKILL.md; done", ["trl", "grpo"]),
         ("cat trl.py", []),
+        ("cat docs/trl/readme.md", []),
         ("ls $HALTER_SKILLS", []),
-        ("grep -ril pdf $HALTER_SKILLS", []),
+        ("ls $HALTER_SKILLS | grep docx", []),
     ],
 )
 def test_a_skill_counts_as_opened_when_a_command_names_its_file(
@@ -238,6 +348,11 @@ def test_a_skill_counts_as_opened_when_a_command_names_its_file(
         ("cat c.py", "exit code 1\nNo such file or directory"),
         ("KEY=1 gh pr list", "exit code 127\nbash: gh: command not found"),
         ("python -m pytest", "exit code 0\n1 passed in 0.02s"),
+        ("git status", "exit code 0\nOn branch main\nnothing to commit, working tree clean"),
+        ("python build.py", "exit code 0\n(output left out in this test)"),
+        ("cd docs", "exit code 0\n"),
+        ("cd docs &&", "exit code 0\n"),
+        ("echo $HALTER_SKILLS", "exit code 0\n/home/user/.halter/skills"),
         ("ls $HALTER_SKILLS", "exit code 0\npdf"),
         ("cat 'a.py", "exit code 0\nx = 1\n"),
     ],
@@ -317,6 +432,33 @@ def test_a_session_ends_at_its_first_pick() -> None:
     assert (record["outcome"], record["pick"]) == ("right", ["linear__get_issue"])
     assert record["missing"] == ["id"]
     assert len(record["steps"]) == 2
+
+
+def test_the_next_request_holds_what_each_call_gave(tmp_path: Path) -> None:
+    purse = hosts.Purse(tmp_path / "cost", 1.0)
+    replies = [chat_reply(("shell", {"command": "ls"})), chat_reply()]
+    with host(lambda body: (200, replies.pop(0))) as (url, asked):
+        start = start_with(lambda call: "a.py", [])
+        sessions.run(start, CHAT | {"url": url}, lambda talk: hosts.ask(talk, KEY, purse))
+    assert asked[1]["messages"][-2]["tool_calls"][0]["id"] == "call-0"
+    assert asked[1]["messages"][-1] == {
+        "role": "tool",
+        "tool_call_id": "call-0",
+        "content": "a.py",
+    }
+
+
+def test_one_right_pick_among_those_of_a_reply_is_enough() -> None:
+    def watch(call: hosts.Call) -> Any:
+        return skill_sessions.watch(call, {}, ["trl", "grpo"])
+
+    both = chat_reply(
+        ("shell", {"command": "cat $HALTER_SKILLS/trl/SKILL.md"}),
+        ("shell", {"command": "cat $HALTER_SKILLS/grpo/SKILL.md"}),
+    )
+    record = sessions.run(start_with(watch, ["grpo"]), CHAT, scripted(both))
+    assert record is not None
+    assert (record["outcome"], record["pick"]) == ("right", ["trl", "grpo"])
 
 
 @pytest.mark.parametrize(
@@ -411,6 +553,25 @@ def test_a_claude_reply_is_priced_and_kept_whole(tmp_path: Path) -> None:
     assert talk.messages[-1]["content"][0]["tool_use_id"] == "t1"
 
 
+def test_a_reply_says_whether_it_was_cut_off() -> None:
+    chat, claude = (hosts.conversation(it, "system", [], "request") for it in (CHAT, CLAUDE))
+    usage = {"input_tokens": 1000, "output_tokens": 100}
+    plain = {"content": [{"type": "text", "text": "Done."}], "usage": usage}
+    assert chat.take(chat_reply(stop="length")).cut_off
+    assert not chat.take(chat_reply()).cut_off
+    assert "tool_calls" not in chat.messages[-1]
+    assert claude.take(plain | {"stop_reason": "max_tokens"}).cut_off
+    last = claude.take(plain | {"stop_reason": "end_turn"})
+    assert not last.cut_off
+    assert last.cost_usd == pytest.approx((1000 + 1000) / 1e6)
+
+
+def test_each_kind_of_token_has_its_own_price() -> None:
+    prices = {"input_usd": 2, "cache_write_usd": 3, "cached_usd": 0.5, "output_usd": 7}
+    tokens = {"new": 1000, "written": 100, "cached": 10, "output": 1}
+    assert hosts.cost_usd(prices, tokens) == pytest.approx((2000 + 300 + 5 + 7) / 1e6)
+
+
 def test_arguments_that_are_no_object_are_kept_as_none() -> None:
     talk = hosts.Chat(CHAT, "system", [], "request")
     reply = chat_reply(("shell", ["ls"]))
@@ -421,12 +582,12 @@ def test_arguments_that_are_no_object_are_kept_as_none() -> None:
 
 
 def test_a_busy_host_is_asked_again_and_costs_nothing(tmp_path: Path) -> None:
-    statuses = [429, 503, 200]
+    statuses = [429, 408, 409, 200]
     purse = hosts.Purse(tmp_path / "cost", 1.0)
     waits: list[float] = []
     with host(lambda body: (statuses.pop(0), chat_reply())) as (url, _):
         _, reply = asked_of(url, purse, waits=waits)
-    assert waits == [5, 20]
+    assert waits == [5, 20, 60]
     assert purse.spent_usd == pytest.approx(reply.cost_usd)
 
 
@@ -459,9 +620,17 @@ def test_a_host_that_stays_away_loses_the_session(tmp_path: Path) -> None:
 
 
 def test_a_call_that_could_pass_the_cap_is_never_made(tmp_path: Path) -> None:
-    with host(lambda body: (200, chat_reply())) as (url, asked), pytest.raises(hosts.CapReached):
-        asked_of(url, hosts.Purse(tmp_path / "cost", 0.01))
-    assert asked == []
+    # 1,000 tokens of output for $0.01, and the request itself.
+    with host(lambda body: (200, chat_reply())) as (url, asked):
+        with pytest.raises(hosts.CapReached):
+            asked_of(url, hosts.Purse(tmp_path / "cost", 0.01))
+        assert asked == []
+        asked_of(url, hosts.Purse(tmp_path / "cost", 0.0105))
+        assert len(asked) == 1
+        long = hosts.conversation(CHAT | {"url": url}, "system", [], "x" * 5000)
+        with pytest.raises(hosts.CapReached):
+            hosts.ask(long, KEY, hosts.Purse(tmp_path / "other", 0.0105))
+    assert len(asked) == 1
 
 
 def test_a_purse_remembers_a_call_that_never_ended(tmp_path: Path) -> None:
@@ -472,7 +641,9 @@ def test_a_purse_remembers_a_call_that_never_ended(tmp_path: Path) -> None:
     assert again.spent_usd == pytest.approx(0.4)
     with pytest.raises(hosts.CapReached):
         again.set_aside(0.61)
-    again.set_aside(0.6)
+    again.set_aside(0.2)
+    again.set_aside(0.3)
+    assert again.spent_usd == pytest.approx(0.9)
 
 
 def test_half_a_line_of_a_killed_run_is_dropped(tmp_path: Path) -> None:
@@ -513,6 +684,31 @@ def test_lost_and_refused_sessions_are_in_no_rate() -> None:
     assert counted["outcomes"] == {"right": 1, "none": 1, "lost": 1, "refused": 1, "wrong": 1}
 
 
+def test_the_counts_of_a_list_are_told_by_kind_and_price() -> None:
+    def step(usd: float) -> Json:
+        return {"usd": usd, "tokens": {"new": 5, "written": 1, "cached": 2, "output": 3}}
+
+    lines = [
+        line("1", "right", steps=[step(0.1), step(0.2)]),
+        line("2", "wrong", kind="several", steps=[step(0.3)], invented=["x"], missing=["id"]),
+        line("3", "right", needs=False, steps=[step(0.1), step(0.1)]),
+        line("2", "right", model="deepseek"),
+        line("1", "wrong", way="b"),
+    ]
+    told = counts.table(lines, [("a", "b"), ("a", "c")])
+    assert list(told) == ["deepseek", "qwen"]
+    own = told["qwen"]["ways"]["a"]
+    assert own["right_percent_by_kind"] == {"one": 100.0, "several": 0.0}
+    assert (own["sessions"], own["replies_a_session"], own["usd"]) == (3, 1.67, 0.8)
+    assert own["tokens"] == {"new": 25, "written": 5, "cached": 10, "output": 15}
+    assert own["sessions_with_an_invented_name"] == own["picks_without_a_required_input"] == 1
+    # Only the request that both lists have counts, and the one that needs nothing never does.
+    gap = told["qwen"]["gaps"]["a minus b"]
+    assert (gap["points"], gap["requests"]) == (100.0, 1)
+    assert list(told["qwen"]["gaps"]) == ["a minus b"]
+    assert counts.counts_of([line("1", "lost")])["replies_a_session"] is None
+
+
 def test_a_gap_pairs_the_requests_that_both_lists_have() -> None:
     one = {str(at): 1.0 for at in range(50)} | {"only here": 0.0}
     other = {str(at): float(at % 2) for at in range(50)}
@@ -548,7 +744,10 @@ def test_the_shortest_list_that_is_no_worse_is_held_against_20_tools() -> None:
         "rarely_unneeded": True,
         "in_full_is_better_at_200": True,
     }
-    told = tool_sessions.verdict(tools_table(**(low | {"names": -10.0}), in_full=-0.5))["qwen"]
+    table = tools_table(**(low | {"names": -10.0}), in_full=0.0)
+    table["qwen"]["ways"]["lines-1000"]["unneeded_pick_percent"] = 5.1
+    told = tool_sessions.verdict(table)["qwen"]
+    assert told["rarely_unneeded"] is False
     assert (told["shortest_list"], told["holds_at_1000"]) == ("lines-1000", True)
     assert told["in_full_is_better_at_200"] is False
 
@@ -561,6 +760,26 @@ def skill_lines(**right: int) -> list[Json]:
         for way, count in ((name.replace("_", "-"), count) for name, count in right.items())
         for at in range(20)
     ]
+
+
+def test_a_look_through_the_folder_of_skills_is_told_apart() -> None:
+    def looked(command: str, pick: list[str] | None = None, name: str = "shell") -> bool:
+        steps = [{"calls": [{"name": "edit", "input": None}]}]
+        steps += [{"calls": [{"name": name, "input": {"command": command}}]}]
+        return skill_sessions.searched({"pick": pick, "steps": steps})
+
+    assert looked("ls $HALTER_SKILLS")
+    assert not looked("ls")
+    assert not looked("ls $HALTER_SKILLS", name="other")
+    assert not looked("cat $HALTER_SKILLS/trl/SKILL.md", ["trl"])
+
+
+def test_a_mark_without_sessions_is_neither_passed_nor_missed() -> None:
+    empty = {model: {"ways": {}, "gaps": {}} for model in skill_sessions.OPEN_MODELS}
+    assert set(skill_sessions.verdict(empty, "with-hint")["qwen"].values()) == {None}
+    told = tool_sessions.verdict(empty)["qwen"]
+    assert told.pop("shortest_list") == "lines-1000"
+    assert set(told.values()) == {None}
 
 
 def test_a_list_of_skills_takes_over_only_when_five_points_better() -> None:
@@ -605,6 +824,9 @@ def small_catalogue() -> catalogue.Catalogue:
     )
 
 
+TOOL_OF_200 = small_catalogue().about_200()[0].name
+
+
 def test_the_requests_are_those_of_the_plan() -> None:
     tools = tool_sessions.ToolPart(small_catalogue())
     kinds = [measure.kind_of(request) for request in tools.requests.values()]
@@ -627,9 +849,10 @@ def test_the_requests_are_those_of_the_plan() -> None:
 def test_every_way_gives_the_model_what_it_says() -> None:
     made = small_catalogue()
     tools, skills = tool_sessions.ToolPart(made), skill_sessions.SkillPart(made)
-    starts = {it.way: (it, tools.start(it, "with-hint")) for it in tools.first()}
+    starts = {it.way: tools.start(it) for it in tools.first("with-hint")}
+    beside = "with-skills-with-hint"
     own = ["shell", "edit"]
-    for way, (_, start) in starts.items():
+    for way, start in starts.items():
         offered = [it["name"] for it in start.tools]
         if way.startswith("full"):
             assert "<mcp_tools>" not in start.system
@@ -640,16 +863,27 @@ def test_every_way_gives_the_model_what_it_says() -> None:
         else:
             assert offered == [*own, "find_tools", "call_tool"]
             assert "<mcp_tools>" in start.system
-        assert ("other__tool" in start.system) == (
-            way in {"lines-1000", "names-1000", "with-skills"}
-        )
-        assert ("<skills>" in start.system) == (way == "with-skills")
+        assert ("other__tool" in start.system) == (way in {"lines-1000", "names-1000", beside})
+        assert ("<skills>" in start.system) == (way == beside)
     for it in skills.first("with-hint"):
-        start = skills.start(it, "with-hint")
-        assert ("<mcp_tools>" in start.system) == (it.way == "with-tools")
-        hinted = it.way == "with-tools" or it.way.startswith("with-hint")
+        start = skills.start(it)
+        assert ("<mcp_tools>" in start.system) == it.way.startswith("with-tools")
+        hinted = "with-hint" in it.way
         assert hinted or "<skills_that_may_fit>" not in start.text
         assert "<skills>" in start.system
+
+
+def test_sessions_share_a_start_only_when_their_lists_are_the_same() -> None:
+    made = small_catalogue()
+    parts = [tool_sessions.ToolPart(made), skill_sessions.SkillPart(made)]
+    for part in parts:
+        starts: dict[str, set[str]] = {}
+        for it in part.first("with-hint"):
+            start = part.start(it)
+            starts.setdefault(it.shared_start, set()).add(f"{start.system}{start.tools}")
+        assert all(len(systems) == 1 for systems in starts.values())
+        # A list that is the same for every request is in the host's cache after the first.
+        assert len(starts) < len(part.first("with-hint"))
 
 
 MODELS = {"qwen": CHAT, "deepseek": CHAT, "sonnet": CLAUDE}
@@ -671,7 +905,7 @@ def made_run(folder: Path, url: str, now: datetime = SATURDAY) -> measure.Run:
 def some(it: measure.Run) -> list[sessions.Session]:
     tools = it.parts["tools"]
     assert isinstance(tools, tool_sessions.ToolPart)
-    return [session for session in tools.first() if session.model == "qwen"]
+    return [session for session in tools.first("all-shortened") if session.model == "qwen"]
 
 
 def test_a_run_goes_on_where_it_stopped(tmp_path: Path) -> None:
@@ -715,24 +949,123 @@ def test_nothing_starts_in_the_peak_hours_or_without_access(tmp_path: Path) -> N
         assert not monday.go(some(monday)[:3])
         assert asked == []
         refused = made_run(tmp_path / "b", url)
-        assert not refused.go(some(refused)[:1])
+        assert not refused.go(refused.parts["tools"].compared()[:200])
+        # Those already under way end, and no other starts.
+        assert len(asked) <= measure.AT_ONCE
         assert "no access" in refused.stopped
         assert refused.lines == {}
 
 
 @pytest.mark.parametrize(
     ("day", "hour", "peak"),
-    [(4, 1, True), (4, 4, False), (8, 9, True), (8, 10, False), (9, 2, False)],
+    [
+        (4, 1, True),
+        (4, 4, False),
+        (4, 5, False),
+        (4, 6, True),
+        (8, 9, True),
+        (8, 10, False),
+        (9, 2, False),
+    ],
 )
 def test_peak_hours_are_on_weekdays_only(day: int, hour: int, peak: bool) -> None:
     assert measure.is_peak(datetime(2027, 1, day, hour, tzinfo=UTC)) is peak
 
 
-def test_the_first_run_says_what_keeps_the_full_one_from_starting(tmp_path: Path) -> None:
+def test_a_run_needs_every_key() -> None:
+    models = {"a": {"key_name": "ONE"}, "b": {"key_name": "TWO"}}
+    assert measure.keys_in({"ONE": "1", "TWO": "2", "HOME": "x"}, models) == {
+        "ONE": "1",
+        "TWO": "2",
+    }
+    with pytest.raises(SystemExit, match="Not set: TWO"):
+        measure.keys_in({"ONE": "1", "TWO": ""}, models)
+
+
+def test_the_catalogue_is_downloaded_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def read(path: Path) -> bytes:
+        return path.read_bytes()
+
+    monkeypatch.setattr(measure, "read_catalogue", read)
+    with host(lambda body: (200, b"made up")) as (url, _):
+        monkeypatch.setattr(measure, "CATALOGUE_URL", url)
+        assert measure.catalogue_in(tmp_path / "new") == b"made up"
+    # The host is gone.
+    assert measure.catalogue_in(tmp_path / "new") == b"made up"
+
+
+def test_the_expected_cost_is_that_of_the_same_list_or_else_of_the_same_model(
+    tmp_path: Path,
+) -> None:
+    it = made_run(tmp_path, "")
+    asked = [session for session in it.parts["tools"].compared() if session.model == "qwen"]
+    full, lines = ([it for it in asked if it.way == way][:3] for way in ("full-20", "lines-1000"))
+    for session, usd in ((full[0], 0.1), (lines[0], 0.3)):
+        it.lines[session.id] = {
+            **{name: getattr(session, name) for name in ("id", "part", "model", "way")},
+            "steps": [{"usd": usd / 2}, {"usd": usd / 2}],
+        }
+    assert measure.expected_usd(it, full)["tools"] == pytest.approx(0.2)
+    names = [it for it in asked if it.way == "names-1000"][:2]
+    assert measure.expected_usd(it, [*names, *lines]) == {
+        "tools": pytest.approx(2 * 0.2 + 2 * 0.3),
+        "skills": 0.0,
+    }
+
+
+def picks_at_once(body: Json) -> tuple[int, Any]:
+    """Calls the last tool and opens the first skill of the list, both in the first reply."""
+    last = body["tools"][-1]
+    skill = (re.findall(r"(?m)^- ([\w-]+)(?=:|$)", json.dumps(body).replace("\\n", "\n")) or [""])[
+        -1
+    ]
+    calls = [
+        (last.get("function", last)["name"], {"name": TOOL_OF_200, "input": {}}),
+        ("shell", {"command": f"cat $HALTER_SKILLS/{skill}/SKILL.md"}),
+    ]
+    if "system" in body:
+        content = [
+            {"type": "tool_use", "id": name, "name": name, "input": given} for name, given in calls
+        ]
+        usage = {"input_tokens": 1000, "output_tokens": 100}
+        return 200, {"content": content, "stop_reason": "tool_use", "usage": usage}
+    return 200, chat_reply(*calls)
+
+
+def test_the_first_run_lets_the_full_one_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(counts, "DRAWS", 400)
+    said: list[str] = []
+    with host(picks_at_once) as (url, _):
+        it = made_run(tmp_path, url)
+        it.say = said.append
+        assert (measure.first(it), said[-1]) == (0, "The full run can start.")
+        # Every session costs 0.2 cents. 51 of the 2,784 about tools are answered.
+        assert "tools: $0.10 spent, about $5.47 more for the full run, cap $13" in said
+        # The full run can go without the 100 skills and both lists, and not without the rest.
+        it.purses["skills"].settle(it.purses["skills"].set_aside(0.1), 3.0)
+        said.clear()
+        assert measure.first(it) == 0
+        assert "Step 5 of the full run would pass its cap, so it would be left out." in said
+        it.purses["skills"].settle(it.purses["skills"].set_aside(0.1), 2.0)
+        assert measure.first(it) == 1
+        assert "Problem: the full run can't go without step 2" in said
+    told = measure.results(it)
+    assert told["verdicts"]["tools"]["qwen"]["holds_at_1000"] is not None
+
+
+def test_the_first_run_says_what_keeps_the_full_one_from_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(counts, "DRAWS", 400)
+
     def never_picks(body: Json) -> tuple[int, Any]:
         if "system" in body:
             usage = {"input_tokens": 1, "output_tokens": 1}
-            return 200, {"content": [], "stop_reason": "end_turn", "usage": usage}
+            read = {"command": "cat $HALTER_SKILLS/trl/SKILL.md"}
+            pick = {"type": "tool_use", "id": "t", "name": "shell", "input": read}
+            return 200, {"content": [pick], "stop_reason": "tool_use", "usage": usage}
         return 200, chat_reply()
 
     said: list[str] = []
@@ -740,13 +1073,24 @@ def test_the_first_run_says_what_keeps_the_full_one_from_starting(tmp_path: Path
         it = made_run(tmp_path, url)
         it.say = said.append
         assert measure.first(it) == 1
-    assert "Problem: qwen never picked a tool or a skill" in said
+    assert [text for text in said if "never picked" in text] == [
+        "Problem: qwen never picked a tool or a skill",
+        "Problem: deepseek never picked a tool or a skill",
+    ]
     assert said[-1] == "The full run can NOT start yet."
-    # Each answer cost 0.2 cents, and 2,592 and 192 sessions about tools are planned.
     tools = [text for text in said if text.startswith("tools: ")][0]
     assert "cap $13" in tools
     packed = measure.pack(it)
     assert packed.name == "results-lists-of-tools-and-skills.tar.gz"
+    with tarfile.open(packed) as held:
+        assert [Path(name).name for name in held.getnames()] == [
+            "results.json",
+            "answers.jsonl",
+            "cost-tools.jsonl",
+            "cost-skills.jsonl",
+        ]
+    needs = {line["request"]: line["needs"] for line in it.lines.values()}
+    assert (needs["one-1"], needs["several-1"], needs["none-1"]) == (True, True, False)
     assert json.loads((tmp_path / "results.json").read_text())["steps_left_out"] == []
 
 
@@ -763,13 +1107,43 @@ def test_one_part_at_its_cap_leaves_the_other_running(tmp_path: Path) -> None:
 
 
 def test_the_full_run_starts_only_after_a_first_one_without_a_problem(tmp_path: Path) -> None:
+    said: list[str] = []
     with host(lambda body: (400, b"no")) as (url, _):
-        it = made_run(tmp_path, url)
+        it = made_run(tmp_path / "a", url)
+        it.say = said.append
+        assert measure.full(it) == 1
+        # Nor does it start when it is called again.
         assert measure.full(it) == 1
     assert len(it.lines) == len(measure.first_sessions(it))
+    assert "Problem: tools/qwen/full-20/one-1/1: refused, status 400: no" in said
+    with host(lambda body: (401, b"no")) as (url, _):
+        it = made_run(tmp_path / "b", url)
+        it.say = said.append
+        assert measure.full(it) == 1
+    assert any(text.startswith("Problem: ") and "gives no access" in text for text in said)
 
 
-def test_a_step_that_would_pass_its_cap_is_left_out_whole(tmp_path: Path) -> None:
+def test_a_step_that_reaches_its_cap_ends_early_and_the_next_one_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[str] = []
+    with host(lambda body: (200, chat_reply())) as (url, _):
+        it = made_run(tmp_path, url)
+        it.say = said.append
+        skills = [session for session in it.parts["skills"].compared() if session.model == "qwen"]
+        it.go(skills[-1:])
+        it.purses["tools"].settle(it.purses["tools"].set_aside(0.1), 12.999)
+        tools = some(it)[:2]
+        monkeypatch.setattr(measure, "steps", lambda run: [lambda: tools, lambda: skills[:2]])
+        assert measure.full(it) == 0
+    assert said == ["Step 1 ended early, at the cap for the tools.", "Everything else is answered."]
+    assert {line["part"] for line in it.lines.values()} == {"skills"}
+    assert measure.results(it)["at_cap"] == ["tools"]
+
+
+def test_a_step_that_would_pass_its_cap_is_left_out_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with host(lambda body: (200, chat_reply())) as (url, asked):
         it = made_run(tmp_path, url)
         skills = it.parts["skills"]
@@ -778,12 +1152,7 @@ def test_a_step_that_would_pass_its_cap_is_left_out_whole(tmp_path: Path) -> Non
         assert it.go(only[:1])
         it.purses["skills"].settle(it.purses["skills"].set_aside(0.1), 7.7)
         before = len(asked)
-        steps = [lambda: only]
-        original = measure.steps
-        measure.steps = lambda run: steps
-        try:
-            assert measure.full(it) == 0
-        finally:
-            measure.steps = original
+        monkeypatch.setattr(measure, "steps", lambda run: [lambda: only])
+        assert measure.full(it) == 0
     assert it.left_out == [1]
     assert len(asked) == before

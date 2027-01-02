@@ -17,8 +17,8 @@ PART = "skills"
 OPEN_MODELS = ("qwen", "deepseek")
 TODAY = "some-in-full"
 BETTER_BY_POINTS = 5
-# The chosen list of skills, beside the list of about 1,000 tools.
-WITH_TOOLS = "with-tools"
+# A list of 300 skills that is named after it, beside the list of about 1,000 tools.
+WITH_TOOLS = "with-tools-"
 
 type Json = dict[str, Any]
 
@@ -60,10 +60,10 @@ class SkillPart:
             for model in OPEN_MODELS
         ]
 
-    def beside_tools(self) -> list[Session]:
+    def beside_tools(self, chosen: str) -> list[Session]:
         """Both open models with the chosen list and the list of about 1,000 tools, once."""
         return [
-            self._session(model, WITH_TOOLS, request, 1)
+            self._session(model, WITH_TOOLS + chosen, request, 1)
             for request in self.requests
             for model in OPEN_MODELS
         ]
@@ -81,25 +81,26 @@ class SkillPart:
             *self.frontier(chosen),
             *self.fewer(chosen, 20),
             *self.fewer(chosen, 100),
-            *self.beside_tools(),
+            *self.beside_tools(chosen),
         ]
         return [it for it in every if it.request in asked and it.attempt == 1]
 
     def _session(self, model: str, way: str, request: str, attempt: int) -> Session:
         # Only these lists are the same for every request.
-        shared = not way.startswith(TODAY) and not way.endswith(("-20", "-100"))
+        shared = TODAY not in way and not way.endswith(("-20", "-100"))
         return Session(
             PART, model, way, request, attempt, f"{model}/{way}/{'' if shared else request}"
         )
 
-    def start(self, session: Session, chosen: str) -> Start:
-        """What the session starts with. `chosen` is the list that WITH_TOOLS stands for."""
+    def start(self, session: Session) -> Start:
+        """What the session starts with."""
         request = self.requests[session.request]
-        way, size = f"{chosen}-300".rsplit("-", 1)
-        if session.way != WITH_TOOLS:
-            way, size = session.way.rsplit("-", 1)
+        beside = session.way.startswith(WITH_TOOLS)
+        way, size = session.way.removeprefix(WITH_TOOLS), "300"
+        if not beside:
+            way, size = way.rsplit("-", 1)
         system, tools = self.halter["system"], self.halter["tools"]
-        if session.way == WITH_TOOLS:
+        if beside:
             system += MORE_TOOLS + "\n" + list_text("lines", self.catalogue.about_1000())
             tools = [*tools, *FIND_AND_CALL]
         names = [skill["name"] for skill in skill_lists.installed(request, int(size))]

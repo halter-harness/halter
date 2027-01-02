@@ -24,7 +24,7 @@ import threading
 import tomllib
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -50,6 +50,8 @@ CATALOGUE_URL = (
 )
 CAPS_USD = {"tools": 13.0, "skills": 8.0}
 AT_ONCE = 16
+# The last steps of the full run, which it can go without: the list of 100 skills, and both lists.
+OPTIONAL_STEPS = (5, 6, 7)
 # A wrong key or an empty account refuses every call, so nothing more is asked.
 NO_ACCESS = (401, 402, 403)
 NAME = "results-lists-of-tools-and-skills"
@@ -104,6 +106,12 @@ class Run:
         """The list of skills that the later steps use."""
         return skill_sessions.chosen_way(self.of("skills"))
 
+    def passes_a_cap(self, more_usd: dict[str, float]) -> bool:
+        """Whether spending this much more on each part would bring one past its cap."""
+        return any(
+            purse.spent_usd + more_usd[part] > purse.cap_usd for part, purse in self.purses.items()
+        )
+
     def refused_ways(self) -> set[tuple[str, str, str]]:
         """The lists that a host refused and never took, which aren't sent to it again."""
         outcomes = defaultdict(set)
@@ -117,7 +125,6 @@ class Run:
         A session that was lost is asked once more. The first session with each start runs before
         the others that share it, so that these find it in the host's cache.
         """
-        chosen = self.chosen()
         for lost_again in (False, True):
             refused = self.refused_ways()
             waiting = [
@@ -133,10 +140,10 @@ class Run:
             ids = {it.id for it in leading}
             for batch in (leading, [it for it in waiting if it.id not in ids]):
                 with ThreadPoolExecutor(AT_ONCE) as pool:
-                    list(pool.map(lambda it: self._one(it, chosen), batch))
+                    list(pool.map(self._one, batch))
         return not self.stopped and not any(it.part in self.at_cap for it in sessions)
 
-    def _one(self, session: Session, chosen: str) -> None:
+    def _one(self, session: Session) -> None:
         if self.stopped or session.part in self.at_cap:
             return
         if is_peak(self.now()):
@@ -148,7 +155,7 @@ class Run:
         request = part.requests[session.request]
         extra = {} if self.wait is None else {"wait": self.wait}
         record = run(
-            part.start(session, chosen),
+            part.start(session),
             model,
             lambda talk: ask(talk, self.keys[model["key_name"]], purse, **extra),
         )
@@ -188,14 +195,17 @@ def kind_of(request: Json) -> str:
 def results(it: Run) -> Json:
     """All counts, gaps and verdicts so far, with what was spent."""
     chosen = it.chosen()
-    tools = table(it.of("tools"), tool_sessions.PAIRS)
+    tools = table(
+        it.of("tools"),
+        [*tool_sessions.PAIRS, (tool_sessions.WITH_SKILLS + chosen, "lines-1000")],
+    )
     skills = table(
         it.of("skills"),
         [
             *((f"{way}-300", f"{skill_sessions.TODAY}-300") for way in skill_lists.WAYS[1:]),
             (f"{chosen}-300", f"{chosen}-20"),
             (f"{chosen}-300", f"{chosen}-100"),
-            (skill_sessions.WITH_TOOLS, f"{chosen}-300"),
+            (skill_sessions.WITH_TOOLS + chosen, f"{chosen}-300"),
         ],
     )
     for model, own in skills.items():
@@ -233,8 +243,8 @@ def steps(it: Run) -> list[Callable[[], list[Session]]]:
         lambda: skills.frontier(it.chosen()),
         lambda: skills.fewer(it.chosen(), 20),
         lambda: skills.fewer(it.chosen(), 100),
-        tools.beside_skills,
-        skills.beside_tools,
+        lambda: tools.beside_skills(it.chosen()),
+        lambda: skills.beside_tools(it.chosen()),
     ]
 
 
@@ -260,7 +270,7 @@ def first_sessions(it: Run) -> list[Session]:
     """Three requests in every way."""
     tools, skills = it.parts["tools"], it.parts["skills"]
     assert isinstance(tools, ToolPart) and isinstance(skills, SkillPart)
-    return [*tools.first(), *skills.first("all-shortened")]
+    return [*tools.first("all-shortened"), *skills.first("all-shortened")]
 
 
 def first(it: Run) -> int:
@@ -273,14 +283,20 @@ def first(it: Run) -> int:
     for model in it.models:
         if not any(line["pick"] for line in it.lines.values() if line["model"] == model):
             problems.append(f"{model} never picked a tool or a skill")
-    expected = expected_usd(it, [session for step in steps(it) for session in step()])
+    more = dict.fromkeys(CAPS_USD, 0.0)
+    for number, step in enumerate(steps(it), 1):
+        expected = expected_usd(it, step())
+        if it.passes_a_cap({part: more[part] + usd for part, usd in expected.items()}):
+            it.say(f"Step {number} of the full run would pass its cap, so it would be left out.")
+            if number not in OPTIONAL_STEPS:
+                problems.append(f"the full run can't go without step {number}")
+        else:
+            more = {part: more[part] + usd for part, usd in expected.items()}
     for part, purse in it.purses.items():
         it.say(
-            f"{part}: ${purse.spent_usd:.2f} spent, about ${expected[part]:.2f} more for the full "
+            f"{part}: ${purse.spent_usd:.2f} spent, about ${more[part]:.2f} more for the full "
             f"run, cap ${purse.cap_usd:.0f}"
         )
-        if purse.spent_usd + expected[part] > purse.cap_usd:
-            problems.append(f"the {part} would pass their cap")
     for problem in problems:
         it.say(f"Problem: {problem}")
     it.say("The full run can NOT start yet." if problems else "The full run can start.")
@@ -297,10 +313,7 @@ def full(it: Run) -> int:
         return 1
     for number, step in enumerate(steps(it), 1):
         sessions = step()
-        expected = expected_usd(it, sessions)
-        if any(
-            purse.spent_usd + expected[part] > purse.cap_usd for part, purse in it.purses.items()
-        ):
+        if it.passes_a_cap(expected_usd(it, sessions)):
             it.left_out.append(number)
             it.say(f"Step {number} is left out, since it would pass its cap.")
         elif not it.go(sessions):
@@ -338,6 +351,15 @@ def catalogue_in(folder: Path) -> Catalogue:
     return read_catalogue(path)
 
 
+def keys_in(environment: Mapping[str, str], models: dict[str, Json]) -> dict[str, str]:
+    """The keys of the models' hosts. Ends the program when one isn't set."""
+    names = {model["key_name"] for model in models.values()}
+    missing = sorted(name for name in names if not environment.get(name))
+    if missing:
+        sys.exit(f"Not set: {', '.join(missing)}. Nothing was asked.")
+    return {name: environment[name] for name in names}
+
+
 def main() -> int:
     """Runs `first` or `full` and packs what there is."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
@@ -346,12 +368,9 @@ def main() -> int:
     options = parser.parse_args()
 
     models = tomllib.loads((HERE / "models.toml").read_text())
-    missing = {model["key_name"] for model in models.values()} - set(os.environ)
-    if missing:
-        sys.exit(f"Not set: {', '.join(sorted(missing))}. Nothing was asked.")
+    keys = keys_in(os.environ, models)
     if is_peak(datetime.now(UTC)):
         sys.exit("DeepSeek's peak prices are on. Nothing was asked.")
-    keys = {model["key_name"]: os.environ[model["key_name"]] for model in models.values()}
     catalogue = catalogue_in(options.results)
     it = Run(
         options.results,

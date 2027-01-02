@@ -1,5 +1,6 @@
 """Calls to the three models: two request formats, what each call cost, and a cap that holds."""
 
+import functools
 import http.client
 import json
 import ssl
@@ -307,6 +308,7 @@ def ask(
     raise Lost(problem)
 
 
+@functools.cache
 def trusting_certifi() -> ssl.SSLContext:
     """Trusts certifi's certificates too, since a Python of uv on a Mac may have none of its own."""
     trusted = ssl.create_default_context()
