@@ -16,3 +16,4 @@ It holds:
 - `second_grades.py`: `halter-second-grades <job folder> --tasks <tasks folder>`, which grades a job's tries again, at the first "done" and at the end.
 - `graded_twice.py`: `halter-graded-twice <experiment> <job folder>...`, which counts what an addition gained after the first "done" and writes the experiment's `graded-twice.json`.
 - `file_questions.py`: `halter-file-questions`, which asks two builds of Halter questions about pictures and documents and counts the right answers.
+- `hit_names.py`: `halter-hit-names`, which asks questions about code with the function named beside each search hit and without it, and says whether the names save money.

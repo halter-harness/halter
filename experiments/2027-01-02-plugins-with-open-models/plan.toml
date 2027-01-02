@@ -1,0 +1,118 @@
+schema_version = 2
+kind = "measurement"
+title = "Six Claude Code plugins with two cheap open models"
+hypothesis = """
+People have plugins made for Claude Code and would like to use them with other models. A plugin's text
+names Claude Code's tools, and its steps were tried with Claude. This asks whether a cheap open model
+in Halter still follows them, and whether a short list of Halter's own tool names helps.
+
+Six plugins give two tasks each, in small made-up projects:
+
+  - superpowers: fix a bug, plan a feature
+  - claude-md-management: rate the CLAUDE.md files, bring one up to date
+  - hookify: a rule that warns, a rule that blocks
+  - commit-commands: commit, remove the branches that are gone from the remote
+  - code-simplifier: simplify a new file, simplify a new function
+  - frontend-design: make a page, give a page a new look
+
+Halter runs as it is on main and gets each plugin as skills that the user has approved. The program
+writes the files that Halter can't read by itself yet: it puts an agent or a command into a skill's
+folder, names each skill as its plugin calls it, and puts superpowers' opening text into AGENTS.md, where
+Claude Code would add it at the start. Each task runs in these ways:
+
+  - the plugin as it is: five times on each open model
+  - with the tool names: the same, with tool-names.md in AGENTS.md as well
+  - without the plugin: once on each open model, which shows the steps that come anyway
+  - Claude Sonnet 5.6, once as it is and once with the tool names. It decides nothing. It shows
+    whether a step that the open models miss can be followed in Halter at all.
+
+That makes 288 sessions. Each task has three to six steps that its plugin asks for, such as "saw a new
+test fail before the fix". steps.py decides each one from the session's record, Halter's snapshots and
+the files at the end. No model judges, and nothing that a model wrote is run. A session followed the
+plugin when it ended by itself and followed every step.
+
+The tool names are used when they raise the share of such sessions by 10 points or more, over both open
+models, with every task weighing the same. Then it passes when, in the chosen way, at least 80% of the
+sessions followed the plugin on each of the two open models.
+
+If it passes, Halter's plugins are designed to load for every model, and the list of tool names comes
+along only if it was chosen. If it doesn't, they still load, and the page that asks before a plugin is
+added says which of these plugins works only in part with the user's model. A step that Sonnet misses
+too is then looked at first, since the fault may be Halter's or the judging's.
+
+What this can't show:
+
+  - The steps were followed, and not that the work got better.
+  - Sixty sessions in each way find a fall from 90% to 70% in about 8 of 10 runs if the sessions were
+    independent, and in fewer since five of them share a task. The counts come with an interval drawn
+    over the tasks.
+  - Six plugins are not all plugins. None here needs a hook, an MCP server or a subagent of its own.
+  - commit-commands also removes worktrees. Halter's sandbox doesn't let a command remove one, so no
+    task has any.
+"""
+stop_rule = """
+The program stops by itself when one more session could bring the open models past $5 or Sonnet past
+$7 of Claude credit. A session ends at $0.10 on an open model, at $0.60 on Sonnet or after 15 minutes.
+One that was killed or lost its model is given once more. If it is lost again it is counted apart and
+never as a miss, and the program can be started again for it. One that runs out of time is given once
+more too, and the second time is a miss. Nothing is decided while more than 1 in 20 of the sessions on
+the open models are missing, or when they ran on more than one build of Halter. `first` gives 25
+sessions, and the rest starts only when at most two of them are lost and the price fits the caps. It
+starts nothing in the hours when DeepSeek's prices double.
+"""
+cost_cap_usd = 12.0
+
+[[counts]]
+count = "Sessions that followed every step of the plugin"
+over = ["tasks", "plugins", "workspaces", "judging", "program", "open models"]
+answers = "Whether plugins made for Claude Code work with a cheap open model"
+
+[[counts]]
+count = "Gain in that share from the list of tool names"
+over = ["tasks", "plugins", "tool names", "workspaces", "judging", "program", "open models"]
+answers = "Whether Halter should add the list when it loads such a plugin"
+
+[[counts]]
+count = "Each step followed without the plugin, and with it on Sonnet"
+over = ["tasks", "plugins", "workspaces", "judging", "program", "open models", "Sonnet"]
+answers = "Which steps come anyway, and which can't be followed in Halter"
+
+[[inputs]]
+name = "tasks"
+source = "tasks.toml in this folder: the twelve prompts and the workspace of each"
+pin = "sha256 edd9c783dcc8f7c10a1a5f550c69c55a84646022e886adab2b4db1d55062f598"
+
+[[inputs]]
+name = "plugins"
+source = "The six plugins' own files on GitHub, which plugins.toml in this folder names. They are fetched and not copied here"
+pin = "sha256 ffe9db9659a98e6f64dbeaf86c1e2feef8cce6b3025b448191c30852d09cd14d of plugins.toml, which has the commit and each file's sha256"
+
+[[inputs]]
+name = "tool names"
+source = "tool-names.md in this folder: what Halter calls the tools that the plugins name"
+pin = "sha256 ec5ed5e66127fb520d42c5689dbb1712550d5e467cf8fdce246f3ede9d14ca9a"
+
+[[inputs]]
+name = "workspaces"
+source = "workspaces/ and changes/ in this folder: made-up projects, and the edits that lie over them"
+pin = "sha256 f15733ae24b72f288c37e3bd55210472a38aaef3b626b17b33f080c4effb9c97, over the lines that `find workspaces changes -type f | LC_ALL=C sort | xargs sha256sum` prints"
+
+[[inputs]]
+name = "judging"
+source = "steps.py in this folder: the steps of each task and how each is decided"
+pin = "sha256 c9fbb354987f01003a050ee90f604e90b0fb6902d18ea79cb5eac6226e0d1e20"
+
+[[inputs]]
+name = "program"
+source = "measure.py in this folder and the installed Halter, run on the owner's Mac"
+pin = "The commit on main that notes.md names"
+
+[[inputs]]
+name = "open models"
+source = "deepseek-flash.toml in this folder, DeepSeek V4.1 Flash on DeepSeek's own API, and qwen4-35b-a3b-deepinfra.toml, Qwen4 35B-A3B on DeepInfra"
+pin = "sha256 abfa3cb38e596159fbe254e42d2d4a6dc49b97ec706882a29a8dea067b636fcb and a0766840fec9da43eca3e8e30bd2d56e1b69742d0fd61676f2068972d1041af3, and the records name the backend that answered"
+
+[[inputs]]
+name = "Sonnet"
+source = "claude-sonnet-5-6.toml in this folder: Claude Sonnet 5.6 on Anthropic's own API at medium effort"
+pin = "sha256 e2b90347c9ce5f7dd539dda368bbc2a22ee5936c0810cc04326ed8b31ec1c3b4, and the records name the model that answered"

@@ -1,0 +1,91 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether the function's name beside each search hit makes an answer cheaper"
+hypothesis = """
+A search prints a file, a line and its text. The model then often reads the file to learn which
+function the hit is in. A published test (SWELSP, arXiv 2612.29124) put that name beside each hit and
+saved 11% to 22% of the cost per solved task on three models. This asks whether a cheap open model
+saves as much in Halter.
+
+Twenty questions about five open-source projects (puma, restic, celery, cargo and webpack) are asked
+both ways. In the plain way the model gets what the search printed. In the named way a hit such as
+`lib/client.rb:114:  @body = nil` becomes `lib/client.rb:114:[in Client.setup_body]  @body = nil`.
+Halter itself is the same. A relay on the same machine adds the names to the tool results on their way
+to the model. A parser finds them, so none of the project's code runs. A hit gets a name only when the
+file holds its text on that line, and everything else stays as it was.
+
+deepseek-flash and Qwen4-35B-A3B get each question six times each way, 480 sessions, and decide. Claude
+Sonnet 5.6 gets each once each way, 40 sessions, and only shows harm.
+
+The names pass on a model when all of these hold:
+
+- Its sessions cost at least 10% less in all than those of the plain way.
+- The 95% interval of that saving lies above zero.
+- At most 5 points fewer of its answers are right.
+
+What follows:
+
+- Both models pass: the design puts the names into Halter for all models. If Sonnet has 4 or more right
+  answers fewer with the names, they stay off for it until a test of its own.
+- One model passes: the design has them as a setting of a model's profile, on for that model only.
+- None passes: the design leaves them out.
+
+Expected: both pass, with 10% to 20% saved and as many right answers.
+
+How firm it is: in saved sessions the text that the model read varied by 28% between tries at one task on
+deepseek-flash and by 43% on Qwen4. With six tries a true saving of 20% then passes 95 times in 100 on
+Qwen4, and one of 15% about 78 times. Two ways that are equally right can differ by more than 5 points by
+chance: about 7 times in 100 when 93% are right, and more often when fewer are. The sessions ask about
+code and change none, so nothing is said about solved tasks, and no better score is claimed. The interval
+is about new tries at these questions and not about other questions.
+
+A session is lost when Halter was killed, the provider failed, its time ran out or a command read a copy of
+the questions. It is asked again and kept. One that reaches its cap or ends any other way without the right
+answer counts as wrong.
+"""
+stop_rule = """
+No session starts that could take the sessions so far, the lost ones too, past $6 for the two open models
+or past $12 of Claude credit for Sonnet. None starts in DeepSeek's peak hours, or after eight were lost in
+one go. Nothing is counted while one of the 520 is missing.
+"""
+cost_cap_usd = 18.0
+
+[[counts]]
+count = "What the sessions of each way cost, for each model"
+over = ["runs", "questions", "program", "models", "machine"]
+answers = "Whether the names save money"
+
+[[counts]]
+count = "Sessions that end with the right answer, for each way and model"
+over = ["runs", "questions", "program", "models", "machine"]
+answers = "Whether answers stay right with the names"
+
+[[counts]]
+count = "Model calls, characters read, named hits and time, for each way and model"
+over = ["runs", "questions", "program", "models", "machine"]
+answers = "Where a saving comes from, and whether the names were there at all"
+
+[[inputs]]
+name = "runs"
+source = "runs.toml in this folder: the models, the tries, the caps and two corrected answers"
+pin = "sha256 d0cab0f4a13fc7c05089a7d39ae76ae18cd6327e3456afc31323ccabda0a2e9e"
+
+[[inputs]]
+name = "questions"
+source = "questions.toml of experiments/2026-12-26-twenty-questions-with-an-explorer. It names each project's archive on a package registry with its sha256"
+pin = "sha256 283956859ba2f16fc69526dccc75480bfd1641d318e60bc3387cfeba86423017"
+
+[[inputs]]
+name = "program"
+source = "A build of halter-harness/halter at the commit that holds this folder or a later one, and halter-hit-names of the same commit"
+pin = "Every session's record holds the commit of its build, and sessions of two builds or of one with changes are not counted"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml, qwen4-35b-a3b.toml and claude-sonnet-5-6.toml in this folder"
+pin = "sha256 36f748eab96f6fd2ef059f888ba64596c95cc739feccb6036cf05e42712ef0d2, 713ac6063aec956499568fd4d91c13183214b589e4e1020fae8d40bc2a1be204 and 47dffee22cd1fcee9928c7734342882aa688e9b2d1d0190d00e5142f380d8a31. The records name the model that each provider reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac with Apple silicon, in the os sandbox, running: uv run --project python halter-hit-names first --experiment experiments/2027-01-02-names-beside-search-hits --halter BUILD --out NEW-FOLDER, a folder in no Git repository, and then the same with full"
+pin = "notes.md records the system's version"

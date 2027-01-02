@@ -102,6 +102,15 @@ def test_the_model_gets_the_real_key_and_the_harness_its_reply_as_it_came(tmp_pa
     assert json.loads(log.read_text()) == {"path": "/v1/messages", "body": {"messages": []}}
 
 
+def test_the_model_gets_what_was_made_of_a_body_and_the_log_what_came(tmp_path: Path) -> None:
+    log = tmp_path / "asked.jsonl"
+    with model(STREAM) as (url, seen), ModelRelay(upstream(url), log, bytes.upper) as relay:
+        ask(relay, b'{"text": "hit"}')
+
+    assert seen[0]["body"] == '{"TEXT": "HIT"}'
+    assert json.loads(log.read_text())["body"] == {"text": "hit"}
+
+
 def test_what_every_reply_used_is_added_up(tmp_path: Path) -> None:
     with model(STREAM) as (url, _), ModelRelay(upstream(url), tmp_path / "asked.jsonl") as relay:
         assert relay.spent_usd() == 0
