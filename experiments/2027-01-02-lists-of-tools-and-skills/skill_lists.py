@@ -1,14 +1,16 @@
 """Builds the four lists of skills that the test compares, and the hint beside a request."""
 
-import math
 import random
 import re
 import tomllib
-from collections import Counter
 from pathlib import Path
+
+from word_search import best
 
 HERE = Path(__file__).parent
 SEED = 20270102
+# What $HALTER_SKILLS holds.
+SKILLS_FOLDER = "/home/user/.halter/skills"
 MOST_LIST_BYTES = 16 * 1024
 MOST_LONGER_LIST_BYTES = 40 * 1024
 MOST_HINT_CHARACTERS = 200
@@ -27,14 +29,6 @@ OPEN_STRONGER = (
     "without one. Descriptions can be cut short. The paths in a skill are relative to its folder.\n"
 )
 CLOSE = "</skills>\n\n"
-
-COMMON = set(
-    "a an the and or of to in on for with is are be it this that i my we our you your at by "
-    "from as can could would should how what when which use using used need want help me "
-    "please into not no do does have has if so its their them they will also all any each "
-    "more than then these those".split()
-)
-ENDINGS = ("ations", "ation", "ings", "ing", "ies", "ed", "es", "s")
 
 
 def read_skills():
@@ -123,36 +117,10 @@ def _cut_list(skills, most):
     return "".join(line(s["name"], shortened(s["description"], most)) for s in skills)
 
 
-def words(text):
-    """The words of `text` that tell it from others, without their endings."""
-    found = []
-    for word in re.findall(r"[a-z0-9]+", text.lower()):
-        if len(word) < 2 or word in COMMON:
-            continue
-        ending = next((e for e in ENDINGS if word.endswith(e) and len(word) - len(e) >= 3), "")
-        found.append(word[: len(word) - len(ending)])
-    return found
-
-
 def likely(text, skills, most=HINTED):
-    """The skills whose names and descriptions share most with `text`, best first (BM25)."""
-    counts = [
-        Counter(words((skill["name"].replace("-", " ") + " ") * 2 + skill["description"]))
-        for skill in skills
-    ]
-    lengths = [sum(count.values()) for count in counts]
-    average = sum(lengths) / len(lengths)
-    scores = [0.0] * len(skills)
-    for word in sorted(set(words(text))):
-        holders = [place for place, count in enumerate(counts) if word in count]
-        rarity = math.log(1 + (len(skills) - len(holders) + 0.5) / (len(holders) + 0.5))
-        for place in holders:
-            times = counts[place][word]
-            scores[place] += (
-                rarity * times * 2.2 / (times + 1.2 * (0.25 + 0.75 * lengths[place] / average))
-            )
-    best = sorted(range(len(skills)), key=lambda place: (-scores[place], skills[place]["name"]))
-    return [skills[place] for place in best[:most] if scores[place] > 0]
+    """The skills whose names and descriptions share most with `text`, best first."""
+    named = [(skill["name"], skill["description"]) for skill in skills]
+    return [skills[at] for at in best(text, named, most)]
 
 
 WAYS = ("some-in-full", "all-shortened", "longer-list", "with-hint")
@@ -183,17 +151,38 @@ def hint(way, request, size):
     )
 
 
+# These show that a file is there, and not what is in it.
+LOOKS = {"ls", "find", "tree", "stat", "file", "wc", "du", "test", "[", "echo"}
+# These only say where or for which names the next command runs.
+LEADS = {"cd", "for", "done", "then", "fi", "if"}
+
+
 def opened(command):
     """The names of the skills that a shell command reads, in the order it names them.
 
-    A name counts as a part of a path or in the list of a `for` loop, beside SKILL.md or
-    $HALTER_SKILLS. A word that is only searched for, as in `grep -ril docx $HALTER_SKILLS`, opens
-    none, also when a skill has that name.
+    A name counts as a part of a path or in the list of a `for` loop, beside SKILL.md or the folder
+    of skills. A word that is only searched for, as in `grep -ril docx $HALTER_SKILLS`, opens none,
+    also when a skill has that name. Nor does a look at which files are there.
     """
-    if "SKILL.md" not in command and "HALTER_SKILLS" not in command:
+    if not any(sign in command for sign in ("SKILL.md", "HALTER_SKILLS", SKILLS_FOLDER)):
         return []
+    parts = [part.split() for part in re.split(r"[|;&\n]+", command) if part.strip()]
+    reading = [words for words in parts if not _only_looks(words, command)]
+    if all(words[0] in LEADS for words in reading):
+        return []
+    kept = "\n".join(" ".join(words) for words in reading).replace(SKILLS_FOLDER, "$HALTER_SKILLS")
     names = {skill["name"] for skill in SKILLS}
-    parts = re.findall(r"(?<=[/{,])[A-Za-z0-9][\w-]*|[A-Za-z0-9][\w-]*(?=/)", command)
-    for listed in re.findall(r"\bfor\s+\w+\s+in\s+([^;\n]*)", command):
-        parts += listed.split()
-    return list(dict.fromkeys(part for part in parts if part in names))
+    found = re.findall(r"(?<=[/{,])[A-Za-z0-9][\w-]*|[A-Za-z0-9][\w-]*(?=/)", kept)
+    for listed in re.findall(r"\bfor\s+\w+\s+in\s+([^\n]*)", kept):
+        found += listed.split()
+    return list(dict.fromkeys(name for name in found if name in names))
+
+
+def _only_looks(words, command):
+    """Whether this part of `command` shows names of files and nothing that they hold."""
+    program = next((word for word in words if word not in {"do", "then", "!"}), "")
+    if program in {"grep", "rg"}:
+        return any(re.fullmatch(r"-\w*l\w*|--files-with-matches|--files", word) for word in words)
+    # What `find` finds can go on to a program that reads it.
+    passes_on = program == "find" and ("-exec" in words or "xargs" in command)
+    return program in LOOKS and not passes_on

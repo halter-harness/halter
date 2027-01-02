@@ -1,14 +1,15 @@
 """One session: a model gets a request and a list, and runs until its first pick."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import made_up_project
-from hosts import Call, CapReached, Chat, Lost, Messages, Refused, Reply, conversation
+from hosts import Call, Chat, Lost, Messages, NotNow, Refused, Reply, conversation
 
 MOST_CALLS = 6
 MOST_TEXT_CHARACTERS = 600
+NO_OBJECT = "The input of this call is not a JSON object, so nothing was done."
 
 type Json = dict[str, Any]
 
@@ -54,7 +55,7 @@ class Start:
     invented: list[str] = field(default_factory=list)
 
 
-def own_tool(call: Call, files: Mapping[str, str | None], skills: Sequence[str] = ()) -> str | None:
+def own_tool(call: Call, files: Mapping[str, str | None], skills: Mapping[str, str]) -> str | None:
     """What one of Halter's own two tools gives, or None when the call is for another."""
     given = call.input or {}
     if call.name == "shell":
@@ -76,7 +77,7 @@ def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> J
       refused   the host refused the request, as with a list that is too long for it
       lost      no usable reply came
 
-    None means that the cap stopped it. What it had cost by then is in the purse.
+    None means that its next call could not be made. What it had cost by then is in the purse.
     """
     talk = conversation(model, start.system, start.tools, start.text)
     steps: list[Json] = []
@@ -86,7 +87,7 @@ def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> J
     while len(steps) < MOST_CALLS:
         try:
             reply = ask(talk)
-        except CapReached:
+        except NotNow:
             return None
         except Refused as error:
             return record | {"outcome": "refused", "problem": str(error), "status": error.status}
@@ -103,7 +104,7 @@ def run(start: Start, model: Json, ask: Callable[[Chat | Messages], Reply]) -> J
         results: dict[str, str] = {}
         picks: list[Pick] = []
         for call in reply.calls:
-            seen = start.watch(call)
+            seen = NO_OBJECT if call.input is None else start.watch(call)
             if isinstance(seen, Pick):
                 picks.append(seen)
             else:

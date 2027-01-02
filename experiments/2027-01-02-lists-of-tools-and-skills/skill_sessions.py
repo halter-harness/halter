@@ -15,7 +15,7 @@ from tool_sessions import MORE_TOOLS
 HERE = Path(__file__).resolve().parent
 PART = "skills"
 OPEN_MODELS = ("qwen", "deepseek")
-TODAY = "some-in-full"
+IN_FULL = "some-in-full"
 BETTER_BY_POINTS = 5
 # A list of 300 skills that is named after it, beside the list of about 1,000 tools.
 WITH_TOOLS = "with-tools-"
@@ -42,12 +42,12 @@ class SkillPart:
         ]
 
     def frontier(self, chosen: str) -> list[Session]:
-        """Sonnet with today's list and the chosen one, once."""
+        """Sonnet with `some-in-full` and the chosen list, once."""
         return [
             self._session("sonnet", f"{way}-300", request, 1)
             for request, it in self.requests.items()
             if it["frontier"]
-            for way in (TODAY, chosen)
+            for way in (IN_FULL, chosen)
         ]
 
     def fewer(self, chosen: str, size: int) -> list[Session]:
@@ -87,7 +87,7 @@ class SkillPart:
 
     def _session(self, model: str, way: str, request: str, attempt: int) -> Session:
         # Only these lists are the same for every request.
-        shared = TODAY not in way and not way.endswith(("-20", "-100"))
+        shared = IN_FULL not in way and not way.endswith(("-20", "-100"))
         return Session(
             PART, model, way, request, attempt, f"{model}/{way}/{'' if shared else request}"
         )
@@ -103,28 +103,29 @@ class SkillPart:
         if beside:
             system += MORE_TOOLS + "\n" + list_text("lines", self.catalogue.about_1000())
             tools = [*tools, *FIND_AND_CALL]
-        names = [skill["name"] for skill in skill_lists.installed(request, int(size))]
+        installed = skill_lists.installed(request, int(size))
+        skills = {skill["name"]: skill["description"] for skill in installed}
         files = {path.removeprefix("/work/"): None for path in request.get("files", [])}
         return Start(
             f"{system}\n{skill_lists.block(way, int(size), request)}",
             tools,
             request["text"] + skill_lists.hint(way, request, int(size)),
-            lambda call: watch(call, files, names),
+            lambda call: watch(call, files, skills),
             request.get("accepted", []),
         )
 
 
-def watch(call: Call, files: dict[str, str | None], names: list[str]) -> Pick | str:
+def watch(call: Call, files: dict[str, str | None], skills: dict[str, str]) -> Pick | str:
     """The skills that `call` opens, or what the call gives when it opens none."""
     if call.name == "shell":
         opened = [
             name
             for name in skill_lists.opened(str((call.input or {}).get("command", "")))
-            if name in names
+            if name in skills
         ]
         if opened:
             return Pick(tuple(opened))
-    own = own_tool(call, files, names)
+    own = own_tool(call, files, skills)
     if own is not None:
         return own
     # An MCP tool is never the answer to these requests, and a session goes on after one.
@@ -139,7 +140,11 @@ def searched(line: Json) -> bool:
         for call in step["calls"]
         if call["name"] == "shell"
     ]
-    return line["pick"] is None and any("HALTER_SKILLS" in command for command in commands)
+    return line["pick"] is None and any(
+        sign in command
+        for command in commands
+        for sign in ("HALTER_SKILLS", skill_lists.SKILLS_FOLDER)
+    )
 
 
 def chosen_way(lines: list[Json]) -> str:
@@ -173,13 +178,13 @@ def verdict(table: Json, chosen: str) -> Json:
     result = {}
     for model in OPEN_MODELS:
         ways, gaps = table[model]["ways"], table[model]["gaps"]
-        today = gaps.get(f"{chosen}-300 minus {TODAY}-300")
+        in_full = gaps.get(f"{chosen}-300 minus {IN_FULL}-300")
         few = gaps.get(f"{chosen}-300 minus {chosen}-20")
         unneeded = ways.get(f"{chosen}-300", {}).get("unneeded_pick_percent")
         result[model] = {
-            "better_than_today": None
-            if today is None
-            else today["points"] >= 10 and today["low_95"] > 0,
+            "better_than_in_full": None
+            if in_full is None
+            else in_full["points"] >= 10 and in_full["low_95"] > 0,
             "holds_at_300": None if few is None else few["low"] > -10,
             "rarely_unneeded": None if unneeded is None else unneeded <= 5,
         }

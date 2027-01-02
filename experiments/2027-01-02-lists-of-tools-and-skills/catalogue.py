@@ -3,28 +3,20 @@
 import difflib
 import hashlib
 import json
-import math
 import re
 import tomllib
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from word_search import best
+
 HERE = Path(__file__).resolve().parent
 SHA256 = "78fd367510e0e41c7cefb47c8c1d1c79a4684b50d36559a6c5c35cae25aac231"
 MOST_LINE_CHARACTERS = 120
 MOST_FOUND = 5
-
-# Words that say nothing about what a tool does.
-PASSED_OVER = frozenset(
-    "a an the and or of to in on for with is are be it this that i my we our you your at by from "
-    "as can could would should how what when which use using used need want help me please into "
-    "not no do does have has if so its their them they will also all any each more than then "
-    "these those should".split()
-)
-ENDINGS = ("ations", "ation", "ings", "ing", "ies", "ed", "es", "s")
+ALTERNATIVES = ("anyOf", "oneOf", "allOf")
 
 
 @dataclass(frozen=True)
@@ -45,12 +37,12 @@ class Tool:
 
     @property
     def definition(self) -> dict[str, Any]:
-        """What a host gets when the tool is loaded in full."""
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.input_schema,
-        }
+        """What a host gets when the tool is loaded in full.
+
+        Anthropic's API refuses a schema with alternatives at its top, so no model gets those.
+        """
+        schema = {name: it for name, it in self.input_schema.items() if name not in ALTERNATIVES}
+        return {"name": self.name, "description": self.description, "input_schema": schema}
 
 
 @dataclass(frozen=True)
@@ -164,45 +156,10 @@ FIND_AND_CALL = [
 ]
 
 
-def words_of(text: str) -> list[str]:
-    """The words of `text` that say something, in lower case and without their endings."""
-    apart = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
-    words = re.findall(r"[a-z0-9]+", apart.lower())
-    return [_stem(word) for word in words if word not in PASSED_OVER and len(word) > 1]
-
-
-def _stem(word: str) -> str:
-    for ending in ENDINGS:
-        if word.endswith(ending) and len(word) - len(ending) >= 3:
-            word = word[: -len(ending)]
-            break
-    # So that `issue` and `issues` are one word, and `delete` and `deleting` too.
-    return word[:-1] if word.endswith("e") and len(word) > 3 else word
-
-
 def best_five(tools: Sequence[Tool], query: str) -> list[Tool]:
-    """The tools whose names and descriptions fit the words of `query` best (BM25).
-
-    The words of a name count twice. A tool that shares no word with the query is never found.
-    """
-    texts = [
-        Counter(words_of(tool.name.split("__", 1)[1]) * 2 + words_of(tool.description))
-        for tool in tools
-    ]
-    lengths = [sum(text.values()) for text in texts]
-    average = sum(lengths) / len(lengths)
-    scores = [0.0] * len(tools)
-    # Sorted, so that equal scores add up the same way in every run.
-    for word in sorted(set(words_of(query))):
-        holding = [at for at, text in enumerate(texts) if word in text]
-        rarity = math.log(1 + (len(texts) - len(holding) + 0.5) / (len(holding) + 0.5))
-        for at in holding:
-            count = texts[at][word]
-            scores[at] += (
-                rarity * count * 2.2 / (count + 1.2 * (0.25 + 0.75 * lengths[at] / average))
-            )
-    best = sorted(range(len(tools)), key=lambda at: -scores[at])[:MOST_FOUND]
-    return [tools[at] for at in best if scores[at] > 0]
+    """The tools whose names and descriptions fit the words of `query` best."""
+    named = [(tool.name.split("__", 1)[1], tool.description) for tool in tools]
+    return [tools[at] for at in best(query, named, MOST_FOUND)]
 
 
 def find(tools: Sequence[Tool], query: str) -> str:

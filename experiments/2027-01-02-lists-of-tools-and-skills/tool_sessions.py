@@ -2,7 +2,7 @@
 
 import json
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,10 +61,17 @@ class ToolPart:
         ]
 
     def first(self, chosen: str) -> list[Session]:
-        """One request of each kind in every way that the full run has."""
+        """One request of each kind in every way that the full run has, and one of each group with
+        its own tools in full, since a host can refuse the definition of a single tool."""
         asked = ("one-1", "several-1", "none-1")
+        groups = {it["group"]: name for name, it in reversed(self.requests.items())}
         every = [*self.compared(), *self.beside_skills(chosen)]
-        return [it for it in every if it.request in asked and it.attempt == 1]
+        return [
+            it
+            for it in every
+            if it.attempt == 1
+            and (it.request in asked or (it.way == "full-20" and it.request in groups.values()))
+        ]
 
     def _session(self, model: str, way: str, request: str, attempt: int) -> Session:
         group = self.requests[request]["group"] if way == "full-20" else ""
@@ -86,14 +93,14 @@ class ToolPart:
         else:
             offered = FIND_AND_CALL
             system += "\n" + list_text(way, tools)
-        text, skills = request["text"], []
+        text, skills = request["text"], {}
         if beside:
             # Each request keeps its own draw where a list of skills has one.
             asked = {"id": request["id"], "text": text}
             chosen = session.way.removeprefix(WITH_SKILLS)
             system += "\n" + skill_lists.block(chosen, 300, asked)
             text += skill_lists.hint(chosen, asked, 300)
-            skills = [skill["name"] for skill in skill_lists.SKILLS]
+            skills = {skill["name"]: skill["description"] for skill in skill_lists.SKILLS}
         invented: list[str] = []
         return Start(
             system,
@@ -106,7 +113,11 @@ class ToolPart:
 
 
 def watch(
-    call: Call, tools: Sequence[Tool], listed: bool, invented: list[str], skills: Sequence[str] = ()
+    call: Call,
+    tools: Sequence[Tool],
+    listed: bool,
+    invented: list[str],
+    skills: Mapping[str, str],
 ) -> Pick | str:
     """The MCP tool that `call` runs, or what the call gives when it runs none.
 
@@ -122,6 +133,8 @@ def watch(
     if listed and name == "call_tool":
         name = str((given or {}).get("name", ""))
         given = (given or {}).get("input")
+        if not name:
+            return "call_tool needs the name of a tool."
     for tool in tools:
         if tool.name == name:
             held = given if isinstance(given, dict) else {}

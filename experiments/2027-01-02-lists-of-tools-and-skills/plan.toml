@@ -3,7 +3,7 @@ kind = "measurement"
 title = "How models pick from long lists of tools and of skills"
 hypothesis = """
 A session of Halter takes at most 20 tools from MCP servers, each with its whole definition, and lists
-at most 16 KiB of skills. This asks how a longer list has to look so that a model still picks the right
+at most 20 skills and 8 KiB of their descriptions. Those after them it leaves out. This asks how a longer list has to look so that a model still picks the right
 tool or skill, for a small open model (Qwen4 35B-A3B), a strong one (deepseek-flash) and a frontier one
 (claude-sonnet-5-6).
 
@@ -11,7 +11,7 @@ Halter itself doesn't run. A program sends Halter's own system prompt and tools,
 a list in the system prompt. The shell is a stand-in that shows a few made-up files and says "command not
 found" to programs that could reach a service. Nothing a model writes is run. A session ends at the first
 reply that picks something, or after six replies. Calling a tool of an MCP server is a pick, and so is a
-command that reads a skill's SKILL.md. When one reply makes several picks, one right pick is enough, since
+command that reads a skill's SKILL.md. A look at which files a skill has is none. When one reply makes several picks, one right pick is enough, since
 the calls of a reply are made at once.
 
 TOOLS
@@ -28,7 +28,8 @@ is about one of ten sets of 19 to 26 tools, which together make 217. The lists:
   names-1000    each of the 1,012 by name only, about 8K tokens
   servers-1000  only the 58 servers and how many tools each has, about 0.3K tokens
 
-With the last four the model gets two tools. `find_tools` takes exact names, a server's name or a few
+Conditions between inputs at the top of a definition are left out, since Anthropic's API refuses them. With
+the last four lists the model gets two tools. `find_tools` takes exact names, a server's name or a few
 words, and gives the definitions of at most five tools, or all names of the server. `call_tool` runs one.
 
 Both open models get every list twice, and Sonnet full-20, lines-1000 and servers-1000 once. The expected
@@ -60,13 +61,14 @@ SKILLS
 120 requests. 60 are tasks of SkillsBench word for word, 36 are made up in everyday words, and 24 need no
 skill, of which 12 name the subject of one. The skills are 300 real ones. The lists:
 
-  some-in-full   today's words above the list. Whole descriptions until 16 KiB are used up, and only the
+  some-in-full   the words that Halter has above its list today. Whole descriptions until 16 KiB are used up, and only the
                  names of the rest
   all-shortened  stronger words above the list. Every description cut to the same length, 16 KiB
   longer-list    the same with 40 KiB
   with-hint      as all-shortened, and after the request the five skills that share most words with it
 
-Each request meets its accepted skills in every size. In this order:
+some-in-full is what all others are measured against. Halter as it is would not name most of 300 skills at
+all. Each request meets its accepted skills in every size. In this order:
 
   1. Both open models, every list, 300 skills, all 120 requests, twice
   2. Sonnet, some-in-full and the chosen list, 300 skills, the 80 requests marked `frontier`, once
@@ -120,7 +122,7 @@ things against some-in-full, the words and the cut, so this can't say which of t
 the list of skills in front of the first prompt and not in the system prompt.
 """
 stop_rule = """
-`measure.py first` runs three requests in every way. `measure.py full` starts only when no host refused
+`measure.py first` runs three requests in every way, and one for each of the ten sets of tools in full. `measure.py full` starts only when no host refused
 or lost one of them, each model picked something, and the expected cost stays below the caps: $13 for
 tools and $8 for skills. Only the list of 100 skills and both lists together may be missing for that.
 Each call is counted at its highest price before it is made, so the caps can't be passed. A step that
@@ -167,8 +169,8 @@ pin = "sha256: skill-requests.toml e79de74e7f065aa18ab21beedb5196ab1f71aebf029bc
 
 [[inputs]]
 name = "skills"
-source = "skills.toml in this folder, 300 real skills by name and description, and skill_lists.py, which makes the lists. NOTICE.md names their owners"
-pin = "sha256: skills.toml 144439135f55dd03ee6357d2b75dedaa06030f530f72ada0b1f9eb2c7b21b5c4, skill_lists.py c21785fedfc51e901f826c92786a1f92abd4dfb55a4f28c69b811b809d512cd8"
+source = "skills.toml in this folder, 300 real skills by name and description, skill_lists.py, which makes the lists, and word_search.py, which picks the hint. NOTICE.md names their owners"
+pin = "sha256: skills.toml 144439135f55dd03ee6357d2b75dedaa06030f530f72ada0b1f9eb2c7b21b5c4, skill_lists.py f94957ebb72add8233723ab699083eb69fd56074e5c63e33db87c921c7818273, word_search.py bebf7dc893c9bea90f5bfb46ef5fbdea52d7c46f36aab26700d3a68265875639"
 
 [[inputs]]
 name = "halter"

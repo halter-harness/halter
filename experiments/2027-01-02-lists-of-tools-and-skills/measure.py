@@ -6,7 +6,7 @@ the environment:
     uv run --project python --with pyarrow==27.0.0 python \\
         experiments/2027-01-02-lists-of-tools-and-skills/measure.py first RESULTS
 
-`first` runs three requests in every way, for about a dollar or less. It says whether the full run
+`first` runs a few requests in every way, for about a dollar or less. It says whether the full run
 can start and what that will cost. `full` in its place does the same when nothing has run yet, then
 runs everything, and goes on where it stopped when it is started again. RESULTS is a folder that
 gets every answer, the costs, results.json and results-lists-of-tools-and-skills.tar.gz.
@@ -27,7 +27,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import mean
 from typing import Any
@@ -37,7 +37,7 @@ import skill_sessions
 import tool_sessions
 from catalogue import Catalogue, read_catalogue
 from counts import table
-from hosts import Purse, ask, trusting_certifi
+from hosts import Chat, Messages, NotNow, Purse, Reply, ask, trusting_certifi
 from json_lines import whole_lines
 from sessions import Session, run
 from skill_sessions import SkillPart
@@ -52,6 +52,8 @@ CAPS_USD = {"tools": 13.0, "skills": 8.0}
 AT_ONCE = 16
 # The last steps of the full run, which it can go without: the list of 100 skills, and both lists.
 OPTIONAL_STEPS = (5, 6, 7)
+# With every try running into its time limit and every wait between them it is 21 minutes.
+LONGEST_CALL = timedelta(minutes=30)
 # A wrong key or an empty account refuses every call, so nothing more is asked.
 NO_ACCESS = (401, 402, 403)
 NAME = "results-lists-of-tools-and-skills"
@@ -62,6 +64,11 @@ type Json = dict[str, Any]
 def is_peak(now: datetime) -> bool:
     """Whether DeepSeek charges its peak prices at `now`, a time in UTC."""
     return now.weekday() < 5 and (1 <= now.hour < 4 or 6 <= now.hour < 10)
+
+
+def near_peak(now: datetime) -> bool:
+    """Whether a call that starts at `now` could run while DeepSeek charges its peak prices."""
+    return is_peak(now) or is_peak(now + LONGEST_CALL)
 
 
 @dataclass
@@ -146,19 +153,21 @@ class Run:
     def _one(self, session: Session) -> None:
         if self.stopped or session.part in self.at_cap:
             return
-        if is_peak(self.now()):
-            self.stopped = "DeepSeek's peak prices have started."
-            return
         model = self.models[session.model]
         purse = self.purses[session.part]
         part = self.parts[session.part]
         request = part.requests[session.request]
         extra = {} if self.wait is None else {"wait": self.wait}
-        record = run(
-            part.start(session),
-            model,
-            lambda talk: ask(talk, self.keys[model["key_name"]], purse, **extra),
-        )
+
+        def asking(talk: Chat | Messages) -> Reply:
+            if near_peak(self.now()):
+                self.stopped = "DeepSeek's peak prices start soon or are on."
+                raise NotNow
+            return ask(talk, self.keys[model["key_name"]], purse, **extra)
+
+        record = run(part.start(session), model, asking)
+        if record is None and self.stopped:
+            return
         if record is None:
             self.at_cap.add(session.part)
             return
@@ -202,7 +211,7 @@ def results(it: Run) -> Json:
     skills = table(
         it.of("skills"),
         [
-            *((f"{way}-300", f"{skill_sessions.TODAY}-300") for way in skill_lists.WAYS[1:]),
+            *((f"{way}-300", f"{skill_sessions.IN_FULL}-300") for way in skill_lists.WAYS[1:]),
             (f"{chosen}-300", f"{chosen}-20"),
             (f"{chosen}-300", f"{chosen}-100"),
             (skill_sessions.WITH_TOOLS + chosen, f"{chosen}-300"),
@@ -267,14 +276,14 @@ def expected_usd(it: Run, sessions: list[Session]) -> dict[str, float]:
 
 
 def first_sessions(it: Run) -> list[Session]:
-    """Three requests in every way."""
+    """A few requests in every way."""
     tools, skills = it.parts["tools"], it.parts["skills"]
     assert isinstance(tools, ToolPart) and isinstance(skills, SkillPart)
     return [*tools.first("all-shortened"), *skills.first("all-shortened")]
 
 
 def first(it: Run) -> int:
-    """Runs three requests in every way, and says whether the full run can start."""
+    """Runs a few requests in every way, and says whether the full run can start."""
     it.go(first_sessions(it))
     problems = [it.stopped] if it.stopped else []
     for line in it.lines.values():
@@ -369,8 +378,8 @@ def main() -> int:
 
     models = tomllib.loads((HERE / "models.toml").read_text())
     keys = keys_in(os.environ, models)
-    if is_peak(datetime.now(UTC)):
-        sys.exit("DeepSeek's peak prices are on. Nothing was asked.")
+    if near_peak(datetime.now(UTC)):
+        sys.exit("DeepSeek's peak prices start soon or are on. Nothing was asked.")
     catalogue = catalogue_in(options.results)
     it = Run(
         options.results,

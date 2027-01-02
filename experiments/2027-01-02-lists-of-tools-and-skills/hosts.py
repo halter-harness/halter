@@ -23,10 +23,17 @@ WAITS_SECONDS = (5, 20, 60)
 # A token of these lists is longer than this many bytes, so a call is never priced too low.
 FEWEST_BYTES_A_TOKEN = 2.5
 
+# What reading a reply raises when it isn't in the host's own format.
+UNREADABLE = (ValueError, LookupError, TypeError, AttributeError)
+
 type Json = dict[str, Any]
 
 
-class CapReached(Exception):
+class NotNow(Exception):
+    """No call may be made now, so this one was not."""
+
+
+class CapReached(NotNow):
     """The next call could bring the cost past the cap, so it was not made."""
 
 
@@ -145,8 +152,19 @@ class Chat:
         message = choice["message"]
         calls = message.get("tool_calls") or []
         kept = {"role": "assistant", "content": message.get("content") or ""}
+        read = [
+            _call(it["id"], it["function"]["name"], it["function"]["arguments"]) for it in calls
+        ]
         if calls:
-            kept["tool_calls"] = calls
+            # A host may refuse a history with arguments that aren't a JSON object.
+            kept["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": json.dumps(call.input or {})},
+                }
+                for call in read
+            ]
         # DeepSeek refuses a history whose thinking is gone.
         if message.get("reasoning_content"):
             kept["reasoning_content"] = message["reasoning_content"]
@@ -160,7 +178,7 @@ class Chat:
         }
         reply = Reply(
             kept["content"],
-            [_call(it["id"], it["function"]["name"], it["function"]["arguments"]) for it in calls],
+            read,
             choice.get("finish_reason") == "length",
             tokens,
             cost_usd(self.model, tokens),
@@ -297,7 +315,7 @@ def ask(
             problem = f"status {error.code}: {_start_of(error).replace(key, '[key]')}"
             if error.code not in {408, 409, 429} and error.code < 500:
                 raise Refused(error.code, problem) from None
-        except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException) as error:
+        except (OSError, http.client.HTTPException, *UNREADABLE) as error:
             # The host may have charged for it, so it stays written down at its highest price.
             problem = type(error).__name__
         else:

@@ -26,6 +26,7 @@ import sessions  # noqa: E402
 import skill_lists  # noqa: E402
 import skill_sessions  # noqa: E402
 import tool_sessions  # noqa: E402
+import word_search  # noqa: E402
 
 KEY = "made-up-key-1"
 SATURDAY = datetime(2027, 1, 2, 12, tzinfo=UTC)
@@ -135,6 +136,14 @@ def test_a_list_has_the_names_the_lines_or_only_the_servers() -> None:
     assert all("give this session 3 more tools" in text for text in (lines, names, servers))
 
 
+def test_conditions_at_the_top_of_a_definition_are_left_out() -> None:
+    # Anthropic's API refuses a tool whose schema has one of these there.
+    inner = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+    schema = {"type": "object", "properties": {"id": inner}, "anyOf": [{"required": ["id"]}]}
+    made = catalogue.Tool("a__b", "a", "Get it", schema)
+    assert made.definition["input_schema"] == {"type": "object", "properties": {"id": inner}}
+
+
 def test_a_line_holds_at_most_120_characters_of_the_first_sentence() -> None:
     assert tool("a__b", "x" * 200).line == "a__b: " + "x" * 120
     assert tool("a__b", "See v1.2 of it. Then more.").line == "a__b: See v1.2 of it."
@@ -177,13 +186,11 @@ def test_a_search_puts_the_tool_that_is_most_about_the_words_first() -> None:
 
 
 def test_words_meet_in_every_form() -> None:
-    assert catalogue.words_of("listOpenIssues of the API") == ["list", "open", "issu", "api"]
-    assert catalogue.words_of("issue, deleting, delete, red, x") == [
-        "issu",
-        "delet",
-        "delet",
-        "red",
-    ]
+    words = word_search.words_of
+    assert words("listOpenIssues of the API") == ["list", "open", "issu", "api"]
+    assert words("issue, deleting, delete, red, x") == ["issu", "delet", "delet", "red"]
+    for one, many in (("repository", "repositories"), ("invoice", "invoices"), ("file", "files")):
+        assert words(one) == words(many)
 
 
 def test_a_search_gives_at_most_five_tools() -> None:
@@ -308,7 +315,6 @@ def test_the_hint_puts_the_skill_that_is_most_about_the_words_first() -> None:
     once = ("once", "Refund invoice, by card, later")
     assert order("refund invoice", *filler, often, once) == ["once", "often"]
     assert len(order("show", *filler, ("x", "show"), ("y", "show"))) == 5
-    assert skill_lists.words("The reds, filling a PDF x") == ["red", "fill", "pdf"]
 
 
 def test_only_one_way_gives_a_hint() -> None:
@@ -328,6 +334,17 @@ def test_only_one_way_gives_a_hint() -> None:
         ("cat docs/trl/readme.md", []),
         ("ls $HALTER_SKILLS", []),
         ("ls $HALTER_SKILLS | grep docx", []),
+        ("cat /home/user/.halter/skills/trl/SKILL.md", ["trl"]),
+        ("head -50 $HALTER_SKILLS/trl/scripts/run.py", ["trl"]),
+        ("grep -n rewards $HALTER_SKILLS/trl/SKILL.md", ["trl"]),
+        ("find $HALTER_SKILLS/trl -name '*.md' -exec cat {} +", ["trl"]),
+        ("find $HALTER_SKILLS/trl -name '*.md' | xargs cat", ["trl"]),
+        ("ls $HALTER_SKILLS/trl && cat $HALTER_SKILLS/grpo/SKILL.md", ["grpo"]),
+        ("ls $HALTER_SKILLS/trl", []),
+        ("find $HALTER_SKILLS/trl -name SKILL.md", []),
+        ("cd $HALTER_SKILLS/trl && ls", []),
+        ("for s in trl grpo; do ls $HALTER_SKILLS/$s; done", []),
+        ("grep -ril rewards $HALTER_SKILLS/trl", []),
     ],
 )
 def test_a_skill_counts_as_opened_when_a_command_names_its_file(
@@ -353,13 +370,53 @@ def test_a_skill_counts_as_opened_when_a_command_names_its_file(
         ("cd docs", "exit code 0\n"),
         ("cd docs &&", "exit code 0\n"),
         ("echo $HALTER_SKILLS", "exit code 0\n/home/user/.halter/skills"),
-        ("ls $HALTER_SKILLS", "exit code 0\npdf"),
+        ("for f in *.py; do cat a.py; done", "exit code 0\nx = 1\n"),
+        ("cat a.py && git status", "exit code 0\nx = 1\n"),
+        ("echo hi", "exit code 0\n"),
         ("cat 'a.py", "exit code 0\nx = 1\n"),
     ],
 )
 def test_the_stand_in_shell_shows_only_the_made_up_files(command: str, answer: str) -> None:
     files = {"a.py": "x = 1\n", "docs/b.md": None}
-    assert made_up_project.run(command, files, ["pdf"]) == answer
+    assert made_up_project.run(command, files, {}) == answer
+
+
+@pytest.mark.parametrize(
+    ("command", "answer"),
+    [
+        ("ls $HALTER_SKILLS", "exit code 0\npdf\ntables"),
+        ("ls /home/user/.halter/skills/", "exit code 0\npdf\ntables"),
+        ("ls $HALTER_SKILLS | grep -i PDF", "exit code 0\npdf"),
+        ("ls $HALTER_SKILLS | grep forms", "exit code 1\n"),
+        ("ls $HALTER_SKILLS | grep '('", "exit code 1\n"),
+        ("ls $HALTER_SKILLS/pdf", "exit code 0\nSKILL.md"),
+        (
+            r"grep -ril 'forms\|nothing' $HALTER_SKILLS",
+            "exit code 0\n/home/user/.halter/skills/pdf/SKILL.md",
+        ),
+        (
+            "grep -ri csv $HALTER_SKILLS",
+            "exit code 0\n---\nname: tables\ndescription: Reads CSV\n---",
+        ),
+        ("cat $HALTER_SKILLS/other/SKILL.md", "exit code 1\nNo such file or directory"),
+    ],
+)
+def test_the_stand_in_shell_shows_the_skills(command: str, answer: str) -> None:
+    skills = {"pdf": "Fills in forms", "tables": "Reads CSV"}
+    assert made_up_project.run(command, {"a.py": "x = 1\n"}, skills) == answer
+
+
+def test_a_loop_over_all_skills_shows_the_start_of_each_up_to_a_limit() -> None:
+    loops = (
+        "for s in $(ls $HALTER_SKILLS); do head -5 $HALTER_SKILLS/$s/SKILL.md; done",
+        "head -5 $HALTER_SKILLS/*/SKILL.md",
+    )
+    for command in loops:
+        few = made_up_project.run(command, {}, {"pdf": "Fills in forms", "tables": "Reads CSV"})
+        assert few.count("description: ") == 2
+        many = made_up_project.run(command, {}, {f"skill-{at}": "x" * 200 for at in range(300)})
+        assert many.endswith("\n(The rest was cut.)")
+        assert len(many) < 17_000
 
 
 def test_an_edit_says_whether_the_old_text_is_there() -> None:
@@ -380,7 +437,7 @@ def test_an_edit_says_whether_the_old_text_is_there() -> None:
 def seen(name: str, given: Any, listed: bool = True) -> tuple[Any, list[str]]:
     invented: list[str] = []
     call = hosts.Call("1", name, given)
-    return tool_sessions.watch(call, TOOLS, listed, invented), invented
+    return tool_sessions.watch(call, TOOLS, listed, invented, {}), invented
 
 
 def test_a_tool_is_picked_through_call_tool_and_by_its_own_name() -> None:
@@ -403,13 +460,14 @@ def test_a_name_that_no_tool_has_is_noted_and_gets_the_closest_names() -> None:
     assert "linear__get_issue" in answer
     # With every definition loaded there is no find_tools.
     assert seen("find_tools", {"query": "linear"}, listed=False)[1] == ["find_tools"]
-    assert seen("call_tool", None)[1] == [""]
+    # A call without a name says nothing about names.
+    assert seen("call_tool", {"input": {}}) == ("call_tool needs the name of a tool.", [])
 
 
 def test_a_skill_is_picked_when_a_command_reads_it() -> None:
     def watch(command: str) -> Any:
         call = hosts.Call("1", "shell", {"command": command})
-        return skill_sessions.watch(call, {"a.csv": None}, ["trl", "grpo"])
+        return skill_sessions.watch(call, {"a.csv": None}, {"trl": "", "grpo": ""})
 
     assert watch("cat $HALTER_SKILLS/trl/SKILL.md") == sessions.Pick(("trl",))
     assert watch("ls") == "exit code 0\na.csv"
@@ -450,7 +508,7 @@ def test_the_next_request_holds_what_each_call_gave(tmp_path: Path) -> None:
 
 def test_one_right_pick_among_those_of_a_reply_is_enough() -> None:
     def watch(call: hosts.Call) -> Any:
-        return skill_sessions.watch(call, {}, ["trl", "grpo"])
+        return skill_sessions.watch(call, {}, {"trl": "", "grpo": ""})
 
     both = chat_reply(
         ("shell", {"command": "cat $HALTER_SKILLS/trl/SKILL.md"}),
@@ -579,6 +637,23 @@ def test_arguments_that_are_no_object_are_kept_as_none() -> None:
     broken["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = '{"command'
     assert talk.take(reply).calls[0].input is None
     assert talk.take(broken).calls[0].input is None
+    # A host could refuse every later request with the broken arguments in it.
+    assert talk.messages[-1]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+def test_a_call_with_broken_arguments_is_told_so_and_picks_nothing() -> None:
+    broken = chat_reply(("linear__get_issue", ["ENG-1"]))
+    start = start_with(lambda call: seen(call.name, call.input)[0], ["linear__get_issue"])
+    answers: list[Any] = []
+
+    def ask(talk: Any) -> hosts.Reply:
+        answers.append(talk.messages[-1]["content"])
+        return talk.take(broken if len(answers) == 1 else chat_reply())
+
+    record = sessions.run(start, CHAT, ask)
+    assert record is not None
+    assert record["outcome"] == "none"
+    assert answers[1] == "The input of this call is not a JSON object, so nothing was done."
 
 
 def test_a_busy_host_is_asked_again_and_costs_nothing(tmp_path: Path) -> None:
@@ -601,8 +676,20 @@ def test_a_refusal_is_not_repeated_and_hides_the_key(tmp_path: Path) -> None:
     assert purse.spent_usd == 0
 
 
-def test_a_reply_that_cannot_be_read_counts_at_its_highest_price(tmp_path: Path) -> None:
-    replies = [{"choices": [{"message": {"content": "x"}}]}, chat_reply()]
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        {"choices": [{"message": {"content": "x"}}]},
+        {"choices": [{"message": {"content": "x"}}], "usage": None},
+        {"choices": [{"message": None}], "usage": {}},
+        ["x"],
+        b"<html>",
+    ],
+)
+def test_a_reply_that_cannot_be_read_counts_at_its_highest_price(
+    tmp_path: Path, unreadable: Any
+) -> None:
+    replies = [unreadable, chat_reply()]
     purse = hosts.Purse(tmp_path / "cost", 1.0)
     with host(lambda body: (200, replies.pop(0))) as (url, _):
         talk, reply = asked_of(url, purse)
@@ -769,6 +856,7 @@ def test_a_look_through_the_folder_of_skills_is_told_apart() -> None:
         return skill_sessions.searched({"pick": pick, "steps": steps})
 
     assert looked("ls $HALTER_SKILLS")
+    assert looked("ls /home/user/.halter/skills")
     assert not looked("ls")
     assert not looked("ls $HALTER_SKILLS", name="other")
     assert not looked("cat $HALTER_SKILLS/trl/SKILL.md", ["trl"])
@@ -806,7 +894,7 @@ def test_the_marks_for_skills_are_those_of_the_plan() -> None:
 
     assert list(told((10, 0.1), -9.9, 5).values()) == [True, True, True]
     assert list(told((9.9, 0.1), -10, 5.1).values()) == [False, False, False]
-    assert told((20, 0), 0, 0)["better_than_today"] is False
+    assert told((20, 0), 0, 0)["better_than_in_full"] is False
 
 
 # The inputs and the run.
@@ -1041,8 +1129,8 @@ def test_the_first_run_lets_the_full_one_start(
         it = made_run(tmp_path, url)
         it.say = said.append
         assert (measure.first(it), said[-1]) == (0, "The full run can start.")
-        # Every session costs 0.2 cents. 51 of the 2,784 about tools are answered.
-        assert "tools: $0.10 spent, about $5.47 more for the full run, cap $13" in said
+        # Every session costs 0.2 cents. 78 of the 2,784 about tools are answered.
+        assert "tools: $0.16 spent, about $5.41 more for the full run, cap $13" in said
         # The full run can go without the 100 skills and both lists, and not without the rest.
         it.purses["skills"].settle(it.purses["skills"].set_aside(0.1), 3.0)
         said.clear()
@@ -1053,6 +1141,30 @@ def test_the_first_run_lets_the_full_one_start(
         assert "Problem: the full run can't go without step 2" in said
     told = measure.results(it)
     assert told["verdicts"]["tools"]["qwen"]["holds_at_1000"] is not None
+
+
+def test_the_first_run_sends_every_set_of_tools_in_full_to_every_model() -> None:
+    part = tool_sessions.ToolPart(small_catalogue())
+    groups = {it["group"] for it in part.requests.values()}
+    for model in MODELS:
+        sent = {
+            part.requests[it.request]["group"]
+            for it in part.first("with-hint")
+            if (it.model, it.way) == (model, "full-20")
+        }
+        assert sent == groups
+
+
+def test_a_session_makes_no_call_that_could_reach_into_the_peak_hours(tmp_path: Path) -> None:
+    # The peak hours start on Monday at 1 AM.
+    times = [datetime(2027, 1, 4, 0, minute, tzinfo=UTC) for minute in (28, 29, 31, 32)]
+    with host(lambda body: (200, chat_reply(("shell", {"command": "ls"})))) as (url, asked):
+        it = made_run(tmp_path, url)
+        it.now = lambda: times.pop(0)
+        assert not it.go(some(it)[:1])
+    assert len(asked) == 2
+    assert it.lines == {}
+    assert "peak prices" in it.stopped
 
 
 def test_the_first_run_says_what_keeps_the_full_one_from_starting(
