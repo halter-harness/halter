@@ -39,6 +39,14 @@ class Ledger:
             self.waiting += 1
             return True
 
+    def note_refusal(self, arm: str) -> None:
+        with self.lock:
+            self.write({"at": time.time(), "arm": arm, "status": 403, "cached": 0, "new": 0, "out": 0, "dollars": 0.0, "seconds": 0})
+
+    def write(self, row: dict) -> None:
+        with open(self.path, "a") as lines:
+            lines.write(json.dumps(row) + "\n")
+
     def leave(self, arm: str, status: int, usage: dict, seconds: float) -> None:
         cached = usage.get("cache_read_input_tokens") or 0
         new = (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
@@ -50,8 +58,7 @@ class Ledger:
             self.spent += dollars
             row = {"at": time.time(), "arm": arm, "status": status, "cached": cached, "new": new, "out": out,
                    "dollars": dollars, "seconds": round(seconds, 2)}
-            with open(self.path, "a") as lines:
-                lines.write(json.dumps(row) + "\n")
+            self.write(row)
 
 
 def usage_of(chunk_lines: list[bytes]) -> dict:
@@ -89,6 +96,7 @@ class Relay(BaseHTTPRequestHandler):
         if self.options.script:
             return self.play(arm, body)
         if not self.ledger.enter():
+            self.ledger.note_refusal(arm)
             return self.reply(403, {"type": "error", "error": {"type": "permission_error", "message": "The test's spending cap is reached."}})
         started, status, usage = time.monotonic(), 0, {}
         try:
@@ -135,6 +143,7 @@ class Relay(BaseHTTPRequestHandler):
         done = sum(1 for m in body.get("messages", []) for c in (m["content"] if isinstance(m["content"], list) else [])
                    if c.get("type") == "tool_result")
         names = [t["name"] for t in body.get("tools") or []]
+        self.ledger.write({"at": time.time(), "arm": arm, "status": 200, "cached": 0, "new": 0, "out": 0, "dollars": 0.0, "seconds": 0})
         with open(self.options.ledger + ".seen", "a") as seen:
             seen.write(json.dumps({"arm": arm, "done": done, "tools": names, "system": json.dumps(body.get("system"))[:6000], "last": body.get("messages", [])[-1:]}) + "\n")
         name = next((n for n in names if done < len(steps) and n.endswith(steps[done][0])), None)
@@ -165,6 +174,7 @@ class Relay(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ask = argparse.ArgumentParser(description=__doc__)
+    ask.add_argument("--host", default="127.0.0.1", help="the address of the machine's own container network, never a public one")
     ask.add_argument("--port", type=int, default=4011)
     ask.add_argument("--ledger", default="spending.jsonl")
     ask.add_argument("--cap", type=float, default=10.0, help="dollars")
@@ -174,4 +184,4 @@ if __name__ == "__main__":
     ask.add_argument("--script", help="a JSON file with each arm's steps: plays the model, and costs nothing")
     Relay.options = ask.parse_args()
     Relay.ledger = Ledger(Relay.options.ledger, Relay.options.cap)
-    ThreadingHTTPServer(("0.0.0.0", Relay.options.port), Relay).serve_forever()
+    ThreadingHTTPServer((Relay.options.host, Relay.options.port), Relay).serve_forever()

@@ -45,7 +45,7 @@ if [ ! -f "$place/ip" ]; then
   printf 'header = "Authorization: Bearer %s"\n' "$token" | on_server 'umask 077; cat > /root/delete.conf'
   on_server "systemd-run --quiet --on-active=9h --unit=delete-this-server curl -fsS --retry 10 --retry-all-errors -X DELETE -K /root/delete.conf $api/v4/linode/instances/$id" || stop "the server could not set its own end."
   say "The server deletes itself 9 hours from now, whatever happens."
-  tar czf - -C "$here/.." "$(basename "$here")" code-tool | on_server 'mkdir -p /root/test && tar xzf - -C /root/test'
+  COPYFILE_DISABLE=1 tar czf - -C "$here/.." "$(basename "$here")" code-tool | on_server 'mkdir -p /root/test && tar xzf - -C /root/test'
   printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" | on_server 'umask 077; cat > /root/model.env'
   on_server "systemd-run --quiet --unit=desktop-test --setenv=HOME=/root bash /root/test/$(basename "$here")/server.sh" || stop "the test did not start."
   echo "$ip" > "$place/ip"
