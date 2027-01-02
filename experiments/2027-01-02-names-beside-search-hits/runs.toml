@@ -1,0 +1,47 @@
+# What is asked, of which models and how often. The questions are those of an earlier experiment.
+questions = "../2026-12-26-twenty-questions-with-an-explorer/questions.toml"
+
+# Two answers there were found wrong or too narrow after they had been used.
+[[corrected]]
+# `restic tag` with no options says "nothing to do!" and ends before it takes a lock.
+id = "restic-11-exclusive-locks"
+items = ["check", "forget", "key passwd", "migrate", "prune", "recover", "repair index"]
+
+[[corrected]]
+# `performance` is false there, so `performance.hints` is undefined as well as switched off.
+id = "webpack-20-mode-none"
+values = [["10000"], ["Infinity"], ["natural"], ["flag"], ["false", "undefined"], ["false"]]
+
+# What one purse may spend in US dollars. No session starts that could take it past that.
+[purses]
+cash = 6.0
+claude = 12.0
+
+# `tries` is how often each question is asked each way. `first` names the questions of the first
+# run, whose sessions count in the full one.
+[[models]]
+name = "deepseek-flash"
+profile = "deepseek-flash.toml"
+purse = "cash"
+decides = true
+tries = 6
+session_usd = 0.10
+first = ["puma-03-environment", "celery-07-expired-results", "restic-09-lock-refresh", "webpack-19-cache-on-disk"]
+
+[[models]]
+name = "qwen4"
+profile = "qwen4-35b-a3b.toml"
+purse = "cash"
+decides = true
+tries = 6
+session_usd = 0.10
+first = ["puma-03-environment", "celery-07-expired-results", "restic-09-lock-refresh", "webpack-19-cache-on-disk"]
+
+[[models]]
+name = "sonnet"
+profile = "claude-sonnet-5-6.toml"
+purse = "claude"
+decides = false
+tries = 1
+session_usd = 0.60
+first = ["celery-07-expired-results"]

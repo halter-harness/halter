@@ -1,0 +1,17 @@
+# DeepSeek's deepseek-flash at the effort Halter sends by default, as in harbor/deepseek-flash.toml.
+# The prices are those outside DeepSeek's peak hours, half of the peak ones, since the program asks
+# nothing in them.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+window_tokens = 1_000_000
+
+[price_usd_per_million_tokens]
+input = 0.15
+output = 0.60
+cache_read = 0.003
+cache_write = 0.0
