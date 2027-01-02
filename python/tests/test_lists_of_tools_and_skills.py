@@ -65,9 +65,25 @@ TOOLS = [
 ]
 
 
+NO_STATUS = 0
+
+
+class Host(ThreadingHTTPServer):
+    """A server that lets every connection of a run wait.
+
+    With the usual room for five it resets some of the 16 that a run opens at once. Such a call is
+    made again and stays booked at its highest price, so the cost would differ from run to run.
+    """
+
+    request_queue_size = 128
+
+
 @contextmanager
 def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[Json]]]:
-    """A host on this machine that gives each request the status and the body of `answer`."""
+    """A host on this machine that gives each request the status and the body of `answer`.
+
+    With NO_STATUS it sends the body alone, as it is, and hangs up.
+    """
     asked: list[Json] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -85,11 +101,14 @@ def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[
             self._send(*answer(body))
 
         def _send(self, status: int, given: Any) -> None:
+            if status == NO_STATUS:
+                self.wfile.write(given)
+                return
             self.send_response(status)
             self.end_headers()
             self.wfile.write(given if isinstance(given, bytes) else json.dumps(given).encode())
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Host(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, args=(0.01,))
     thread.start()
     try:
@@ -704,6 +723,31 @@ def test_a_reply_that_cannot_be_read_counts_at_its_highest_price(
     # The first reply has no usage, so its 1,000 tokens of output may all have been paid for.
     assert purse.spent_usd > 1000 * 10 / 1e6 + reply.cost_usd
     assert [it["role"] for it in talk.messages] == ["system", "user", "assistant"]
+
+
+@pytest.mark.parametrize("sent", [b"", b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{"])
+def test_a_call_cut_off_is_made_again_and_stays_at_its_highest_price(
+    tmp_path: Path, sent: bytes
+) -> None:
+    answers: list[tuple[int, Any]] = [(NO_STATUS, sent), (200, chat_reply())]
+    purse = hosts.Purse(tmp_path / "cost", 1.0)
+    waits: list[float] = []
+    with host(lambda body: answers.pop(0)) as (url, asked):
+        _, reply = asked_of(url, purse, waits=waits)
+    assert waits == [5]
+    assert len(asked) == 2
+    # The host may have charged for all 1,000 tokens of output before it hung up.
+    assert purse.spent_usd > 1000 * 10 / 1e6 + reply.cost_usd
+
+
+def test_a_host_out_of_reach_is_asked_again_and_then_loses_the_session(tmp_path: Path) -> None:
+    purse = hosts.Purse(tmp_path / "cost", 1.0)
+    waits: list[float] = []
+    # No program can listen on port 0, so Linux and macOS both refuse the call at once.
+    with pytest.raises(hosts.Lost):
+        asked_of("http://127.0.0.1:0", purse, waits=waits)
+    assert waits == [5, 20, 60]
+    assert purse.spent_usd > 4 * 1000 * 10 / 1e6
 
 
 def test_a_host_that_stays_away_loses_the_session(tmp_path: Path) -> None:
