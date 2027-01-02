@@ -11,10 +11,11 @@ use base64::engine::general_purpose::STANDARD;
 use halter_core::clock::ManualClock;
 use halter_core::held_key::{HeldKey, LoginHeader};
 use halter_core::host_rule::HostRule;
+use halter_core::key_reach::NamedBy;
 use halter_core::key_server::KeyServer;
 use halter_core::network_log::NetworkLog;
 use halter_core::proxy::certificates::{CertificateAuthority, TrustedServers};
-use halter_core::proxy::keys_in_use::{KeysInUse, Pushes};
+use halter_core::proxy::keys_in_use::{KeyInUse, KeysInUse, Pushes, TurnedDown};
 use halter_core::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Proxy};
 use jiff::Timestamp;
 use rustls::crypto::aws_lc_rs;
@@ -148,9 +149,13 @@ impl Running {
     }
 
     async fn trusting(server: &Server, trusted: TrustedServers) -> Running {
+        let rule = HostRule::new(&[server.named(), server.called(OTHER_NAME)], &[]);
+        Running::under(rule.expect("the test host is valid"), trusted).await
+    }
+
+    /// A proxy that lets clients through by `rule`, where every name leads to this machine.
+    async fn under(rule: HostRule, trusted: TrustedServers) -> Running {
         let clock = clock();
-        let rule = HostRule::new(&[server.named(), server.called(OTHER_NAME)], &[])
-            .expect("the test host is valid");
         let lookup =
             |_, _| std::future::ready(io::Result::Ok(vec![IpAddr::from(Ipv4Addr::LOCALHOST)]));
         let authority =
@@ -187,13 +192,24 @@ impl Running {
     }
 
     fn start_command_that(&self, pushes: Pushes, servers: &[&str]) -> String {
+        self.start_command_with(pushes, servers, NamedBy::Policy)
+    }
+
+    fn start_command_with(&self, pushes: Pushes, servers: &[&str], named_by: NamedBy) -> String {
         let key = held_key();
         let stand_in = key.stand_in().to_owned();
         let servers = servers
             .iter()
             .map(|server| KeyServer::read(server).expect("the test server is valid"))
             .collect();
-        self.keys.start_command(vec![(key, servers)], pushes);
+        self.keys.start_command(
+            vec![KeyInUse {
+                key,
+                servers,
+                named_by,
+            }],
+            pushes,
+        );
         stand_in
     }
 
@@ -243,8 +259,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// Encrypts its end of `tunnel` for a server called `name`.
-    async fn encrypt(self, tunnel: TcpStream, name: &str) -> io::Result<TlsStream<TcpStream>> {
+    fn config(&self) -> rustls::ClientConfig {
         let certificate = CertificateDer::from_pem_slice(self.trusts.as_bytes())
             .expect("the certificate is valid");
         let mut roots = rustls::RootCertStore::empty();
@@ -263,8 +278,13 @@ impl<'a> Client<'a> {
             .iter()
             .map(|protocol| protocol.as_bytes().to_vec())
             .collect();
+        config
+    }
+
+    /// Encrypts its end of `tunnel` for a server called `name`.
+    async fn encrypt(self, tunnel: TcpStream, name: &str) -> io::Result<TlsStream<TcpStream>> {
         let name = ServerName::try_from(name.to_owned()).expect("the name is valid");
-        TlsConnector::from(Arc::new(config))
+        TlsConnector::from(Arc::new(self.config()))
             .connect(name, tunnel)
             .await
     }
@@ -686,6 +706,171 @@ async fn a_client_that_starts_and_then_sends_nothing_is_not_waited_for() {
         let mut answer = String::new();
         client.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 408 "), "{answer}");
+    })
+    .await;
+}
+
+/// How the proxy answers a request for a tunnel to `target`.
+async fn answer_to_connect(proxy: &Running, target: &str) -> String {
+    let mut client = TcpStream::connect(proxy.address)
+        .await
+        .expect("the proxy takes connections");
+    let request = format!("CONNECT {target} HTTP/1.1\r\n\r\n");
+    client
+        .write_all(request.as_bytes())
+        .await
+        .expect("the proxy takes the request");
+    let mut line = Vec::new();
+    while !line.ends_with(b"\r\n") {
+        line.push(client.read_u8().await.expect("the proxy answers a line"));
+    }
+    String::from_utf8(line).expect("the line is text")
+}
+
+#[tokio::test]
+async fn a_server_of_a_key_is_open_to_its_command_alone_and_not_when_the_rule_refuses_it() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let (named, other) = (server.named(), server.called(OTHER_NAME));
+        let trusted = || {
+            TrustedServers::signed_by(&server.certificate, clock())
+                .expect("the certificate is valid")
+        };
+        let nothing_allowed = HostRule::new(&[], &[]).expect("no host is valid");
+        let proxy = Running::under(nothing_allowed, trusted()).await;
+        assert!(answer_to_connect(&proxy, &named).await.contains("403"));
+        proxy.start_command(&[&named]);
+        assert!(answer_to_connect(&proxy, &named).await.contains("200"));
+        assert!(answer_to_connect(&proxy, &other).await.contains("403"));
+        proxy.keys.end_command();
+        assert!(answer_to_connect(&proxy, &named).await.contains("403"));
+
+        let refused = HostRule::new(&[], &[NAME.to_owned()]).expect("the test host is valid");
+        let proxy = Running::under(refused, trusted()).await;
+        proxy.start_command(&[&named]);
+        assert!(answer_to_connect(&proxy, &named).await.contains("403"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_a_server_that_the_user_named_may_be_on_this_machine_or_in_a_private_network() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let trusted = TrustedServers::signed_by(&server.certificate, clock());
+        let rule = HostRule::new(&[], &[]).expect("no host is valid");
+        let proxy = Running::under(rule, trusted.expect("the certificate is valid")).await;
+        for (named_by, expected) in [
+            (NamedBy::Policy, "200"),
+            (NamedBy::Halter, "403"),
+            (NamedBy::Model, "403"),
+        ] {
+            proxy.start_command_with(Pushes::Refused, &[&server.named()], named_by);
+            let answer = answer_to_connect(&proxy, &server.named()).await;
+            assert!(answer.contains(expected), "{named_by:?}: {answer}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_program_that_turns_halters_certificate_down_is_noted_until_the_command_ends() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let proxy = Running::start(&server, &server.certificate).await;
+        proxy.start_command(&[&server.named()]);
+        // It trusts only the server's own certificate, as a program with a list of its own does.
+        let tunnel = proxy.tunnel(&server).await;
+        let opened = Client::trusting(&server.certificate)
+            .encrypt(tunnel, NAME)
+            .await;
+        assert!(opened.is_err());
+        // One that only looks whether the port answers turns nothing down.
+        let looked = proxy.tunnel(&server).await;
+        let_go(looked).await;
+
+        let expected = TurnedDown {
+            server: NAME.to_owned(),
+            keys: vec!["NPM_TOKEN".to_owned()],
+        };
+        let ended = proxy.keys.end_command().expect("the command was running");
+        assert_eq!(ended.turned_down(&proxy.clock).await, [expected]);
+        assert!(proxy.keys.end_command().is_none());
+    })
+    .await;
+}
+
+/// Ends the client's side of `tunnel` and waits until the proxy has ended the other.
+async fn let_go(mut tunnel: TcpStream) {
+    tunnel.shutdown().await.expect("the tunnel can be closed");
+    // A reset says as well as an end that the proxy has let go.
+    let _ = tunnel.read_to_end(&mut Vec::new()).await;
+}
+
+#[tokio::test]
+async fn a_program_that_leaves_in_the_middle_of_its_first_words_turns_no_certificate_down() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let proxy = Running::start(&server, &server.certificate).await;
+        proxy.start_command(&[&server.named()]);
+        let mut tunnel = proxy.tunnel(&server).await;
+        let mut first_words = Vec::new();
+        let name = ServerName::try_from(NAME).expect("the name is valid");
+        let mut client = rustls::ClientConnection::new(
+            Arc::new(Client::trusting(&proxy.authority).config()),
+            name,
+        )
+        .expect("the client can start");
+        client
+            .write_tls(&mut first_words)
+            .expect("a list takes all bytes");
+        tunnel
+            .write_all(&first_words)
+            .await
+            .expect("the proxy takes them");
+        let_go(tunnel).await;
+        let ended = proxy.keys.end_command().expect("the command was running");
+        assert_eq!(ended.turned_down(&proxy.clock).await, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_certificate_turned_down_as_the_command_ends_is_still_noted() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let proxy = Running::start(&server, &server.certificate).await;
+        proxy.start_command(&[&server.named()]);
+        let tunnel = proxy.tunnel(&server).await;
+        let ended = proxy.keys.end_command().expect("the command was running");
+        let client = Client::trusting(&server.certificate);
+        let (opened, turned_down) = tokio::join!(
+            client.encrypt(tunnel, NAME),
+            ended.turned_down(&proxy.clock)
+        );
+        assert!(opened.is_err());
+        assert_eq!(turned_down.len(), 1, "{turned_down:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_program_that_says_nothing_holds_the_end_of_its_command_up_for_half_a_second() {
+    within_3_seconds(async {
+        let server = Server::start().await;
+        let proxy = Running::start(&server, &server.certificate).await;
+        proxy.start_command(&[&server.named()]);
+        let _silent = proxy.tunnel(&server).await;
+        let ended = proxy.keys.end_command().expect("the command was running");
+        let waiting = ended.turned_down(&proxy.clock);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("the connection is still open"),
+            () = tokio::task::yield_now() => {}
+        }
+        proxy.clock.advance(Duration::from_millis(500));
+        assert_eq!(waiting.await, []);
     })
     .await;
 }

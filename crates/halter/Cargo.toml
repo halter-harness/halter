@@ -52,7 +52,10 @@ proc_pidinfo = { workspace = true }
 [dev-dependencies]
 base64.workspace = true
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }
+rcgen.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 
 [build-dependencies]
 serde_json.workspace = true

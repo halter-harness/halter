@@ -35,7 +35,10 @@ fn text_from_an_allowed_host_asks_for_a_free_credential() {
         host.address,
     );
     set_policy(&scratch, &rules);
-    let mut session = scratch.run("Do the task.", &["--sandbox", "os", "--grant", "CI_TOKEN"]);
+    let mut session = scratch.run(
+        "Do the task.",
+        &["--sandbox", "os", "--hand-over", "CI_TOKEN"],
+    );
     session.env("CI_TOKEN", "made-up-token-0123456789");
 
     let ended = output(session);

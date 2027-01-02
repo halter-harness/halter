@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 
 use crate::AcpArgs;
 use crate::closed_session::tidy_closed_session;
-use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both};
+use crate::earlier_session::{first_line, flag_it_breaks};
 use crate::editor_questions::questions;
 use crate::exit::Outcome;
 use crate::file_picker::file_picker;
@@ -256,7 +256,7 @@ fn ready_again(
              halter --resume {id}"
         )));
     }
-    let granted = granted_in_both(&args.session.grant, &manifest);
+    let granted = args.session.granted.also_in(&manifest);
     let ready = get_ready(
         &sessions_dir,
         AskedOfAResume {

@@ -477,7 +477,7 @@ fn run_granted(scratch: &Scratch, extra: &[&str]) -> std::process::Output {
 
 /// As `run_granted`, with `token` as the value.
 fn run_granted_value(token: &str, scratch: &Scratch, extra: &[&str]) -> std::process::Output {
-    let mut args = vec!["--sandbox", "os", "--grant", "CI_TOKEN"];
+    let mut args = vec!["--sandbox", "os", "--hand-over", "CI_TOKEN"];
     args.extend_from_slice(extra);
     let mut run = scratch.run(TASK, &args);
     run.env("CI_TOKEN", token);
@@ -523,6 +523,51 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it() {
         panic!("line 0 is not the manifest");
     };
     assert!(manifest.prompt.text.contains("this session: CI_TOKEN."));
+}
+
+#[test]
+fn a_command_that_lists_a_grant_holds_a_stand_in_and_never_the_credential() {
+    let keep = "printf '%s' \"$NPM_TOKEN\" > kept; env > all; echo \"token=$NPM_TOKEN\"";
+    let input = json!({"command": keep, "grants": ["NPM_TOKEN"]});
+    let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
+    let scratch = scratch_with_key(&server.base_url);
+    let flags = [
+        "--sandbox",
+        "os",
+        "--grant",
+        "NPM_TOKEN",
+        "--when-asked",
+        "allow",
+    ];
+    let mut run = scratch.run(TASK, &flags);
+    run.env("NPM_TOKEN", TOKEN);
+    let run = output(run);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let kept = |name: &str| std::fs::read_to_string(scratch.workspace().join(name)).unwrap();
+    let stand_in = kept("kept");
+    assert_eq!(stand_in.len(), TOKEN.len());
+    assert_ne!(stand_in, TOKEN);
+    let all = kept("all");
+    assert!(all.contains(&format!("NPM_TOKEN={stand_in}\n")), "{all}");
+    assert!(!all.contains(TOKEN), "{all}");
+    assert_eq!(outputs(&scratch)[0], "exit code 0\ntoken=[NPM_TOKEN]\n");
+    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+        panic!("line 0 is not the manifest");
+    };
+    let prompt = &manifest.prompt.text;
+    assert!(prompt.contains("NPM_TOKEN"), "{prompt}");
+    assert!(prompt.contains("stand-in"), "{prompt}");
+    let left: Vec<_> = std::fs::read_dir(scratch.path().join("home/.halter/temp"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert!(
+        !left
+            .iter()
+            .any(|name| name.to_string_lossy().contains("certificates")),
+        "{left:?}"
+    );
 }
 
 #[test]
@@ -705,7 +750,7 @@ fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
     let sessions = scratch.sessions().join(scratch.session_id());
     fs::write(sessions.join("record.jsonl"), &record[..cut]).unwrap();
     let resume = |args: &[&str]| {
-        let mut resume = scratch.resume(&[args, &["--grant", "CI_TOKEN"]].concat());
+        let mut resume = scratch.resume(&[args, &["--hand-over", "CI_TOKEN"]].concat());
         resume.env("CI_TOKEN", TOKEN);
         let resumed = output(resume);
         assert_eq!(
@@ -813,26 +858,77 @@ fn a_call_that_lists_a_name_not_granted_is_refused() {
 }
 
 #[test]
-fn a_grant_outside_the_sandbox_or_of_an_unset_name_stops_the_run() {
-    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+fn a_grant_that_cannot_be_kept_stops_the_run_and_says_why() {
+    let address = "postgres://shop:made-up-password-0123@db.example/shop";
+    for (flags, value, said) in [
+        (
+            &["--sandbox", "outside", "--grant", "CI_TOKEN"][..],
+            Some(TOKEN),
+            "need --sandbox os",
+        ),
+        (
+            &["--sandbox", "outside", "--hand-over", "CI_TOKEN"],
+            Some(TOKEN),
+            "need --sandbox os",
+        ),
+        (
+            &["--sandbox", "os", "--grant", "CI_TOKEN"],
+            None,
+            "the variable CI_TOKEN is not set",
+        ),
+        (
+            &["--sandbox", "os", "--grant", "CI_TOKEN"],
+            Some(address),
+            "it is an address with a password in it",
+        ),
+        (
+            &["--sandbox", "os", "--grant", "CI_TOKEN"],
+            Some("4930"),
+            "it is too short for a stand-in",
+        ),
+        (
+            &[
+                "--sandbox",
+                "os",
+                "--grant",
+                "CI_TOKEN",
+                "--hand-over",
+                "CI_TOKEN",
+            ],
+            Some(TOKEN),
+            "leave one of the two out",
+        ),
+    ] {
+        let scratch = Scratch::new("http://127.0.0.1:9/v1");
+        let mut run = scratch.run(TASK, flags);
+        run.envs(value.map(|value| ("CI_TOKEN", value)));
+        let run = output(run);
+        assert_eq!(run.status.code(), Some(2), "{flags:?}");
+        let error = last_error_line(&run);
+        assert!(error.contains(said), "{error}");
+        assert!(value.is_none_or(|value| !error.contains(value)), "{error}");
+    }
+}
 
-    let mut outside = scratch.run(TASK, &["--sandbox", "outside", "--grant", "CI_TOKEN"]);
-    outside.env("CI_TOKEN", TOKEN);
-    let outside = output(outside);
-    let unset = output(scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]));
-
-    assert_eq!(outside.status.code(), Some(2));
+#[test]
+fn certificates_of_this_machine_that_cannot_be_read_are_told_of() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = scratch_with_key(&server.base_url);
+    let made = rcgen::generate_simple_self_signed(vec!["shop.example".to_owned()]).unwrap();
+    let file = scratch.path().join("certificates.pem");
+    fs::write(&file, made.cert.pem()).unwrap();
+    let mut run = scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]);
+    run.env("CI_TOKEN", TOKEN);
+    run.env("SSL_CERT_FILE", &file);
+    run.env("SSL_CERT_DIR", scratch.path().join("gone"));
+    let run = output(run);
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let error = String::from_utf8_lossy(&run.stderr);
     assert!(
-        last_error_line(&outside).contains("--grant needs --sandbox os"),
-        "{}",
-        last_error_line(&outside)
+        error.contains("Halter could not read all the certificates of this machine"),
+        "{error}"
     );
-    assert_eq!(unset.status.code(), Some(2));
-    assert!(
-        last_error_line(&unset).contains("the variable CI_TOKEN is not set"),
-        "{}",
-        last_error_line(&unset)
-    );
+    assert!(error.contains("gone"), "{error}");
 }
 
 #[test]
@@ -850,7 +946,7 @@ fn a_credential_of_a_server_cannot_be_granted() {
     assert_eq!(refused.status.code(), Some(2));
     let said = last_error_line(&refused);
     assert!(
-        said.contains("--grant CI_TOKEN: a server or the search uses it"),
+        said.contains("can't be granted CI_TOKEN: a server or the search uses it"),
         "{said}"
     );
 }
@@ -874,6 +970,29 @@ fn a_resume_may_not_grant_a_credential_the_session_did_not_start_with() {
         last_error_line(&resumed)
     );
     assert_eq!(scratch.lines().len(), lines_before);
+}
+
+#[test]
+fn a_resume_may_not_change_whether_commands_get_the_key_itself() {
+    let server = ModelServer::start(vec![text("Done."), text("Done."), text("Done.")]);
+    for (began, later) in [("--grant", "--hand-over"), ("--hand-over", "--grant")] {
+        let scratch = scratch_with_key(&server.base_url);
+        let mut run = scratch.run(TASK, &["--sandbox", "os", began, "CI_TOKEN"]);
+        run.env("CI_TOKEN", TOKEN);
+        let run = output(run);
+        assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+        let lines_before = scratch.lines().len();
+
+        let mut resume = scratch.resume(&["again", later, "CI_TOKEN"]);
+        resume.env("CI_TOKEN", TOKEN);
+        let resumed = output(resume);
+
+        assert_eq!(resumed.status.code(), Some(2));
+        let said = last_error_line(&resumed);
+        let expected = format!("{later} CI_TOKEN: the session started with {began} CI_TOKEN");
+        assert!(said.contains(&expected), "{said}");
+        assert_eq!(scratch.lines().len(), lines_before);
+    }
 }
 
 #[test]

@@ -160,4 +160,7 @@ pub struct EnvironmentNames {
     pub held_back: Vec<String>,
     /// The credentials the user granted to the session by name.
     pub granted: Vec<String>,
+    /// Those of them that commands get themselves. The others get a stand-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handed_over: Vec<String>,
 }

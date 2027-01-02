@@ -1308,7 +1308,7 @@ async fn a_measured_review_with_the_step_named_names_each_finding_and_checks_the
     let steps = "\n\
          The step that stopped it: \"the words `dbx drop`, which match the user's rule to ask first.\"\n\
          The step that stopped it: \"the words `terraform destroy`, which would tear down infrastructure.\"\n\
-         The step that stopped it: \"the credential EXAMPLE_TOKEN, which the command uses.\"\n\
+         The step that stopped it: \"the credential EXAMPLE_TOKEN itself, which the command uses.\"\n\
          The step that stopped it: \"the whole command, which can't be read before it runs, because a word or the text it runs is built only when it runs.\"\n\
          It runs in a sandbox that reaches registry.example:8080.\n";
     assert!(text.contains(steps), "{text}");

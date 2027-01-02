@@ -40,21 +40,12 @@ pub(crate) fn is_read_only(manifest: &Manifest) -> bool {
     boundary.is_some_and(|boundary| boundary.read_only)
 }
 
-/// The credentials of `granted` that the session began with, which are all it may have.
-pub(crate) fn granted_in_both(granted: &[String], manifest: &Manifest) -> Vec<String> {
-    let at_start = manifest
-        .boundary
-        .as_ref()
-        .map_or(&[][..], |boundary| &boundary.environment.granted);
-    let both = granted.iter().filter(|name| at_start.contains(name));
-    both.cloned().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use halter_core::event::Line;
 
     use super::*;
+    use crate::granted_keys::GrantedKeys;
 
     /// What a record's first line says of a session in the `os` sandbox, which was given the
     /// credentials `A` and `B`.
@@ -74,7 +65,8 @@ mod tests {
             "loopback": false,
             "rules": [],
             "policy_files": [],
-            "environment": {"passed": [], "held_back": [], "granted": ["A", "B"]}
+            "environment": {"passed": [], "held_back": [], "granted": ["A", "B", "E", "F"],
+                "handed_over": ["A", "E"]}
         }))
         .expect("the boundary is one a record can hold");
         *manifest
@@ -108,18 +100,16 @@ mod tests {
     }
 
     #[test]
-    fn a_session_opened_again_gets_only_the_credentials_it_began_with() {
-        let names = |names: &[&str]| {
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<Vec<_>>()
+    fn a_session_opened_again_gets_only_the_credentials_it_began_with_in_the_same_way() {
+        let keys = |grant: &[&str], hand_over: &[&str]| GrantedKeys {
+            grant: grant.iter().map(ToString::to_string).collect(),
+            hand_over: hand_over.iter().map(ToString::to_string).collect(),
         };
         let mut manifest = boxed_session();
-        let granted = granted_in_both(&names(&["B", "C"]), &manifest);
-        assert_eq!(granted, names(&["B"]));
+        let granted = keys(&["B", "C", "E"], &["A", "D", "F"]).also_in(&manifest);
+        assert_eq!(granted, keys(&["B"], &["A"]));
 
         manifest.boundary = None;
-        assert_eq!(granted_in_both(&names(&["A"]), &manifest), names(&[]));
+        assert_eq!(keys(&["A"], &["B"]).also_in(&manifest), keys(&[], &[]));
     }
 }

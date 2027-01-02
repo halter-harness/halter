@@ -146,7 +146,7 @@ pub(crate) fn uses_of(names: &[String], servers: &BTreeMap<String, Vec<String>>)
 }
 
 /// The credentials that a yes to `question` gives to a command.
-fn used_by(question: &Question) -> Vec<KeyUse> {
+pub(crate) fn used_by(question: &Question) -> Vec<KeyUse> {
     match question {
         Question::Keys { names, servers } => uses_of(names, servers),
         Question::Command { findings, .. } => used_in(findings),

@@ -358,6 +358,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
                 .to_vec(),
                 held_back: vec!["EXAMPLE_API_KEY".to_owned()],
                 granted: Vec::new(),
+                handed_over: Vec::new(),
             },
             credential_files: CredentialFiles::default(),
         }

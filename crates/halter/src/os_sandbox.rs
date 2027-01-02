@@ -5,6 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
+use halter_core::key_filler::{CERTIFICATES_FILE_ENDING, KeyFilling};
 use halter_core::manifest::Manifest;
 use halter_core::page_store::files_folder;
 use halter_core::policy::Policy;
@@ -22,6 +23,7 @@ use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use crate::apple_tools::AppleTools;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::{halter_home, home_folder};
 use crate::own_runtime::wait_here;
 
@@ -47,10 +49,10 @@ pub(crate) struct SandboxPlaces<'a> {
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
-/// or none in the `outside` setting.
+/// or none in the `outside` setting. A command gets a stand-in for each but those handed over.
 ///
 /// Fails with a message that names the fix when the sandbox cannot be set up, cannot start or
-/// does not hold, when a name cannot be granted, or when anything is granted or the workspace
+/// does not hold, when a name cannot be granted or can have no stand-in, or when anything is granted or the workspace
 /// is read-only in the `outside` setting. The variables named in `hidden_env` never reach a
 /// command.
 pub(crate) fn checked_sandbox(
@@ -58,20 +60,27 @@ pub(crate) fn checked_sandbox(
     places: &SandboxPlaces<'_>,
     policy: &Policy,
     hidden_env: &[String],
-    granted: &[String],
+    granted: &GrantedKeys,
 ) -> Result<Option<SessionSandbox>, Outcome> {
+    granted.refuse_both_ways()?;
+    let names = &granted.names();
     match setting {
         SandboxSetting::Outside if places.workspace_access == WorkspaceAccess::ReadOnly => {
             Err(Outcome::CannotRun(READ_ONLY_OUTSIDE.to_owned()))
         }
-        SandboxSetting::Outside if granted.is_empty() => Ok(None),
+        SandboxSetting::Outside if names.is_empty() => Ok(None),
         SandboxSetting::Outside => Err(Outcome::CannotRun(GRANT_OUTSIDE.to_owned())),
         SandboxSetting::Os => {
-            refuse_extension_credentials(granted, policy)?;
+            refuse_extension_credentials(names, policy)?;
             let sandbox = session_sandbox(places, policy, hidden_env)?
-                .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
+                .granting(names, std::env::vars_os(), &policy.grant_use, hidden_env)
+                .and_then(|sandbox| {
+                    sandbox.giving_stand_ins(&policy.keys, &granted.hand_over, || {
+                        KeyFilling::of_this_machine(SystemClock)
+                    })
+                })
                 .map_err(|error| Outcome::CannotRun(error.to_string()))?;
-            let sandbox = hiding_credentials(sandbox, granted, policy, places.credentials);
+            let sandbox = hiding_credentials(sandbox, names, policy, places.credentials);
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
@@ -115,8 +124,8 @@ fn refuse_extension_credentials(granted: &[String], policy: &Policy) -> Result<(
         .find(|name| granted.contains(name));
     match of_an_extension {
         Some(name) => Err(Outcome::CannotRun(format!(
-            "--grant {name}: a server or the search uses it as a credential, and commands never \
-             get those; give commands one of their own, in another variable"
+            "commands can't be granted {name}: a server or the search uses it as a credential, and \
+             commands never get those; give commands one of their own, in another variable"
         ))),
         None => Ok(()),
     }
@@ -135,9 +144,9 @@ pub(crate) fn workspace_access(read_only: bool) -> WorkspaceAccess {
 const READ_ONLY_OUTSIDE: &str = "--read-only needs --sandbox os: only the sandbox can keep \
     commands from changing the workspace";
 
-/// Why `--grant` is refused in the `outside` setting.
-const GRANT_OUTSIDE: &str = "--grant needs --sandbox os: with the sandbox outside, every command \
-    gets Halter's whole environment, so there is nothing to grant";
+/// Why `--grant` and `--hand-over` are refused in the `outside` setting.
+const GRANT_OUTSIDE: &str = "--grant and --hand-over need --sandbox os: with the sandbox \
+    outside, every command gets Halter's whole environment, so there is nothing to grant";
 
 /// Removes the empty files that a Halter killed on Linux left in `workspace`. Call it before
 /// anything of the workspace is read. With no home folder there is no lock to look at, so any
@@ -194,8 +203,9 @@ fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str)
     }
 }
 
-/// What was left beside `temp`: the folders for the watch's markers and for the look at a push, and from servers and hooks that
-/// were killed their own folders and the sockets of the servers' proxies.
+/// What was left beside `temp`: the folders for the watch's markers and for the look at a push, the
+/// files with the certificates that commands trusted, and from servers and hooks that were killed
+/// their own folders and the sockets of the servers' proxies.
 fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let (Some(beside), Some(name)) = (temp.parent(), temp.file_name()) else {
         return Vec::new();
@@ -205,6 +215,7 @@ fn left_beside(temp: &Path) -> Vec<PathBuf> {
     let of_the_watch = format!("{name}{WATCH_FOLDER_ENDING}");
     let of_a_push = format!("{name}{PUSH_FOLDER_ENDING}");
     let of_a_server = format!("{name}.mcp-");
+    let certificates = format!("{name}{CERTIFICATES_FILE_ENDING}");
     let entries = fs::read_dir(beside).into_iter().flatten().flatten();
     entries
         .filter(|entry| {
@@ -214,6 +225,7 @@ fn left_beside(temp: &Path) -> Vec<PathBuf> {
                 || found == of_the_watch
                 || found == of_a_push
                 || found.starts_with(&of_a_server)
+                || found.starts_with(&certificates)
         })
         .map(|entry| entry.path())
         .collect()
@@ -494,7 +506,13 @@ mod tests {
         ] {
             fs::create_dir_all(scratch.join(folder)).unwrap();
         }
-        fs::write(scratch.join("s1.mcp-github.proxy"), "").unwrap();
+        for file in [
+            "s1.mcp-github.proxy",
+            "s1.certificates-0a1b.pem",
+            "s2.certificates-0a1b.pem",
+        ] {
+            fs::write(scratch.join(file), "").unwrap();
+        }
         remove_temp_unless_in_use(&scratch.join("s1"), &scratch.join("sessions"), "s1");
         let mut left: Vec<_> = fs::read_dir(&scratch)
             .unwrap()
@@ -504,7 +522,14 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(
             left,
-            ["s10", "s2.hook", "s2.mcp-github", "s2.push", "sessions"]
+            [
+                "s10",
+                "s2.certificates-0a1b.pem",
+                "s2.hook",
+                "s2.mcp-github",
+                "s2.push",
+                "sessions"
+            ]
         );
     }
 

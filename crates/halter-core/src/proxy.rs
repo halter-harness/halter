@@ -6,7 +6,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
@@ -70,7 +70,7 @@ pub struct Proxy<C, L> {
     room: Arc<Semaphore>,
     log: Arc<NetworkLog>,
     password: Option<ProxyPassword>,
-    opener: Option<TunnelOpener>,
+    opener: Arc<OnceLock<TunnelOpener>>,
 }
 
 /// Looks `name` up with the system's resolver, as the proxy does in a real session.
@@ -119,7 +119,7 @@ where
             room: Arc::new(Semaphore::new(most_connections)),
             log,
             password: None,
-            opener: None,
+            opener: Arc::default(),
         }
     }
 
@@ -135,7 +135,8 @@ where
     /// `keys`, the proxy answers the client itself with a certificate of `authority`, puts the key
     /// in place of its stand-in in each request's login header, and sends the request on to the
     /// server if `trusted` takes the server's certificate. It takes the key out of the answer again.
-    /// Every other tunnel stays closed to it.
+    /// Every other tunnel stays closed to it. The command reaches the servers of its keys whatever
+    /// the rule allows, but none that the rule refuses.
     ///
     /// Each connection to such a server carries one request, and all of them are closed when the
     /// command that the keys were given to ends.
@@ -146,12 +147,17 @@ where
         authority: Arc<CertificateAuthority>,
         trusted: TrustedServers,
     ) -> Proxy<C, L> {
-        self.opener = Some(TunnelOpener {
+        self.opener = Arc::new(OnceLock::from(TunnelOpener {
             keys,
             authority,
             trusted,
-        });
+        }));
         self
+    }
+
+    /// The place where what fills in the keys can still be put once the proxy runs.
+    pub(crate) fn opener(&self) -> Arc<OnceLock<TunnelOpener>> {
+        Arc::clone(&self.opener)
     }
 
     /// The proxy's rule, which a host allowed during the session is added to. A request
@@ -231,12 +237,21 @@ where
         };
         let host = host_text(&target);
         let lookup = self.lookup.clone();
+        // Looked up once: when the command ends in between, the tunnel must not go on unopened.
+        let filled_in = self
+            .opener
+            .get()
+            .filter(|_| head.kind == RequestKind::Tunnel)
+            .and_then(|opener| Some((opener, opener.keys.for_server(&target)?)));
         // A copy, so no lock is held while the name is looked up.
-        let rule = self
+        let mut rule = self
             .rule
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        if let Some((_, keys)) = &filled_in {
+            rule = rule.letting_in(&target, keys.named_by_user);
+        }
         let checked = tokio::select! {
             checked = rule.check(&target, lookup) => checked,
             () = self.clock.sleep(LOOKUP_TIME_LIMIT) => {
@@ -258,16 +273,13 @@ where
             return;
         };
         self.log.reached(command, logged_host(&target));
-        if head.kind == RequestKind::Tunnel
-            && let Some(opener) = &self.opener
-            && let Some(keys) = opener.keys.for_server(&target)
-        {
+        if let Some((opener, keys)) = filled_in {
             let ends = Ends {
                 client,
                 sent_already: head.rest,
                 server,
             };
-            opener.carry(&self.clock, ends, &target, &keys).await;
+            opener.carry(&self.clock, ends, &target, keys).await;
             return;
         }
         if pass_head(&head, &mut client, &mut server).await.is_err() {

@@ -70,4 +70,12 @@ path = "~/code/shop"
 allowed_hosts = ["registry.corp.example"]
 ```
 
-Commands can't read `~/.npmrc`, `~/.pypirc`, `~/.netrc` or Cargo's credentials. When the registry needs a token, use one that can only read, keep it in a variable and start Halter with `--grant REGISTRY_TOKEN`. A command gets it only when it asks for it, and Halter stops that call for your yes. Halter hides the token in the output, but the install scripts of the packages can read it.
+Commands can't read `~/.npmrc`, `~/.pypirc`, `~/.netrc` or Cargo's credentials. When the registry needs a token, use one that can only read, keep it in a variable and name its server:
+
+```toml
+# ~/.halter/policy.toml
+[keys.REGISTRY_TOKEN]
+hosts = ["registry.corp.example"]
+```
+
+Then start Halter with `--grant REGISTRY_TOKEN`. A command gets [a stand-in for it](keys.md) only when it asks for it, and Halter stops that call for your yes. The install scripts of the packages can read the stand-in and not the token.

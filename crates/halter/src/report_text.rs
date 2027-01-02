@@ -893,7 +893,7 @@ mod tests {
         };
         let command = json!({"kind": "command", "findings": [{"finding": "grant", "name": "KEY"}],
             "script_files": []});
-        assert_eq!(ask(command), "May it run? It asks for KEY.");
+        assert_eq!(ask(command), "May it run? It asks for KEY itself.");
         let hosts = json!({"kind": "hosts", "hosts": ["a.example", "b.example"]});
         assert_eq!(ask(hosts), "May it reach a.example, b.example?");
     }

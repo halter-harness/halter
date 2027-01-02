@@ -1598,7 +1598,7 @@ fn an_earlier_session_picked_over_the_open_one_takes_its_place() {
     let flags = [
         "--profile",
         profile.to_str().unwrap(),
-        "--grant",
+        "--hand-over",
         "EXAMPLE_TOKEN",
     ];
     let env = [("EXAMPLE_TOKEN", "example-token-not-real")];
@@ -1934,7 +1934,7 @@ fn a_session_on_the_screen_sends_the_notes_counts_them_and_says_which_are_left_o
     let flags = [
         "--profile",
         profile.to_str().unwrap(),
-        "--grant",
+        "--hand-over",
         "CI_TOKEN",
     ];
 
@@ -1987,7 +1987,7 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
         &[
             "--profile",
             profile.to_str().unwrap(),
-            "--grant",
+            "--hand-over",
             "CI_TOKEN",
         ],
         &[("VISUAL", editor), ("CI_TOKEN", "made-up-token-01")],
