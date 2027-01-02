@@ -188,6 +188,8 @@ mod tests {
             assert_eq!(files(text), ["~/more"], "{text}");
         }
         assert_eq!(files("[include]\n\tpath = a  b \n"), ["a  b"]);
+        let escaped = files(r"[include] path = a\tb\nc\bd\\e");
+        assert_eq!(escaped, ["a\tb\nc\u{8}d\\e"]);
         for text in [
             "[include]\n\tpath =\n",
             "[include]\n# path = ~/more\n",
