@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 
@@ -394,31 +394,51 @@ def test_a_check_that_breaks_or_is_stopped_loses_the_try(tmp_path: Path) -> None
         checked(stops)
 
 
-@pytest.mark.parametrize("is_stopped", [True, False])
-def test_a_check_that_has_to_end_leaves_nothing_of_its_sandbox(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_stopped: bool
+@pytest.mark.parametrize("ends_by", ["a stop", "its limit", "itself"])
+def test_a_check_leaves_nothing_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends_by: str
 ) -> None:
     shared = check_that(tmp_path, "")
-    started = tmp_path / "started"
-    os.mkfifo(started)
-    # As bwrap does just after its start: the second process outlives the first.
+    told = tmp_path / "told"
+    os.mkfifo(told)
+    # The second process outlives the first: as bwrap's does just after its start, where it also
+    # holds the output of the check, and as one of a port can after the check has ended.
     ignores = "" if sys.platform == "darwin" else "trap '' TERM; "
-    second = f"({ignores}echo > {started}; sleep 2 && echo went on) & wait"
-    monkeypatch.setattr(port_tries, "contained", lambda *_: ["sh", "-c", second])
+    lets_go, first = (" 2>&1", "exit") if ends_by == "itself" else ("", "wait")
+    second = f"({ignores}exec > {told}{lets_go}; echo started; sleep 2 && echo went on) &"
+    monkeypatch.setattr(port_tries, "contained", lambda *_: ["sh", "-c", f"{second} {first}"])
     watch = shared.watch
+    reading: list[TextIO] = []
 
-    def watch_once_started(*watched: Any) -> None:
-        started.read_text()
+    def watch_once_both_run(*watched: Any) -> None:
+        reading.append(told.open())
+        assert reading[0].readline() == "started\n"
         watch(*watched)
+        if ends_by == "a stop":
+            shared.stop_all()
 
-    monkeypatch.setattr(shared, "watch", watch_once_started)
-    if is_stopped:
-        shared.stop_all()
+    monkeypatch.setattr(shared, "watch", watch_once_both_run)
+    if ends_by == "its limit":
+        assert checked(shared, most_seconds=0)["css"] == [0, 2]
+    else:
         with pytest.raises(TryLost):
             checked(shared)
-    else:
-        assert checked(shared, most_seconds=0)["css"] == [0, 2]
-    assert (tmp_path / "tries/a1/1/check-of-inputs.txt").read_text() == ""
+    with reading[0] as rest:
+        assert rest.read() == ""
+
+
+def test_a_check_that_ends_as_all_is_stopped_keeps_nothing_else_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = bench(tmp_path)
+    ended, runs = (subprocess.Popen(["sleep", wait], start_new_session=True) for wait in "09")
+    ended.wait()
+    shared.watch(ended, lambda: port_tries._end_all_of(ended))
+    shared.watch(runs)
+    # It was still running when it was looked at.
+    monkeypatch.setattr(ended, "poll", lambda: None)
+    shared.stop_all()
+    assert runs.wait() == -signal.SIGTERM
 
 
 def test_a_trial_of_the_check_that_is_broken_off_leaves_nothing_running(

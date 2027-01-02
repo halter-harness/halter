@@ -238,8 +238,8 @@ def try_the_check(bench: Bench) -> None:
 def _started(
     command: list[str], place: Path, hidden: list[str], errors_to: int
 ) -> subprocess.Popen[str]:
-    """Starts `command` in `place`, `contained` and in a process group of its own, which is how
-    `_end_all_of` finds all of it."""
+    """Starts `command` in `place`, `contained` and in a process group of its own, so that it can
+    be ended with what it started."""
     return subprocess.Popen(
         contained(command, place, hidden),
         cwd=place,
@@ -339,6 +339,7 @@ def compared(
         said = _ended(checking)
     finally:
         bench.unwatch(checking)
+        _kill_all_of(checking)
         shutil.rmtree(place, ignore_errors=True)
     # Never in the folder of the check, where a port could have put a link of this name.
     (attempt / f"check-of-{texts.name}.txt").write_text(said)
@@ -363,20 +364,26 @@ def _counts_in(said: str, totals: dict[str, int]) -> dict[str, int]:
 
 
 def _end_all_of(checking: subprocess.Popen[str]) -> None:
-    """Ends a check with everything in its sandbox.
+    """Ends a check. On a Mac it only asks, and `_kill_all_of` follows.
 
     On Linux bwrap has a second process, which ignores SIGTERM and only some time after its start
     ends with the first one. Killing both ends all they contain. A Mac has nothing of that kind, so
-    there the check is asked to end, and it ends its own build first.
+    there the check has to end its own build, which is in another process group.
     """
     if checking.poll() is None:
         number = signal.SIGTERM if sys.platform == "darwin" else signal.SIGKILL
-        _signal_all_of(checking, number)
+        _signal_group_of(checking, number)
 
 
-def _signal_all_of(checking: subprocess.Popen[str], number: signal.Signals) -> None:
-    # A Mac refuses a signal to a group in which everything has ended already.
-    with contextlib.suppress(PermissionError):
+def _kill_all_of(checking: subprocess.Popen[str]) -> None:
+    """Kills what is left of a check that has ended. On a Mac a program of a port can outlive it.
+    One that left the process group stays there, and stays held to the same rules."""
+    _signal_group_of(checking, signal.SIGKILL)
+
+
+def _signal_group_of(checking: subprocess.Popen[str], number: signal.Signals) -> None:
+    # It may have ended just now. A Mac then says that the signal isn't permitted.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(checking.pid, number)
 
 
@@ -386,7 +393,7 @@ def _ended(checking: subprocess.Popen[str]) -> str:
     try:
         return checking.communicate(timeout=10)[0]
     except subprocess.TimeoutExpired:
-        _signal_all_of(checking, signal.SIGKILL)
+        _kill_all_of(checking)
         return checking.communicate()[0]
 
 
