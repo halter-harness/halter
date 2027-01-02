@@ -2,6 +2,7 @@
 
 import json
 import re
+import socket
 import sys
 import tarfile
 import threading
@@ -65,6 +66,10 @@ TOOLS = [
 ]
 
 
+# Has the host below send the bytes of an answer as they are and hang up.
+NO_STATUS = 0
+
+
 class Host(ThreadingHTTPServer):
     """A server that lets every connection of a run wait.
 
@@ -95,6 +100,9 @@ def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[
             self._send(*answer(body))
 
         def _send(self, status: int, given: Any) -> None:
+            if status == NO_STATUS:
+                self.wfile.write(given)
+                return
             self.send_response(status)
             self.end_headers()
             self.wfile.write(given if isinstance(given, bytes) else json.dumps(given).encode())
@@ -714,6 +722,32 @@ def test_a_reply_that_cannot_be_read_counts_at_its_highest_price(
     # The first reply has no usage, so its 1,000 tokens of output may all have been paid for.
     assert purse.spent_usd > 1000 * 10 / 1e6 + reply.cost_usd
     assert [it["role"] for it in talk.messages] == ["system", "user", "assistant"]
+
+
+@pytest.mark.parametrize("sent", [b"", b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{"])
+def test_a_call_cut_off_is_made_again_and_stays_at_its_highest_price(
+    tmp_path: Path, sent: bytes
+) -> None:
+    answers: list[tuple[int, Any]] = [(NO_STATUS, sent), (200, chat_reply())]
+    purse = hosts.Purse(tmp_path / "cost", 1.0)
+    waits: list[float] = []
+    with host(lambda body: answers.pop(0)) as (url, asked):
+        _, reply = asked_of(url, purse, waits=waits)
+    assert waits == [5]
+    assert len(asked) == 2
+    # The host may have charged for all 1,000 tokens of output before it hung up.
+    assert purse.spent_usd > 1000 * 10 / 1e6 + reply.cost_usd
+
+
+def test_a_host_out_of_reach_is_asked_again_and_then_loses_the_session(tmp_path: Path) -> None:
+    purse = hosts.Purse(tmp_path / "cost", 1.0)
+    waits: list[float] = []
+    # Nothing listens on this port, and holding it keeps another program from taking it.
+    with socket.socket() as held, pytest.raises(hosts.Lost):
+        held.bind(("127.0.0.1", 0))
+        asked_of(f"http://127.0.0.1:{held.getsockname()[1]}", purse, waits=waits)
+    assert waits == [5, 20, 60]
+    assert purse.spent_usd > 4 * 1000 * 10 / 1e6
 
 
 def test_a_host_that_stays_away_loses_the_session(tmp_path: Path) -> None:
