@@ -10,6 +10,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +23,18 @@ sys.path.insert(0, str(HERE))
 
 import kept_tries  # noqa: E402 - the folder of an experiment is no package.
 import make_inputs  # noqa: E402
-import measure  # noqa: E402
 import pass_marks  # noqa: E402
 import port_tries  # noqa: E402
 import question_sessions  # noqa: E402
 from kept_tries import Bench, Try, TryLost  # noqa: E402
 from port_tries import BETTER, ONE, WORKERS  # noqa: E402
 from question_sessions import ALONE, EXPLORER  # noqa: E402
+
+# Another experiment has a program of this name too, and only one of them can be imported by it.
+_FOUND = spec_from_file_location("measure_workers_and_explorer", HERE / "measure.py")
+assert _FOUND is not None and _FOUND.loader is not None
+measure = module_from_spec(_FOUND)
+_FOUND.loader.exec_module(measure)
 
 AT = "2027-01-02T10:00:{:02}.000Z"
 
