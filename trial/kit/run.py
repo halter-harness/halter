@@ -84,9 +84,9 @@ def grade(folder: Path, text: str) -> dict:
     """What the public test's own graders said. Without a verdict of both, the try doesn't count and is made again."""
     marks = dict(re.findall(r"\b(gui_only|grade): ([01](?:\.0)?)\b", (re.findall(r"graded, no single headline \((.*?)\)", text) or [""])[-1]))
     if len(marks) < 2:
-        return {"passed": None, "task": None, "by_the_rules": None}
+        return {"passed": None, "job_done": None, "by_the_rules": None}
     task, rules = float(marks["grade"]) == 1, float(marks["gui_only"]) == 1
-    return {"passed": task and rules, "task": task, "by_the_rules": rules}
+    return {"passed": task and rules, "job_done": task, "by_the_rules": rules}
 
 
 def requests_of(name: str) -> list[dict]:

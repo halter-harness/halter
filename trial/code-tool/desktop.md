@@ -6,10 +6,12 @@ A window w has:
 - w.look() returns the window as text, one row for each part. Rows you can act on start with a number. w.look("text" or /pattern/) returns only matching rows.
 - w.click(target, {button, count, keys}), w.fill(target, "new value") replaces a field's content, w.type("text", target) types like a keyboard, w.key("ctrl+s", "enter") presses keys in order.
 - w.menu("File", "Save") picks from the menu bar. w.scroll("down", 5, target). w.front() brings it to the front.
+- w.hover(target) rests the pointer on a part. w.drag(from, to) drags one target to another.
+- w.copy() copies what is selected and returns it as text. look() doesn't show the cells of a big sheet, so select them, for example with w.key("ctrl+a"), and use w.copy(). It replaces the clipboard.
 - w.waitFor("text" or /pattern/, seconds) waits until the window shows it and returns the matching rows.
-- w.picture() attaches a picture. Use it only for what look() doesn't show, such as a drawing. w.hover(x, y) and w.drag(x1, y1, x2, y2) use pixels of that picture.
+- w.picture() attaches a picture. Use it only for what look() doesn't show, such as a drawing.
 
-A target is the exact name of a part ("Save"), a /pattern/ of its row, a row number from your last look(), or {x, y} in the picture. A name that fits several rows stops with a list of them.
+A target is the exact name of a part ("Save"), a /pattern/ of its row, a row number from your last look(), or {x, y} in the last w.picture(). A name that fits several rows stops with a list of them.
 
 After each call you also see what changed in the windows you used, so you need no extra look() to check. If a step fails, the code stops there and says why. Steps before it did happen.
 

@@ -18,4 +18,5 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sudo bash trial/kit/whole.sh
+      - run: trial/kit/setup.sh "$HOME/work"
+      - run: trial/kit/trial.sh "$HOME/work"

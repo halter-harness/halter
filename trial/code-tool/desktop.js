@@ -8,8 +8,22 @@ function __do(tool, args) {
 }
 // Input goes to the window in front, as a person's does: an app that draws its own controls ignores anything else.
 function __input(tool, args) { return __do(tool, { ...args, delivery_mode: "foreground" }); }
-function print(...parts) { __print(parts.map((p) => typeof p === "string" ? p : p instanceof Window ? p.toString() : JSON.stringify(p)).join(" ")); }
-var console = { log: print };
+function print(...parts) {
+  __print(parts.map((p) => typeof p === "string" ? p : p instanceof Window || p instanceof Error ? String(p) : JSON.stringify(p) ?? String(p)).join(" "));
+}
+// What a model expects to have and this engine lacks. A timer waits on the spot, because nothing runs at the same time.
+var console = { log: print, info: print, warn: print, error: print };
+function setTimeout(then, ms = 0, ...args) { wait(ms / 1000); then(...args); }
+for (const [owner, name, body] of [
+  [Array.prototype, "at", function (n) { return this[n < 0 ? this.length + n : n]; }],
+  [String.prototype, "at", function (n) { return this[n < 0 ? this.length + n : n]; }],
+  [Array.prototype, "findLast", function (f) { return [...this].reverse().find(f); }],
+  [Array.prototype, "findLastIndex", function (f) { for (let n = this.length; n--;) if (f(this[n], n, this)) return n; return -1; }],
+  [Array.prototype, "toSorted", function (f) { return [...this].sort(f); }],
+  [Array.prototype, "toReversed", function () { return [...this].reverse(); }],
+  [Object, "hasOwn", (o, k) => Object.prototype.hasOwnProperty.call(o, k)],
+  [Object, "groupBy", (all, f) => { const o = {}; for (const x of all) (o[f(x)] ??= []).push(x); return o; }],
+]) Object.defineProperty(owner, name, { value: body, writable: true, configurable: true });
 function wait(seconds) { __do("__wait", { seconds: Math.min(seconds, 20) }); }
 function windows() { return __do("list_windows").data.windows.filter((w) => w.title || w.app_name).map((w) => new Window(w)); }
 function win(name) {
@@ -48,8 +62,15 @@ class Window {
   toString() { return `"${this.title || this.app}"`; }
   get at() { __used[this.id] = this; return { pid: this.pid, window_id: this.id }; }
   __read(options) {
-    const r = __do("get_window_state", { ...this.at, include_screenshot: false, ...options });
-    const rows = (r.data.tree_markdown || "").split("\n").filter((l) => l.trim());
+    let r, rows;
+    for (let n = 0; ; n++) {
+      r = __do("get_window_state", { ...this.at, include_screenshot: false, ...options });
+      rows = (r.data.tree_markdown || "").split("\n").filter((l) => l.trim());
+      // An app built on Chromium gives its text only some time after it is first asked. Others never do.
+      if (rows.length > 1 || n === 8 || __silent[this.id]) break;
+      wait(0.5);
+    }
+    if (rows.length < 2) __silent[this.id] = true;
     return { id: r.data.snapshot_id, rows, cut: r.data.truncated || r.data.elements_complete === false };
   }
   // The window as text, one row for each part. A row that can be acted on starts with its number.
@@ -173,13 +194,58 @@ function __short(line) {
 }
 function __bare(line) { return line.replace(/\[\d+\]/, "").replace(/ @\(-?\d+,-?\d+\) \d+x\d+/, "").trim(); }
 function __open() { const o = {}; for (const w of windows()) o[w.id] = String(w); return JSON.stringify(o); }
-// Runs one call. A name made with const or let stays for the next call, and the last value is printed.
+const __silent = {}; // the windows that gave no text after a few seconds
+// Runs one call. A name made with const, let or class outside any block stays for the next call, and the last value is printed.
 function __run(code) {
-  const kept = code.replace(/^(const|let|class) (?=[\w$\[{])/gm, (m, word) => word === "class" ? m : "var ");
+  const kept = __kept(code);
+  __failure = undefined;
   let value;
   try { value = (0, eval)(kept); } catch (e) {
     if (!(e instanceof SyntaxError) || !/\bawait\b/.test(kept)) throw e;
     value = (0, eval)(kept.replace(/\bawait\s+/g, ""));
   }
+  if (value instanceof Promise) value.then(__show, (e) => { __failure = { e }; });
+  else __show(value);
+}
+function __show(value) {
   if (value !== undefined && value !== null && !(value instanceof Window) && typeof value !== "function") print(value);
+}
+// Code inside an async function fails after __run has returned, so its failure is asked for at the end.
+let __failure;
+function __settled() { if (__failure) throw __failure.e; }
+// The code with its outermost const, let and class made into var, because eval drops the others when it ends.
+// It steps over strings, templates, comments and patterns, where these words are only text.
+function __kept(code) {
+  const skip = /\/\/[^\n]*|\/\*[^]*?\*\/|"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'/y, pattern = /\/(?![*\/])(?:[^\/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y;
+  const word = /[\w$]+/y, templates = [];
+  let out = "", depth = 0, last = "", i = 0;
+  const take = (re) => { re.lastIndex = i; const m = re.exec(code); if (m) i += m[0].length; return m && m[0]; };
+  const template = () => { // from behind a ` or the } of its ${...} to the next ${ or the closing `
+    for (; i < code.length; i++) {
+      if (code[i] === "\\") out += code[i++] + (code[i] ?? "");
+      else if (code[i] === "`") { out += code[i++]; last = "`"; return; }
+      else if (code.startsWith("${", i)) { out += "${"; i += 2; templates.push(depth++); last = "{"; return; }
+      else out += code[i];
+    }
+  };
+  while (i < code.length) {
+    const c = code[i];
+    let t;
+    if (/\s/.test(c)) { out += c; i++; continue; }
+    if ((t = take(skip))) { out += t; if (t[0] !== "/") last = t; continue; }
+    if (c === "/" && !/^(?:[\w$]+|[)\]}`"'].*|["'][^]*)$/.test(last) || c === "/" && /^(?:return|typeof|case|in|of)$/.test(last)) {
+      if ((t = take(pattern))) { out += t; last = ")"; continue; }
+    }
+    if (c === "`") { out += c; i++; template(); continue; }
+    if ((t = take(word))) {
+      if (depth === 0 && last !== "." && (t === "const" || t === "let") && /^\s+[\w$]|^\s*[\[{]/.test(code.slice(i))) out += "var";
+      else if (depth === 0 && t === "class" && /^(?:|;|\}|[)\]"'`])$/.test(last) && /^\s+[\w$]/.test(code.slice(i))) out += `var ${/[\w$]+/.exec(code.slice(i))[0]} = class`;
+      else out += t;
+      last = t; continue;
+    }
+    if (c === "}" && templates.length && templates[templates.length - 1] === depth - 1) { templates.pop(); depth--; out += c; i++; template(); continue; }
+    if ("({[".includes(c)) depth++; else if (")}]".includes(c)) depth--;
+    out += c; last = c; i++;
+  }
+  return out;
 }

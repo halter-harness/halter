@@ -35,7 +35,7 @@ for tool in ("code", "three", "old"):
         continue
     used = [s for s in spending if s["arm"].startswith(tool + ".")]
     fresh, cached = sum(s["new"] for s in used), sum(s["cached"] for s in used)
-    print(f"{tool:8}{'%d of %d' % score(tool):>12}{sum(r['task'] for r in some):>10}{sum(r['by_the_rules'] for r in some):>8}"
+    print(f"{tool:8}{'%d of %d' % score(tool):>12}{sum(r['job_done'] for r in some):>10}{sum(r['by_the_rules'] for r in some):>8}"
           f"{sum(r['requests'] for r in some) / len(some):>10.1f}{sum(r['seconds'] for r in some) / len(some) / 60:>9.1f}"
           f"{sum(r['dollars'] for r in some) / len(some):>9.4f}{cached / max(1, fresh + cached):>8.0%}")
 print("\nby job, passed of tries")

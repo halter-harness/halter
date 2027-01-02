@@ -174,6 +174,9 @@ class _Program:
         before = self._context.eval("__used = {}; __open()")
         try:
             self._context.eval(f"__run({json.dumps(code)})")
+            while self._context.execute_pending_job():
+                pass
+            self._context.eval("__settled()")
         except quickjs.JSException as e:
             failed = True
             # Past the first "at", the trace names only this tool's own functions.

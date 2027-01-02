@@ -1,4 +1,36 @@
-{"code": [["desktop", {"code": "const all = windows(); print(all); const w = all.find((x) => /BenchLab/i.test(x.title + x.app)); print(all.map((x) => x.look().slice(0, 1500)).join(\"\\n-----\\n\"));"}],
-          ["desktop", {"code": "w.hover(\"Hover here to reveal actions\"); wait(0.5); print(w.look()); w.click(\"Export\");"}]],
- "three": [["apps", {}], ["computer", {}]],
- "old": [["list_windows", {}], ["computer_screenshot", {}]]}
+{
+ "code": [
+  [
+   "desktop",
+   {
+    "code": "const all = windows(); print(all); const lab = all.find((x) => /BenchLab/i.test(x.title + x.app)); print(all.map((x) => x.look().slice(0, 1200)).join(\"\\n-----\\n\"));"
+   }
+  ],
+  [
+   "desktop",
+   {
+    "code": "if (lab) { lab.hover(\"Hover here to reveal actions\"); wait(0.5); lab.click(\"Export\"); } else { const mail = win(\"Mail\"); print(mail.look().slice(0, 2500)); mail.picture(); }"
+   }
+  ]
+ ],
+ "three": [
+  [
+   "apps",
+   {}
+  ],
+  [
+   "computer",
+   {}
+  ]
+ ],
+ "old": [
+  [
+   "list_windows",
+   {}
+  ],
+  [
+   "computer_screenshot",
+   {}
+  ]
+ ]
+}

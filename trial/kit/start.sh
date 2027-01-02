@@ -25,7 +25,9 @@ if [ ! -f "$place/ip" ]; then
   [ -n "$DEEPSEEK_API_KEY" ] || stop "DEEPSEEK_API_KEY is not in ~/.halter-keys."
   money=$(curl -sS -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$DEEPSEEK_API_KEY") "${DEEPSEEK_API:-https://api.deepseek.com}/user/balance")
   grep -q '"is_available": *true' <<<"$money" || stop "DeepSeek says the key has no balance or is not valid: $(head -c 200 <<<"$money")"
-  say "DeepSeek key works. Balance: $(grep -oE '"total_balance": *"[0-9.]+"' <<<"$money" | head -1 | grep -oE '[0-9.]+')"
+  balance=$(grep -oE '"total_balance": *"[0-9.]+"' <<<"$money" | head -1 | grep -oE '[0-9.]+')
+  say "DeepSeek key works. Balance: $balance"
+  [ "${balance%.*}" -ge 10 ] || stop "the test may use up to \$10 of DeepSeek credit. Top up at https://platform.deepseek.com/top_up, then run this again."
   printf 'Paste the Linode token halter-delete and press Enter (it is not shown): '
   read -rs token; echo; token=$(tr -d '[:space:]' <<<"$token")
   servers=$(linode GET linode/instances)
