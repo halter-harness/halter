@@ -222,7 +222,34 @@
           }
         },
         "stop_rule": { "type": "string", "minLength": 1, "description": "The count that stops the work that follows, when there is one." },
-        "cost_cap_usd": { "type": "number", "minimum": 0, "description": "Most the measurement may spend on models, in US dollars. 0 when it calls none." }
+        "cost_cap_usd": { "type": "number", "minimum": 0, "description": "Most the measurement may spend on models, in US dollars. 0 when it calls none." },
+        "arms": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The Halter builds and profiles whose tries are counted, when the counts are taken from a run. All work on the same tasks in one Harbor job. A try's arm is read from its profile, so no two arms share one.",
+          "items": { "$ref": "#/$defs/halter_build" }
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["split_file", "split", "benchmark"],
+          "properties": {
+            "split_file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$", "description": "The split file, relative to the experiments folder." },
+            "split": { "const": "dev", "description": "A measurement decides nothing, so it never spends the held-out tasks." },
+            "benchmark": { "type": "string", "minLength": 1, "description": "The one benchmark of the split file whose tasks the arms work on." },
+            "tasks_per_benchmark": { "type": "integer", "minimum": 1, "description": "Only a smoke run sets this: it runs the first tasks of the benchmark in the split file's order." }
+          }
+        },
+        "tries_per_task": { "type": "integer", "minimum": 1 },
+        "sandbox": { "const": "docker", "description": "A rented server with 128 GB, which runs 12 trials at once." },
+        "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
+      },
+      "dependentRequired": {
+        "arms": ["tasks", "tries_per_task", "sandbox", "trial_cost_cap_usd"],
+        "tasks": ["arms"],
+        "tries_per_task": ["arms"],
+        "sandbox": ["arms"],
+        "trial_cost_cap_usd": ["arms"]
       }
     }
   }

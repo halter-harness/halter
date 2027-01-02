@@ -22,6 +22,8 @@ The plan merges before the run, so GitHub's merge time shows it came first. `res
 
 A measurement compares no two versions of Halter. It counts something over inputs it pins, such as the gate's verdicts on a set of commands. Its plan names each count, what it is counted over and the question it answers, each input with what fixes it, any stop rule and the cost cap. Its outcome goes in `notes.md`, with the counts.
 
+When a measurement counts the tries of Halter itself, such as how many tasks each of three models solves, its plan also names the arms, each a build and a profile, and the one benchmark whose development tasks they work on. All arms run in one Harbor job. A try's arm is read from its profile, so no two arms may share one.
+
 A run graded twice (`kind = "graded-twice"`) asks what an addition gains that works after the model first says it is done, such as a second look at the work. Each try saves its work at the first "done" and goes on. Both states of the same try are graded, so the luck between two tries drops out. For a DeepSWE task a state is the patch its grader takes, and for a Terminal-Bench task a copy of the whole container. The plan's `[addition]` is the build and profile with the addition. What it has to beat is either a second arm, `[alternative]`, or an earlier run graded twice, named in `alternative_result`.
 
 `splits/` holds the split files, one per task pool, each described by `schema/split.schema.json`. A split file is written once and never edited: a comparison plan names one, its result stores the file's hash, and CI fails if the file changes after that. CI checks every experiment folder and split file:

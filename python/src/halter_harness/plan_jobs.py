@@ -1,10 +1,11 @@
 """Write the Harbor job files of an experiment's plan, and print the commands that run them.
 
 A comparison gets one job per benchmark of its split, with both arms in each, and so does a run
-whose tries are graded twice. A task-check plan gets one job per dataset with Harbor's do-nothing
-and reference-solution agents. A measurement of inspectors gets the jobs of each half of its tasks,
-and after them, when the plan names a judge, the command that judges them and chooses the
-instructions for the other half.
+whose tries are graded twice. A measurement whose plan names arms gets one job with all of them, on
+its one benchmark. A task-check plan gets one job per dataset with Harbor's do-nothing and
+reference-solution agents. A measurement of inspectors gets the jobs of each half of its tasks, and
+after them, when the plan names a judge, the command that judges them and chooses the instructions
+for the other half.
 
 The files go to a folder git ignores, since they follow from the plan and the split and can be
 written again.
@@ -46,6 +47,7 @@ from halter_harness.job_files import (
     comparison_job,
     graded_twice_job,
     job_name,
+    measurement_job,
     resume_command,
     run_command,
     second_grades_command,
@@ -115,7 +117,7 @@ def write_job_files(
     experiments_dir = experiment.parent
     repository = experiments_dir.parent
     plan = _read_plan(experiment / PLAN_FILE, experiments_dir / SCHEMA_FOLDER)
-    if plan["kind"] == "measurement":
+    if plan["kind"] == "measurement" and has_arms(experiment):
         return _write_inspections(experiment, builds, out)
     run = RunSettings(
         experiment=experiment.name,
@@ -126,6 +128,8 @@ def write_job_files(
     grades: dict[str, list[str]] = {}
     if plan["kind"] == "comparison":
         jobs = _comparison_jobs(plan, run, experiments_dir, task_folders, builds)
+    elif plan["kind"] == "measurement":
+        jobs = [_measurement_job(plan, run, experiments_dir, task_folders, builds)]
     elif plan["kind"] == "graded-twice":
         jobs = _graded_twice_jobs(plan, run, experiments_dir, task_folders, builds)
         for benchmark, tasks in task_folders.items():
@@ -239,8 +243,8 @@ def _read_plan(path: Path, schema_dir: Path) -> dict[str, Any]:
     problems = schema_errors(load_validator(schema_dir / PLAN_SCHEMAS[2]), plan, str(path))
     if problems:
         raise Refused("\n".join(problems))
-    if plan["kind"] == "measurement" and not has_arms(path.parent):
-        raise Refused(f"{path}: a measurement runs no Harbor jobs, so it has no job files")
+    if plan["kind"] == "measurement" and "arms" not in plan and not has_arms(path.parent):
+        raise Refused(f"{path}: the measurement names no arms, so it has no job files")
     return plan
 
 
@@ -288,6 +292,37 @@ def _comparison_jobs(
         comparison_job(run, benchmark, baseline, candidate, plan["trial_cost_cap_usd"])
         for benchmark in tasks
     ]
+
+
+def _measurement_job(
+    plan: dict[str, Any],
+    run: RunSettings,
+    experiments_dir: Path,
+    task_folders: dict[str, Path],
+    builds: Path | None,
+) -> dict[str, Any]:
+    """The one job of a measurement, with every arm on the tasks of its benchmark."""
+    split_path = experiments_dir / plan["tasks"]["split_file"]
+    split = _read_split(split_path, experiments_dir / SCHEMA_FOLDER)
+    wanted = plan["tasks"]["benchmark"]
+    for rows in ("datasets", "tasks"):
+        split[rows] = [row for row in split[rows] if row["benchmark"] == wanted]
+    if not split["datasets"]:
+        raise Refused(f"{split_path}: holds no benchmark named {wanted!r}")
+    profiles = [arm["profile"] for arm in plan["arms"]]
+    problems = [
+        f"two arms run the profile {profile}, so their tries can't be told apart"
+        for profile in sorted({name for name in profiles if profiles.count(name) > 1})
+    ]
+    arms = [
+        _halter_arm(arm, arm["profile"], None, experiments_dir.parent, builds, problems)
+        for arm in plan["arms"]
+    ]
+    tasks = _benchmark_tasks(plan, split, split_path, task_folders, problems)
+    if problems:
+        raise Refused("\n".join(problems))
+    halters = [arm for arm in arms if arm is not None]
+    return measurement_job(run, tasks[0], halters, plan["trial_cost_cap_usd"])
 
 
 def _graded_twice_jobs(

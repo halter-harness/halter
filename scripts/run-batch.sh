@@ -13,9 +13,9 @@
 # The experiments run one after another, in the order given. It first asks for each model key
 # their profiles read that this server doesn't hold yet, and lists each key's models at its host,
 # so a key the host refuses, or a host it can't reach, stops the batch before anything is built. For
-# a comparison or a run graded twice it then builds each Halter commit the plan names as a static
-# binary and downloads the datasets of its
-# split file. The jobs are planned here, so a plan that can't run is refused before anything
+# a comparison, a run graded twice or a measurement with arms it then builds each Halter commit the
+# plan names as a static binary and downloads the datasets it runs. The jobs are planned here, so a
+# plan that can't run is refused before anything
 # starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
 # Each job runs, then gets its one resume, which also runs again the trials a crashed run cut

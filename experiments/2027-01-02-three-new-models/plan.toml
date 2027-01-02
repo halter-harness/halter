@@ -1,0 +1,104 @@
+schema_version = 2
+kind = "measurement"
+title = "How many Terminal-Bench tasks Halter solves with three models it has never run"
+hypothesis = """
+Halter has had full runs on deepseek-flash and Qwen4 35B-A3B alone, and its prompt and tools were
+written while reading those two. A harness can fit one model and hold another back. This asks
+whether Halter holds back GLM-5.3-Flash, Mistral 5 Nano or Inkling 2 Mini.
+
+Each model works on the 27 development tasks of Terminal-Bench, 3 tries each, 243 tries in all. What
+it solves is held against the public Harness Leaderboard, where 29 other harnesses ran the same
+models at the same efforts on the same tasks. On these 27 tasks the middle one of the 29 solves:
+
+- GLM-5.3-Flash at low effort: 56.8%.
+- Mistral 5 Nano at high effort: 84.0%.
+- Inkling 2 Mini at max effort: 50.6%.
+
+Both sides count a try as solved when the task's own grader passes it. The leaderboard also takes
+back passes that read the answer key or broke a rule of the task, which Halter's graders don't look
+for. So its final numbers are lower, 80.2% for Mistral and 49.4% for Inkling, and are not used here.
+
+A model is held back when Halter solves 10 points or more below its middle harness. Of 81 tries that
+is 37 or fewer for GLM, 59 or fewer for Mistral and 32 or fewer for Inkling. Where tries were lost,
+the mark is the same share of the tries that were graded.
+
+- When a model is held back, the next step is to find out why: the same tasks with mini-swe-agent on
+  the same host, which shows whether the host is the cause, and then a change to Halter for it.
+- When none is, Halter works on all three as it is and nothing is built for them.
+
+Simulated from the spread of the public runs, a true gap of 15 points is found in 83 to 89 of 100
+runs, one of 10 points in about half, and no gap is taken for one in 1 or 2 of 100 for each model.
+So this finds a large gap and not a small one.
+
+What this can't say: DeepInfra serves GLM and Inkling in 4-bit, and the public runs had other hosts.
+A gap can therefore come from the host. Mistral's servers answered the public runs too, and on the
+day of this plan every host OpenRouter lists for the model is Mistral's own. Terminal-Bench alone
+says nothing of long changes in a large repository.
+
+Expected: none of the three is held back, with a chance of about 1 in 4 that one is. 243 public
+tries cost about $11 at these prices, and the server costs about $9.
+"""
+stop_rule = """
+A try stops at $2, above the $1.52 of the dearest public one. Nothing stops the run at its cap: a
+person checks the spend each hour, and the limits set at the two hosts are the hard stop. A model
+with more than 1 in 20 tries lost after the job's resume is not judged until they have run again.
+"""
+cost_cap_usd = 20.0
+trial_cost_cap_usd = 2.0
+tries_per_task = 3
+sandbox = "docker"
+
+[[counts]]
+count = "Tries of each model that its tasks' graders pass"
+over = ["tasks", "Halter build", "models", "public runs"]
+answers = "Whether Halter holds the model back by 10 points or more"
+
+[[counts]]
+count = "Tries of each model by how they ended, with the tool calls that failed and the requests a host refused"
+over = ["tasks", "Halter build", "models"]
+answers = "Where to look first for a model that is held back"
+
+[[counts]]
+count = "Tokens and cost of each model's tries"
+over = ["tasks", "Halter build", "models"]
+answers = "What a later test on the model would cost"
+
+[[inputs]]
+name = "tasks"
+source = "The 27 development tasks of Terminal-Bench 2.1 in splits/harness-board-2026-12.json"
+pin = "The split file holds the digest of every task"
+
+[[inputs]]
+name = "public runs"
+source = "trials.csv.gz of the Harness Leaderboard, in the Hugging Face bucket harness-hub/harness-leaderboard, fetched on 2 Jan 2027"
+pin = "sha256 5789f773b3d66a5d6ff57d08b6d26d35765b9481227958fde8d1e0bba1206537"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter with the three profiles under arms"
+pin = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+
+[[inputs]]
+name = "models"
+source = "GLM-5.3-Flash and Inkling 2 Mini on DeepInfra, both served in 4-bit, and Mistral 5 Nano on Mistral's servers through OpenRouter"
+pin = "GLM-5.3-Flash of 26 Aug 2026, Inkling 2 Mini of 20 Nov 2026 and Mistral 5 Nano of 17 Dec 2026, the only releases under these ids. The ids carry no date, so the notes give the model each reply named"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/glm-5.3-flash-deepinfra-low-effort.toml"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/mistral-5-nano-openrouter-high-effort.toml"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/inkling-2-mini-deepinfra-max-effort.toml"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+benchmark = "terminal-bench"

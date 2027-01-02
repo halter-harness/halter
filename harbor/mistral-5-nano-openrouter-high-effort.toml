@@ -1,0 +1,20 @@
+# Mistral 5 Nano through OpenRouter, asked to think at high effort. Mistral's own servers answer, and
+# OpenRouter's account there allows more tokens a minute than a new one of our own. The id names no
+# dated release, so a plan records the release named on the day. The prices are those of Mistral's
+# standard service, checked on 2 Jan 2027. OpenRouter also lists a cheaper service of Mistral's, and
+# one in the EU that costs 10% more.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "mistralai/mistral-5-nano"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+effort = "high"
+window_tokens = 1_048_576
+
+[price_usd_per_million_tokens]
+input = 0.105
+output = 0.30
+cache_read = 0.0125
+cache_write = 0.0

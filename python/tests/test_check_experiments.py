@@ -226,6 +226,50 @@ def test_measurement_plan_missing_or_breaking_a_field_is_reported(
     assert named in problems_of(experiments)
 
 
+MEASURED_ARMS = f"""
+[[arms]]
+kind = "halter"
+commit = "{"2" * 40}"
+profile = "harbor/example-model.toml"
+
+[tasks]
+split_file = "splits/no-such-pool.json"
+split = "dev"
+benchmark = "example-bench"
+"""
+MEASURED_RUN = 'cost_cap_usd = 0\ntrial_cost_cap_usd = 1\ntries_per_task = 3\nsandbox = "docker"\n'
+
+
+def test_a_measurement_with_arms_needs_its_split_file(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    edit_plan(experiments, "cost_cap_usd = 0\n", MEASURED_RUN)
+    path = experiments / NAME / "plan.toml"
+    path.write_text(path.read_text() + MEASURED_ARMS)
+    assert check_experiments(experiments) == [
+        f"{path}: names split file splits/no-such-pool.json, which does not exist"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        ("tries_per_task = 3\n", "", "'tries_per_task' is a dependency of 'arms'"),
+        ('split = "dev"', 'split = "held-out"', "tasks/split: 'dev' was expected"),
+        ('benchmark = "example-bench"\n', "", "'benchmark' is a required property"),
+        ('"docker"', '"modal"', "sandbox: 'docker' was expected"),
+        ("[[arms]]\n", "[[other]]\n", "'arms' is a dependency of 'tasks'"),
+    ],
+)
+def test_a_measurement_with_arms_that_leaves_out_or_breaks_a_field_is_reported(
+    experiments: Path, old: str, new: str, named: str
+):
+    use_plan_without_result(experiments, "measurement.toml")
+    edit_plan(experiments, "cost_cap_usd = 0\n", MEASURED_RUN)
+    path = experiments / NAME / "plan.toml"
+    path.write_text((path.read_text() + MEASURED_ARMS).replace(old, new))
+    assert named in problems_of(experiments)
+
+
 def test_measurement_plan_with_no_counts_or_inputs_is_reported(experiments: Path):
     use_plan_without_result(experiments, "measurement.toml")
     path = experiments / NAME / "plan.toml"

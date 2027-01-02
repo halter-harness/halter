@@ -1,11 +1,11 @@
 """Check that every model key a batch holds is taken by its host, before the batch builds anything.
 
-A key the host refuses fails every trial that uses it, and a batch learns that only after its
-builds and its first jobs. So once the keys are asked for, the batch lists the models of each
-key's host with that key: a call that costs nothing and needs no model. A host that refuses the
-key (status 401) or can't be reached stops the batch before it starts. Any other answer is only
-noted, since some hosts serve their models without serving the list, and a key scoped to model
-calls may be refused the list alone.
+A key the host refuses fails every trial that uses it, and a batch learns that only after its builds
+and its first jobs. So once the keys are asked for, the batch lists the models of each key's host
+with that key: a call that costs nothing and needs no model. OpenRouter lists its models for anyone,
+so it is asked about the key itself. A host that refuses the key (status 401) or can't be reached
+stops the batch before it starts. Any other answer is only noted, since some hosts serve their
+models without serving the list, and a key scoped to model calls may be refused the list alone.
 
 Each Halter arm is checked at its profile's host, a reference harness at the host Harbor gives
 its model's provider, and a confirm's judge at Anthropic's API. An arm's keys are read from the
@@ -28,9 +28,9 @@ from urllib.parse import urlsplit
 from harbor.agents.agent_auth_resolution import PROVIDERS, ModelApiFormat, provider_aliases
 
 from halter_harness.batch_inputs import (
-    ARMS_OF_KIND,
     PLAN_FILE,
     Refused,
+    named_arms,
     profile_key_variable,
     reference_key_variable,
 )
@@ -50,10 +50,10 @@ CHECK_SECONDS = 20.0
 
 @dataclass(frozen=True)
 class KeyHost:
-    """A key's variable and the models list of the host that takes it, if it has one."""
+    """A key's variable and the page of its host that answers only a good key, if one is known."""
 
     variable: str
-    models_url: str | None
+    check_url: str | None
     anthropic: bool
     # The judge's key comes from the judge's settings, and every other key from the arms'.
     judge: bool = False
@@ -70,20 +70,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def _models_url(base_url: str, path: str) -> str:
-    """The models list under a base URL, joined as Halter joins its own endpoints."""
+def _check_url(base_url: str, path: str) -> str:
+    """A page under a base URL, joined as Halter joins its own endpoints."""
     return base_url.rstrip("/") + "/" + path
 
 
 def _host_for_format(variable: str, api_format: str | None, base_url: str | None) -> KeyHost:
     """Where a key of one API format is checked, with no models list for a format it can't be."""
     if base_url is not None and api_format == ModelApiFormat.ANTHROPIC_MESSAGES:
-        return KeyHost(variable, _models_url(base_url, "v1/models"), anthropic=True)
+        return KeyHost(variable, _check_url(base_url, "v1/models"), anthropic=True)
     if base_url is not None and api_format in (
         ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
         ModelApiFormat.OPENAI_RESPONSES,
     ):
-        return KeyHost(variable, _models_url(base_url, "models"), anthropic=False)
+        # OpenRouter shows its models to anyone, so its list says nothing of a key.
+        path = "key" if urlsplit(base_url).hostname == "openrouter.ai" else "models"
+        return KeyHost(variable, _check_url(base_url, path), anthropic=False)
     return KeyHost(variable, None, anthropic=False)
 
 
@@ -129,15 +131,11 @@ def key_hosts(experiment: Path) -> list[KeyHost]:
             has_judge = "judge" in read_arms(experiment)
         except BadInspectorPlan as error:
             raise Refused(str(error)) from None
-        judge_url = _models_url(ANTHROPIC_BASE_URL, "v1/models")
+        judge_url = _check_url(ANTHROPIC_BASE_URL, "v1/models")
         judge = [KeyHost(JUDGE_KEY, judge_url, anthropic=True)] if has_judge else []
         return [*(host for host in hosts if host is not None), *judge]
-    arms = ARMS_OF_KIND.get(str(plan.get("kind")))
-    if arms is None:
-        return []
     hosts: list[KeyHost] = []
-    for name in arms:
-        arm = plan.get(name, {})
+    for name, arm in named_arms(plan):
         if arm.get("kind") == "reference":
             hosts.append(_reference_host(str(arm.get("model")), name))
         elif arm.get("kind") == "halter":
@@ -145,18 +143,18 @@ def key_hosts(experiment: Path) -> list[KeyHost]:
             if host is not None:
                 hosts.append(host)
     if plan.get("tasks", {}).get("split") == Split.HELD_OUT:
-        judge_url = _models_url(ANTHROPIC_BASE_URL, "v1/models")
+        judge_url = _check_url(ANTHROPIC_BASE_URL, "v1/models")
         hosts.append(KeyHost(JUDGE_KEY, judge_url, anthropic=True, judge=True))
     return hosts
 
 
-def _request(host: KeyHost, models_url: str, key: str) -> urllib.request.Request:
-    """The models list request, with the key in the header the host reads."""
+def _request(host: KeyHost, url: str, key: str) -> urllib.request.Request:
+    """The request that checks a key, with the key in the header the host reads."""
     if host.anthropic:
         headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}
     else:
         headers = {"Authorization": f"Bearer {key}"}
-    return urllib.request.Request(models_url, headers=headers, method="GET")
+    return urllib.request.Request(url, headers=headers, method="GET")
 
 
 @dataclass(frozen=True)
@@ -168,12 +166,12 @@ class Checked:
 
 
 def check_key(host: KeyHost, key: str) -> Checked:
-    """Ask the key's host for its models with the key, and say what the answer means."""
-    if host.models_url is None:
+    """Ask the key's host for its page with the key, and say what the answer means."""
+    if host.check_url is None:
         return Checked(None, f"{host.variable} not checked: its host has no models list to ask")
-    where = urlsplit(host.models_url).hostname
+    where = urlsplit(host.check_url).hostname
     try:
-        with _OPENER.open(_request(host, host.models_url, key), timeout=CHECK_SECONDS) as answer:
+        with _OPENER.open(_request(host, host.check_url, key), timeout=CHECK_SECONDS) as answer:
             status = answer.status
     except urllib.error.HTTPError as error:
         status = error.code

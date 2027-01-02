@@ -1,14 +1,15 @@
 """Say what a batch server must fetch or build before it can plan an experiment's jobs.
 
 A comparison, or a run graded twice, needs the key each arm reads, a static Linux build of each
-Halter commit its arms name, and the task folders of each dataset its split file was drawn from. A
-Halter arm reads the key its profile names. A reference harness reads the one Harbor names for its
-model's provider. A measurement of inspectors needs its arms' keys, its judge's if it has one, and
-one build. A task-check plan needs none of these, since Harbor reads its datasets by name and calls
-no model. A run on the held-out split is a confirm, and a confirm also needs the judge, which reads
-every passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the
-plan's hash like every other draw of a result. Each need is printed as one line for the batch script
-to act on, keys and the judge first, so the script asks for their keys before the builds take their
+Halter commit its arms name, and the task folders of each dataset its split file was drawn from. So
+does a measurement whose plan names arms, with the one dataset it runs. A Halter arm reads the key
+its profile names. A reference harness reads the one Harbor names for its model's provider. A
+measurement of inspectors needs its arms' keys, its judge's if it has one, and one build. A
+task-check plan needs none of these, since Harbor reads its datasets by name and calls no model. A
+run on the held-out split is a confirm, and a confirm also needs the judge, which reads every
+passing try once the jobs end. Its line gives the seed of the judge's draw, taken from the plan's
+hash like every other draw of a result. Each need is printed as one line for the batch script to act
+on, keys and the judge first, so the script asks for their keys before the builds take their
 minutes:
 
     key VARIABLE
@@ -25,6 +26,7 @@ import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from harbor.agents.agent_auth_resolution import PROVIDERS, provider_aliases
 
@@ -41,7 +43,7 @@ from halter_harness.result_settings import bootstrap_seed
 
 PLAN_FILE = "plan.toml"
 
-# The tables that hold the arms of each kind of plan that calls a model.
+# The tables that hold the arms of each kind of plan that compares them.
 ARMS_OF_KIND = {
     "comparison": ("baseline", "candidate"),
     "graded-twice": ("addition", "alternative"),
@@ -62,6 +64,16 @@ class Refused(Exception):
     """The plan or its split file can't say what the batch needs."""
 
 
+def named_arms(plan: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Each arm the plan runs with what to call it, or none for a plan that runs no arm.
+
+    A measurement's arms are called after their profiles. Those of inspectors are not in the plan.
+    """
+    if plan.get("kind") == "measurement":
+        return [(str(arm.get("profile")), arm) for arm in plan.get("arms", [])]
+    return [(name, plan.get(name, {})) for name in ARMS_OF_KIND.get(str(plan.get("kind")), ())]
+
+
 def batch_inputs(experiment: Path) -> list[str]:
     """Return one line per key, judge, build and dataset the experiment's jobs need, in that
     order."""
@@ -72,13 +84,12 @@ def batch_inputs(experiment: Path) -> list[str]:
         raise Refused(f"{experiment / PLAN_FILE}: can't be read: {error}") from None
     if plan.get("kind") == "measurement" and has_arms(experiment):
         return _inspector_inputs(experiment)
-    arms = ARMS_OF_KIND.get(str(plan.get("kind")))
-    if arms is None:
+    arms = named_arms(plan)
+    if not arms:
         return []
     builds: list[str] = []
     keys: list[str] = []
-    for name in arms:
-        arm = plan.get(name, {})
+    for name, arm in arms:
         if arm.get("kind") == "reference":
             variable = reference_key_variable(str(arm.get("model")), name)
             if f"key {variable}" not in keys:
@@ -102,7 +113,10 @@ def batch_inputs(experiment: Path) -> list[str]:
         split = json.loads(split_path.read_text())
     except (OSError, ValueError) as error:
         raise Refused(f"{split_path}: can't be read: {error}") from None
+    only = plan.get("tasks", {}).get("benchmark")
     for dataset in split.get("datasets", []):
+        if only is not None and dataset.get("benchmark") != only:
+            continue
         fields = (dataset.get("benchmark"), dataset.get("name"), dataset.get("version"))
         shapes = (BENCHMARK_SHAPE, DATASET_SHAPE, VERSION_SHAPE)
         if not all(
