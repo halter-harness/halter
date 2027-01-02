@@ -65,6 +65,16 @@ TOOLS = [
 ]
 
 
+class Host(ThreadingHTTPServer):
+    """A server that lets every connection of a run wait.
+
+    With the usual room for five it resets some of the 16 that a run opens at once. Such a call is
+    made again and stays booked at its highest price, so the cost would differ from run to run.
+    """
+
+    request_queue_size = 128
+
+
 @contextmanager
 def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[Json]]]:
     """A host on this machine that gives each request the status and the body of `answer`."""
@@ -89,7 +99,7 @@ def host(answer: Callable[[Json], tuple[int, Any]]) -> Iterator[tuple[str, list[
             self.end_headers()
             self.wfile.write(given if isinstance(given, bytes) else json.dumps(given).encode())
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Host(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, args=(0.01,))
     thread.start()
     try:
