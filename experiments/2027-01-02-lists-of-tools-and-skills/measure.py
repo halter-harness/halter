@@ -348,7 +348,7 @@ def pack(it: Run) -> Path:
 
 def _without_owner(file: tarfile.TarInfo) -> tarfile.TarInfo:
     """Takes out the name of the account that made the file, since the archive is passed on."""
-    return file.replace(uid=0, gid=0, uname="", gname="")
+    return file.replace(uid=0, gid=0, uname="", gname="", deep=False)
 
 
 def catalogue_in(folder: Path) -> Catalogue:
