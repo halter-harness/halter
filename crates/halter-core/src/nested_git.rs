@@ -12,6 +12,7 @@ pub mod search_memory;
 pub mod serve_watch;
 pub(crate) mod settings;
 pub mod state;
+pub(crate) mod whole_settings;
 
 use std::path::{Path, PathBuf};
 

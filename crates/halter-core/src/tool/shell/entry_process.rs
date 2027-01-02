@@ -30,6 +30,25 @@ pub(crate) struct EntryProcess {
     pub(super) group: Group,
 }
 
+/// Why a program could not be started.
+#[derive(Debug)]
+pub(crate) enum StartFailure {
+    /// Nothing of it ran.
+    NotStarted(String),
+    /// It ran for a moment, and was killed since nothing would end it if Halter died.
+    Killed(String),
+}
+
+impl StartFailure {
+    /// The reason. It stands for both where a program does nothing before its first request.
+    fn why(self) -> String {
+        match self {
+            StartFailure::NotStarted(why) => format!("cannot start the sandbox: {why}"),
+            StartFailure::Killed(why) => why,
+        }
+    }
+}
+
 impl EntryProcess {
     /// Starts `program`, a command that runs the mode, with an empty environment. Fails with
     /// the reason, and with nothing left running, when it or its watchdog cannot start. It may be
@@ -44,6 +63,14 @@ impl EntryProcess {
         program: &mut Command,
         environment: &[(OsString, OsString)],
     ) -> Result<EntryProcess, String> {
+        EntryProcess::start_or_kill(program, environment).map_err(StartFailure::why)
+    }
+
+    /// As `start_with`, for a program that may do something before it is asked.
+    pub(crate) fn start_or_kill(
+        program: &mut Command,
+        environment: &[(OsString, OsString)],
+    ) -> Result<EntryProcess, StartFailure> {
         program
             .env_clear()
             .envs(environment.iter().map(|(name, value)| (name, value)))
@@ -56,21 +83,29 @@ impl EntryProcess {
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let child = program
             .spawn()
-            .map_err(|error| format!("cannot start the sandbox: {error}"))?;
-        let mut group = Group {
+            .map_err(|error| StartFailure::NotStarted(error.to_string()))?;
+        let watchdog = Watchdog::start(group_of(&child), &starting);
+        EntryProcess::watched(child, watchdog)
+    }
+
+    /// The process `child` with its `watchdog`. Without one it is killed, with everything it started.
+    fn watched(child: Child, watchdog: io::Result<Watchdog>) -> Result<EntryProcess, StartFailure> {
+        let group = Group {
             command: group_of(&child),
             watchdog: None,
             stops: Stops::ByItself,
         };
-        match Watchdog::start(group.command, &starting) {
-            Ok(watchdog) => group.watchdog = Some(watchdog),
-            Err(error) => {
-                // The mode is still waiting for its first request, so nothing has been done.
-                group.kill();
-                return Err(format!("its watchdog could not start: {error}"));
+        let mut process = EntryProcess { child, group };
+        match watchdog {
+            Ok(watchdog) => {
+                process.group.watchdog = Some(watchdog);
+                Ok(process)
             }
+            // Dropping the process kills it.
+            Err(error) => Err(StartFailure::Killed(format!(
+                "its watchdog could not start: {error}"
+            ))),
         }
-        Ok(EntryProcess { child, group })
     }
 
     /// This mode, which ends everything it started when it gets SIGTERM. That is for macOS, where
@@ -164,16 +199,23 @@ impl EntryProcess {
 
     /// Kills the mode, which has not been waited for, with everything it started.
     fn kill(&self) {
-        // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
-        // only after the mode has started. Until then no kill of the group reaches it. A stopped
-        // bubblewrap starts no process that is not listed here, and frees no number that is.
-        send(self.group.command, Signal::SIGSTOP);
-        for process in started_by(self.group.command) {
-            // It fails only for a process that has ended.
-            let _ = kill(process, Signal::SIGKILL);
-        }
+        kill_with_children(self.group.command);
         self.group.kill();
     }
+}
+
+/// Kills the process group that `leader` leads, and the children of `leader` that left it. The leader
+/// must not have been waited for, since its number can belong to another process then.
+fn kill_with_children(leader: Pid) {
+    // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
+    // only after its program has started. Until then no kill of the group reaches it. A stopped
+    // bubblewrap starts no process that is not listed here, and frees no number that is.
+    send(leader, Signal::SIGSTOP);
+    for process in started_by(leader) {
+        // It fails only for a process that has ended.
+        let _ = kill(process, Signal::SIGKILL);
+    }
+    send(leader, Signal::SIGKILL);
 }
 
 impl Drop for EntryProcess {
@@ -192,7 +234,7 @@ impl Drop for EntryProcess {
 
 /// The processes that `parent` started and that are its children still. There are none where the
 /// system does not list them, as on macOS, which has no bubblewrap.
-fn started_by(parent: Pid) -> Vec<Pid> {
+pub(crate) fn started_by(parent: Pid) -> Vec<Pid> {
     // In a container that shows another's processes, the numbers listed belong to others here.
     let own =
         fs::read_link("/proc/self").is_ok_and(|own| own == Path::new(&Pid::this().to_string()));
@@ -320,6 +362,23 @@ mod tests {
 
     use super::*;
     use crate::clock::ManualClock;
+
+    #[tokio::test]
+    async fn a_program_without_a_watchdog_is_killed_and_known_to_have_run() {
+        let mut command = Command::new("sleep");
+        let child = command.arg("1000").process_group(0).spawn().unwrap();
+        let started = group_of(&child);
+        let failed = EntryProcess::watched(child, Err(io::Error::other("no room")));
+        assert!(matches!(failed, Err(StartFailure::Killed(why)) if why.contains("no room")));
+        // The runtime reaps it, and then its number is free.
+        let ends = async {
+            while kill(started, None).is_ok() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let within = Duration::from_secs(3);
+        tokio::time::timeout(within, ends).await.unwrap();
+    }
 
     const LIMIT: Duration = Duration::from_secs(2);
 

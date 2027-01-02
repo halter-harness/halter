@@ -194,6 +194,14 @@ pub(crate) fn unwatched() -> LiveOutput {
     LiveOutput::channel(1).0
 }
 
+/// Lets programs hear Ctrl-C, as Halter does, also when the tests run in the background of a script, where
+/// the signal is ignored from the start.
+pub(crate) fn lets_programs_hear_ctrl_c() {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Once caught it stays so, and a program that starts has it as a plain one again.
+    drop(signal(SignalKind::interrupt()).expect("the signal can be caught"));
+}
+
 /// Fails the test instead of hanging it. Real time is only the bound; no result depends on it.
 pub(crate) async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3), work)

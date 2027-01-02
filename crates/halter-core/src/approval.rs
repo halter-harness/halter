@@ -82,6 +82,7 @@ pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
                 | Finding::AddressNotGiven
                 | Finding::CopiesOut { .. }
                 | Finding::Pushes(_)
+                | Finding::Installs { .. }
         )
     })
 }
@@ -161,6 +162,11 @@ pub enum Finding {
     },
     /// The call would push a branch to GitHub.
     Pushes(Box<PushFacts>),
+    /// The call would install a program on the user's machine with Homebrew.
+    Installs {
+        /// What it would bring, in Homebrew's words, one row each.
+        plan: Vec<String>,
+    },
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {

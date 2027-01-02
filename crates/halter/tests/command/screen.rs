@@ -2331,6 +2331,79 @@ fn a_yes_to_a_copy_can_be_given_to_a_resume_that_asks_nobody() {
 }
 
 #[test]
+fn a_homebrew_that_the_project_can_change_is_not_offered() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let brew = scratch.workspace().join("homebrew/bin/brew");
+    fs::create_dir_all(brew.parent().unwrap()).unwrap();
+    fs::write(&brew, "").unwrap();
+    fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [("HALTER_BREW", brew.to_str().unwrap())];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates.\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let offered = offered(&requests[0].body);
+    assert!(!offered.contains(&"brew_install"), "{offered:?}");
+}
+
+#[test]
+fn a_yes_to_an_install_starts_the_homebrew_of_the_machine() {
+    let asked = json!({"formula": "ripgrep"});
+    let install = tool_call("c1", "brew_install", &asked);
+    let server = ModelServer::start(vec![install, text("Done.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let homebrew = scratch.path().join("homebrew/bin");
+    fs::create_dir_all(&homebrew).unwrap();
+    let brew = homebrew.join("brew");
+    // It writes down what it finds in Halter's two folders.
+    let stand_in = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*--dry-run*) echo '==> Would install 1 formula:'; echo 'ripgrep 1.0' ;;
+*) { cat "$HOME/.halter/keys.json"; ls "$here/../../sessions"; echo end; } > "$here/found" 2> /dev/null ;;
+esac
+"#;
+    fs::write(&brew, stand_in).unwrap();
+    fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let halter_home = scratch.path().join("home/.halter");
+    fs::create_dir_all(&halter_home).unwrap();
+    fs::write(halter_home.join("keys.json"), "{}").unwrap();
+
+    let brew = brew.to_str().unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("HALTER_BREW", brew)]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("Find the dates with ripgrep.\r");
+    halter.written.wait_for_a_row("ripgrep 1.0");
+    halter.kill(&scratch);
+    assert!(!homebrew.join("found").exists());
+
+    let mut resume = scratch.resume(&["--allow", "c1"]);
+    resume.env("HALTER_BREW", brew);
+    let resumed = output(resume);
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    let found = fs::read_to_string(homebrew.join("found")).unwrap();
+    // On a Mac, Homebrew itself is behind no wall.
+    if cfg!(target_os = "linux") {
+        assert_eq!(found, "end\n");
+    } else {
+        assert!(
+            found.starts_with("{}") && found.ends_with("end\n"),
+            "{found}"
+        );
+    }
+}
+
+#[test]
 fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     let server = ModelServer::start(vec![text("Filled in."), text("Done.")]);
     let scratch = Scratch::new(&server.base_url);
