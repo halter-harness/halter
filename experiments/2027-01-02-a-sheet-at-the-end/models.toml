@@ -1,6 +1,6 @@
 # The models of this test, each with its host and its prices for a million tokens. DeepSeek's are its
 # prices outside its peak hours. The first two wrote the sessions and now write their sheets.
-# `flash` and `pro` review.
+# `quick` and `careful` review. They are one model, without and with the thinking before its answer.
 
 [deepseek]
 id = "deepseek-flash"
@@ -20,20 +20,20 @@ input_usd = 0.06
 cached_usd = 0.003
 output_usd = 0.36
 
-[flash]
+[quick]
 id = "deepseek-flash"
 base_url = "https://api.deepseek.com"
 key_name = "DEEPSEEK_API_KEY"
+thinking = "disabled"
 input_usd = 0.15
 cached_usd = 0.003
 output_usd = 0.60
 
-[pro]
-id = "deepseek-v4-pro"
+[careful]
+id = "deepseek-flash"
 base_url = "https://api.deepseek.com"
 key_name = "DEEPSEEK_API_KEY"
-input_usd = 0.66
-cached_usd = 0.022
-output_usd = 1.98
-# It reads only so many sessions from the top of the list, once each way.
-sessions = 30
+thinking = "enabled"
+input_usd = 0.15
+cached_usd = 0.003
+output_usd = 0.60
