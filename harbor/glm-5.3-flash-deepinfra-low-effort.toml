@@ -1,0 +1,18 @@
+# GLM-5.3-Flash on DeepInfra's OpenAI-compatible API, asked to think at low effort. DeepInfra serves
+# it in 4-bit (fp4) under no dated id, so a plan records the release named on the host's page on the
+# day. Prices checked on 2 Jan 2027.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "zai-org/GLM-5.3-Flash"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+effort = "low"
+window_tokens = 1_048_576
+
+[price_usd_per_million_tokens]
+input = 0.15
+output = 0.50
+cache_read = 0.03
+cache_write = 0.0

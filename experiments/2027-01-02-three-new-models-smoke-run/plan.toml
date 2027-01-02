@@ -1,0 +1,72 @@
+schema_version = 2
+kind = "measurement"
+title = "Smoke run: Halter with three models it has never run, on 2 tasks"
+hypothesis = """
+Halter can drive GLM-5.3-Flash, Mistral 5 Nano and Inkling 2 Mini on their hosts. Each works on the
+first 2 development tasks of Terminal-Bench, 2 tries each, 12 tries in all, in a batch of its own.
+The run 2027-01-02-three-new-models starts only when these hold for every model:
+
+- No try ends on a refused request, a refused key or a reply that Halter can't read.
+- Every session makes at least one well-formed tool call, and fewer than 1 in 10 calls are
+  malformed.
+- From each session's third call on, cache reads are at least half of the input. Less would cost
+  more than the plan expects.
+
+How many tries pass is not read: 4 tries say nothing of a model. Expected cost: under $1.
+"""
+stop_rule = "When a mark is missed for a model, its cause is fixed and this run is done again before the long one."
+cost_cap_usd = 3.0
+trial_cost_cap_usd = 2.0
+tries_per_task = 2
+sandbox = "docker"
+
+[[counts]]
+count = "Tries that end on a refused request or key, or on a reply that can't be read"
+over = ["tasks", "Halter build", "models"]
+answers = "Whether each host takes what Halter sends"
+
+[[counts]]
+count = "Well-formed and malformed tool calls of each session"
+over = ["tasks", "Halter build", "models"]
+answers = "Whether each model can use Halter's tools"
+
+[[counts]]
+count = "Share of the input read from the cache, from each session's third call on"
+over = ["tasks", "Halter build", "models"]
+answers = "Whether the long run costs what its plan expects"
+
+[[inputs]]
+name = "tasks"
+source = "The first 2 development tasks of Terminal-Bench 2.1 in splits/harness-board-2026-12.json"
+pin = "The split file holds the digest of every task"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter with the three profiles under arms"
+pin = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+
+[[inputs]]
+name = "models"
+source = "GLM-5.3-Flash and Inkling 2 Mini on DeepInfra, both served in 4-bit, and Mistral 5 Nano on Mistral's servers through OpenRouter"
+pin = "GLM-5.3-Flash of 26 Aug 2026, Inkling 2 Mini of 20 Nov 2026 and Mistral 5 Nano of 17 Dec 2026, the only releases under these ids. The ids carry no date, so the notes give the model each reply named"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/glm-5.3-flash-deepinfra-low-effort.toml"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/mistral-5-nano-openrouter-high-effort.toml"
+
+[[arms]]
+kind = "halter"
+commit = "c7b03ffa8f93f7df028ec9ae1c3dfc64179c3254"
+profile = "harbor/inkling-2-mini-deepinfra-max-effort.toml"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+benchmark = "terminal-bench"
+tasks_per_benchmark = 2
