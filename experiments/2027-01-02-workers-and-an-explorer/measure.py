@@ -264,7 +264,9 @@ def prepare(halter: str, out: Path, profiles: Path, every: Sequence[Try]) -> Ben
         (out / "tries" / one.name).mkdir(parents=True, exist_ok=True)
     port_tries.prepare(out)
     question_sessions.prepare(out)
-    return Bench(Path(os.path.abspath(found)), out, profiles, [one.name for one in every])
+    bench = Bench(Path(os.path.abspath(found)), out, profiles, [one.name for one in every])
+    port_tries.try_the_check(bench)
+    return bench
 
 
 def hold(out: Path) -> TextIO:

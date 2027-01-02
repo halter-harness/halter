@@ -33,6 +33,15 @@ from question_sessions import ALONE, EXPLORER  # noqa: E402
 AT = "2027-01-02T10:00:{:02}.000Z"
 
 
+@pytest.fixture(autouse=True)
+def no_home_of_a_person(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HALTER_HOME", str(home / ".halter"))
+
+
 def ported(*minutes: float, passed: int | None = None, cost: float = 1.0) -> list[dict[str, Any]]:
     """Tries of the ports with these times, of which the first `passed` passed."""
     passed = len(minutes) if passed is None else passed
@@ -380,8 +389,12 @@ def test_a_check_that_breaks_or_is_stopped_loses_the_try(tmp_path: Path) -> None
 
 
 @pytest.fixture
-def seen_folder() -> Iterator[Path]:
-    """A folder that a check could see, unlike the one that pytest gives, which lies in /tmp."""
+def seen_folder(tmp_path: Path) -> Iterator[Path]:
+    """A folder that a check would see if nothing hid it. On Linux it has an empty /tmp, where the
+    usual folder of a test lies."""
+    if sys.platform == "darwin":
+        yield tmp_path.resolve()
+        return
     with tempfile.TemporaryDirectory(dir="/var/tmp") as folder:
         yield Path(folder).resolve()
 
@@ -408,6 +421,31 @@ def test_the_check_writes_in_its_own_folder_alone_and_sees_nothing_of_the_home(
     assert told == "\nmade-up made-up "
     assert (own / "inside").exists()
     assert not (seen_folder / "outside").exists()
+
+
+@pytest.mark.parametrize(
+    ("cargo", "works"),
+    [
+        ("mkdir -p target/release; cd target/release; > small; chmod +x small", True),
+        ("exit 1", False),
+    ],
+)
+def test_nothing_is_paid_for_where_ports_cannot_be_checked(
+    seen_folder: Path, monkeypatch: pytest.MonkeyPatch, cargo: str, works: bool
+) -> None:
+    shared = bench(seen_folder / "out", "a1")
+    (shared.out / "held-out").mkdir()
+    (shared.out / "held-out/css.json").write_text("[]")
+    (seen_folder / "bin").mkdir()
+    (seen_folder / "bin/cargo").write_text(f"#!/bin/bash\n{cargo}\n")
+    (seen_folder / "bin/cargo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{seen_folder}/bin:/usr/bin:/bin")
+    if works:
+        port_tries.try_the_check(shared)
+        monkeypatch.setattr(port_tries, "hidden_from_a_check", lambda *given: [])
+    with pytest.raises(NotAsked, match="can't be checked safely"):
+        port_tries.try_the_check(shared)
+    assert not (shared.out / "trying-the-check").exists()
 
 
 def test_only_the_plain_files_of_a_port_are_taken(tmp_path: Path) -> None:

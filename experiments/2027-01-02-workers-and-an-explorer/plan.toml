@@ -52,9 +52,9 @@ explorer halves the compactions, costs more, and is no quicker.
 
 A try is lost when the host failed or Halter was stopped. It is given again after a minute and once
 more after ten, and then waits for the next start of the program. What it cost counts. A try that
-ends at a limit, or whose check still fails, came to its end and has failed. A refusal and a wrong answer are kept apart in the records. Times are of one
-computer and of the hosts on one day. The ways of one number run side by side, so a slow hour slows
-them all.
+ends at a limit, or whose check still fails, came to its end and has failed. A refusal and a wrong
+answer are kept apart in the records. Times are of one computer and of the hosts on one day. The ways
+of one number run side by side, so a slow hour slows them all.
 """
 stop_rule = """
 `first` gives one try of everything, which counts as number 1 of the run. The run doesn't go on when

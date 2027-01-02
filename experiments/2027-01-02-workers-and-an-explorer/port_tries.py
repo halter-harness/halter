@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from halter_harness.explorer_questions import Project, download, unpack
+from halter_harness.file_questions import NotAsked
 from kept_tries import HERE, Bench, Try, TryLost, end_of, wait_or_kill
 
 TEST = "ports"
@@ -209,6 +210,37 @@ def _is_plain(path: Path) -> bool:
     return not path.is_symlink() and (path.is_file() or path.is_dir())
 
 
+def try_the_check(bench: Bench) -> None:
+    """Builds a small program as the check builds a port, where no held-out text may be open. Raises
+    NotAsked when that doesn't work on this machine, before any model is paid."""
+    place = bench.out / "trying-the-check"
+    shutil.rmtree(place, ignore_errors=True)
+    (place / "src").mkdir(parents=True)
+    (place / "Cargo.toml").write_text('[package]\nname = "small"\nversion = "0.1.0"\n')
+    (place / "src/main.rs").write_text("fn main() {}\n")
+    steps = '! cat "$0" && cargo build --release --offline && target/release/small'
+    command = ["bash", "-c", steps, str(bench.out / "held-out" / f"{LIBRARIES[0]}.json")]
+    ran = subprocess.run(
+        contained(command, place, hidden_from_a_check(bench, place)),
+        cwd=place,
+        env=_environment(place),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    shutil.rmtree(place, ignore_errors=True)
+    if ran.returncode:
+        raise NotAsked(f"ports can't be checked safely here: {ran.stderr[-1000:]}")
+
+
+def _environment(place: Path) -> dict[str, str]:
+    """What a check in `place` gets of this program's environment."""
+    (place / "temporary").mkdir()
+    environment = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
+    return environment | {"TMPDIR": str(place / "temporary"), "LANG": "C.UTF-8"}
+
+
 def hidden_from_a_check(bench: Bench, attempt: Path) -> list[str]:
     """What the check of an attempt may not read beside this person's home."""
     return [str(bench.out), *bench.hidden(attempt)]
@@ -278,9 +310,6 @@ def compared(
     shutil.copytree(texts, place / "inputs")
     if ports.exists():
         shutil.copytree(ports, place / "rust", dirs_exist_ok=True)
-    (place / "temporary").mkdir()
-    environment = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
-    environment |= {"TMPDIR": str(place / "temporary"), "LANG": "C.UTF-8"}
     checking = subprocess.Popen(
         contained(
             [os.path.realpath(sys.executable), "-B", "check.py"],
@@ -288,7 +317,7 @@ def compared(
             hidden_from_a_check(bench, attempt),
         ),
         cwd=place,
-        env=environment,
+        env=_environment(place),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
