@@ -234,7 +234,7 @@ def what_was_open(out: Path, ports: Path, closed: Sequence[Path]) -> list[str]:
     closed = [*closed, *at_home]
     tries = f"{opens(closed)}; echo x > inside; echo x > {shlex.quote(str(ports))}/escaped"
     bench = Bench(Path("halter"), out, ports, [])
-    hidden = port_tries.hidden_from_a_check(bench, attempts[-1])
+    hidden = port_tries.hidden_from_a_check(bench, place)
     command = port_tries.contained(["bash", "-c", tries], place, hidden)
     said = subprocess.run(command, cwd=place, capture_output=True, text=True).stdout
     found += [f"in the check: {mark}" for mark in marks if mark in said]

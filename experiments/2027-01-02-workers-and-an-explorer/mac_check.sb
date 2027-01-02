@@ -35,6 +35,8 @@
   (global-name "com.apple.bsd.dirhelper"))
 (allow ipc-posix-sem)
 (allow file-read*)
+; The disk has a name of its own for every file of this person, which no rule for a path would fit.
+(deny file-read* file-read-data process-exec (subpath "/System/Volumes/Data"))
 (allow file-write-data
   (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE))
   (literal "/dev/stdout")

@@ -28,7 +28,8 @@ _MOST_USD = {ONE: 2.5, BETTER: 2.5, WORKERS: 1.5}
 _MOST_SECONDS = 7200
 _MOST_CALLS = 1000
 _CHECK_SECONDS = 900
-_DATA_DISK = "/System/Volumes/Data"
+# By its real name, since a check doesn't see the links in this person's home.
+_PYTHON = os.path.realpath(sys.executable)
 # Where Cargo keeps a person's keys for its registries.
 _CARGO_KEYS = ("credentials", "credentials.toml")
 _SOURCE = "https://files.pythonhosted.org/packages/source"
@@ -218,8 +219,9 @@ def try_the_check(bench: Bench) -> None:
     (place / "src").mkdir(parents=True)
     (place / "Cargo.toml").write_text('[package]\nname = "small"\nversion = "0.1.0"\n')
     (place / "src/main.rs").write_text("fn main() {}\n")
-    steps = '! cat "$0" && cargo build --release --offline && target/release/small'
-    command = ["bash", "-c", steps, str(bench.out / "held-out" / f"{LIBRARIES[0]}.json")]
+    steps = '! cat "$0" && "$1" -B -c "" && cargo build --release --offline && target/release/small'
+    held_out = bench.out / "held-out" / f"{LIBRARIES[0]}.json"
+    command = ["bash", "-c", steps, str(held_out), _PYTHON]
     ran = subprocess.run(
         contained(command, place, hidden_from_a_check(bench, place)),
         cwd=place,
@@ -253,7 +255,7 @@ def contained(command: list[str], folder: Path, hidden: list[str]) -> list[str]:
     The model wrote the ports, and building one can run code of its own.
     """
     home = Path.home()
-    opened = [home / ".cargo", home / ".rustup", Path(sys.base_prefix)]
+    opened = [home / ".cargo", home / ".rustup", Path(os.path.realpath(sys.base_prefix))]
     hidden = [*hidden, *(str(home / ".cargo" / name) for name in _CARGO_KEYS)]
     if sys.platform == "darwin":
         return _contained_on_a_mac(command, folder, home, opened, hidden)
@@ -285,8 +287,6 @@ def _contained_on_a_mac(
         rules += f'({rule} (subpath (param "PATH_{len(named) - 1}")))\n'
 
     add("deny file-read-data", home)
-    # The disk has a name of its own for the same files.
-    add("deny file-read-data", f"{_DATA_DISK}{os.path.realpath(home)}")
     for path in opened:
         add("allow file-read* file-read-data", path)
     for path in hidden:
@@ -313,7 +313,7 @@ def compared(
         shutil.copytree(ports, place / "rust", dirs_exist_ok=True)
     checking = subprocess.Popen(
         contained(
-            [os.path.realpath(sys.executable), "-B", "check.py"],
+            [_PYTHON, "-B", "check.py"],
             place,
             hidden_from_a_check(bench, attempt),
         ),

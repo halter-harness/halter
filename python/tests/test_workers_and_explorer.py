@@ -425,26 +425,28 @@ def test_the_check_writes_in_its_own_folder_alone_and_sees_nothing_of_the_home(
     assert not (seen_folder / "outside").exists()
 
 
-@pytest.mark.parametrize(
-    ("cargo", "works"),
-    [
-        ("mkdir -p target/release; cd target/release; > small; chmod +x small", True),
-        ("exit 1", False),
-    ],
-)
 def test_nothing_is_paid_for_where_ports_cannot_be_checked(
-    seen_folder: Path, monkeypatch: pytest.MonkeyPatch, cargo: str, works: bool
+    seen_folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shared = bench(seen_folder / "out", "a1")
     (shared.out / "held-out").mkdir()
     (shared.out / "held-out/css.json").write_text("[]")
-    (seen_folder / "bin").mkdir()
-    (seen_folder / "bin/cargo").write_text(f"#!/bin/bash\n{cargo}\n")
-    (seen_folder / "bin/cargo").chmod(0o755)
+    cargo = seen_folder / "bin/cargo"
+    cargo.parent.mkdir()
+    builds = "mkdir -p target/release; cd target/release; > small; chmod +x small"
+    cargo.write_text(f"#!/bin/bash\n{builds}\n")
+    cargo.chmod(0o755)
     monkeypatch.setenv("PATH", f"{seen_folder}/bin:/usr/bin:/bin")
-    if works:
-        port_tries.try_the_check(shared)
-        monkeypatch.setattr(port_tries, "hidden_from_a_check", lambda *given: [])
+    port_tries.try_the_check(shared)
+    for broken, value in (
+        ("hidden_from_a_check", lambda *given: []),
+        ("_PYTHON", str(seen_folder / "no-python")),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(port_tries, broken, value)
+            with pytest.raises(NotAsked, match="can't be checked safely"):
+                port_tries.try_the_check(shared)
+    cargo.write_text("#!/bin/bash\nexit 1\n")
     with pytest.raises(NotAsked, match="can't be checked safely"):
         port_tries.try_the_check(shared)
     assert not (shared.out / "trying-the-check").exists()
