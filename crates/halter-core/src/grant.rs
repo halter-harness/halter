@@ -3,14 +3,41 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fmt;
+use std::{fmt, mem};
 
+use crate::earlier_no::RefusedHosts;
 use crate::grant_use::GrantUse;
+use crate::key_filler::{GivenKeys, KeyFiller};
+use crate::key_reach::{KeyRule, reach_of};
+use crate::key_server::KeyServer;
+use crate::listed_keys::ListedKeys;
 use crate::network_use::NetworkUse;
+use crate::proxy::certificates::CertificateError;
+use crate::proxy::keys_in_use::Pushes;
 use crate::raw_text;
+use crate::stand_in::{NoStandIn, can_have_stand_in};
 
 /// The shortest value the mask replaces. A shorter one would match ordinary text.
 pub const SHORTEST_MASKED: usize = 8;
+
+/// What a command holds that gets a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Given {
+    /// The credential itself.
+    Itself,
+    /// A stand-in, which Halter's proxy replaces on the way to the credential's servers only.
+    StandIn {
+        /// What the user's policy file says about the credential, if it names it.
+        rule: Option<KeyRule>,
+    },
+}
+
+/// On what terms a command gets a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Terms {
+    pub(crate) used: GrantUse,
+    pub(crate) given: Given,
+}
 
 /// One credential granted to a session.
 #[derive(Clone)]
@@ -19,6 +46,8 @@ pub struct Grant {
     pub name: String,
     /// Whether a call that lists it stops for a decision first.
     pub used: GrantUse,
+    /// What a command that gets it holds.
+    pub given: Given,
     value: OsString,
 }
 
@@ -37,6 +66,7 @@ impl fmt::Debug for Grant {
             .debug_struct("Grant")
             .field("name", &self.name)
             .field("used", &self.used)
+            .field("given", &self.given)
             .finish_non_exhaustive()
     }
 }
@@ -60,11 +90,45 @@ pub enum GrantError {
     /// Every command gets the variable already.
     #[error("--grant {0}: every command gets this variable already, so it needs no grant")]
     AlreadyPassed(String),
+    /// A command would get a stand-in for it, and no program could use one.
+    #[error(
+        "--grant {name}: a command would get a stand-in for it that Halter's proxy replaces in the \
+         login header of a request, and that can't work: {why}. To give the key itself to the \
+         commands that ask for it, start Halter with --hand-over {name} in place of --grant {name}"
+    )]
+    NoStandIn {
+        /// The variable's name.
+        name: String,
+        /// Why not, never with any of the value.
+        why: String,
+    },
+    /// The proxy could not be told to fill in credentials.
+    #[error("--grant: {0}")]
+    Certificates(#[from] CertificateError),
+    /// The file with the certificates that commands trust could not be written.
+    #[error("--grant: the certificates for commands could not be written: {0}")]
+    CertificatesFile(String),
+    /// A file that a variable names for the programs of a command could not be read, so they would
+    /// miss its certificates.
+    #[error(
+        "--grant: commands must go on trusting the certificates in the file that {variable} names, \
+         and they could not be read: {why}"
+    )]
+    CertificatesVariable {
+        /// The variable's name.
+        variable: String,
+        /// Why they could not be read, never with any of the file's text.
+        why: String,
+    },
 }
 
 /// The credentials granted to a session, each once, in the order they were named.
 #[derive(Debug, Clone, Default)]
-pub struct Grants(Vec<Grant>);
+pub struct Grants {
+    each: Vec<Grant>,
+    /// Gives the stand-ins, for a session in which some credential has one.
+    filler: Option<KeyFiller>,
+}
 
 impl Grants {
     /// The grants for `names`, with their values from `current`, Halter's own environment.
@@ -105,51 +169,193 @@ impl Grants {
             grants.push(Grant {
                 name: name.clone(),
                 used: uses.get(name).copied().unwrap_or(GrantUse::Ask),
+                given: Given::Itself,
                 value: value.clone(),
             });
         }
-        Ok(Grants(grants))
+        Ok(Grants {
+            each: grants,
+            filler: None,
+        })
     }
 
     /// These grants without those named in `names`.
     #[must_use]
     pub(crate) fn without(mut self, names: &[String]) -> Grants {
-        self.0.retain(|grant| !names.contains(&grant.name));
+        self.each.retain(|grant| !names.contains(&grant.name));
         self
     }
 
     /// The grants, in the order they were named.
     pub fn iter(&self) -> impl Iterator<Item = &Grant> {
-        self.0.iter()
+        self.each.iter()
     }
 
     /// The granted names, in the order they were named.
     pub fn names(&self) -> Vec<String> {
-        self.0.iter().map(|grant| grant.name.clone()).collect()
+        self.each.iter().map(|grant| grant.name.clone()).collect()
+    }
+
+    /// The names of those that a command gets itself, in the order they were named.
+    pub(crate) fn handed_over(&self) -> Vec<String> {
+        let itself = self.each.iter().filter(|grant| match grant.given {
+            Given::Itself => true,
+            Given::StandIn { .. } => false,
+        });
+        itself.map(|grant| grant.name.clone()).collect()
+    }
+
+    /// Why commands may not trust all the certificates that this machine does, one reason for each
+    /// file that could not be read. Empty when no credential gets a stand-in.
+    pub fn unread_certificates(&self) -> &[String] {
+        self.filler.as_ref().map_or(&[], KeyFiller::unread)
     }
 
     /// Whether nothing was granted.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.each.is_empty()
     }
 
-    /// The use setting of each granted name, for the gate.
-    pub(crate) fn uses(&self) -> BTreeMap<String, GrantUse> {
-        self.0
+    /// These grants for a session whose commands get a stand-in from `filler` for each but those in
+    /// `handed_over`, with what `rules`, the user's policy, says about them.
+    #[must_use]
+    pub(crate) fn with_stand_ins(
+        mut self,
+        rules: &BTreeMap<String, KeyRule>,
+        handed_over: &[String],
+        filler: KeyFiller,
+    ) -> Grants {
+        for grant in &mut self.each {
+            if !handed_over.contains(&grant.name) {
+                grant.given = Given::StandIn {
+                    rule: rules.get(&grant.name).cloned(),
+                };
+            }
+        }
+        self.filler = Some(filler);
+        self
+    }
+
+    /// Looks whether each credential but those in `handed_over` can have a stand-in, and returns
+    /// whether there is any that gets one.
+    ///
+    /// Fails for the first that can't, which a command could only get itself.
+    pub(crate) fn can_be_stood_in_for(&self, handed_over: &[String]) -> Result<bool, GrantError> {
+        let mut any = false;
+        for grant in &self.each {
+            if handed_over.contains(&grant.name) {
+                continue;
+            }
+            if let Some(why) = unfit(&grant.name, &grant.value) {
+                return Err(GrantError::NoStandIn {
+                    name: grant.name.clone(),
+                    why,
+                });
+            }
+            any = true;
+        }
+        Ok(any)
+    }
+
+    /// The terms of each granted name, for the gate.
+    pub(crate) fn terms(&self) -> BTreeMap<String, Terms> {
+        let terms = |grant: &Grant| Terms {
+            used: grant.used,
+            given: grant.given.clone(),
+        };
+        self.each
             .iter()
-            .map(|grant| (grant.name.clone(), grant.used))
+            .map(|grant| (grant.name.clone(), terms(grant)))
             .collect()
     }
 
-    /// The variables a call gets for the grants it lists. A name that was not granted gives
-    /// nothing; the gate refuses such a call before it runs.
-    pub(crate) fn variables_for(&self, listed: &[String]) -> Vec<(OsString, OsString)> {
-        self.0
-            .iter()
-            .filter(|grant| listed.contains(&grant.name))
-            .map(|grant| (OsString::from(&grant.name), grant.value.clone()))
-            .collect()
+    /// What a command gets for the credentials that its call `listed`: each itself or a new
+    /// stand-in, as it was granted. A push with a stand-in is treated as `pushes` says. A name that
+    /// was not granted gives nothing, and neither does one that has no server: the gate refuses such a
+    /// call before it runs. A host in `refused`, which the user said no to, is none of its servers.
+    ///
+    /// When no stand-in can be drawn, a command that gets what this returns does not start.
+    pub(crate) fn given_to(
+        &self,
+        listed: &ListedKeys,
+        pushes: Pushes,
+        refused: &RefusedHosts,
+    ) -> GivenKeys {
+        let mut given = GivenKeys::default();
+        for grant in &self.each {
+            if !listed.names.contains(&grant.name) {
+                continue;
+            }
+            match (&grant.given, &self.filler) {
+                (Given::Itself, _) => given.add_itself(&grant.name, &grant.value),
+                (Given::StandIn { rule }, Some(filler)) => {
+                    let proposed = listed.proposed(&grant.name);
+                    if let Ok(mut reach) = reach_of(&grant.name, rule.as_ref(), proposed) {
+                        let servers = mem::take(&mut reach.servers);
+                        let (no, yes): (Vec<KeyServer>, Vec<KeyServer>) = servers
+                            .into_iter()
+                            .partition(|server| refused.hold(&server.to_string()));
+                        if yes.is_empty() {
+                            given.keep_from_starting(refused_servers(&grant.name, &no));
+                            continue;
+                        }
+                        reach.servers = yes;
+                        given.add_stand_in(&grant.name, &grant.value, reach, filler, pushes);
+                    }
+                }
+                (Given::StandIn { .. }, None) => {}
+            }
+        }
+        given
     }
+}
+
+/// Why a command that needs the credential `name` for `servers` alone does not start.
+fn refused_servers(name: &str, servers: &[KeyServer]) -> String {
+    let servers: Vec<String> = servers.iter().map(ToString::to_string).collect();
+    format!(
+        "{name} goes only to {}, and the user said no to that in this session; ask the user how to go \
+         on",
+        servers.join(" and ")
+    )
+}
+
+/// Variables that hold a secret which never travels as it is in a login header, with why. Programs
+/// that use one would fail with a stand-in, and some lock the account after a few tries.
+const NEVER_IN_A_HEADER: [(&str, &str); 10] = [
+    (
+        "AWS_ACCESS_KEY_ID",
+        "AWS programs send it only inside a signature",
+    ),
+    ("AWS_SECRET_ACCESS_KEY", SIGNS),
+    ("AWS_SESSION_TOKEN", SIGNS),
+    ("PGPASSWORD", DATABASE),
+    ("MYSQL_PWD", DATABASE),
+    ("MYSQL_PASSWORD", DATABASE),
+    ("POSTGRES_PASSWORD", DATABASE),
+    ("REDISCLI_AUTH", DATABASE),
+    ("SSHPASS", "it is a password for SSH, which is not https"),
+    ("GOOGLE_APPLICATION_CREDENTIALS", "it is the path of a file"),
+];
+
+const SIGNS: &str = "AWS programs sign each request with it and never send it";
+
+const DATABASE: &str = "it is a database password, and databases don't speak https";
+
+/// Why no stand-in can take the place of the credential `value` in the variable `name`, or none when
+/// one can.
+fn unfit(name: &str, value: &OsStr) -> Option<String> {
+    let known = NEVER_IN_A_HEADER.iter().find(|(known, _)| *known == name);
+    if let Some((_, why)) = known {
+        return Some((*why).to_owned());
+    }
+    let Some(value) = value.to_str() else {
+        return Some(NoStandIn::NotOneWord.to_string());
+    };
+    if value.contains("://") {
+        return Some("it is an address with a password in it, as databases use".to_owned());
+    }
+    can_have_stand_in(value).err().map(|why| why.to_string())
 }
 
 /// The mask for a session that was granted the credentials `names`, with their values from
@@ -339,13 +545,19 @@ impl Mask {
         self.text(&host.to_ascii_lowercase())
     }
 
-    /// `network` with every value replaced in the names of its hosts.
+    /// `network` with every value replaced in the names of its hosts and in the paths asked for.
     pub(crate) fn network(&self, network: &mut NetworkUse) {
         for host in &mut network.reached {
             *host = self.host(host);
         }
         for refused in &mut network.refused {
             refused.host = self.host(&refused.host);
+        }
+        for asked in &mut network.with_keys {
+            asked.server = self.host(&asked.server);
+            for path in &mut asked.paths {
+                *path = self.text(path);
+            }
         }
     }
 
@@ -576,12 +788,46 @@ mod tests {
     fn a_granted_name_takes_its_value_and_asks_by_default() {
         let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN", "CI_TOKEN"]).unwrap();
         assert_eq!(grants.names(), ["CI_TOKEN"]);
-        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Ask);
+        assert_eq!(grants.terms()["CI_TOKEN"].used, GrantUse::Ask);
+        let given = |name: &str| {
+            let listed = ListedKeys::read(vec![name.to_owned()]).unwrap();
+            let mut given = grants.given_to(&listed, Pushes::Refused, &RefusedHosts::default());
+            given.take_variables()
+        };
         assert_eq!(
-            grants.variables_for(&["CI_TOKEN".to_owned()]),
+            given("CI_TOKEN"),
             [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))]
         );
-        assert_eq!(grants.variables_for(&["OTHER".to_owned()]), []);
+        assert_eq!(given("OTHER"), []);
+    }
+
+    #[test]
+    fn a_credential_that_no_program_sends_in_a_login_header_has_to_be_handed_over() {
+        let word = "k3Yx9Qb7Lm2Wd8Rt5Zp1";
+        for (name, value, why) in [
+            (
+                "DATABASE_URL",
+                "postgres://app:pa55@db.shop.example/orders",
+                "an address",
+            ),
+            ("PGPASSWORD", word, "a database password"),
+            ("AWS_SECRET_ACCESS_KEY", word, "sign each request"),
+            ("DOOR_CODE", "4711", "too short"),
+            ("SHOP_KEY", "two words of more than 20 letters", "one word"),
+        ] {
+            let grants = granted(&[(name, value)], &[name]).unwrap();
+            let said = grants.can_be_stood_in_for(&[]).unwrap_err().to_string();
+            assert!(said.starts_with(&format!("--grant {name}: ")), "{said}");
+            assert!(said.contains(why), "{said}");
+            assert!(
+                said.contains(&format!("start Halter with --hand-over {name}")),
+                "{said}"
+            );
+            assert!(!said.contains(value), "{said}");
+            assert!(!grants.can_be_stood_in_for(&[name.to_owned()]).unwrap());
+        }
+        let fit = granted(&[("SHOP_KEY", word)], &["SHOP_KEY"]).unwrap();
+        assert!(fit.can_be_stood_in_for(&[]).unwrap());
     }
 
     #[test]
@@ -595,7 +841,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Free);
+        assert_eq!(grants.terms()["CI_TOKEN"].used, GrantUse::Free);
     }
 
     #[test]

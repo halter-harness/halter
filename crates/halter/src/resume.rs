@@ -40,6 +40,7 @@ use crate::exit::Outcome;
 use crate::explorer_setup::explorer_for_a_resume;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn_of_unhidden};
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
@@ -99,7 +100,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         &sessions_dir,
         AskedOfAResume {
             session_id: &args.session_id,
-            granted: &args.grant,
+            granted: &args.granted,
             additions: &BTreeSet::new(),
             when_asked: args.who_answers.given(),
             person: PersonAt::Nowhere,
@@ -193,7 +194,7 @@ pub(crate) struct AskedOfAResume<'a> {
     /// The session.
     pub(crate) session_id: &'a str,
     /// The names of the credentials its commands may use, each of which it began with.
-    pub(crate) granted: &'a [String],
+    pub(crate) granted: &'a GrantedKeys,
     /// What the user has turned on for it since, and it goes without so far.
     pub(crate) additions: &'a BTreeSet<Addition>,
     /// The flag `--when-asked`.
@@ -397,7 +398,7 @@ fn open_with(
 fn prepare_where(
     person: PersonAt,
     credentials: &Credentials,
-) -> impl Fn(&Manifest, &[Line], &Path, &[String]) -> Result<Prepared, Outcome> {
+) -> impl Fn(&Manifest, &[Line], &Path, &GrantedKeys) -> Result<Prepared, Outcome> {
     move |manifest, lines, sessions_dir, granted| {
         let prepared = prepare(manifest, lines, sessions_dir, granted, credentials)?;
         if let Some(profile) = profile_now(lines) {
@@ -552,7 +553,7 @@ pub(crate) fn prepare(
     manifest: &Manifest,
     lines: &[Line],
     sessions_dir: &Path,
-    granted: &[String],
+    granted: &GrantedKeys,
     credentials: &Credentials,
 ) -> Result<Prepared, Outcome> {
     check_granted_at_start(manifest, granted)?;
@@ -615,21 +616,38 @@ pub(crate) fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Ou
     )))
 }
 
-/// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names
-/// the credentials the model may ask for, and the record must show every credential a session
-/// held, so a resume may keep some of them but add none.
-fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(), Outcome> {
-    let at_start = manifest
-        .boundary
-        .as_ref()
-        .map_or(&[][..], |boundary| boundary.environment.granted.as_slice());
-    match granted.iter().find(|name| !at_start.contains(name)) {
-        Some(name) => Err(Outcome::CannotRun(format!(
-            "--grant {name}: the session did not start with this credential, and a resume can \
-             only keep credentials granted at the start"
-        ))),
-        None => Ok(()),
+/// Refuses a `--grant` or `--hand-over` name the session did not start with, or started with the
+/// other way. The system prompt in line 0 names the credentials the model may ask for and says which
+/// of them have a stand-in, and the record must show every credential a session held, so a resume may
+/// keep some of them but add none.
+fn check_granted_at_start(manifest: &Manifest, granted: &GrantedKeys) -> Result<(), Outcome> {
+    let at_start = GrantedKeys::at_start(manifest);
+    let ways = [
+        ("--grant", &granted.grant, &at_start.grant),
+        ("--hand-over", &granted.hand_over, &at_start.hand_over),
+    ];
+    for (flag, named, same_way) in ways {
+        let Some(name) = named.iter().find(|name| !same_way.contains(name)) else {
+            continue;
+        };
+        let problem = if at_start.names().contains(name) {
+            let other = if flag == "--grant" {
+                "--hand-over"
+            } else {
+                "--grant"
+            };
+            format!(
+                "the session started with {other} {name}, and a resume can't change whether \
+                 commands get a stand-in or the key itself; use {other} {name}, or start a new session"
+            )
+        } else {
+            "the session did not start with this credential, and a resume can only keep credentials \
+             granted at the start"
+                .to_owned()
+        };
+        return Err(Outcome::CannotRun(format!("{flag} {name}: {problem}")));
     }
+    Ok(())
 }
 
 /// Reads the policy for the session's workspace and checks its sandbox with `prepare` before the
@@ -638,8 +656,8 @@ fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(),
 pub(crate) fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
-    granted: &[String],
-    prepare: impl FnOnce(&Manifest, &[Line], &Path, &[String]) -> Result<Prepared, Outcome>,
+    granted: &GrantedKeys,
+    prepare: impl FnOnce(&Manifest, &[Line], &Path, &GrantedKeys) -> Result<Prepared, Outcome>,
 ) -> Result<Option<Prepared>, Outcome> {
     // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
     // opened either, and the open that follows reports why.

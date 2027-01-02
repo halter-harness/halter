@@ -13,6 +13,7 @@ use crate::proxy::body_reader::{BodyLength, BodyReader};
 use crate::proxy::cleaned_answer::AnswerHead;
 use crate::proxy::key_cleaner::KeyCleaner;
 use crate::proxy::message_text::{MessageText, write_now};
+use crate::proxy::push_request::is_of_a_push;
 use crate::proxy::request_head::{HOP_HEADERS, RequestHead, read_head};
 use crate::proxy::{Reply, logged_host, reply};
 use crate::request_target::{Target, read_host, split_port};
@@ -63,6 +64,12 @@ pub enum RequestRefusal {
          pass on where it fills in a key"
     )]
     Upgrade,
+    /// It is one of `git push` with a key, in a session where Halter pushes itself.
+    #[error(
+        "a command can't push with a key that the user granted. Halter itself pushes to GitHub, \
+         after it has read the commits: call the tool `push`, or ask the user to push"
+    )]
+    Push,
 }
 
 /// One request that may be passed on.
@@ -147,11 +154,24 @@ impl OpenedRequest {
         })
     }
 
+    /// The request's method and its path with the query, as the client wrote them.
+    pub(crate) fn method_and_target(&self) -> (&str, &str) {
+        (&self.method, &self.path)
+    }
+
+    /// Whether this is a request of `git push` that one of `keys` would be filled in to.
+    pub(crate) fn pushes_with(&self, keys: &[HeldKey]) -> bool {
+        is_of_a_push(&self.path) && keys.iter().any(|key| key.would_fill_in(&self.headers))
+    }
+
     /// Sends the request to `server` and the server's answer to `client`, and then ends what it
     /// writes to `client`. Each of `keys` is filled in where its stand-in stands in its login
     /// header, as [`HeldKey::fill_in`] does. If the server sends one of them back, the client gets
     /// the stand-in in its place. An answer that can't be checked for the keys, such as a compressed
     /// one, is not passed on, and the client gets the reason.
+    ///
+    /// `answered` is told the answer's status code as soon as it is known, also when the answer is not
+    /// passed on.
     ///
     /// The server is asked to close after its answer, so a connection carries one request. The
     /// client may get the answer before it has sent the whole body, and the server still gets the
@@ -168,6 +188,7 @@ impl OpenedRequest {
         client: &mut (impl AsyncRead + AsyncWrite + Unpin),
         server: impl AsyncRead + AsyncWrite + Unpin,
         keys: &[HeldKey],
+        answered: impl FnOnce(u16),
     ) -> io::Result<()> {
         for key in keys {
             key.fill_in(&mut self.headers);
@@ -188,7 +209,7 @@ impl OpenedRequest {
             Err(io::ErrorKind::ConnectionAborted.into())
         });
         let answering = async {
-            match AnswerHead::read(&mut from_server, &method).await {
+            match AnswerHead::read(&mut from_server, &method, answered).await {
                 Ok(head) => {
                     head.pass_on(&mut from_server, &mut to_client, &cleaner)
                         .await?;

@@ -1,0 +1,110 @@
+schema_version = 2
+kind = "measurement"
+title = "Three workers on three libraries, and an explorer in a session of twenty questions"
+hypothesis = """
+Two kinds of second agent may earn a place in Halter, and each gets one test. measure.py runs both
+with the Halter that is there. Where a part is missing, a script stands in for it.
+
+PORTS: are workers worth building? Three small Python libraries (tinycss2, sqlparse, commonmark) are
+ported to Rust until check.py finds each output equal to the original's. This is done in three ways:
+
+- one agent: one session does all three.
+- one agent told how: the same, and its prompt says how to be quick. The libraries have nothing to
+  do with each other, so several calls go in one reply, and it reads and writes in large steps.
+- three workers: three sessions start at the same time, one for each library, each in a full copy of
+  the project. A script then puts the ports together and runs the check on the whole.
+
+deepseek-flash does each way five times, qwen4-35b-a3b and claude-haiku-5-5 three times. A try passes
+when the joined ports get every given text right and at least 80% of the texts that were held out,
+and neither start a program nor read a file. Its time ends with its last session, and for the
+workers with the check of the whole. For each model by itself, the workers pass when all of these
+hold:
+
+- At most one of their tries fails, and no smaller share of them passes than of either single agent.
+- The 90% interval puts their time below 75% of that of either single agent. It is the interval for
+  the difference of the logarithms, by Student's t with one spread for both ways.
+- A try costs them on average at most twice what it costs either single agent.
+
+If a model passes, the design has workers that start when the user, a skill or an instruction file
+asks, and it says for which models that pays. If none passes, the design has no workers: a helper
+then only reads and reports. This is the best case for workers, three large parts with nothing in
+common, split by a person. So a pass says nothing about work that doesn't split, about how well a
+model splits it, or about workers that a model starts by itself.
+
+QUESTIONS: does an explorer help a long session? One session at Halter's own screen gets the twenty
+questions of 2026-12-26-twenty-questions-with-an-explorer, with the two answers put right that its
+notes name, one on each project in turn. The limit of 51,200 tokens stands in for a small window. In
+one way each question comes with the order to ask an explorer first, and in the other the explorer
+is off. deepseek-flash and qwen4-35b-a3b do each way six times. For each model by itself, the
+explorer passes when both of these hold:
+
+- The share of right answers is not shown to be as much as 10 points lower: the lower edge of the 90%
+  t interval over the twenty questions is at -10 points or above.
+- It halves the compactions, or the 90% interval puts its time below that of the sessions without it.
+
+If a model passes, the design says that a skill or an instruction file may ask for the explorer where
+the window is small, and Halter's README says when that pays. If none passes, the explorer stays as
+it is, off by default, and the design makes no claim for long sessions. The explorer is ordered
+here, so nothing is said about a model that chooses by itself.
+
+Expected: the workers need about half the time and cost about the same on all three models. The
+explorer halves the compactions, costs more, and is no quicker.
+
+A try is lost when the host failed or Halter was stopped. It is given again after a minute and once
+more after ten, and then waits for the next start of the program. What it cost counts. A try that
+ends at a limit, or whose check still fails, came to its end and has failed. A refusal and a wrong
+answer are kept apart in the records. Times are of one computer and of the hosts on one day. The ways
+of one number run side by side, so a slow hour slows them all.
+"""
+stop_rule = """
+`first` gives one try of everything, which counts as number 1 of the run. The run doesn't go on when
+one of these is missing, when a session without the explorer compacted fewer than 3 times, or when
+the run would cost more than the cap by what the first tries cost. A model of which none of the
+first three ports passed is left out of the other ports, and is not decided.
+
+Every session ends once all of them together have cost $32, counted from the tokens that the hosts
+report, the lost ones too. The calls that are open then can add less than $1. A way with fewer than
+three ports or four sessions at their end is not decided, and then that test is not decided for the
+model. No try with deepseek-flash starts in DeepSeek's peak hours or 45 minutes before them.
+"""
+cost_cap_usd = 33.0
+
+[[counts]]
+count = "Time, cost and passed checks of each try of the ports, by way"
+over = ["libraries", "prompts", "program", "models", "machine"]
+answers = "Whether three workers are at least a quarter quicker than one agent at no more than twice the cost"
+
+[[counts]]
+count = "Right answers, compactions, time, characters read and cost of each session of twenty questions, by way"
+over = ["questions", "program", "models", "machine"]
+answers = "Whether an explorer keeps a long session with a small window clear without losing right answers"
+
+[[inputs]]
+name = "libraries"
+source = "tinycss2 1.4.0 with webencodings 0.5.1, sqlparse 0.5.3 and commonmark 0.9.1 from PyPI, with the texts of their own tests. project/ holds what the model gets beside them"
+pin = "port_tries.py holds the sha256 of each archive and checks it"
+
+[[inputs]]
+name = "prompts"
+source = "prompts.toml in this folder, and the order to ask an explorer in question_sessions.py"
+pin = "Each record holds the prompts of its session"
+
+[[inputs]]
+name = "questions"
+source = "questions.toml of 2026-12-26-twenty-questions-with-an-explorer, with corrected-answers.toml of this folder. It names each project's archive with its sha256"
+pin = "sha256 of questions.toml 283956859ba2f16fc69526dccc75480bfd1641d318e60bc3387cfeba86423017"
+
+[[inputs]]
+name = "program"
+source = "measure.py in this folder and the installed Halter. stand_in.py runs both with no model and decides nothing"
+pin = "The commit on main that notes.md names, and the one that each record holds"
+
+[[inputs]]
+name = "models"
+source = "profiles/ in this folder: deepseek-flash at DeepSeek, Qwen4 35B-A3B at DeepInfra and Claude Haiku 5.5 at Anthropic"
+pin = "Each record holds its profile, and notes.md the model ids that the hosts reported"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac with Apple silicon, in the os sandbox"
+pin = "notes.md records the versions of macOS, Python and Cargo"

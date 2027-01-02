@@ -1,0 +1,29 @@
+# DeepSeek V4.1 Flash on DeepSeek's own API. `deepseek-flash` is an alias that follows the newest
+# snapshot. The prices are the ones outside DeepSeek's peak hours, checked on 2 Jan 2027, and count
+# twice in them.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+window_tokens = 1_000_000
+
+[price_usd_per_million_tokens]
+input = 0.15
+output = 0.60
+cache_read = 0.003
+cache_write = 0.0
+
+[[price_usd_per_million_tokens.peak_hours]]
+days = ["mon", "tue", "wed", "thu", "fri"]
+from = "01:00"
+to = "04:00"
+factor = 2.0
+
+[[price_usd_per_million_tokens.peak_hours]]
+days = ["mon", "tue", "wed", "thu", "fri"]
+from = "06:00"
+to = "10:00"
+factor = 2.0

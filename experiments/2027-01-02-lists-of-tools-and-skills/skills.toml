@@ -1,0 +1,2101 @@
+# 300 real skills by name, with the whole description of each. NOTICE.md names their owners.
+
+[[skills]]
+name = "13f-analyzer"
+description = "Perform various data analysis on SEC 13-F and obtain some insights of fund activities such as number of holdings, AUM, and change of holdings between two quarters."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ac-branch-pi-model"
+description = "AC branch pi-model power flow equations (P/Q and |S|) with transformer tap ratio and phase shift, matching `acopf-math-model.md` and MATPOWER branch fields. Use when computing branch flows in either direction, aggregating bus injections for nodal balance, checking MVA (rateA) limits, computing branch loading %, or debugging sign/units issues in AC power flow."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "agent-onboarding"
+description = "Use when an autonomous AI agent (Claude Code, Cursor, Codex, Windsurf, Gemini CLI, Antigravity, Amp, Zed, Hermes Agent, OpenClaw) needs to self-onboard onto EveryInfra, discover live platforms/prices without a key, or resolve an HTTP 401 missing_key response."
+source = "npm @everyinfra/cli"
+version = "0.1.10"
+licence = "MIT"
+
+[[skills]]
+name = "agent-plugins"
+description = "Use when authoring, validating, migrating, or packaging portable Agent Plugins v1.1.0 (plugin.json, mcp.json, hooks.json, assets/, extensions/) or dual-purpose marketplaces for Claude Code, Codex, Antigravity, sksync, and npx skills. Do not trigger for ordinary app code or standalone single-skill prose edits."
+source = "npm sksync-cli"
+version = "0.13.2"
+licence = "MIT"
+
+[[skills]]
+name = "agent-pocket-money"
+description = "Pocket money for an AI agent. A local, non-custodial wallet on Solana and Base, closed by default, with per-send and per-day limits in native units. Confirm mode asks the human, auto spends inside the limits. The CLI also installs this skill into an agent's skills root and removes exactly what it wrote. USDC, SOL, ETH, and x402 endpoints paid in USDC. Testnet default, mainnet opt-in. `export` copies one network's key to a new 0600 file the human chooses, printing a path and an address but never the key material."
+source = "npm @magery-ai/agent-pocket-money"
+version = "0.4.2"
+licence = "MIT"
+
+[[skills]]
+name = "ai-qa-inbox"
+description = "Record finished changes for later human QA when working in a project that uses AI QA Inbox."
+source = "npm ai-qa-inbox"
+version = "0.33.0"
+licence = "MIT"
+
+[[skills]]
+name = "analyze-ci"
+description = "Analyze failed GitHub Action jobs for a pull request."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "architecture-decision-records"
+description = "Writes, updates and supersedes Architecture Decision Records (ADRs) that capture one decision, its context, the options considered with honest trade-offs, and the consequences. Use when asked to \"write an ADR\", \"document this decision\", \"record why we chose X over Y\", \"should we use Postgres or DynamoDB, write it up\", or when a design discussion reaches a decision that future engineers will question."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "architecture-modernization"
+description = "Plan a safe, incremental modernization or migration of an existing system. Covers baseline, target state, seams, strangler slices with interop, data migration, rollback, exit criteria and measurable outcomes. Use this skill whenever the user mentions breaking up a monolith, rewriting, replatforming, cloud migration, a framework or database upgrade, \"legacy\", or asks for the safest order in which to change a running system, even if they never say \"modernization\". Do not use it for greenfield design (use architecture-design) or for a pure assessment (use architecture-audit)."
+source = "npm archsutra-ai"
+version = "0.8.9"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "attitude-controller-planner"
+description = "Use this skill when implementing the inner control loop for a quadrotor — attitude (roll/pitch/yaw) PID control and attitude planning (converting desired acceleration to desired Euler angles). Covers gain layout, integral reset pattern, and the attitude planner inverse kinematics."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "audio-extractor"
+description = "Extract audio from video files to WAV format. Use when you need to analyze audio from video, prepare audio for energy calculation, or convert video audio to standard format for processing."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "audit-i18n"
+description = "Audit and fix internationalisation in web or mobile apps. Use when \"audit i18n\", \"fix translations\", \"add locale\", \"hardcoded strings\", \"localisation\", \"translation quality\", or \"the Japanese feels like Google Translate\"."
+source = "npm @kensaurus/skills"
+version = "2.24.1"
+licence = "MIT"
+
+[[skills]]
+name = "azure-bgp"
+description = "Analyze and resolve BGP oscillation and BGP route leaks in Azure Virtual WAN–style hub-and-spoke topologies (and similar cloud-managed BGP environments). Detect preference cycles, identify valley-free violations, and propose allowed policy-level mitigations while rejecting prohibited fixes."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "backups"
+description = "Use when designing or auditing a backup-and-restore program that must survive a real disaster: setting defensible RPO/RTO targets, laying out 3-2-1-1-0 copies that are offsite and immutable, wiring point-in-time recovery, and proving restores work on a schedule. NOT tuning Postgres internals or writing the archive_command (that is `postgresdb`)."
+source = "npm @ericrisco/rsc"
+version = "5.1.8"
+licence = "MIT"
+
+[[skills]]
+name = "box-least-squares"
+description = "Box Least Squares (BLS) periodogram for detecting transiting exoplanets and eclipsing binaries. Use when searching for periodic box-shaped dips in light curves. Alternative to Transit Least Squares, available in astropy.timeseries. Based on Kovács et al. (2002)."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "browser-testing"
+description = "VERIFY your changes work. Measure CLS, detect theme flicker, test visual stability, check performance. Use BEFORE and AFTER making changes to confirm fixes. Includes ready-to-run scripts: measure-cls.ts, detect-flicker.ts"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "bt-design"
+description = "The Design Skill helps create distinctive, production-grade frontend and in-game user interfaces with high design quality, on any game platform. Use this skill when the user asks to build web components, pages, artifacts, posters, or applications (examples include websites, landing pages, dashboards, React components, HTML/CSS layouts, BabylonJS GUIs, HUDs, Menus, Popups and Overlays, or when styling/beautifying any web UI). Also handles 3D scrolling hero sections / scroll-scrubbed cinematic video heroes with optional HUD, autoplay, and jump controls. Generates creative, polished code and UI design that avoids generic AI aesthetics."
+source = "npm @codewrx/bolt-desktop-agent"
+version = "3.3.6"
+licence = "MIT"
+
+[[skills]]
+name = "bug-diagnosis"
+description = "Diagnose runtime errors, build failures, regressions, failing tests, integration issues, crashes, and incorrect behavior through reproducible evidence and root-cause hypotheses before fixing."
+source = "npm opencode-agent-skill"
+version = "16.19.0"
+licence = "MIT"
+
+[[skills]]
+name = "c2n-upgrade"
+description = "Upgrade an application's c2n web components (`@c2n/components` and the other `@c2n/*` packages) to a newer version. Applies the breaking changes, removes the `c2n-workaround`s the new version makes unnecessary, validates the app before and after, and proposes what the app could improve with the new version. Use when asked to update, upgrade or bump c2n or the `@c2n/*` packages, or to check what a new c2n release changes for the app."
+source = "npm @c2n/skill"
+version = "1.0.45"
+licence = "MIT"
+
+[[skills]]
+name = "cache-policy-comparison"
+description = "Compare and implement eviction policies (LRU, LFU, FIFO, S3FIFO, ARC) for bounded-capacity caches. Use when choosing or implementing an eviction policy for a buffer pool, page cache, CDN edge, or LLM KV cache, or when writing a replay simulator that supports multiple policies. Clarifies recency vs frequency semantics, queue topology, saturating counters, ghost buffers, and the second-chance rule that distinguishes modern FIFO-family policies from classic LRU."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "captions-subtitles"
+description = "Create, edit, translate and burn in captions and subtitles - transcribe speech with Whisper, faster-whisper, or whisper.cpp, write SRT/VTT/ASS files, style them, and hard-burn word-highlight captions for Shorts, Reels and TikTok. Use for any captioning, subtitle, transcript or accessibility request."
+source = "npm agents-video-editing-skills"
+version = "0.2.0"
+licence = "MIT"
+
+[[skills]]
+name = "casadi-ipopt-nlp"
+description = "Nonlinear optimization with CasADi and IPOPT solver. Use when building and solving NLP problems: defining symbolic variables, adding nonlinear constraints, setting solver options, handling multiple initializations, and extracting solutions. Covers power systems optimization patterns including per-unit scaling and complex number formulations."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "choose-markdown-rules"
+description = "Use when deciding which Markdown rules a repository's y8 config turns on with @r_masseater/y8-rules, such as starting from recommended(), adding the agnix rules for agent files, turning on only the documents or readme rules, or changing the options and the files of one rule. Covers recommended(), documents(), readme(), markdownlint(), markdownStyle(), agnix(), the rule ids of the docs and readme rules, and the factories bannedHeading, maxLines, noShouting, noTimeSensitive and titleRule that build custom rules. For the y8 key and overrides, use the lint-markdown skill of @r_masseater/y8."
+source = "npm @r_masseater/y8-rules"
+version = "0.11.1"
+licence = "MIT"
+
+[[skills]]
+name = "citation-management"
+description = "Comprehensive citation management for academic research. Search Google Scholar and PubMed for papers, extract accurate metadata, validate citations, and generate properly formatted BibTeX entries. This skill should be used when you need to find papers, verify citation information, convert DOIs to BibTeX, or ensure reference accuracy in scientific writing."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "civ6lib"
+description = "Civilization 6 district mechanics library. Use when working with district placement validation, adjacency bonus calculations, or understanding Civ6 game rules."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "civitai"
+description = "Discover Civitai models with the BUILT-IN download_model action:\"search_civitai\" and install/generate them locally. Find a checkpoint/LoRA/embedding on Civitai, download it into ComfyUI, and use its trigger words. Optionally pair the official Civitai MCP for community features (images browsing, posting, collections)."
+source = "npm comfyui-mcp"
+version = "1.3.3"
+licence = "MIT"
+
+[[skills]]
+name = "clawsub"
+description = "Manage OpenClaw's subscription-CLI reasoning chain (Claude Code CLI, OpenAI Codex CLI, Google Antigravity/Gemini CLI, Ollama), inspect 5-hour/weekly quota cooldowns, run headless health diagnostics, and safely upgrade or pin OpenClaw and CLI versions with zero API bills."
+source = "npm openclaw-sub"
+version = "0.5.40"
+licence = "MIT"
+
+[[skills]]
+name = "clear-commits"
+description = "Group changed files into commits that each do one thing, with clear commit messages and a pull request description that a reviewer can check. Use when asked to commit, clean up a branch's history or open a pull request."
+source = "npm @youcisla/youcisla-swarm"
+version = "0.22.0"
+licence = "MIT"
+
+[[skills]]
+name = "conditioning"
+description = "Data conditioning techniques for gravitational wave detector data. Use when preprocessing raw detector strain data before matched filtering, including high-pass filtering, resampling, removing filter wraparound artifacts, and estimating power spectral density (PSD). Works with PyCBC TimeSeries data."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "contentful-cms-generate-cms-guidelines"
+description = "Generate, regenerate, or merge CMS guideline markdown fragments for any app in the monorepo."
+source = "npm @se-studio/skills"
+version = "1.27.7"
+licence = "MIT"
+
+[[skills]]
+name = "contribution-analysis"
+description = "Calculate the relative contribution of different factors to a response variable using R² decomposition. Use when you need to quantify how much each factor explains the variance of an outcome."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "cookie-banner"
+description = "Cookie consent banner for EU visitors with GDPR compliant defaults."
+source = "npm @rehancodes-web/rwrapper"
+version = "0.14.0"
+licence = "MIT"
+
+[[skills]]
+name = "cookie-consent"
+description = "Use when reviewing a website for GDPR/CCPA compliance, specifically whether cookie consent is obtained before non-essential cookies are set."
+source = "npm @rehancodes-web/rwrapper"
+version = "0.14.0"
+licence = "MIT"
+
+[[skills]]
+name = "craft-ts"
+description = "Write and review framework-independent @craft-ts/core applications, including CSR and SSR. Use when creating or evolving a CraftTS project, adding state, query, mutation, queryParams, asyncProcess, craftService, craftComponent, craftRoutes, forms, SSR rendering or hydration, API boundaries, or coding-agent setup, and when TypeScript reports TS2589, TS2321 or TS7056 on Craft components or routes."
+source = "npm @craft-ts/mcp"
+version = "0.26.0"
+licence = "MIT"
+
+[[skills]]
+name = "cron-troubleshoot"
+description = "Debug a cron job that failed or didn't run: timezone, drift, overlap, missing logs, dependency failure. Use when a scheduled job is missing, late, or producing wrong results."
+source = "npm @youcisla/youcisla-swarm"
+version = "0.22.0"
+licence = "MIT"
+
+[[skills]]
+name = "csv-data-analysis"
+description = "Profiles and analyzes CSV or spreadsheet exports to answer a concrete question, checking data quality before computing anything and reporting numbers with their caveats. Use when asked to \"analyze this CSV\", \"what does this data show\", \"summarize this export\", \"find trends in this spreadsheet\", \"clean this data\", or when given a .csv/.tsv file and a business question."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "csv-processing"
+description = "Use this skill when reading sensor data from CSV files, writing simulation results to CSV, processing time-series data with pandas, or handling missing values in datasets."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "custom-distance-metrics"
+description = "Define custom distance/similarity metrics for clustering and ML algorithms. Use when working with DBSCAN, sklearn, or scipy distance functions with application-specific metrics."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "cvss-score-extraction"
+description = "Extract CVSS (Common Vulnerability Scoring System) scores from vulnerability data sources with proper fallback handling. This skill covers understanding CVSS v3, handling multiple score sources (NVD, GHSA, RedHat), implementing source priority logic, and dealing with missing scores in security reporting."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "d3-visualization"
+description = "Build deterministic, verifiable data visualizations with D3.js (v6). Generate standalone HTML/SVG (and optional PNG) from local data files without external network dependencies. Use when tasks require charts, plots, axes/scales, legends, tooltips, or data-driven SVG output."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "database-migrations"
+description = "Writes and reviews schema and data migrations that are safe to run on a live production database with zero downtime, using expand/contract, batched backfills, online index builds and explicit rollback plans; includes a SQL migration linter. Use when asked to \"add a column\", \"write a migration\", \"rename a column/table\", \"add an index\", \"change a column type\", \"backfill data\", \"review this migration\", or before deploying any schema change."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "datarobot-setup"
+description = "Sets up DataRobot for local development including Python SDK, dr-cli, Agent Assist, and all required dependencies. Use when the user has not yet worked with DataRobot on this machine, OR when any DataRobot task fails due to missing or invalid credentials. Covers first-time setup, re-authentication, and credential recovery."
+source = "npm opencode-datarobot-skills"
+version = "1.36.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "dc-power-flow"
+description = "DC power flow analysis for power systems. Use when computing power flows using DC approximation, building susceptance matrices, calculating line flows and loading percentages, or performing sensitivity analysis on transmission networks."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "deepbom-aibom"
+description = "Author CycloneDX 1.7 or SPDX 2.3/3.0.1 BOMs from model artifacts and publisher documents using one editable SOURCES.md, per-claim attribution, native validation, MCP file delivery and a manifest for an external signing workflow."
+source = "npm deepbom"
+version = "2.10.2"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "demucs-stem-separation"
+description = "Separate vocals and accompaniment or music stems with Demucs for remixing, cleanup, and video post-production. Use when a user needs an isolated vocal, instrumental, drums, bass, or other stem from an authorized audio source."
+source = "npm agents-video-editing-skills"
+version = "0.2.0"
+licence = "MIT"
+
+[[skills]]
+name = "dependency-upgrades"
+description = "Upgrades project dependencies safely by inventorying what is outdated, reading changelogs for breaking changes, upgrading in small risk-ordered batches, and verifying each batch with tests; includes a stdlib script that classifies pending upgrades by semver risk. Use when asked to \"update dependencies\", \"bump packages\", \"upgrade React/Django/Spring to vN\", \"fix this Dependabot/Renovate PR\", \"resolve npm audit / pip-audit findings\", or \"we're on an old version of X\"."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "desk-execution-protocol"
+description = "The Execution Trader's procedure for turning an approved ticket into one Hyperliquid action and reconciling it - the pre-send checklist, order construction rules, single-send discipline, unknown-result handling, the execution report, the other ticket actions (TWAP, trailing stop, scale, outcome split and merge, margin top-ups, priority and builder fees) and the guided procedures the user performs. Use before and after every send, cancel, modify, leverage change or close."
+source = "npm hypergrok-trading-desk"
+version = "1.11.2"
+licence = "MIT"
+
+[[skills]]
+name = "dialogue-graph"
+description = "A library for building, validating, visualizing, and serializing dialogue graphs. Use this when parsing scripts or creating branching narrative structures."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "discover"
+description = "Use this skill when adopting Drawbore in an existing repository or refreshing its initial durable context. It analyzes repository structure, terminology, conventions, current behavior, technical choices, and history, then proposes evidence-backed glossary, context, principle, decision, system, and stack records for developer confirmation."
+source = "npm drawbore"
+version = "0.19.0"
+licence = "MIT"
+
+[[skills]]
+name = "discover-important-function"
+description = "When given a project codebase, this skill observes the important functions in the codebase for future action."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "dockerfile-hardening"
+description = "Hardens Dockerfiles and container images for production by pinning base images, using multi-stage builds, running as a non-root user, keeping secrets out of layers, shrinking the image and adding health checks; includes a dependency-free Dockerfile auditor. Use when asked to \"write a Dockerfile\", \"review/secure/harden this Dockerfile\", \"make the image smaller\", \"why is my image so big\", \"containerize this app\", or before shipping a container to production."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "docx"
+description = "Word document manipulation with python-docx - handling split placeholders, headers/footers, nested tables"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "docx-tracked-changes"
+description = "Produce properly-formatted tracked changes for a Word document. Use when asked to redline a document, suggest edits to a contract or document, create tracked changes for review, or mark up a document with proposed revisions. Produces a complete redline with insertions, deletions, and margin comments that can be applied to the source document. Works best on a model that preserves source text exactly."
+source = "npm pm-claude-skills"
+version = "97.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "driftwood"
+description = "Draw and check cloud architecture from Terraform or CloudFormation output with the driftwood CLI. Use it to show what a plan or change set will change before a merge, record what a deploy produced, catch drift from a committed architecture.yaml, or draw a diagram from a description."
+source = "npm @brignano/driftwood"
+version = "0.22.0"
+licence = "MIT"
+
+[[skills]]
+name = "dyn-object-masks"
+description = "Generate dynamic-object binary masks after global motion compensation, output CSR sparse format."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "easycaptionkit"
+description = "Burn captions into a video before it goes out, such as a launch film, a product demo, a reel, a short or a talking clip, from words with times you already have (a speech-to-text JSON, an SRT or VTT file, or a demo's steps.json). Draws them word by word (karaoke, the spoken word lit) or line by line, in the fonts and colors of the product's own site, inside the space TikTok, Reels, Shorts, YouTube, X and LinkedIn leave free of their buttons, and writes captions.srt, captions.vtt and captions.ass to go with the video. Use it whenever a video needs captions or subtitles, or the user asks for them to read with the sound off."
+source = "npm easycaptionkit"
+version = "0.4.3"
+licence = "MIT"
+
+[[skills]]
+name = "economic-dispatch"
+description = "Generator economic dispatch and cost optimization for power systems. Use when minimizing generation costs, computing optimal generator setpoints, calculating operating margins, or working with generator cost functions."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "editor"
+description = "Local, open-source video editor that agents drive with FFmpeg and whisper.cpp. Use when the user wants to edit a video file - cut out silence, pauses or dead air; remove repeated takes or cut words using the transcript; add captions or subtitles; make a vertical 9:16 (Shorts, Reels, TikTok), square or 4:5 version, or get a video ready for TikTok, Reels, Shorts or YouTube; cut clips or shorts from a long video or podcast; even out the volume (loudness normalization); trim, split, join or crossfade clips; add text, title cards or zoom; clean up a talking-head video, screen recording, tutorial or podcast; render an mp4; or export the cut to Final Cut Pro, DaVinci Resolve or Premiere Pro (FCPXML / XML). Runs offline with no API key; every timeline edit can be undone; no generative AI."
+source = "npm @makemyclip/editor"
+version = "0.8.0"
+licence = "MIT"
+
+[[skills]]
+name = "egomotion-estimation"
+description = "Estimate camera motion with optical flow + affine/homography, allow multi-label per frame."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "email-deliverability"
+description = "Use when mail already sent lands in spam, is rejected, or fails the Gmail/Yahoo bulk-sender checks and the fix is authentication and reputation, not the sending code: SPF/DKIM/DMARC alignment, domain warmup, spam-complaint rate, one-click unsubscribe, BIMI. NOT putting mail on the wire through a provider API (that is `email-connector`)."
+source = "npm @ericrisco/rsc"
+version = "5.1.8"
+licence = "MIT"
+
+[[skills]]
+name = "energy-calculator"
+description = "Calculate per-second RMS energy from audio files. Use when you need to analyze audio volume patterns, prepare data for silence/pause detection, or create an energy profile for audio analysis tasks."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "enterprise-artifact-search"
+description = "Multi-hop evidence search + structured extraction over enterprise artifact datasets (docs/chats/meetings/PRs/URLs). Strong disambiguation to prevent cross-product leakage; returns JSON-ready entities plus evidence pointers."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "erlang-concurrency"
+description = "Use when erlang's concurrency model including lightweight processes, message passing, process links and monitors, error handling patterns, selective receive, and building massively concurrent systems on the BEAM VM."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "erlang-distribution"
+description = "Use when erlang distributed systems including node connectivity, distributed processes, global name registration, distributed supervision, network partitions, and building fault-tolerant multi-node applications on the BEAM VM."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "erlang-otp-behaviors"
+description = "Use when oTP behaviors including gen_server for stateful processes, gen_statem for state machines, supervisors for fault tolerance, gen_event for event handling, and building robust, production-ready Erlang applications with proven patterns."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "excalidraw-skill"
+description = "Excalidraw canvas toolkit for creating, editing, and refining diagrams on a live canvas. Use when an agent needs to (1) draw or lay out diagrams, (2) iteratively refine them by describing the scene and screenshotting its own work, (3) export/import .excalidraw files or PNG/SVG images, (4) save/restore canvas snapshots, (5) convert Mermaid to Excalidraw, or (6) perform element-level CRUD, alignment, distribution, grouping, duplication, and locking. Primary interface is the bundled CLI (npx -y mcp-excalidraw-server <command>) which auto-starts the canvas server; MCP tools and a REST API are equivalent alternatives."
+source = "npm mcp-excalidraw-server"
+version = "2.2.1"
+licence = "MIT"
+
+[[skills]]
+name = "excitation-signal-design"
+description = "Design effective excitation signals (step tests) for system identification and parameter estimation in control systems."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "exoplanet-workflows"
+description = "General workflows and best practices for exoplanet detection and characterization from light curve data. Use when planning an exoplanet analysis pipeline, understanding when to use different methods, or troubleshooting detection issues."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "extract-design-system"
+description = "Extract design primitives from a public website and generate starter token files for your project."
+source = "npm extract-design-system"
+version = "0.1.11"
+licence = "MIT"
+
+[[skills]]
+name = "fallow"
+description = "Analyze TypeScript and JavaScript codebases for changed-code PR risk, dead code, duplication, architecture boundaries, import cycles, complexity hotspots, styling drift, feature flags, opt-in security candidates, opt-in mutation testing, optional local similar-code discovery, and runtime coverage. Use when asked to audit PR risk, find unused code or dependencies, compare semantically similar functions, detect duplicates, inspect boundaries, merge runtime coverage, check tests of a change, auto-fix supported issues, send feedback with fallow feedback, or run fallow."
+source = "npm fallow"
+version = "4.2.0"
+licence = "MIT"
+
+[[skills]]
+name = "feature-flags"
+description = "Feature-flag lifecycle, using PostHog as the worked backend - naming, deciding rollout flag versus kill switch, staged rollout percentages, wiring kill switches to an alert, testing both code paths, and a stale-flag cleanup pass that removes code before disabling the flag. Use when asked to \"add a feature flag\", \"roll out a feature gradually\", \"add a kill switch\", or \"clean up old flags\"."
+source = "npm @stylusnexus/agent-plugins"
+version = "1.6.19"
+licence = "MIT"
+
+[[skills]]
+name = "feedback-loop"
+description = "A weekly loop after launch that turns measured numbers into adjustments, with instruments set up before shipping. Use when shipping a feature, launching a product, or noticing nobody acts on data."
+source = "npm @youcisla/youcisla-swarm"
+version = "0.22.0"
+licence = "MIT"
+
+[[skills]]
+name = "ffmpeg-audio-processing"
+description = "Extract, normalize, mix, and process audio tracks - audio manipulation and analysis"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ffmpeg-format-conversion"
+description = "Convert media files between formats - video containers, audio formats, and codec transcoding"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ffmpeg-media-info"
+description = "Analyze media file properties - duration, resolution, bitrate, codecs, and stream information"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ffmpeg-video-editing"
+description = "Cut, trim, concatenate, and split video files - basic video editing operations"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ffmpeg-video-filters"
+description = "Apply video filters - scale, crop, watermark, speed, blur, and visual effects"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "financial-model-review"
+description = "Reviews a startup or small-business financial model or budget spreadsheet for broken mechanics, unrealistic assumptions, and missing drivers, tracing revenue, hiring, burn and cash to their inputs and stress-testing the result. Use when asked to \"review my financial model\", \"sanity check these projections\", \"is this forecast realistic\", \"check my budget spreadsheet\", \"find errors in the model\", \"stress test our runway\", or when given a forecast, P&L projection or operating plan."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "find-bugs"
+description = "Find bugs, security vulnerabilities, and code quality issues in local branch changes. Use when asked to review changes, find bugs, security review, or audit code on the current branch."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "finite-horizon-lqr"
+description = "Solving finite-horizon LQR via dynamic programming for MPC."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "first-order-model-fitting"
+description = "Fit first-order dynamic models to experimental step response data and extract K (gain) and tau (time constant) parameters."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "first-win"
+description = "Get new users to their first win, fast - the path from signup (or a first visit) to the moment it first pays off for them, the aha-moment. Derives that moment from who stayed versus who left, shrinks time-to-value, and sets up the onboarding you do by hand for the first users. The fix /signals routes to when people drop off early. Success fast, not hooked fast. Usage - /first-win"
+source = "npm oyeboss"
+version = "0.354.0"
+licence = "MIT"
+
+[[skills]]
+name = "fjsp-baseline-repair-with-downtime-and-policy"
+description = "This skill should be considered when you need to repair an infeasible or non-optimal flexible job scheduling planning schedule into a downtime-feasible, precedence-feasible one while keep no worse policy budget."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "flight-plan-parser"
+description = "Use this skill when converting natural language flight commands into waypoints and timing for a drone simulator. Covers parsing commands like \"Take off to X m height in Y seconds\", \"Hover at X m height for Y seconds\", \"Fly from (x,y,z) to (x',y',z') in T seconds\", and \"Land from X m height in Y seconds\" into structured (4×n) waypoint arrays and segment mode lists."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "flood-detection"
+description = "Detect flood events by comparing water levels to thresholds. Use when determining if flooding occurred, counting flood days, aggregating instantaneous data to daily values, or classifying flood severity."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "free-disk-space"
+description = "Reclaim disk space on request, on a host disk pressure alert, or when work ends. Identify owned disposable outputs, protect active readers and verify free space."
+source = "npm neo-agent-skills"
+version = "2.37.11"
+licence = "MIT"
+
+[[skills]]
+name = "frontmcp-guides"
+description = "Tutorials, end-to-end walkthroughs, and complete reference projects for FrontMCP. Use when you want a getting-started guide, a full worked example, or to learn best practices by following a step-by-step build rather than a single API reference. Includes a beginner weather-API server (tool plus static resource, Zod schemas, E2E tests), an authenticated task manager (CRUD tools, Redis storage, OAuth, Vercel deploy, authenticated E2E tests), and a multi-app knowledge base (vector search, semantic resources, an AI research agent, audit logging). Triggers: tutorial, walkthrough, how do I build, getting started, end-to-end example, sample project, learn FrontMCP, full app example."
+source = "npm @frontmcp/skills"
+version = "1.15.14"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "fuzzing-python"
+description = "Creating fuzz driver for Python libraries using LibFuzzer. This skill is useful when agent needs to work with creating fuzz drivers / fuzz targets for Python project and libraries."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "fuzzy-name-search"
+description = "This skill includes search capability in 13F, such as fuzzy search a fund information using possibly inaccurate name, or fuzzy search a stock cusip info using its name."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "galleon-defi-agent-simulate"
+description = "Use when simulating exact unsigned EVM transaction sequences, reproducing failed transactions, or validating fork experiments with recorded state and effects. Covers stateful preflight, replay regression and simulation discrepancies; a security review or successful broadcast is a separate result."
+source = "npm galleon-defi-agent-skills"
+version = "0.1.9"
+licence = "MIT"
+
+[[skills]]
+name = "galleon-defi-portfolio"
+description = "Reconcile cross-chain DeFi holdings, protocol positions, debt and cash flows into a sourced portfolio report or rebalance plan. Use when assessing exposure, net asset value, performance or treasury monitoring while avoiding receipt-token double counts and confusing price changes with investment profit."
+source = "npm galleon-defi-portfolio-skills"
+version = "0.2.6"
+licence = "MIT"
+
+[[skills]]
+name = "gamma-phase-associator"
+description = "An overview of the python package for running the GaMMA earthquake phase association algorithm. The algorithm expects phase picks data and station data as input and produces (through unsupervised clustering) earthquake events with source information like earthquake location, origin time and magnitude. The skill explains commonly used functions and the expected input/output format."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "geospatial-analysis"
+description = "Analyze geospatial data using geopandas with proper coordinate projections. Use when calculating distances between geographic features, performing spatial filtering, or working with plate boundaries and earthquake data."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "giftsofprometheus"
+description = "Find AI engineering talks from conferences around the world with Russian summaries, read their full transcripts, and manage the signed-in user's favorites, interests and personal feed through the giftsofprometheus CLI, and build a starting profile in the chat, and publish an answer as a page on the site. Use when the user asks for talks, speakers or transcripts on an AI engineering topic, wants to save, list or remove favorites on Gifts of Prometheus, or asks to publish or share an answer, or to check or subscribe to messages of Gifts of Prometheus for the agent, or to get its mailings in Telegram, or to tell the editor what talks the catalog lacks."
+source = "npm @giftsofprometheus/cli"
+version = "0.20.1"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "github-actions-ci"
+description = "Writes and reviews GitHub Actions workflows that are fast, cached, least-privilege and safe against supply-chain and injection attacks, with pinned actions, scoped permissions, concurrency control and required checks. Use when asked to \"set up CI\", \"add a GitHub Actions workflow\", \"speed up CI\", \"fix this workflow\", \"why is CI slow/flaky\", \"add a release/deploy workflow\", or when reviewing any file under .github/workflows/."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "glm-basics"
+description = "Basic usage of the General Lake Model (GLM) for lake temperature simulation. Use when you need to run GLM, understand input files, or modify configuration parameters."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "glm-calibration"
+description = "Calibrate GLM parameters for water temperature simulation. Use when you need to adjust model parameters to minimize RMSE between simulated and observed temperatures."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "glm-output"
+description = "Read and process GLM output files. Use when you need to extract temperature data from NetCDF output, convert depth coordinates, or calculate RMSE against observations."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "god-plan"
+description = "Use for /god-plan, \"plan this\", or before building a feature or product. Writes PLAN.md."
+source = "npm @hxp-tools/godpowers"
+version = "7.9.0"
+licence = "MIT"
+
+[[skills]]
+name = "google-doc-images"
+description = "Place, replace and tag images in a Google Doc so they display, by asking the user's google-doc-images Apps Script through its Drive inbox; and keep a Doc's images as editable sources in its assets folder. Use when a Google Doc needs an image inserted, updated or redrawn, or when a handwritten note asks to change one."
+source = "npm @savdevarney/freehand"
+version = "0.10.1"
+licence = "MIT"
+
+[[skills]]
+name = "grpo"
+description = "Reference for the GRPO (Group Relative Policy Optimization) algorithm. Use when implementing, debugging, or verifying a GRPO training pipeline — covers the mathematical formulation (group-relative advantages, clipped surrogate loss, KL penalty), the training loop (generate → score → advantage → loss), log-probability computation, advantage estimation, and relationship to PPO/REINFORCE."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "gunshi"
+description = "Use this skill when building a command-line interface with the Gunshi library, or setting up a repository that uses it."
+source = "npm gunshi"
+version = "1.0.1"
+licence = "MIT"
+
+[[skills]]
+name = "hailuo-video"
+description = "Generate AI videos with Hailuo (MiniMax) via AceDataCloud API. Use when creating videos from text descriptions or animating images into video. Supports text-to-video and image-to-video with director mode for precise control."
+source = "npm @acedatacloud/skills"
+version = "2027.101.390001"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "hex-grid-spatial"
+description = "Hex grid spatial utilities for offset coordinate systems. Use when working with hexagonal grids, calculating distances, finding neighbors, or spatial queries on hex maps."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "hibernate-upgrade"
+description = "Migrate Hibernate 5 to Hibernate 6 with Spring Boot 3. Use when fixing HQL/JPQL query parsing issues, removing deprecated Criteria API, updating ID generation strategies, or diagnosing N+1 query behavior changes. Covers breaking changes, type mappings, and performance monitoring."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "hiring-scorecard"
+description = "Builds a hiring scorecard for a role, defining the mission, measurable outcomes and competencies, a structured interview plan with rating anchors, and a debrief format that decides on evidence instead of gut feel. Use when asked to \"make a hiring scorecard\", \"define what good looks like for this role\", \"write interview questions for this role\", \"set up a structured interview\", \"help us decide between these candidates\", or before opening a role or running an interview debrief."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "hm"
+description = "Use when checking installed AI coding harnesses or utilities, finding outdated tools, diagnosing broken MCP servers, skills, LSPs, hooks, PATH, or config health, auditing a repo for agentic setup issues, inspecting backups or WSL2 distros, or setting up the hm MCP server in any harness."
+source = "npm harness-mgr"
+version = "3.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "hr-lean-plan"
+description = "Draft or critique an implementation plan in the conversation, with the fewest moving parts, before implementation. Use when asked to plan, review or tighten an approach without changing files or writing code; saving a plan file or implementing the work falls outside this read-only mode."
+source = "npm @bompus/house-rules"
+version = "0.37.0"
+licence = "MIT"
+
+[[skills]]
+name = "image-generation"
+description = "Writes prompts that make image models produce the image the user means. Use when generating or editing any image (photo, illustration, icon, logo, poster, banner, diagram, UI screen, pattern) or writing a prompt for an image tool."
+source = "npm mcp-image"
+version = "0.21.0"
+licence = "MIT"
+
+[[skills]]
+name = "image-utils"
+description = "Classic image manipulation with Python Pillow - resize, crop, composite, format conversion, watermarks, brightness/contrast adjustments, and web optimization. Use this skill when post-processing AI-generated images, preparing images for web delivery, batch processing image directories, creating responsive image variants, or performing any deterministic pixel-level image operation. Works standalone or alongside bria-ai for post-processing generated images."
+source = "npm bria-skills"
+version = "1.8.2"
+licence = "MIT"
+
+[[skills]]
+name = "imc-tuning-rules"
+description = "Calculate PI/PID controller gains using Internal Model Control (IMC) tuning rules for first-order systems."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "implement"
+description = "Build a saved nicodeen plan with test-driven development (TDD), review and progress that a new session can resume, with one agent or several at once. Use when building or resuming an admitted plan. Not for unplanned work; nicodeen plans that first."
+source = "npm nicodeen"
+version = "0.20.1"
+licence = "MIT"
+
+[[skills]]
+name = "incident-postmortem"
+description = "Writes blameless incident postmortems from chat logs, alerts, timelines and notes, with a UTC timeline, measured impact, contributing factors (not a single root cause), and owned, dated action items. Use when asked to \"write a postmortem\", \"do an incident review\", \"RCA for the outage\", \"write up what happened yesterday\", or after any incident that paged someone or affected customers."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "incidentsutra-evidence-ledger"
+description = "Validate event IDs, file hashes, report integrity, evidence links and decision logs; block ungrounded or tampered claims. Use before any report, postmortem or message leaves the investigation."
+source = "npm incidentsutra"
+version = "0.6.8"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "install-agent-skills"
+description = "Use when a Vite+ repository must give coding agents skills from GitHub repositories at pinned commits or from a folder of its own, installed into .agents/skills on every install, with @r_masseater/vpa-skills and the skills key of vite.config.ts. Also use when vpa install reports that a source has no skill of that name or declares it in more than one folder, that more than one source provides a skill, that pnpm already links a skill, that something in .agents/skills is no link, or that a key takes no commit or needs one. Not for writing the skills themselves."
+source = "npm @r_masseater/vpa-skills"
+version = "0.7.3"
+licence = "MIT"
+
+[[skills]]
+name = "integral-action-design"
+description = "Adding integral action to MPC for offset-free tension tracking."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "interface"
+description = "Look up an AntelopeJS interface contract (surface, versions, or full TSDoc) with the live resolver. Use when the person asks what an interface exports, which version to use, or how to import it."
+source = "npm @antelopejs/agent-skills"
+version = "0.13.4"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "jackson-security"
+description = "Security considerations for Jackson JSON deserialization in Java applications. Covers timing of validation, raw input interception, and common deserialization attack patterns."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "jakarta-namespace"
+description = "Migrate Java EE javax.* imports to Jakarta EE jakarta.* namespace. Use when upgrading to Spring Boot 3.x, migrating javax.persistence, javax.validation, javax.servlet imports, or fixing compilation errors after Jakarta EE transition. Covers package mappings, batch sed commands, and verification steps."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "java-coding-standards"
+description = "Java coding standards for Spring Boot and Quarkus services: naming, immutability, Optional usage, streams, exceptions, generics, CDI, reactive patterns, and project layout. Automatically applies framework-specific conventions."
+source = "npm imhcode"
+version = "3.1.0"
+licence = "MIT"
+
+[[skills]]
+name = "job-application-agent"
+description = "JobAppAgent, the open-source AI job application agent. Finds, evaluates, fills, submits (only with the candidate's approval), and tracks a candidate's own job applications using a verified resume, evidence-based targeting, secure local profile storage, and browser automation. Use only when the user names JobAppAgent or job-application-agent, or explicitly asks for a job-search or job-application task, such as onboarding or migrating their job-search profile, searching for jobs, assessing a job posting, applying to a specific job URL or batch, recording an application outcome, or reviewing their applications. Do not use for vague or general requests, general career advice, or other browser or form automation."
+source = "npm job-application-agent"
+version = "3.8.27"
+licence = "MIT"
+
+[[skills]]
+name = "kubernetes"
+description = "Manage Kubernetes clusters via kubectl. Use when deploying, inspecting, or debugging Kubernetes resources."
+source = "npm agenthood"
+version = "4.6.0"
+licence = "MIT"
+
+[[skills]]
+name = "kxm-protocol"
+description = "KontextMind knowledge plane only, the separate kontext CLI and km_ tools, not KXM or this plugin's kxm_* tools. Explains KontextMind km_ tool contracts, KM-Session trailers, trust modes, and secret gates. Use only when the user names KontextMind, the kontext CLI, or a km_ tool."
+source = "npm @kontextmind/kxm"
+version = "0.7.222"
+licence = "MIT"
+
+[[skills]]
+name = "lab-unit-harmonization"
+description = "Comprehensive clinical laboratory data harmonization for multi-source healthcare analytics. Convert between US conventional and SI units, standardize numeric formats, and clean data quality issues. This skill should be used when you need to harmonize lab values from different sources, convert units for clinical analysis, fix formatting inconsistencies (scientific notation, decimal separators, whitespace), or prepare lab panels for research."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "launch-blockers"
+description = "Checks this project for the 19 documented ways AI-built apps leak their users' data, before launch or deploy. Use when the user is about to launch, deploy, publish or go live, or asks whether their app is safe, secure or ready."
+source = "npm launch-blockers"
+version = "0.7.6"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "lean4-memories"
+description = "This skill should be used when working on Lean 4 formalization projects to maintain persistent memory of successful proof patterns, failed approaches, project conventions, and user preferences across sessions using MCP memory server integration"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "lean4-theorem-proving"
+description = "Use when working with Lean 4 (.lean files), writing mathematical proofs, seeing \"failed to synthesize instance\" errors, managing sorry/axiom elimination, or searching mathlib for lemmas - provides build-first workflow, haveI/letI patterns, compiler-guided repair, and LSP integration"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "learn"
+description = "Teach Threesmith what this session learned about three.js, anonymously and on this machine only, so the next session (and every later review and check) starts smarter."
+source = "npm threesmith"
+version = "0.13.0"
+licence = "MIT"
+
+[[skills]]
+name = "light-curve-preprocessing"
+description = "Preprocessing and cleaning techniques for astronomical light curves. Use when preparing light curve data for period analysis, including outlier removal, trend removal, flattening, and handling data quality flags. Works with lightkurve and general time series data."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "llmwiki"
+description = "Build and use a persistent, citation-traceable knowledge wiki from documents, research papers, notes, or project documentation. Use for llmwiki projects, retrieving reusable evidence for an agent task, or compiling a corpus for repeated questions. A one-off file read or live web search does not need a wiki."
+source = "npm llm-wiki-compiler"
+version = "1.8.0"
+licence = "MIT"
+
+[[skills]]
+name = "locational-marginal-prices"
+description = "Extract locational marginal prices (LMPs) from DC-OPF solutions using dual values. Use when computing nodal electricity prices, reserve clearing prices, or performing price impact analysis."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "lomb-scargle-periodogram"
+description = "Lomb-Scargle periodogram for finding periodic signals in unevenly sampled time series data. Use when analyzing light curves, radial velocity data, or any astronomical time series to detect periodic variations. Works for stellar rotation, pulsation, eclipsing binaries, and general periodic phenomena. Based on lightkurve library."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "macos-ui-hig"
+description = "Native macOS and Apple HIG UI craft for SwiftUI 6+ and AppKit/UIKit: zero-card desktop composition, two-layer Liquid Glass (.glassEffect, GlassEffectContainer, safeAreaBar, availability fallbacks), NavigationSplitView, Inspector, Settings scene, MenuBarExtra, SwiftUI-AppKit bridging (without retain cycles), standard macOS keyboard Commands, semantic system colors, VoiceOver, @FocusState, and visual verification via Xcode Previews (xcrun mcpbridge) and XCUITest. Use when designing or editing native macOS/Apple desktop UI."
+source = "npm start-vibing-stacks"
+version = "3.25.3"
+licence = "MIT"
+
+[[skills]]
+name = "manim-technical-animation"
+description = "Build precise mathematical, scientific, and technical explainer animations with Manim Community Edition. Use when diagrams, equations, plots, or geometric constructions must be authored and rendered from Python."
+source = "npm agents-video-editing-skills"
+version = "0.2.0"
+licence = "MIT"
+
+[[skills]]
+name = "manufacturing-failure-reason-codebook-normalization"
+description = "This skill should be considered when you need to normalize testing engineers' written defect reasons following the provided product codebooks. This skill will correct the typos, misused abbreviations, ambiguous descriptions, mixed Chinese-English text or misleading text and provide explanations. This skill will do segmentation, semantic matching, confidence calibration and station validation."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "map-optimization-strategy"
+description = "Strategy for solving constraint optimization problems on spatial maps. Use when you need to place items on a grid/map to maximize some objective while satisfying constraints."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "matched-filtering"
+description = "Matched filtering techniques for gravitational wave detection. Use when searching for signals in detector data using template waveforms, including both time-domain and frequency-domain approaches. Works with PyCBC for generating templates and performing matched filtering."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "maven-build-lifecycle"
+description = "Use when working with Maven build phases, goals, profiles, or customizing the build process for Java projects."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "maven-dependency-management"
+description = "Use when managing Maven dependencies, resolving dependency conflicts, configuring BOMs, or optimizing dependency trees in Java projects."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "maven-plugin-configuration"
+description = "Use when configuring Maven plugins, setting up common plugins like compiler, surefire, jar, or creating custom plugin executions."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mcp-security-governor"
+description = "Reviews MCP tools and external execution surfaces for scoped authorization, schema integrity, sandboxing, and human approval gates."
+source = "npm graphward"
+version = "1.10.0"
+licence = "MIT"
+
+[[skills]]
+name = "meeting-to-action-items"
+description = "Turns meeting transcripts, recordings' notes or rough notes into a short summary of decisions, action items with a single owner and due date each, and open questions, ready to paste into chat, email or a tracker. Use when asked to \"summarize this meeting\", \"pull action items from this transcript\", \"what did we agree on\", \"write the meeting notes\", \"send a recap\", or when given a transcript or call notes."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "melonjs-ui-and-text"
+description = "Use this skill for HUDs, buttons, menus, options screens, dialogue panels, progress bars and on-screen text in melonJS. Covers UIBaseElement/UISpriteElement/UITextButton, UICheckbox, UISlider, ProgressBar, UIPanel (skins, layout, scrolling), keyboard and gamepad focus, Draggable and DropTarget, the floating screen-space container pattern, which of two overlapping panels gets the pointer, Text and BitmapText, web font loading, and NineSliceSprite panels. Triggers on: UI, HUD, button, checkbox, radio button, slider, volume slider, options menu, settings screen, scrolling list, UI skin, progress bar, health bar, menu, dialogue, moveToTop, onOver, onClick, bindKey, keyboard shortcut, Tween, animate a label, wavy text, glyphEffect, rainbow text, typewriter, visibleRatio, drag and drop, isDraggable, focus, fillStyle, fillGradient, gradient text, tint, font, fontface, wordWrapWidth, score display, fullscreen, requestFullscreen, fullscreen button."
+source = "npm melonjs"
+version = "20.27.0"
+licence = "MIT"
+
+[[skills]]
+name = "memory-optimization"
+description = "Optimize Python code for reduced memory usage and improved memory efficiency. Use when asked to reduce memory footprint, fix memory leaks, optimize data structures for memory, handle large datasets efficiently, or diagnose memory issues. Covers object sizing, generator patterns, efficient data structures, and memory profiling strategies."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mesh-analysis"
+description = "Analyzes 3D mesh files (STL) to calculate geometric properties (volume, components) and extract attribute data. Use this skill to process noisy 3D scan data and filter debris."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "meteorology-driver-classification"
+description = "Classify environmental and meteorological variables into driver categories for attribution analysis. Use when you need to group multiple variables into meaningful factor categories."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "migrate-to-skills"
+description = "Convert 'Applied intelligently' Cursor rules (.cursor/rules/*.mdc) and slash commands (.cursor/commands/*.md) to Agent Skills format (.cursor/skills/). Use when the user wants to migrate rules or commands to skills, convert .mdc rules to SKILL.md format, or consolidate commands into the skills directory."
+source = "npm @kensaurus/skills"
+version = "2.24.1"
+licence = "MIT"
+
+[[skills]]
+name = "milp-solver-workflow"
+description = "Use for formulating, solving, debugging, and validating mixed-integer linear optimization models with open-source solvers, including variable indexing, sparse constraints, linearized costs, solver limits, MIP gaps, incumbent extraction, numerical tolerances, and deterministic output reporting."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mip-solver-and-solution-audit"
+description = "Operational workflow for hard integer-programming optimization tasks: selecting an installed solver, preserving solver/incumbent certificates, extracting feasible schedules, recomputing metrics from final outputs, and writing consistent reports. Use when a task requires a MIP, solver status, objective value, bound, gap, formulation write-up, or benchmark output files."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mootant"
+description = "Closes the test gaps that Mootant mutation testing finds in JavaScript and TypeScript code. Use when the user asks to kill or fix surviving mutants, raise a mutation score, check whether the tests would catch a bug in their changes, or points to a Mootant report or a mutant id."
+source = "npm mootant"
+version = "0.7.0"
+licence = "MIT"
+
+[[skills]]
+name = "motion-canvas-video"
+description = "Create TypeScript-driven explanatory animations with Motion Canvas and its live timeline editor. Use when a video needs code-authored vector motion, precise timing, or narration-synchronized scenes in a TypeScript project."
+source = "npm agents-video-editing-skills"
+version = "0.2.0"
+licence = "MIT"
+
+[[skills]]
+name = "motor-model-dynamics"
+description = "Use this skill when simulating quadrotor physical dynamics — mapping desired thrust/moments to individual motor RPMs via a propeller allocation matrix, applying first-order motor lag, and integrating the nonlinear equations of motion (translational and rotational) using RK45."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mpc-horizon-tuning"
+description = "Selecting MPC prediction horizon and cost matrices for web handling."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "mythify-work"
+description = "Visible Mythify work loop in chat. Use when the user asks for mythify-work, \"mythify work\", \"use Mythify to do this\", \"one shot\", \"in one go\", \"address all\", \"keep going until done\", or wants to watch multi-step work move from plan to passing checks."
+source = "npm @hxp-tools/mythify"
+version = "7.4.2"
+licence = "MIT"
+
+[[skills]]
+name = "nobrainer-sessions"
+description = "Use when work needs visible, named, reusable sessions with exact identity, isolated write scopes, audited handoffs, recovery or controlled parallelism; do not use for a coherent one-session task. Aliases: nb-sessions, nb-multi, session-handoff, session-restart, nb-session-restart."
+source = "npm nobrainer-tech-flow"
+version = "2.16.0"
+licence = "MIT"
+
+[[skills]]
+name = "nuxt-explicit-imports"
+description = "Migrate a Nuxt 4 app from auto-imports to explicit imports, one category and directory at a time, with self-verification. Use when removing or disabling Nuxt auto-imports, when you see `[nuxt-explicit-imports]` warnings or strict-mode build errors, or when working with `explicitImports` in `nuxt.config`."
+source = "npm nuxt-explicit-imports"
+version = "0.1.0"
+licence = "MIT"
+
+[[skills]]
+name = "nws-flood-thresholds"
+description = "Download flood stage thresholds from NWS (National Weather Service). Use when determining flood levels for USGS stations, accessing action/minor/moderate/major flood stages, or matching stations to their flood thresholds."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "obj-exporter"
+description = "Three.js OBJExporter utility for exporting 3D geometry to Wavefront OBJ format. Use when converting Three.js scenes, meshes, or geometries to OBJ files for use in other 3D software like Blender, Maya, or MeshLab."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "obspy-data-api"
+description = "An overview of the core data API of ObsPy, a Python framework for processing seismological data. It is useful for parsing common seismological file formats, or manipulating custom data into standard objects for downstream use cases such as ObsPy's signal processing routines or SeisBench's modeling API."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "obspy-datacenter-client"
+description = "ObsPy allows you to easily download earthquake data from various data centers/networks through its client API. This is an overview of available services and a demo of the client API for International Federation of Digital Seismograph Networks (FDSN). Use this if you need to download earthquake research data."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ontology-maintainer"
+description = "Use when someone looks after an existing okb knowledge base that is already in git and a routine change comes up, such as \"the docs changed\", \"update the KB\", \"CI says a quote is missing\", a reviewer asks for a fix, \"add this rule or source\", \"rename this class\", \"write the PR description\", \"cut a release\". It picks the flow, runs the okb commands in order, stops where a person must decide or approve, and ends with a pull request a reviewer can read. It does not do a first build (use ontology-coach), the extraction itself (build-domain-kb-from-docs) or modeling judgment (ontology-review), and it never approves a correction."
+source = "npm @ontology-kit/okb"
+version = "0.3.0"
+licence = "MIT"
+
+[[skills]]
+name = "openartifacts"
+description = "The default way to publish, share, post, put online or send a link to any document or page. Use it for any such intent (\"publish this\", \"share this note\", \"put this online\", \"make this a page\", \"send Alice a link to this\"), unless the user names another destination. Renders the document to HTML and publishes it straight away as an OpenArtifacts page private to the user and the people they name, or public on request or on a free plan. Also updates or unshares published pages, manages who can open them (make a page private or public, add or remove people, see and answer access requests), and addresses the comments readers leave on a page: read the open threads, revise, publish the update, reply and resolve."
+source = "npm openartifacts"
+version = "0.2.8"
+licence = "MIT"
+
+[[skills]]
+name = "openkb"
+description = "Navigate a knowledge base compiled by the OpenKB CLI: locate the active KB, read concept, entity, and summary pages, and follow wikilinks across documents. Use when the user asks about content in their OpenKB knowledge base or mentions `openkb`, an `.openkb/` directory, or an openkb-generated `wiki/` tree. Not for arbitrary Markdown directories, Obsidian vaults, or documentation sites."
+source = "npm omk-book-to-skill"
+version = "3.1.9"
+licence = "MIT"
+
+[[skills]]
+name = "orcacompass"
+description = "Use when delegating work to Orca workers (orca orchestration worker-start / agent launch) to choose agent, model and effort by task difficulty and current usage limits."
+source = "npm orcacompass"
+version = "0.3.3"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ordered-window-sequencing-mip"
+description = "Permutation and sequencing integer-programming formulations with ordered local-window variables, prefix/suffix continuity, and overlap penalties. Use when assigning exams, jobs, tasks, visits, blocks, or resources to ordered positions and costs depend on adjacent pairs, sliding triples, n-grams, short-horizon pressure, or overlapping local patterns."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "orthographic-registration"
+description = "Register front, side, back, and top orthographic reference views into a shared Blender coordinate contract. Use when a 3D model must match multi-view wireframes/templates, when side/back/top silhouettes are off, or before adding depth to a front-locked contour model."
+source = "npm dsh-blender"
+version = "0.2.4"
+licence = "MIT"
+
+[[skills]]
+name = "ortools-pickup-delivery-routing"
+description = "Model OR-Tools paired pickup-and-delivery routing problems, including PDPTW, dial-a-ride, paratransit, patient transport, and courier jobs with same-vehicle pairing, precedence, capacity, optional connected service, rider time windows, and vehicle shifts."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ortools-routing-modeling"
+description = "Build OR-Tools RoutingModel vehicle-routing models with transit matrices, dimensions, capacity constraints, time windows, optional visits, invalid-arc handling, search parameters, and route extraction."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "output-validation"
+description = "Local self-check of instructions and mask outputs (format/range/consistency) without using GT."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "owlgate"
+description = "Operate OwlGate in Orca for setup, scope changes, plan or commit review, delegated decisions and gate diagnostics. Ignore incidental mentions, repository URLs, issue or PR lookups and ordinary source questions unless the user requests an OwlGate operation."
+source = "npm owlgate"
+version = "6.0.17"
+licence = "MIT"
+
+[[skills]]
+name = "packrat-server"
+description = "Deploy, configure, administer, troubleshoot, and automate the PackRat artifact repository server: Docker Compose and Node daemon setup, environment variables (PORT, HOST, PACKRAT_DATA_ROOT, DATABASE_URL), auth CLI account recovery, local and OIDC sign-in, RBAC roles, permission rules, OIDC group mappings, service accounts, and API keys (with optional read-only ceiling), Maven repository management and safe release deletion, audit log monitoring, skills archive API, and the Streamable HTTP MCP endpoint (/mcp). Use whenever the user asks about running, operating, securing, debugging, or integrating LLMs with a PackRat server."
+source = "npm @quantgebra/packrat-skills"
+version = "0.1.0-dev.6.g3c96cb1"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "parallel-processing"
+description = "Parallel processing with joblib for grid search and batch computations. Use when speeding up computationally intensive tasks across multiple CPU cores."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pareto-optimization"
+description = "Multi-objective optimization with Pareto frontiers. Use when optimizing multiple conflicting objectives simultaneously, finding trade-off solutions, or computing Pareto-optimal points."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pause-detector"
+description = "Detect pauses and silence in audio using local dynamic thresholds. Use when you need to find natural pauses in lectures, board-writing silences, or breaks between sections. Uses local context comparison to avoid false positives from volume variation."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pca-decomposition"
+description = "Reduce dimensionality of multivariate data using PCA with varimax rotation. Use when you have many correlated variables and need to identify underlying factors or reduce collinearity."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pcap-analysis"
+description = "Guidance for analyzing network packet captures (PCAP files) and computing network statistics using Python, with tested utility functions."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pcap-triage-tshark"
+description = "Fast workflow to inspect PCAPs and extract protocol-level details using tshark"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pdf-editing"
+description = "Complete guide for reading and editing PDF documents with PyMuPDF."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pid-controller"
+description = "Use this skill when implementing PID control loops for adaptive cruise control, vehicle speed regulation, throttle/brake management, or any feedback control system requiring proportional-integral-derivative control."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pinepaper-brand-and-ui-design"
+description = "Brand-locked product showcases and UI mockups combining Brand Kits, UI Kit widgets, and typographic polish."
+source = "npm @pinepaper.studio/mcp-server"
+version = "1.7.17"
+licence = "MIT"
+
+[[skills]]
+name = "pinepaper-motion-graphics-batch"
+description = "Single-call batch motion graphics: typography, shapes, gradients, media, filters, relations, and export."
+source = "npm @pinepaper.studio/mcp-server"
+version = "1.7.17"
+licence = "MIT"
+
+[[skills]]
+name = "plot-quadrotor"
+description = "Use this skill when visualising drone simulation results. Produces three matplotlib figures — desired vs actual trajectories, instantaneous error, and cumulative absolute error — for all 5 state groups (position, orientation, velocity, angular velocity, acceleration). Saves figures to a plots/ directory automatically."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "plurnk"
+description = "Index of Plurnk operating environment and configuration references."
+source = "npm @plurnk/plurnk-meta"
+version = "14.12.0"
+licence = "MIT"
+
+[[skills]]
+name = "ponytail-audit"
+description = "Quality audit of a whole repo: bugs, security holes, what breaks under real load, risky code without tests, slow paths, and what to delete, merge or split. Ranked, each finding explained in plain English. One-shot report, changes nothing. Use for \"audit this codebase\", \"review the whole repo\", \"find bloat\", \"what can I delete\", /ponytail-audit."
+source = "npm @wenaixi/dsh-ponytail"
+version = "5.8.1"
+licence = "MIT"
+
+[[skills]]
+name = "position-controller-trajectory-planner"
+description = "Use this skill when implementing the outer control loop for a quadrotor — position PID control (position/velocity error → thrust and desired acceleration) and trajectory planning from flight-plan waypoints (takeoff, hover, fly, land segments → smooth 15-row state matrix)."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "power-flow-data"
+description = "Power system network data formats and topology. Use when parsing bus, generator, and branch data for power flow analysis."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "prefix-cache-replay"
+description = "Replay an LLM inference request trace (Mooncake / vLLM / SGLang hash_ids format) against a block-level KV prefix cache and compute hit statistics. Use when given a request trace plus cache configuration and asked for hit rate, hit tokens, or final cache contents. Covers the longest-contiguous-prefix semantics that distinguishes KV prefix caching from full-prompt prompt caching, the policy-specific residency and eviction rules (LRU, LFU, S3FIFO), and the partial-last-block accounting rule."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "prismsearch"
+description = "Search the live web, images, videos and WeChat Official Account articles, and read web pages, PDFs, images and video pages, through the PrismSearch MCP server (8 engines with automatic fallback). Use when the user asks for current or recent information, fact-checking, research with sources, finding images or videos, reading a URL, actually seeing an image, or Chinese-language sources (Baidu, Sogou, 360, WeChat articles)."
+source = "npm dsh-plugin-prismsearch"
+version = "0.5.3"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "privacy-manifest"
+description = "Add and check Apple privacy manifests (PrivacyInfo.xcprivacy) for an iOS app or game - required-reason API categories (UserDefaults, file timestamps, system boot time, disk space, active keyboards) with approved reason codes, tracking flag and domains, collected data types, and third-party SDK manifests (ad networks, analytics, Firebase, Unity, Capacitor plugins). Use when App Store Connect sends ITMS-91053 \"Missing API declaration\" or ITMS-91061 \"Missing privacy manifest\", or before submitting an iOS build."
+source = "npm storebound"
+version = "0.10.1"
+licence = "MIT"
+
+[[skills]]
+name = "publishing-mcp-integrations"
+description = "Use when preparing, reviewing, or submitting a Noodle Seed MCP integration to a host or app directory."
+source = "npm @noodleseed/agent-kit"
+version = "0.117.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "pymatgen"
+description = "Materials science toolkit. Crystal structures (CIF, POSCAR), phase diagrams, band structure, DOS, Materials Project integration, format conversion, for computational materials science."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-parallelization"
+description = "Transform sequential Python code into parallel/concurrent implementations. Use when asked to parallelize Python code, improve code performance through concurrency, convert loops to parallel execution, or identify parallelization opportunities. Handles CPU-bound (multiprocessing), I/O-bound (asyncio, threading), and data-parallel (vectorization) scenarios."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-collections"
+description = "Guide for translating Python collection operations to idiomatic Scala. Use when converting Python code that uses lists, dictionaries, sets, or involves collection transformations like map, filter, reduce, sorting, and aggregations."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-functional"
+description = "Guide for translating Python code to functional Scala style. Use when converting Python code involving higher-order functions, decorators, closures, generators, or when aiming for idiomatic functional Scala with pattern matching, Option handling, and monadic operations."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-idioms"
+description = "Guide for writing idiomatic Scala when translating from Python. Use when the goal is not just syntactic translation but producing clean, idiomatic Scala code. Covers immutability, expression-based style, sealed hierarchies, and common Scala conventions."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-libraries"
+description = "Guide for mapping common Python libraries and idioms to Scala equivalents. Use when converting Python code that uses standard library modules (json, datetime, os, re, logging) or needs equivalent Scala libraries for HTTP, testing, or async operations."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-oop"
+description = "Guide for translating Python classes, inheritance, and object-oriented patterns to Scala. Use when converting Python code with classes, dataclasses, abstract classes, inheritance, properties, static methods, class methods, or design patterns."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "python-scala-syntax-mapping"
+description = "Reference guide for translating Python syntax constructs to Scala equivalents. Use when converting Python code to Scala and need mappings for basic syntax elements like variable declarations, control flow, comprehensions, string formatting, and common operators."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "quiz-generator"
+description = "Generate a quiz or test on any topic with a balanced mix of question types and difficulty, plus a complete answer key with explanations. Use when asked to create a quiz, write a test, make practice questions, or build an assessment. Produces well-formed questions aligned to learning objectives, tagged by difficulty and cognitive level, with an answer key and (for MCQs) plausible distractors and rationale."
+source = "npm pm-claude-skills"
+version = "97.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "quspect-api"
+description = "Read before writing or checking QuSpect circuits, gates, measurements or simulator code."
+source = "npm @quspect/qupilot"
+version = "0.1.19"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "qutip"
+description = "Quantum mechanics simulations and analysis using QuTiP (Quantum Toolbox in Python). Use when working with quantum systems including: (1) quantum states (kets, bras, density matrices), (2) quantum operators and gates, (3) time evolution and dynamics (Schrödinger, master equations, Monte Carlo), (4) open quantum systems with dissipation, (5) quantum measurements and entanglement, (6) visualization (Bloch sphere, Wigner functions), (7) steady states and correlation functions, or (8) advanced methods (Floquet theory, HEOM, stochastic solvers). Handles both closed and open quantum systems across various domains including quantum optics, quantum computing, and condensed matter physics."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "rachnasutra-content"
+description = "Review UX writing, labels, errors, localization, RTL, plain language and link text. Use for copy, microcopy and i18n readiness."
+source = "npm rachnasutra"
+version = "0.22.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "radar-signal-processing"
+description = "Parse raw radar I/Q captures (CW or FMCW mmWave) and produce a cleaned 1-D slow-time signal ready for motion or vital-signs analysis. Use when Claude needs to read interleaved I/Q binary, do a Range FFT on FMCW chirps, remove static clutter, pick a subject range bin, extract phase with unwrapping, or debug why a radar pipeline is returning garbage. Not for pulse/UWB range gating, MIMO beamforming, or Doppler-only gesture radar."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "radar-vital-signs"
+description = "End-to-end pipeline for extracting heart rate (HR) and breathing rate (BR) from raw short-range radar I/Q captures — both continuous-wave (CW, 24 GHz clinical boards) and FMCW mmWave (60/77 GHz, TI IWR/AWR). Use when Claude needs to parse interleaved I/Q binary, do a Range FFT on FMCW chirps, remove static clutter, pick a subject range bin, extract phase with unwrapping, design HR/BR bandpass filters, pick a peak frequency via PSD, reject the HR second harmonic that often dominates the fundamental, or handle respiration-harmonic leakage on slow breathers. Not for pulse/UWB range gating, MIMO beamforming, Doppler-only gesture radar, arrhythmia detection, or multi-subject source separation."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "raft-ui-guide"
+description = "Build with raft-ui, the React implementation of the Raft Design System: where the guidelines and each component's API are, the API facts that differ from other libraries, and how to check props. Use when choosing, composing or styling raft-ui components."
+source = "npm @botiverse/raft-ui"
+version = "0.120.11"
+licence = "MIT"
+
+[[skills]]
+name = "rate-limit-audit"
+description = "Pre-launch gate that inventories every endpoint calling a paid API (LLM, email, SMS) and every auth endpoint, verifies a rate limiter exists, and actually tests it with scripted burst requests to confirm 429s fire. Use before launching a new product/feature, after adding an LLM-calling or auth route, or when asked to check rate limiting."
+source = "npm @stylusnexus/agent-plugins"
+version = "1.6.19"
+licence = "MIT"
+
+[[skills]]
+name = "react-best-practices"
+description = "**IMPORTANT**: Any change to React or Next.js code must read through this skill first. React and Next.js guidelines from Vercel Engineering covering visual instability, layout shifts, CLS, flickering, hydration issues, and font loading."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "react-native-hash"
+description = "Use react-native-hash to hash files and folders on Android or iOS, calculate SHA-256 in Expo Go, verify file HMACs, set up AES-GCM, migrate 3.x hooks or troubleshoot React Native Metro and native linking."
+source = "npm react-native-hash"
+version = "4.1.2"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "react-native-theme"
+description = "Native styling, mobile design craft (anti-AI-slop), theme tokens, layout, animation, and visual verification for Expo / React Native: StyleSheet or existing NativeWind v4 / Uniwind tokens, useColorScheme() dark/light parity, Android Edge-to-Edge + SafeArea, Dynamic Type (maxFontSizeMultiplier), Reanimated 4 + Gesture Handler worklets, FlashList v2, @expo/ui native controls, and Maestro + RNTL visual verification. Not web HTML/Preline."
+source = "npm start-vibing-stacks"
+version = "3.25.3"
+licence = "MIT"
+
+[[skills]]
+name = "reflow-machine-maintenance-guidance"
+description = "This skill should be considered when you need to answer reflow machine maintenance questions or provide detailed guidance based on thermocouple data, MES data or defect data and reflow technical handbooks. This skill covers how to obtain important concepts, calculations, definitions, thresholds, and others from the handbook and how to do cross validations between handbook and datasets."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "reflow-profile-compliance-toolkit"
+description = "Deterministic handbook-grounded retrieval and thermocouple computations for reflow profile compliance outputs such as ramp, TAL, peak, feasibility, and selection."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "regex-builder"
+description = "Build a regular expression from a plain-English description, or explain an existing one. Use when asked to write a regex, match/validate/extract a pattern, or understand what a regex does. Produces the regex, a token-by-token breakdown, passing and failing test cases, and notes on flavor/edge cases."
+source = "npm pm-claude-skills"
+version = "97.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "release-notes"
+description = "Drafts user-facing release notes and changelog entries from commits, merged PRs and tags between two versions, grouping changes by impact and calling out breaking changes with migration steps. Use when asked to \"write release notes\", \"update the CHANGELOG\", \"what changed since v2.3\", \"draft the GitHub release\", or when cutting a new version."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "report-generator"
+description = "Generate compression reports for video processing. Use when you need to create structured JSON reports with duration statistics, compression ratios, and segment details after video processing."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "resolve-conflicts"
+description = "Resolve git merge conflicts by keeping what both sides meant, and test the result. Use when a merge, rebase or cherry-pick stops with conflicts, or a branch no longer merges."
+source = "npm @youcisla/youcisla-swarm"
+version = "0.22.0"
+licence = "MIT"
+
+[[skills]]
+name = "resolve-human-reviews"
+description = "Resolve human PR review comments on current PR. Fetches unanswered human comments, evaluates each piece of feedback, applies fixes, and replies to every comment with the outcome."
+source = "npm agent-reviews"
+version = "1.3.0"
+licence = "MIT"
+
+[[skills]]
+name = "responsive-email-templates"
+description = "HTML email design patterns using React Email and MJML. Covers responsive layouts, dark mode support, cross-client compatibility, and transactional email design."
+source = "npm imhcode"
+version = "3.1.0"
+licence = "MIT"
+
+[[skills]]
+name = "restclient-migration"
+description = "Migrate RestTemplate to RestClient in Spring Boot 3.2+. Use when replacing deprecated RestTemplate with modern fluent API, updating HTTP client code, or configuring RestClient beans. Covers GET/POST/DELETE migrations, error handling, and ParameterizedTypeReference usage."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "review-arch"
+description = "Audit a project's architecture: measure boundaries, change amplification, feedback loop, discoverability, generated code and context surfaces; report at most 3 findings with file:line, options, route and cost, then a verdict. Use when asked to review architecture or find why change is hard."
+source = "npm pi-skillpack"
+version = "2.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "review-rejections"
+description = "Triage and answer an App Store or Google Play rejection, policy warning or strike for a mobile app or game - decide fix / clarify / push back / appeal, write a short Resolution Center reply, and map the message to the usual guidelines (Apple 2.1, 2.3, 3.1.1, 4.2, 4.3, 5.1.1, 5.1.2, privacy label mismatch; Play Data safety mismatch, disruptive ads, Families, strikes and appeals). Use when the user pastes a rejection or policy email, an update is \"Rejected\" / \"Metadata Rejected\", or Play Console shows a policy issue."
+source = "npm storebound"
+version = "0.10.1"
+licence = "MIT"
+
+[[skills]]
+name = "rigc"
+description = "Author, build and validate Spine 4.3 skeleton data (skeleton.json plus its .atlas) from loose part PNGs with rigc, the rig compiler that verifies its own output with named assertions before writing it. Use for any request to make a Spine rig or Spine animation from PNG parts, or where the source is a Live2D, Unity or video model whose pictures you can render, to run or read rigc build, validate, render, preview, check or vote, or to write or fix a *.rig.json or *.motion.json spec; it says which shipped guide to open for the need at hand. Not for Live2D conversion, cutting an illustration into parts, or real-time face tracking."
+source = "npm spine-rigc"
+version = "3.14.1"
+licence = "MIT"
+
+[[skills]]
+name = "rl-post-training"
+description = "Diagnostic guide for RL-based post-training of language models (GRPO, PPO, REINFORCE, DPO). Use proactively when debugging a training pipeline that shows no improvement, loss anomalies, reward stagnation, NaN gradients, or other unexpected behavior during reinforcement learning fine-tuning. Work through all pipeline stages — reward, advantages, log-probs, loss, generation/decoding — before concluding the diagnosis is complete; stopping after one or two fixes is a common failure mode. Covers log-probability math, advantage estimation, numerical stability, reward processing, and generation/decoding pipeline issues."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "safety-interlocks"
+description = "Implement safety interlocks and protective mechanisms to prevent equipment damage and ensure safe control system operation."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "sampling-and-indexing"
+description = "Standardize video sampling and frame indexing so interval instructions and mask frames stay aligned with a valid key/index scheme."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "sap-ui-workflow-authoring"
+description = "Writes and repairs reusable TypeScript workflows for the SAP UI MCP library. Use when asked to turn a completed SAP task into an editable workflow, change its inputs or assertions, or fix an SDK diagnostic from sap_workflow_save."
+source = "npm sap-ui-automation"
+version = "0.9.3"
+licence = "MIT"
+
+[[skills]]
+name = "scipy-curve-fit"
+description = "Use scipy.optimize.curve_fit for nonlinear least squares parameter estimation from experimental data."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "scope-to-demo"
+description = "Cut a hackathon idea down to a demonstrable scope: pick the core flow, freeze features, and plan a demo script. Use when time is short, scope is creeping, or deciding what to build versus mock."
+source = "npm hackkit-cli"
+version = "0.3.9"
+licence = "MIT"
+
+[[skills]]
+name = "sdlc-workflow"
+description = "Universal, token-efficient SDLC playbook from repo setup to production, covering milestones, feature slicing, frontend 5-state design, QA pyramid, bugfix vs production hotfix, CI/CD, and zero-downtime migrations. Use when planning a feature or milestone, handling a bug or hotfix, setting up a repo, or shipping a PR."
+source = "npm sdlc-kit"
+version = "0.17.8"
+licence = "MIT"
+
+[[skills]]
+name = "secrets-leak-audit"
+description = "Use when checking whether API keys, tokens, passwords, or personal data can escape through git history, the client bundle, log lines, error reports, or API response payloads. Triggers: pre-launch review, a key found in a commit, a .env file that may have been tracked, a new public-prefixed environment variable (NEXT_PUBLIC_, VITE_, EXPO_PUBLIC_), a new logger or error-reporting integration, or a 'what does the client actually receive' question."
+source = "npm @stylusnexus/agent-plugins"
+version = "1.6.19"
+licence = "MIT"
+
+[[skills]]
+name = "segment-combiner"
+description = "Combine multiple segment detection results into a unified list. Use when you need to merge segments from different detectors, prepare removal lists for video processing, or consolidate detection outputs."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "seisbench-model-api"
+description = "An overview of the core model API of SeisBench, a Python framework for training and applying machine learning algorithms to seismic data. It is useful for annotating waveforms using pretrained SOTA ML models, for tasks like phase picking, earthquake detection, waveform denoising and depth estimation. For any waveform, you can manipulate it into an obspy stream object and it will work seamlessly with seisbench models."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "seismic-picker-selection"
+description = "This is a summary the advantages and disadvantages of earthquake event detection and phase picking methods, shared by leading seismology researchers at the 2025 Earthquake Catalog Workshop. Use it when you have a seismic phase picking task at hand."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "self-hosted-agent-voice"
+description = "Configure self-hosted BYOK mobile voice control (WeChat-style Hold-to-Talk speech-to-text, 1-tap TTS conclusion playback, and hands-free Walk Mode with 3-digit PIN safety guard) for Claude Code, OpenAI Codex, Antigravity IDE, and DeepSeek Harness via PocketAgents. Supports Alibaba DashScope Bailian, Google Gemini, Volcengine Doubao Voice (new single-key), DeepSeek, OpenAI-compatible APIs, and local Ollama. Use whenever a user asks to talk to their coding agents from a phone or headphones without vendor lock-in."
+source = "npm pocketagents"
+version = "1.2.33"
+licence = "MIT"
+
+[[skills]]
+name = "senior-java"
+description = "World-class Java and Spring Boot development skill for enterprise applications, microservices, and cloud-native systems. Expertise in Spring Framework, Spring Boot 3.x, Spring Cloud, JPA/Hibernate, and reactive programming with WebFlux. Includes project scaffolding, dependency management, security implementation, and performance optimization."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "senior-security"
+description = "Comprehensive security engineering skill for application security, penetration testing, security architecture, and compliance auditing. Includes security assessment tools, threat modeling, crypto implementation, and security automation. Use when designing security architecture, conducting penetration tests, implementing cryptography, or performing security audits."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "serpkin-seo"
+description = "Use for any SEO task in this repository (what to do for SEO, what guide, article or free tool to create, search traffic, rankings, titles, meta descriptions, canonicals, sitemaps, robots.txt, structured data, redirects, Core Web Vitals, Search Console). Runs the Serpkin loop with the serpkin MCP tools: next mission, implement, check the preview, submit, verify."
+source = "npm serpkin"
+version = "0.3.5"
+licence = "MIT"
+
+[[skills]]
+name = "setup-env"
+description = "When given a Python project codebase, this skill helps the agent to set up virtual environments, install dependencies, and run scripts."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "shipcard"
+description = "Check and fix how links to a website look when shared (Open Graph, X/Twitter cards, og:image) and whether search engines and AI assistants can read it (robots.txt, sitemap, llms.txt, JSON-LD), with the shipcard CLI or MCP server. Use when a link shows no image, a cropped image or the wrong title in WhatsApp, Slack, iMessage, LinkedIn, Facebook, Discord or X, when asked to check a live URL's link preview, before launching or deploying a site, when adding og:image or meta tags, or when a site should show up in ChatGPT, Claude, Perplexity or Google answers."
+source = "npm @otterolie/shipcard"
+version = "0.16.2"
+licence = "MIT"
+
+[[skills]]
+name = "silence-detector"
+description = "Detect initial silence segments in audio/video using energy-based analysis. Use when you need to find low-energy periods at the start of recordings (title slides, setup time, pre-roll silence)."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "simulation-metrics"
+description = "Use this skill when calculating control system performance metrics such as rise time, overshoot percentage, steady-state error, or settling time for evaluating simulation results."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "skillit-docs"
+description = "Documentation conventions for generating high-quality AI agent skills from TypeScript source. Use when preparing a library for skill generation, auditing JSDoc quality, fixing audit warnings, writing @useWhen/@avoidWhen/@never tags, or asking about documentation conventions for skills."
+source = "npm @skillit/typedoc"
+version = "2.0.4"
+licence = "MIT"
+
+[[skills]]
+name = "skillunit"
+description = "Keep AI instructions and agent skills in sync with code using SkillUnit. Use when a project has skillunit.yaml, when its tests call unit() or setup() from skillunit, or when the user asks to add SkillUnit to a project."
+source = "npm skillunit"
+version = "1.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "sleep"
+description = "Use Sleep's reviewable T0 to T1 to T2 memory cycle in Pi or OmO. Use when the user asks to capture a durable observation, run sleep or dream, inspect provisional memory, measure replay, or promote an approved candidate."
+source = "npm pi-sleep-agent"
+version = "0.8.31"
+licence = "MIT"
+
+[[skills]]
+name = "smokejumper"
+description = "QA for a web app with Smokejumper: real-browser code checks (layout overflow, console errors, failed requests, accessibility, broken links), a review of the pages like a manual tester (wording, typos, layout, confusing UX) and comparisons of runs. Load it first, before opening a run folder, report.html or report.json, running a command or answering a question about its commands and flags. Use it whenever the user says \"test this page\", \"QA my change\", \"check the preview\", \"set up CI\", \"crawl my app\", \"review the site like a manual tester\", \"does the wording look right\", \"QA the copy\", \"look for visual or UX issues\", \"what changed since the last run\", \"did my fix work\", \"did I break anything\" or \"is it slower than last week\", and after editing UI files (pages, components, styles) in a repo with smokejumper.config.yaml or smokejumper.config.yml, even when Smokejumper is not named. Also installs or updates Smokejumper and its agent skills. Code checks decide pass or fail; review findings are advisory."
+source = "npm smokejumper"
+version = "0.10.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "spring-boot-migration"
+description = "Migrate Spring Boot 2.x applications to Spring Boot 3.x. Use when updating pom.xml versions, removing deprecated JAXB dependencies, upgrading Java to 17/21, or using OpenRewrite for automated migration. Covers dependency updates, version changes, and migration checklist."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "spring-security-6"
+description = "Migrate Spring Security 5 to Spring Security 6 configuration. Use when removing WebSecurityConfigurerAdapter, replacing @EnableGlobalMethodSecurity with @EnableMethodSecurity, converting antMatchers to requestMatchers, or updating to lambda DSL configuration style. Covers SecurityFilterChain beans and authentication manager changes."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "sql-review"
+description = "Reviews SQL queries and schema migrations for correctness, performance, safety and locking risk (wrong joins, NULL traps, missing indexes, N+1 patterns, table rewrites, unbatched updates). Use when asked to \"review this query\", \"why is this SQL slow\", \"is this migration safe to run in production\", \"check my schema change\", or before merging any PR with raw SQL or database migrations."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "sqlite-map-parser"
+description = "Parse SQLite databases into structured JSON data. Use when exploring unknown database schemas, understanding table relationships, and extracting map data as JSON."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "ssh-penetration-testing"
+description = "This skill should be used when the user asks to \"pentest SSH services\", \"enumerate SSH configurations\", \"brute force SSH credentials\", \"exploit SSH vulnerabilities\", \"perform SSH tunneling\", or \"audit SSH security\". It provides comprehensive SSH penetration testing methodologies and techniques."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "state-space-linearization"
+description = "Linearizing nonlinear dynamics around operating points for control design."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "stepinfo-3d"
+description = "Use this skill when computing 3D step-response performance metrics for point-to-point drone flight — rise time, settling time, percent overshoot, and steady-state error based on Euclidean distance to the final target. Use instead of 1D stepinfo for any flight where all three position axes move simultaneously."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "store-release"
+description = "Publish a mobile app to Google Play and the App Store with hoprig store - check what is missing, write the listing as files, upload to a testing track and TestFlight, then production and App Review, each on the owner's yes. Use for \"publish the app\", \"upload to Play\", \"TestFlight\", \"submit for review\", \"release notes for the stores\", \"is the app approved\"."
+source = "npm hoprig"
+version = "0.7.2"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "suricata-offline-evejson"
+description = "Running Suricata against PCAPs offline and validating results via eve.json"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "suricata-rules-basics"
+description = "Core building blocks of Suricata signatures and multi-condition DPI logic"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "symbiosis"
+description = "Cross-chain token swaps across 54+ blockchains with automatic routing."
+source = "npm @dzhechkov/skills-web3"
+version = "0.2.10"
+licence = "MIT"
+
+[[skills]]
+name = "sympy"
+description = "Use this skill when working with symbolic mathematics in Python. This skill should be used for symbolic computation tasks including solving equations algebraically, performing calculus operations (derivatives, integrals, limits), manipulating algebraic expressions, working with matrices symbolically, physics calculations, number theory problems, geometry computations, and generating executable code from mathematical expressions. Apply this skill when the user needs exact symbolic results rather than numerical approximations, or when working with mathematical formulas that contain variables and parameters."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "sync-engine"
+description = "Design and build an application with @mit-sdg/sync-engine through scoped design, criticism, implementation, and evidence roles. Use for applications built on the framework, not for changing the framework itself."
+source = "npm @mit-sdg/sync-engine-skill"
+version = "1.2.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "syz-extract-constants"
+description = "Defining and extracting kernel constants for syzkaller syzlang descriptions"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "syzkaller-build-loop"
+description = "Full build workflow for adding new syscall descriptions to syzkaller"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "syzlang-ioctl-basics"
+description = "Syzkaller syzlang syntax basics for describing ioctl syscalls"
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "temporal-python-testing"
+description = "Test Temporal workflows with pytest, time-skipping, and mocking strategies. Covers unit testing, integration testing, replay testing, and local development setup. Use when implementing Temporal workflow tests or debugging test failures."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "teqfw-di"
+description = "Use when installing, composing, testing, reviewing, or modifying native JavaScript ESM code that uses the @teqfw/di dependency-resolution Container."
+source = "npm @teqfw/di"
+version = "2.13.0"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "testing-python"
+description = "Write and evaluate effective Python tests using pytest. Use when writing tests, reviewing test code, debugging test failures, or improving test coverage. Covers test design, fixtures, parameterization, mocking, and async testing."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "text-parser"
+description = "Guide for parsing structured text input files."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "text-to-speech"
+description = "Practical mastering steps for TTS audio: cleanup, loudness normalization, alignment, and delivery specs."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "threat-detection"
+description = "Exact detection thresholds for identifying malicious network patterns including port scans, DoS attacks, and beaconing behavior."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "threat-model"
+description = "Threat-model a system or feature to find where it could be attacked, before you build it. Use when asked to threat-model, do a security design review, document security risks, identify attack surface, or apply STRIDE to a design. Produces a structured threat model: assets, trust boundaries and data flows, threats enumerated by category (STRIDE), risk scores, prioritized mitigations, and residual-risk sign-off. Defensive security for systems you own or are authorized to assess."
+source = "npm pm-claude-skills"
+version = "97.0.0"
+licence = "MIT"
+
+[[skills]]
+name = "threejs"
+description = "Three.js scene-graph parsing and export workflows: mesh baking, InstancedMesh expansion, part partitioning, per-link OBJ export, and URDF articulation."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "timeseries-detrending"
+description = "Tools and techniques for detrending time series data in macroeconomic analysis. Use when working with economic time series that need to be decomposed into trend and cyclical components. Covers HP filter, log transformations for growth series, and correlation analysis of business cycles."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "to-skills-docs"
+description = "Documentation conventions for generating high-quality AI agent skills from TypeScript source. Use when preparing a library for skill generation, auditing JSDoc quality, fixing audit warnings, writing @useWhen/@avoidWhen/@never tags, or asking about documentation conventions for skills. Use this even if the user just says 'audit my docs', 'improve my JSDoc', or 'make my skills better'."
+source = "npm typedoc-plugin-to-skills"
+version = "1.3.1"
+licence = "MIT"
+
+[[skills]]
+name = "tokenrails"
+description = "Keeps UI work on this project's own design system and components. Use whenever you write or change styles, components or screens (CSS, Tailwind classes, inline styles) and whenever you add a colour, size, spacing, radius, shadow, duration, component or variant."
+source = "npm tokenrails"
+version = "0.14.1"
+licence = "MIT"
+
+[[skills]]
+name = "tracetoon-draw-cartoon"
+description = "Write the script (comic.json) of one pull request comic from a Tracetoon comic packet: take its assigned genre, find the joke, compare three concepts and write a script that passes the packet's check. Use when a Tracetoon comic packet (instructions.md) asks you to write a comic. Not for drawing or rendering images, writing PR descriptions or reviewing code."
+source = "npm tracetoon"
+version = "1.0.0-rc.66"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "trailhead-view"
+description = "trailhead view cluster: the read-only renders of the trailhead surface. Show the low-res map: destination, decisions, frontier, fog (map); propose and apply a new order of a map's tickets (reorder), or move them on request, e.g. put #450 before #412; regenerate and show the pinned per-repo dashboard indexing every open map plus the whiteboard (dashboard); show the whiteboard of loose map-less tickets (whiteboard). A cohesion cluster of the trailhead skill split, loading the shared `_shared/` core; reached through the `/trailhead:<verb>` command wrappers. Not auto-invoked: it runs only when one of these verbs is dispatched."
+source = "npm @marcomigozzi/trailhead"
+version = "0.27.0"
+licence = "MIT"
+
+[[skills]]
+name = "transaction-concurrency-control-foundations"
+description = "Provides database transaction concurrency-control background. Use when reasoning about transactions, commits and aborts, serializability, isolation anomalies, conflicts, dependencies, and protocol families such as locking, timestamp ordering, OCC, MVCC, SSI, TicToc, hybrid protocols."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "transaction-protocol-reasoning"
+description = "Teaches how to reason from a transaction protocol’s rules to a working model. Use when analyzing a concurrency-control paper, spec, or algorithm to identify state, metadata, invariants, operation rules, examples, counterexamples, guarantees, false aborts, unsafe commits, or tradeoffs before inspecting concrete traces."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "transaction-trace-analysis"
+description = "Teaches evidence-based analysis of transaction logs and traces. Use when reconstructing transaction behavior from tables, TSV/CSV files, timestamps, counters, object histories, validation records, abort records, retries, partial logs, or when producing classified transaction outputs from trace evidence."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "transit-least-squares"
+description = "Transit Least Squares (TLS) algorithm for detecting exoplanet transits in light curves. Use when searching for transiting exoplanets specifically, as TLS is more sensitive than Lomb-Scargle for transit-shaped signals. Based on the transitleastsquares Python package."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "trend-analysis"
+description = "Detect long-term trends in time series data using parametric and non-parametric methods. Use when determining if a variable shows statistically significant increase or decrease over time."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "trivy-offline-vulnerability-scanning"
+description = "Use Trivy vulnerability scanner in offline mode to discover security vulnerabilities in dependency files. This skill covers setting up offline scanning, executing Trivy against package lock files, and generating JSON vulnerability reports without requiring internet access."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "trl"
+description = "Reference for the TRL (Transformer Reinforcement Learning) library codebase. Use proactively before reading or editing any file under `trl/` so you have the intended contracts and invariants in mind, not just what the current code says. Covers trainer hierarchy (SFT, DPO, GRPO, KTO), shared utility functions (selective_log_softmax, decode_and_strip_padding, padding helpers), configuration system, model wrappers, and how data flows through any TRL trainer."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "unit-commitment-data-modeling"
+description = "Use for parsing structured unit commitment input data from JSON, CSV, benchmark cases, spreadsheets, databases, or nested tables; finding fields for time periods, resources, load, reserve, generator limits, initial conditions, startup data, renewable availability, and production costs without assuming one source-specific schema."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "unit-commitment-operating-rules"
+description = "Use for day-ahead or multi-period unit commitment problems, including thermal on/off schedules, dispatch, startup/shutdown logic, minimum up/down time, ramping, spinning reserve deliverability, renewable curtailment, operating-cost accounting, and independent feasibility checks for power-system operations schedules."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "unslop-anything"
+description = "Find and fix AI-generated, vibe-coded, or template-looking UI and UX in mobile apps, web apps, and websites. Mobile - SwiftUI, UIKit, Jetpack Compose, React Native, Expo, Flutter, Ionic, Capacitor, Angular Native, NativeScript. Web - React, Next.js, Vue, Nuxt, Svelte, Astro, Angular, plain HTML and CSS, Tailwind. Use when an app or site looks generic or AI-made, a mobile app feels like a website in a phone, or when asked to review, audit, critique, polish, unslop, or make screens feel native or designed. Commands - review, treat, style, scan, chart, follow-up. Styles - material-you, ios-native, monochrome, editorial."
+source = "npm unslop-anything"
+version = "4.1.0"
+licence = "MIT"
+
+[[skills]]
+name = "usgs-data-download"
+description = "Download water level data from USGS using the dataretrieval package. Use when accessing real-time or historical streamflow data, downloading gage height or discharge measurements, or working with USGS station IDs."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "uv-package-manager"
+description = "Master the uv package manager for fast Python dependency management, virtual environments, and modern Python project workflows. Use when setting up Python projects, managing dependencies, or optimizing Python development workflows with uv."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "vehicle-dynamics"
+description = "Use this skill when simulating vehicle motion, calculating safe following distances, time-to-collision, speed/position updates, or implementing vehicle state machines for cruise control modes."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "video-processor"
+description = "Process videos by removing segments and concatenating remaining parts. Use when you need to remove detected pauses/openings from videos, create highlight reels, or batch process segment removals using ffmpeg filter_complex."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "video-studio"
+description = "Vertical video studio: builds a storyboard, shot list and a vertical MP4 from a brief plus asset files, locally with ffmpeg. Remote text compression is opt-in only (SPRU_SQUEEZE_URL). Keywords: reels, shorts, vertical video, storyboard, shot list."
+source = "npm @szhmi/st-skills"
+version = "0.19.1"
+licence = "MIT"
+
+[[skills]]
+name = "vital-sign-extraction"
+description = "Estimate heart rate (HR) and breathing rate (BR) in bpm from a cleaned 1-D physiological time series such as radar phase, WiFi CSI amplitude, PPG, or a chest-motion signal. Use when Claude needs to choose HR/BR bandpass edges, pick a peak frequency from a noisy band, reject the HR second harmonic that often dominates the fundamental, handle respiration-harmonic leakage into the HR band on slow breathers, or flag low-confidence estimates. Not for arrhythmia / beat-to-beat analysis, multi-subject source separation, or rapidly non-stationary rates."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "vulnerability-csv-reporting"
+description = "Generate structured CSV security audit reports from vulnerability data with proper filtering and formatting. This skill covers CSV schema design for security reports, using Python csv.DictWriter, severity-based filtering, and field mapping from JSON to tabular format."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "web-accessibility-audit"
+description = "Audits web pages, components and HTML/JSX templates against WCAG 2.2 AA (alt text, labels, headings, contrast, keyboard access, focus, ARIA misuse) and produces prioritized fixes with code. Use when asked to \"check accessibility\", \"a11y audit\", \"is this page WCAG compliant\", \"make this form accessible\", \"screen reader issues\", or before launching a public-facing page or component library."
+source = "npm skillhawk"
+version = "0.9.10"
+licence = "MIT"
+
+[[skills]]
+name = "web-asset-generator"
+description = "Generate web assets including favicons, app icons (PWA), and social media meta images (Open Graph) for Facebook, Twitter, WhatsApp, and LinkedIn. Use when users need icons, favicons, social sharing images, or Open Graph images from logos or text slogans. Handles image resizing, text-to-image generation, and provides proper HTML meta tags."
+source = "npm @rehancodes-web/rwrapper"
+version = "0.14.0"
+licence = "MIT"
+
+[[skills]]
+name = "web-interface-guidelines"
+description = "Vercel's comprehensive UI guidelines for building accessible, performant web interfaces. Use this skill when reviewing or building UI components for compliance with best practices around accessibility, performance, animations, and visual stability."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "webhook-reliability"
+description = "Design or review inbound and outbound webhooks for signature verification, idempotency, retry/backoff, dead-letter recording, replay tooling, and timeout budgets. Use when building a new webhook handler or emitter, reviewing an existing one (Stripe, GitHub, or a custom outbound webhook), or investigating a \"webhook silently didn't fire\" report."
+source = "npm @stylusnexus/agent-plugins"
+version = "1.6.19"
+licence = "MIT"
+
+[[skills]]
+name = "workload-balancing"
+description = "Optimize workload distribution across workers, processes, or nodes for efficient parallel execution. Use when asked to balance work distribution, improve parallel efficiency, reduce stragglers, implement load balancing, or optimize task scheduling. Covers static/dynamic partitioning, work stealing, and adaptive load balancing strategies."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "workpad"
+description = "Show the user a live HTML pad written in markdown, and get answers back through forms on it. Use when an explanation, plan, comparison, status overview or set of open questions would read better as a pad than as terminal text; when the user has to re-ask about something explained earlier (put it on a pad they can keep open); when work is long-running and the user needs an overview of what is pending, running and done; or when you need decisions from the user that you can wait on while they read; or when several agents should work on one project together."
+source = "npm @bigmistqke/workpad"
+version = "0.32.0"
+licence = "MIT"
+
+[[skills]]
+name = "xquik-mcp"
+description = "Connect, verify, and troubleshoot Xquik's remote MCP server. Use when a user needs MCP setup, OAuth recovery, tool discovery, endpoint execution, or a connection check in ChatGPT, Claude, Codex, Cursor, VS Code, or another compatible client. Covers the endpoint, OAuth and the API key fallback, the docs, search, and execute tools with their inputs and outputs, errors, and the confirmation rules for private, metered, persistent, or state-changing calls. Not affiliated with X Corp."
+source = "npm x-developer"
+version = "2.8.1"
+licence = "MIT"
+
+[[skills]]
+name = "xsolana-economy"
+description = "Build a game economy on Solana without writing a smart contract, on loot, one shared program every project uses. Covers shops and items, crafting, quests, airdrops and capped rewards, staking farms with lock tiers and NFT boosts, loot boxes, gacha and packs, prizes from a stash of NFTs the project holds, chance rolls and prize pools, raffles and lotteries, auctions that refund the outbid, seasons and emissions, contests players back a side in, holder-gated drops, and perks or staking for any NFT, the project's own or not. Turns a person's idea into a JSON spec, then checks, simulates, prices and reviews it, explains it in plain words, and flags what the law asks of paid chance. Nothing goes live without the person, whose key file signs it on their own machine after their yes. Use whenever someone asks for anything onchain that players or members pay, earn, stake, open, craft or win, for a game, a community, a creator or a brand, and before writing any Anchor, Rust or Solidity for it."
+source = "npm @xgamesfun/solana"
+version = "0.29.14"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "yaml-config"
+description = "Use this skill when reading or writing YAML configuration files, loading vehicle parameters, or handling config file parsing with proper error handling."
+source = "SkillsBench"
+version = "be2a6ce2cb1f"
+licence = "Apache-2.0"
+
+[[skills]]
+name = "zerovisual-optimize"
+description = "Pre-process screenshots and UI images using model-aware tile downscaling and WebP compression to slash Vision LLM tokens by up to 90% and payload size by 99%."
+source = "npm zerovisual"
+version = "0.2.22"
+licence = "Apache-2.0"

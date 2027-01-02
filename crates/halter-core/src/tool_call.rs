@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::job_input::{JOB, JobInput};
+use crate::listed_keys::ListedKeys;
 use crate::model::Block;
 use crate::tool::edit::EditInput;
 
@@ -38,7 +39,7 @@ pub(crate) enum Checked {
         /// The command's own time limit.
         limit: Duration,
         /// The granted credentials the call lists, which the command gets.
-        grants: Vec<String>,
+        grants: ListedKeys,
     },
     /// An edit.
     Edit {
@@ -140,11 +141,15 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
                         "timeout_seconds must be from 1 to {SHELL_MOST_SECONDS}"
                     ));
                 }
+                let grants = match ListedKeys::read(shell.grants) {
+                    Ok(grants) => grants,
+                    Err(problem) => return Checked::Rejected(problem),
+                };
                 Checked::Shell {
                     input: input.clone(),
                     command: shell.command,
                     limit: Duration::from_secs(seconds),
-                    grants: shell.grants,
+                    grants,
                 }
             }
         },

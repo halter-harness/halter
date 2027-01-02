@@ -16,6 +16,7 @@ use crate::ReportArgs;
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::sessions_dir;
 use crate::os_sandbox::{has_session_temp, remove_session_temp};
 use crate::own_runtime::wait_here;
@@ -64,8 +65,14 @@ fn changes(
     let had_temp = has_session_temp(id);
     let read = || {
         let credentials = Credentials::of_this_user();
-        let (policy, sandbox) = prepare(manifest, lines, sessions_dir, &[], &credentials)
-            .map_err(|outcome| outcome.status_and_last_line().1)?;
+        let (policy, sandbox) = prepare(
+            manifest,
+            lines,
+            sessions_dir,
+            &GrantedKeys::default(),
+            &credentials,
+        )
+        .map_err(|outcome| outcome.status_and_last_line().1)?;
         // The policy is today's, and the session took its checkpoints all the same.
         if !policy.checkpoints.enabled {
             let why = "checkpoints are off in your policy file, so the session's were not read";

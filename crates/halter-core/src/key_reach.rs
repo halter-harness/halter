@@ -1,8 +1,6 @@
 //! Which servers a key belongs to, and who said so: the user's policy, Halter's short list or the
 //! model.
 
-use std::collections::BTreeMap;
-
 use crate::held_key::LoginHeader;
 use crate::key_server::KeyServer;
 
@@ -75,20 +73,20 @@ pub enum NoKeyReach {
     },
 }
 
-/// The servers of the key in the variable `name`: those of `rules`, which come from the user's policy
-/// file, or else those of Halter's list, or else those that the model `proposed`.
+/// The servers of the key in the variable `name`: those of its `rule`, which comes from the user's
+/// policy file, or else those of Halter's list, or else those that the model `proposed`.
 ///
 /// # Errors
 ///
-/// Fails when nobody names a server. Fails too when the model proposed one for a key that `rules` or
+/// Fails when nobody names a server. Fails too when the model proposed one for a key that a rule or
 /// the list covers and that is not among theirs, so that no wording of a question can bring the key
 /// there.
 pub fn reach_of(
     name: &str,
-    rules: &BTreeMap<String, KeyRule>,
+    rule: Option<&KeyRule>,
     proposed: &[KeyServer],
 ) -> Result<KeyReach, NoKeyReach> {
-    let from_policy = rules.get(name).map(|rule| KeyReach {
+    let from_policy = rule.map(|rule| KeyReach {
         servers: rule.servers.clone(),
         header: rule.header.clone(),
         named_by: NamedBy::Policy,
@@ -136,49 +134,57 @@ mod tests {
             .collect()
     }
 
-    fn rules(name: &str, hosts: &[&str]) -> BTreeMap<String, KeyRule> {
-        let rule = KeyRule {
-            servers: servers(hosts),
+    fn rule(host: &str) -> KeyRule {
+        KeyRule {
+            servers: servers(&[host]),
             header: LoginHeader::Named("X-Shop-Key".to_owned()),
-        };
-        BTreeMap::from([(name.to_owned(), rule)])
+        }
     }
 
     #[test]
     fn the_policy_comes_before_halters_list_and_the_list_before_the_model() {
-        let own = rules("NPM_TOKEN", &["npm.shop.example"]);
-        let reach = reach_of("NPM_TOKEN", &own, &[]).expect("the policy names a server");
+        let own = rule("npm.shop.example");
+        let reach = reach_of("NPM_TOKEN", Some(&own), &[]).expect("the policy names a server");
         assert_eq!(reach.servers, servers(&["npm.shop.example"]));
         assert_eq!(reach.header, LoginHeader::Named("X-Shop-Key".to_owned()));
         assert_eq!(reach.named_by, NamedBy::Policy);
 
-        let none = BTreeMap::new();
-        let reach = reach_of("NPM_TOKEN", &none, &[]).expect("the list names a server");
+        let reach = reach_of("NPM_TOKEN", None, &[]).expect("the list names a server");
         assert_eq!(reach.servers, servers(&["registry.npmjs.org"]));
         assert_eq!(reach.named_by, NamedBy::Halter);
 
         let proposed = servers(&["api.shop.example", "files.shop.example:8443"]);
-        let reach = reach_of("SHOP_KEY", &none, &proposed).expect("the model names servers");
+        let reach = reach_of("SHOP_KEY", None, &proposed).expect("the model names servers");
         assert_eq!(reach.servers, proposed);
         assert_eq!(reach.header, LoginHeader::AnyUsual);
         assert_eq!(reach.named_by, NamedBy::Model);
 
-        assert_eq!(reach_of("SHOP_KEY", &none, &[]), Err(NoKeyReach::NotNamed));
+        assert_eq!(reach_of("SHOP_KEY", None, &[]), Err(NoKeyReach::NotNamed));
     }
 
     #[test]
     fn the_model_adds_no_server_to_a_key_that_has_some() {
-        let own = rules("SHOP_KEY", &["api.shop.example"]);
-        for (name, known, other) in [
-            ("SHOP_KEY", "api.shop.example", "api.shop.example:8443"),
-            ("NPM_TOKEN", "registry.npmjs.org", "registry.npmjs.example"),
+        let own = rule("api.shop.example");
+        for (name, rule, known, other) in [
+            (
+                "SHOP_KEY",
+                Some(&own),
+                "api.shop.example",
+                "api.shop.example:8443",
+            ),
+            (
+                "NPM_TOKEN",
+                None,
+                "registry.npmjs.org",
+                "registry.npmjs.example",
+            ),
         ] {
             let refused = Err(NoKeyReach::AlreadyNamed {
                 servers: servers(&[known]),
             });
-            assert_eq!(reach_of(name, &own, &servers(&[other])), refused);
-            assert_eq!(reach_of(name, &own, &servers(&[known, other])), refused);
-            let reach = reach_of(name, &own, &servers(&[known])).expect("it is one of them");
+            assert_eq!(reach_of(name, rule, &servers(&[other])), refused);
+            assert_eq!(reach_of(name, rule, &servers(&[known, other])), refused);
+            let reach = reach_of(name, rule, &servers(&[known])).expect("it is one of them");
             assert_eq!(reach.servers, servers(&[known]));
             assert_ne!(reach.named_by, NamedBy::Model);
         }

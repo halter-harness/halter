@@ -74,18 +74,7 @@ pub fn draw_stand_in(
     key: &str,
     mut random: impl FnMut(&mut [u8]) -> io::Result<()>,
 ) -> Result<String, NoStandIn> {
-    if !key.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(NoStandIn::NotOneWord);
-    }
-    let start = KNOWN_STARTS
-        .into_iter()
-        .find(|start| key.starts_with(start))
-        .unwrap_or_default();
-    let rest = &key[start.len()..];
-    let drawn = rest.bytes().filter(u8::is_ascii_alphanumeric).count();
-    if rest.len() < FEWEST_CHARACTERS || drawn < FEWEST_DRAWN {
-        return Err(NoStandIn::TooShort);
-    }
+    let (start, rest) = can_have_stand_in(key)?;
     loop {
         let mut stand_in = String::with_capacity(key.len());
         stand_in.push_str(start);
@@ -98,6 +87,27 @@ pub fn draw_stand_in(
             return Ok(stand_in);
         }
     }
+}
+
+/// The known start of `key`, which its stand-in keeps, and the rest, which is drawn.
+///
+/// # Errors
+///
+/// Fails when no stand-in can be drawn for `key`, as [`draw_stand_in`] does.
+pub(crate) fn can_have_stand_in(key: &str) -> Result<(&str, &str), NoStandIn> {
+    if !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(NoStandIn::NotOneWord);
+    }
+    let start = KNOWN_STARTS
+        .into_iter()
+        .find(|start| key.starts_with(start))
+        .unwrap_or_default();
+    let rest = &key[start.len()..];
+    let drawn = rest.bytes().filter(u8::is_ascii_alphanumeric).count();
+    if rest.len() < FEWEST_CHARACTERS || drawn < FEWEST_DRAWN {
+        return Err(NoStandIn::TooShort);
+    }
+    Ok((start, rest))
 }
 
 /// A random character of the same kind as `character`, each with the same chance.

@@ -4,9 +4,12 @@
 use std::io;
 use std::sync::Arc;
 
+use rustls::AlertDescription;
 use rustls::pki_types::ServerName;
 use rustls::server::Acceptor;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Chain, Join, ReadHalf, WriteHalf,
+};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -14,12 +17,13 @@ use tokio_rustls::{LazyConfigAcceptor, TlsConnector, client, server};
 
 use crate::clock::Clock;
 use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
-use crate::proxy::keys_in_use::{KeysForServer, KeysInUse};
-use crate::proxy::opened_request::OpenedRequest;
-use crate::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Reply, host_text, reply};
+use crate::proxy::keys_in_use::{KeysForServer, KeysInUse, Pushes};
+use crate::proxy::opened_request::{OpenedRequest, RequestRefusal};
+use crate::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, Reply, host_text, logged_host, reply};
 use crate::request_target::{Target, TargetHost};
 
 /// What the proxy opens tunnels with.
+#[derive(Debug)]
 pub(crate) struct TunnelOpener {
     pub(crate) keys: Arc<KeysInUse>,
     pub(crate) authority: Arc<CertificateAuthority>,
@@ -34,43 +38,67 @@ pub(crate) struct Ends<S> {
     pub(crate) server: TcpStream,
 }
 
+/// The client's end of a tunnel, which begins with what the client sent before it stood.
+type Tunnel<S> = Join<Chain<io::Cursor<Vec<u8>>, ReadHalf<S>>, WriteHalf<S>>;
+
 impl TunnelOpener {
     /// Carries one request through the tunnel to `target` with `keys` filled in, and closes both
-    /// ends. When the command of `keys` ends, both are closed wherever the request stands.
+    /// ends. When the command of `keys` ends, both are closed wherever the request stands. Only a
+    /// client that has not taken the certificate or turned it down yet can still do so, within the
+    /// time for a request's head.
     pub(crate) async fn carry(
         &self,
         clock: &impl Clock,
         ends: Ends<impl AsyncRead + AsyncWrite + Unpin>,
         target: &Target,
-        keys: &KeysForServer,
+        mut keys: KeysForServer,
     ) {
+        let handshake = keys.handshake.take();
+        // What fails here or below has closed the client's connection, and nobody else is to be told.
+        let Ok(client) = self
+            .open(clock, ends.client, ends.sent_already, target, &keys)
+            .await
+        else {
+            return;
+        };
+        drop(handshake);
         tokio::select! {
             // First, so that no key is filled in once the command's end has been seen.
             biased;
             () = keys.command_ended() => {}
-            // What fails here has closed the client's connection, and nobody else is to be told.
-            _ = self.carry_one(clock, ends, target, keys) => {}
+            _ = self.carry_one(clock, client, ends.server, target, &keys) => {}
+        }
+    }
+
+    /// Tells `client` that the tunnel stands, and encrypts the connection to it.
+    async fn open<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        clock: &impl Clock,
+        mut client: S,
+        sent_already: Vec<u8>,
+        target: &Target,
+        keys: &KeysForServer,
+    ) -> io::Result<server::TlsStream<Tunnel<S>>> {
+        client
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await?;
+        let (reading, writing) = tokio::io::split(client);
+        let client = tokio::io::join(io::Cursor::new(sent_already).chain(reading), writing);
+        tokio::select! {
+            opened = self.answer_as(target, client, keys) => opened,
+            () = clock.sleep(HEAD_TIME_LIMIT) => Err(io::ErrorKind::TimedOut.into()),
         }
     }
 
     async fn carry_one(
         &self,
         clock: &impl Clock,
-        ends: Ends<impl AsyncRead + AsyncWrite + Unpin>,
+        mut client: impl AsyncRead + AsyncWrite + Unpin,
+        server: TcpStream,
         target: &Target,
         keys: &KeysForServer,
     ) -> io::Result<()> {
-        let mut client = ends.client;
-        client
-            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            .await?;
-        let (reading, writing) = tokio::io::split(client);
-        let client = tokio::io::join(ends.sent_already.chain(reading), writing);
-        let mut client = tokio::select! {
-            opened = self.answer_as(target, client) => opened?,
-            () = clock.sleep(HEAD_TIME_LIMIT) => return Err(io::ErrorKind::TimedOut.into()),
-        };
-        self.answer(clock, &mut client, ends.server, target, keys)
+        self.answer(clock, &mut client, server, target, keys)
             .await?;
         // Closing with unread bytes would cost the client the end of its answer, and a client that
         // is still sending a body may not have read any of it.
@@ -100,6 +128,10 @@ impl TunnelOpener {
             }
         };
         let request = match read {
+            Ok(request) if keys.pushes == Pushes::Refused && request.pushes_with(&keys.keys) => {
+                reply(client, Reply::RequestRefused(RequestRefusal::Push)).await;
+                return Ok(());
+            }
             Ok(request) => request,
             Err(refusal) => {
                 reply(client, Reply::RequestRefused(refusal)).await;
@@ -118,15 +150,23 @@ impl TunnelOpener {
                 return Ok(());
             }
         };
-        request.pass_on(client, server, &keys.keys).await
+        let (method, path) = request.method_and_target();
+        let Some(noted) = keys.note_request(&logged_host(target), method, path) else {
+            return Ok(());
+        };
+        request
+            .pass_on(client, server, &keys.keys, |status| noted.answered(status))
+            .await
     }
 
     /// Encrypts the connection to `client` with a certificate for `target`. The name that the
-    /// client asks for must be the one it connected to.
+    /// client asks for must be the one it connected to. A client that turns the certificate down is
+    /// noted with `keys`.
     async fn answer_as<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         target: &Target,
         client: S,
+        keys: &KeysForServer,
     ) -> io::Result<server::TlsStream<S>> {
         let name = name_of(target)?;
         let hello = LazyConfigAcceptor::new(Acceptor::default(), client).await?;
@@ -138,7 +178,11 @@ impl TunnelOpener {
             .authority
             .answering_as(name)
             .map_err(io::Error::other)?;
-        hello.into_stream(config).await
+        let opened = hello.into_stream(config).await;
+        if opened.as_ref().is_err_and(is_about_the_certificate) {
+            keys.note_turned_down(name);
+        }
+        opened
     }
 
     /// Encrypts the connection to `server`, whose certificate must be for `target` and signed by an
@@ -166,6 +210,24 @@ impl TunnelOpener {
         });
         connected.await.map_err(io::Error::other)?
     }
+}
+
+/// Whether `error` is the client's word that it does not accept the certificate. A client can end a
+/// connection for many other reasons.
+fn is_about_the_certificate(error: &io::Error) -> bool {
+    let error = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    matches!(
+        error,
+        Some(rustls::Error::AlertReceived(
+            AlertDescription::UnknownCA
+                | AlertDescription::BadCertificate
+                | AlertDescription::UnsupportedCertificate
+                | AlertDescription::CertificateUnknown
+                | AlertDescription::CertificateExpired
+        ))
+    )
 }
 
 /// The name of `target`. A key's server always has one, since an address can't be such a server.

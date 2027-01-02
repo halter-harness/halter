@@ -169,7 +169,9 @@ impl GateQuestion {
                     more_changed_beside,
                     runs_unshown_code,
                 ),
-                Question::Keys { names, .. } => return key_question(call_id, names, command),
+                Question::Keys { names, servers } => {
+                    return key_question(call_id, names, servers, command);
+                }
                 Question::Hosts { hosts } => return hosts_question(call_id, hosts),
                 Question::Folder { folder } => return folder_question(call_id, folder),
                 Question::ToolCall {
@@ -551,7 +553,7 @@ mod tests {
         assert!(
             question
                 .finding
-                .ends_with("it uses the credential DEPLOY_TOKEN.")
+                .ends_with("it uses the credential DEPLOY_TOKEN itself.")
         );
         assert_eq!(
             question.script_files,

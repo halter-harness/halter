@@ -33,6 +33,7 @@ use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::model_catalog::Wanted;
 use crate::only_local::check_is_local;
@@ -116,7 +117,8 @@ fn try_inspect(args: InspectArgs) -> Result<Outcome, Outcome> {
     let mut keys = key_variables(&finished.lines);
     keys.extend(profile.model.api_key_env.clone());
     let hidden_env = hidden_keys(keys, &policy);
-    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &[])?
+    let no_keys = GrantedKeys::default();
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &no_keys)?
         .map(|sandbox| hiding_the_grants_of(manifest, sandbox, &policy, &credentials));
     let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let (checkpoints, no_checkpoints) = checkpoint_setup(

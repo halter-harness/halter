@@ -18,6 +18,7 @@ use crate::adapter::{Adapter, ForSession};
 use crate::additions::on_trial;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::granted_keys::GrantedKeys;
 use crate::local_run::fill_local;
 use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
 use crate::model_choices::is_one_model;
@@ -31,7 +32,7 @@ use crate::when_asked_choice::WhoAnswers;
 /// How Halter opens the session again after the change.
 pub(crate) struct OpensWith<'a> {
     /// The names of the credentials its commands get.
-    pub(crate) granted: &'a [String],
+    pub(crate) granted: &'a GrantedKeys,
     /// The flag `--when-asked`.
     pub(crate) when_asked: Option<WhoAnswers>,
     /// Whether the session has a cost cap, which needs prices.

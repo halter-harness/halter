@@ -35,9 +35,13 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 /// of the bot of Halter's own GitHub App, by which GitHub shows it as a co-author.
 const CREDIT_TEXT: &str = include_str!("prompt/credit.md");
 
-/// The line the paragraph gains when the user granted credentials to the session. `{names}`
+/// The line the paragraph gains when commands can get credentials of the user themselves. `{names}`
 /// is filled in with their names, joined by ", ".
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
+
+/// The lines the paragraph gains when commands can get stand-ins for credentials. `{names}` is as in
+/// `GRANTS_TEXT`.
+pub(crate) const STAND_INS_TEXT: &str = include_str!("prompt/stand-ins.md");
 
 /// The paragraph the prompt gains when the session has the job tool.
 const JOBS_TEXT: &str = include_str!("prompt/jobs.md");
@@ -132,8 +136,8 @@ fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
 
 /// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a
 /// writable or a read-only workspace, the `platform`'s line, the paragraph about crediting Halter
-/// where a commit can be made and the user left it on, the line that names the grants when there
-/// are any, the paragraph about the job tool with the platform's lines when the session has it,
+/// where a commit can be made and the user left it on, the lines that name the credentials when
+/// there are any, the paragraph about the job tool with the platform's lines when the session has it,
 /// and the paragraph about added tools when there are any.
 fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
@@ -144,11 +148,15 @@ fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
         (WorkspaceAccess::Writable, Credit::Halter) => CREDIT_TEXT,
         (WorkspaceAccess::Writable, Credit::Nobody) | (WorkspaceAccess::ReadOnly, _) => "",
     };
-    let grants_line = if facts.granted.is_empty() {
-        String::new()
-    } else {
-        GRANTS_TEXT.replace("{names}", &facts.granted.join(", "))
+    let naming = |text: &str, names: &[String]| {
+        if names.is_empty() {
+            String::new()
+        } else {
+            text.replace("{names}", &names.join(", "))
+        }
     };
+    let stand_ins = naming(STAND_INS_TEXT, &facts.stood_in_for);
+    let grants_line = naming(GRANTS_TEXT, &facts.handed_over);
     let added_tools = if facts.has_added_tools {
         ADDED_TOOLS_TEXT
     } else {
@@ -160,7 +168,9 @@ fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
         ("", "")
     };
     let platform_line = platform.sandbox;
-    format!("{paragraph}{platform_line}{credit}{grants_line}{jobs}{platform_jobs}{added_tools}")
+    format!(
+        "{paragraph}{platform_line}{credit}{stand_ins}{grants_line}{jobs}{platform_jobs}{added_tools}"
+    )
 }
 
 #[cfg(test)]
@@ -181,9 +191,9 @@ mod tests {
     use crate::call_gate::{
         CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
-        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
-        REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_OTHER_SERVER, REFUSED_SCRIPT_CHANGED,
+        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_SERVER_UNSEEN,
+        REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NO_SERVER, REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -227,7 +237,7 @@ mod tests {
     use crate::tool::error_lines::{ERROR_LINES_LINE, GOES_ON_LINE};
     use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
-        LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
+        LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, TURNED_DOWN_LINE,
     };
     use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::user_check::check_now;
@@ -334,6 +344,10 @@ mod tests {
                 CREDIT_TEXT.as_bytes().to_vec(),
             ),
             ("Line naming the grants", GRANTS_TEXT.as_bytes().to_vec()),
+            (
+                "Lines naming the credentials with stand-ins",
+                STAND_INS_TEXT.as_bytes().to_vec(),
+            ),
             (
                 "Sandbox paragraph in a read-only session",
                 SANDBOX_READ_ONLY_TEXT.as_bytes().to_vec(),
@@ -876,6 +890,22 @@ mod tests {
                 REFUSED_UNKNOWN_GRANT.as_bytes().to_vec(),
             ),
             (
+                "Refusal of a credential with no server",
+                REFUSED_WITH_NO_SERVER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of another server for a credential",
+                REFUSED_OTHER_SERVER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a server that only the model named",
+                REFUSED_SERVER_UNSEEN.as_bytes().to_vec(),
+            ),
+            (
+                "Line for a certificate that a program turned down",
+                TURNED_DOWN_LINE.as_bytes().to_vec(),
+            ),
+            (
                 "Refusal after a stop",
                 REFUSED_BY_A_STOP.as_bytes().to_vec(),
             ),
@@ -1022,7 +1052,8 @@ mod tests {
     #[test]
     fn the_prompt_in_the_sandbox_names_the_grants() {
         let facts = PromptFacts {
-            granted: vec!["CI_TOKEN".to_owned(), "READ_TOKEN".to_owned()],
+            handed_over: vec!["CI_TOKEN".to_owned(), "READ_TOKEN".to_owned()],
+            stood_in_for: vec!["SHOP_KEY".to_owned()],
             ..PromptFacts::default()
         };
         let prompt = system_prompt(SandboxSetting::Os, &facts);
@@ -1034,9 +1065,11 @@ mod tests {
             "{}",
             prompt.text
         );
+        let stand_in = "these credentials of the user: SHOP_KEY. A command gets a\nstand-in";
+        assert!(prompt.text.contains(stand_in), "{}", prompt.text);
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
         let outside = system_prompt(SandboxSetting::Outside, &facts);
-        assert!(!outside.text.contains("CI_TOKEN"));
+        assert!(!outside.text.contains("CI_TOKEN") && !outside.text.contains("SHOP_KEY"));
     }
 
     #[test]

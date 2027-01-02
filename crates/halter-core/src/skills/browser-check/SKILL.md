@@ -19,7 +19,8 @@ const { homedir, tmpdir } = require("node:os");
 const { setTimeout: wait } = require("node:timers/promises");
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = "0";
-const { chromium } = require(`${homedir()}/.halter-browser/node_modules/playwright`);
+const PLAYWRIGHT = `${homedir()}/.halter-browser/node_modules/playwright`;
+const { chromium } = require(PLAYWRIGHT);
 
 const START = ["npm", ["run", "dev"]]; // the command that starts the server
 const URL = "http://localhost:3000/"; // the page
@@ -36,7 +37,20 @@ async function open(page, server) {
   }
 }
 
+// A page can show a button before its own script listens to it, and a click is lost until then.
+async function settle(page) {
+  try {
+    await page.waitForLoadState("networkidle", { timeout: 5000 });
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    console.log("still loading: the page did not go quiet within 5 seconds");
+  }
+}
+
 async function check() {
+  const { version } = require(`${PLAYWRIGHT}/package.json`);
+  const old = version.localeCompare("1.66.1", "en", { numeric: true }) < 0;
+  if (old) console.log("old browser: it came with Playwright", version);
   const taken = await fetch(URL).then(() => true, () => false);
   if (taken) throw new Error(`Something answers at ${URL} already. Give the server a free port.`);
   const server = spawn(...START, { stdio: "inherit", detached: true });
@@ -50,6 +64,7 @@ async function check() {
     page.on("requestfailed", (request) => request.url() !== URL && console.log("request failed:", request.url()));
     const answer = await open(page, server);
     console.log("status:", answer.status());
+    await settle(page);
 
     // The clicks and the words to type, for example:
     // await page.getByRole("button", { name: "Add" }).click();
@@ -78,6 +93,8 @@ Run it with `node "$TMPDIR/check.js"`. Then look at the screenshot with the `vie
 
 - For a phone, make a second page with a viewport of 390 by 844, in the same script.
 - Wait for something on the page, as `getByRole` and `getByText` do by themselves. Don't wait for a fixed time.
+- Before you call it a bug that a click changed nothing, run the check again with a wait, before the click, for something that only the page's own script puts there. If nothing on the page shows that, say that the click may have come too early.
+- After `old browser:`, finish the check. Then tell the user that their browser has known security holes, and give them the two install commands below.
 - A page that loads and does nothing wrong prints no errors. Say what you checked, not only that it loaded.
 
 ## When it doesn't start
@@ -85,7 +102,7 @@ Run it with `node "$TMPDIR/check.js"`. Then look at the screenshot with the `vie
 - `Cannot find module` with `.halter-browser` in it, or `Executable doesn't exist`: the browser is not installed. You can't install it, because commands can't write there. Give the user these two commands to run in their own terminal, and wait:
 
   ```sh
-  npm install --prefix ~/.halter-browser playwright@1.64.1
+  npm install --prefix ~/.halter-browser playwright@1.66.1
   PLAYWRIGHT_BROWSERS_PATH=0 npm exec --prefix ~/.halter-browser -- playwright install --only-shell chromium
   ```
 

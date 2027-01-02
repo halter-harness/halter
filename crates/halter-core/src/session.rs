@@ -66,15 +66,14 @@ use crate::compaction::{can_shorten, largest_after_compaction, most_conversation
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
-use crate::earlier_no::{REFUSED_BEFORE, was_just_refused, without_refused_hosts};
+use crate::earlier_no::{REFUSED_BEFORE, RefusedHosts, was_just_refused, without_refused_hosts};
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
-use crate::first_key_use::{first_used, shown_keys_cover};
+use crate::first_key_use::shown_keys_cover;
 use crate::gate_environment::GateEnvironment;
-use crate::grant::{Grants, Mask};
-use crate::grant_use::GrantUse;
+use crate::grant::{Grants, Mask, Terms};
 use crate::helper::{Helper, SharedModel};
 use crate::history_loss::history_losses;
 use crate::hook::Hook;
@@ -82,6 +81,7 @@ use crate::job_ending::JobEnding;
 use crate::job_input::ports_of_a_start;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
+use crate::listed_keys::ListedKeys;
 use crate::live_copy::{CopyState, SnapshotNeeds};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -95,6 +95,7 @@ use crate::picture_clearing::pictures_to_clear;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Profile};
 use crate::project_instructions;
+use crate::proxy::keys_in_use::Pushes;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
@@ -884,15 +885,14 @@ pub(crate) fn session_gate(
         rules: policy.rules.clone(),
         workspace: workspace.to_owned(),
         environment: gate_environment(environment, sandbox),
-        grants: granted_uses(sandbox),
+        grants: granted_terms(sandbox),
         keeps_repository_of: None,
     }
 }
 
-/// The use setting of each credential granted to the session, for the gate. None outside the
-/// sandbox.
-pub(crate) fn granted_uses(sandbox: Option<&SessionSandbox>) -> BTreeMap<String, GrantUse> {
-    sandbox.map_or_else(BTreeMap::new, |sandbox| sandbox.grants().uses())
+/// The terms of each credential granted to the session, for the gate. None outside the sandbox.
+pub(crate) fn granted_terms(sandbox: Option<&SessionSandbox>) -> BTreeMap<String, Terms> {
+    sandbox.map_or_else(BTreeMap::new, |sandbox| sandbox.grants().terms())
 }
 
 /// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
@@ -2393,7 +2393,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let settled = Some(settled_by);
                 let line = started(&call.id, name, input.clone(), None, before, settled);
                 self.write(line).await?;
-                self.shell.grant_next(self.grants.variables_for(&grants));
+                let refused = RefusedHosts::of(&self.log.lines);
+                let pushes = self.pushes_of_commands();
+                let given = self.grants.given_to(&grants, pushes, &refused);
+                self.shell.grant_next(given);
                 self.run_shell(call.id, &call.name, &input, (&command, limit), reaches)
                     .await
             }
@@ -2500,12 +2503,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             findings.extend_from_slice(&unsaved);
         }
-        // The servers that may receive a key can be others than those that the yes named.
+        // The servers that may receive a key can be others than those that the yes named. The yes can
+        // be why nothing stops the command now, and it still holds only for the files it showed.
         let still_allowed = allowed.filter(|shown| shown_keys_cover(&shown.findings, &findings));
-        let shown = if findings.is_empty() {
+        let shown = if still_allowed.is_some() {
+            still_allowed
+        } else if findings.is_empty() {
             None
-        } else if let Some(shown) = still_allowed {
-            Some(shown)
         } else {
             // The files may change while the question is open.
             before = None;
@@ -2532,13 +2536,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
-        let settled_by = settled_by(shown.as_ref(), grants);
+        let settled_by = settled_by(shown.as_ref(), &grants.names);
         // Until the command has ended, no job may change a file that somebody looked at or that a
         // command with a credential reads. Under `allow` and in bypass nobody looked. A process that outlived its
         // sandbox on macOS is in no job, and nothing pauses it.
         let was_judged =
             shown.is_some() && !matches!(self.when_asked(), WhenAsked::Allow | WhenAsked::Bypass);
-        if was_judged || !grants.is_empty() {
+        if was_judged || !grants.names.is_empty() {
             let still = self.hold_jobs_for_a_start(call_id).await?;
             if let ControlFlow::Break(over) = still {
                 return Ok(ControlFlow::Break(over));
@@ -2628,11 +2632,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                         {
                             self.wait_for_person(&call.id).await?
                         }
-                        // The mode `allow` came after this question, and there a credential has one of
+                        // The reviewer came after this question, and then a credential can have one of
                         // its own. So the call is looked at anew, which asks it.
                         Checked::Shell { .. } | Checked::Job { .. }
-                            if self.is_in_allow_mode()
-                                && !first_used(&self.log.lines, &findings).is_empty() =>
+                            if !self.keys_to_ask_about(&findings).is_empty() =>
                         {
                             return Ok(None);
                         }
@@ -2846,6 +2849,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// the session was opened with.
     fn when_asked(&self) -> WhenAsked {
         recorded_when_asked(&self.log.lines).unwrap_or(self.gate.when_asked)
+    }
+
+    /// Whether a command may push with a credential. Halter's own push looks at the commits first and
+    /// asks, which a command would go around. In the mode bypass nobody is asked anyway.
+    fn pushes_of_commands(&self) -> Pushes {
+        match self.when_asked() {
+            WhenAsked::Bypass => Pushes::PassedOn,
+            WhenAsked::Ask
+            | WhenAsked::Wait
+            | WhenAsked::Refuse
+            | WhenAsked::Review
+            | WhenAsked::Allow => Pushes::Refused,
+        }
     }
 
     /// The gate, with who answers now.
@@ -4500,7 +4516,7 @@ struct GatedCommand<'a> {
     for_hooks: &'a serde_json::Value,
     command: &'a str,
     /// The granted credentials that the call lists.
-    grants: &'a [String],
+    grants: &'a ListedKeys,
     starts: Starts<'a>,
 }
 

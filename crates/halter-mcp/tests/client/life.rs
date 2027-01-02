@@ -633,6 +633,7 @@ async fn each_answer_names_the_hosts_the_server_asked_for_since_the_last() {
             reason: HostRefusal::NotAllowed,
         }],
         left_out: 0,
+        with_keys: Vec::new(),
     };
     life.starter.told().network = asked("api.example.org");
     let answer = life.call("echo", json!({})).await;

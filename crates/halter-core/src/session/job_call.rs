@@ -31,6 +31,7 @@ use crate::job_texts::{
     unknown_ports_line,
 };
 use crate::jobs::{NotPaused, job_output_file};
+use crate::listed_keys::ListedKeys;
 use crate::model::ModelClient;
 use crate::open_folders::CLOSED_AS_TOO_SLOW_LINE;
 use crate::refused_hosts::{hosts_to_ask_about, refused_hosts_line};
@@ -172,7 +173,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             input: &input,
             for_hooks: &as_shell_input,
             command: &command,
-            grants: &[],
+            grants: &ListedKeys::default(),
             starts: Starts::Job { serves: &ports },
         };
         let MayStart {

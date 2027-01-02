@@ -34,9 +34,11 @@ use crate::duration_words;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::key_filler::GivenKeys;
 use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
-use crate::network_use::NetworkUse;
+use crate::network_use::{KeyRequests, NetworkUse};
+use crate::proxy::keys_in_use::{KeysEnded, TurnedDown, without_query};
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
@@ -255,8 +257,8 @@ pub struct Shell {
     proxy: Option<Arc<RunningProxy>>,
     /// Replaces the granted credentials' values in every command's output.
     mask: Mask,
-    /// The granted credentials the next command gets, and only that one.
-    granted_next: Vec<(OsString, OsString)>,
+    /// What the next command, and only that one, gets for the credentials it lists.
+    given_next: GivenKeys,
     /// The folders a command may write in, or none when the operating system's own
     /// permissions say where.
     writable: Option<Vec<PathBuf>>,
@@ -293,7 +295,6 @@ type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
 impl fmt::Debug for Shell {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let granted_next: Vec<&OsString> = self.granted_next.iter().map(|(name, _)| name).collect();
         formatter
             .debug_struct("Shell")
             .field("workspace", &self.workspace)
@@ -303,7 +304,7 @@ impl fmt::Debug for Shell {
             .field("launch", &self.launch)
             .field("proxy", &self.proxy)
             .field("mask", &self.mask)
-            .field("granted_next", &granted_next)
+            .field("given_next", &self.given_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("file_rules", &self.file_rules)
@@ -313,6 +314,33 @@ impl fmt::Debug for Shell {
             .field("kept_bytes", &self.kept_bytes)
             .finish_non_exhaustive()
     }
+}
+
+/// How much of a path that a command asked for is kept.
+const PATH_CHARACTERS: usize = 200;
+
+/// Hides in `seen` what the record must not hold: the values that `mask` knows, and what follows the
+/// `?` of a path.
+fn make_recordable(seen: &mut NetworkUse, mask: &Mask) {
+    // Values are hidden first. The rest of one that is cut would not be found, and one can hold a `?`.
+    mask.network(seen);
+    for path in seen.with_keys.iter_mut().flat_map(|asked| &mut asked.paths) {
+        *path = without_query(path).chars().take(PATH_CHARACTERS).collect();
+    }
+}
+
+/// The line for a server to which no key went because a program did not accept Halter's certificate.
+/// `{server}` and `{keys}` are filled in.
+pub(crate) const TURNED_DOWN_LINE: &str = "[A program in this command did not accept Halter's \
+certificate on a connection to {server}, so {keys} did not go there on that one. Halter puts the key in place of the stand-in \
+on the way, and a program must trust the certificates in the file that SSL_CERT_FILE names for \
+that. Java, Apple's own python3 and, on a Mac, older Go programs such as Terraform don't read it. \
+Use another program, or tell the user, who can start Halter with --hand-over.]";
+
+fn certificate_line(turned_down: &TurnedDown) -> String {
+    TURNED_DOWN_LINE
+        .replace("{server}", &turned_down.server)
+        .replace("{keys}", &turned_down.keys.join(" and "))
 }
 
 /// Adds `line` to `text`, on a line of its own. The text the model reads starts with how the command
@@ -358,7 +386,7 @@ impl Shell {
             launch: Launch::Plain,
             proxy: None,
             mask: Mask::default(),
-            granted_next: Vec::new(),
+            given_next: GivenKeys::default(),
             writable: None,
             watched: None,
             file_rules: None,
@@ -390,7 +418,7 @@ impl Shell {
             },
             proxy: None,
             mask: Mask::default(),
-            granted_next: Vec::new(),
+            given_next: GivenKeys::default(),
             writable: None,
             watched: None,
             file_rules: None,
@@ -409,10 +437,10 @@ impl Shell {
         self
     }
 
-    /// Passes `variables`, the granted credentials a call listed, to the next command `run`
-    /// starts and to no later one.
-    pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
-        self.granted_next = variables;
+    /// Passes `keys`, what a call gets for the credentials it lists, to the next command `run`
+    /// starts and to no later one. Their stand-ins are of use only while that command runs.
+    pub(crate) fn grant_next(&mut self, keys: GivenKeys) {
+        self.given_next = keys;
     }
 
     /// Lets the next command that `run` starts, and no later one, reach these `ports` that background
@@ -530,14 +558,15 @@ impl Shell {
     }
 
     /// The hosts this shell's proxy let through and turned away for the command that just
-    /// ran, masked like its output, or none when there is no proxy or it saw no request.
-    fn take_network_use(&self) -> Option<NetworkUse> {
+    /// ran, which made the requests `with_keys` to its keys' servers, all masked by `mask` like its
+    /// output. None when there is no proxy or it saw no request.
+    fn take_network_use(&self, with_keys: Vec<KeyRequests>, mask: &Mask) -> Option<NetworkUse> {
         let mut seen = self.proxy.as_ref()?.take_network_use();
+        seen.with_keys = with_keys;
         if seen == NetworkUse::default() {
             return None;
         }
-        // A command can put a granted value in a host name.
-        self.mask.network(&mut seen);
+        make_recordable(&mut seen, mask);
         Some(seen)
     }
 
@@ -603,7 +632,7 @@ impl Shell {
             },
             proxy: None,
             mask: Mask::default(),
-            granted_next: Vec::new(),
+            given_next: GivenKeys::default(),
             writable: None,
             watched: None,
             file_rules: None,
@@ -690,18 +719,27 @@ impl Shell {
         let ends = KeptEnds::keeping(self.kept_bytes);
         let saver = self.outputs.saver(seq);
         let saver = saver.shown_whole_up_to(2 * self.kept_bytes);
+        let in_network = self.given_next.hidden_by(&self.mask);
         let mut output = CommandOutput {
-            cap: OutputCap::new(saver, self.mask.fresh(), ends),
+            cap: OutputCap::new(saver, self.given_next.hidden_by(&self.mask), ends),
             live,
         };
         // This and the steps are on the heap, so the future that holds them stays small.
         let mut stop = Box::pin(stop);
-        let looked = Box::pin(self.look_at_git(stop.as_mut(), clock)).await;
-        let (ending, duration, git) = match looked {
+        let looked = match self.given_next.problem() {
+            Some(problem) => Err(Ending::CouldNotStart(problem.to_owned())),
+            None => Box::pin(self.look_at_git(stop.as_mut(), clock)).await,
+        };
+        let (ending, duration, git, keys_ended) = match looked {
             Err(ending) => {
                 // They were for this command and no other.
-                self.granted_next.clear();
-                (ending, Duration::ZERO, GitFindings::default())
+                self.given_next = GivenKeys::default();
+                (
+                    ending,
+                    Duration::ZERO,
+                    GitFindings::default(),
+                    KeysEnded::default(),
+                )
             }
             Ok(before) => {
                 let stop = async {
@@ -711,13 +749,16 @@ impl Shell {
                         ending = stop => ending,
                     }
                 };
+                // Dropped with this future too, so the keys never outlast the command.
+                let filling = self.given_next.start_filling();
                 let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
                 let (ending, duration) = launched.await;
+                let keys_ended = Box::pin(filling.end(clock)).await;
                 let git = match before {
                     Some(before) => Box::pin(self.undo_in_git(before, clock)).await,
                     None => GitFindings::default(),
                 };
-                (ending, duration, git)
+                (ending, duration, git, keys_ended)
             }
         };
         let CommandOutput { mut cap, mut live } = output;
@@ -725,12 +766,15 @@ impl Shell {
         let capped = cap.finish();
         live.finish();
         let output_file = path_in_session(&capped.saved);
-        let network = self.take_network_use();
+        let network = self.take_network_use(keys_ended.requests, &in_network);
         let mut output = model_text(&ending, duration, &capped.text);
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
             push_line(&mut output, &refused_hosts_line(&network.refused));
+        }
+        for server in &keys_ended.turned_down {
+            push_line(&mut output, &certificate_line(server));
         }
         let failed = ending != Ending::Exited(0);
         let blocked = self.file_rules.as_ref().map_or_default(|rules| {
@@ -782,7 +826,7 @@ impl Shell {
         if let Some(proxy) = &self.proxy {
             proxy.start_command();
         }
-        let granted = std::mem::take(&mut self.granted_next);
+        let granted = self.given_next.take_variables();
         let job_ports = std::mem::take(&mut self.job_ports_open_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
@@ -914,7 +958,7 @@ impl Shell {
         JobRun {
             ending,
             ran,
-            network: self.take_network_use(),
+            network: self.take_network_use(Vec::new(), &self.mask),
         }
     }
 
@@ -2063,7 +2107,9 @@ mod tests {
         // Outside a sandbox nobody can look at the repositories, so no command starts.
         let mut shell =
             Shell::new(folder.clone(), Vec::new(), outputs).watching_git(WatchedPlaces::default());
-        shell.grant_next(vec![("CI_TOKEN".into(), "made-up".into())]);
+        let mut given = GivenKeys::default();
+        given.add_itself("CI_TOKEN", "made-up".as_ref());
+        shell.grant_next(given);
         let clock = crate::clock::ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
         let (live, _pieces) = LiveOutput::channel(1);
         let limit = TimeLimit::Command(Duration::from_secs(1));
@@ -2074,7 +2120,7 @@ mod tests {
             "{:?}",
             run.ending
         );
-        assert_eq!(shell.granted_next, []);
+        assert_eq!(shell.given_next.take_variables(), []);
     }
 
     #[test]
@@ -2200,14 +2246,13 @@ mod tests {
             Vec::new(),
             OutputFolder::new(Path::new("/nowhere/outputs"), OutputLimits::DEFAULT),
         );
-        shell.grant_next(vec![(
-            OsString::from("CI_TOKEN"),
-            OsString::from("made-up-ci-token-0123456789"),
-        )]);
+        let mut given = GivenKeys::default();
+        given.add_itself("CI_TOKEN", "made-up-ci-token-0123456789".as_ref());
+        shell.grant_next(given);
 
         let shown = format!("{shell:?}");
 
-        assert!(shown.contains("granted_next: [\"CI_TOKEN\"]"), "{shown}");
+        assert!(shown.contains("variables: [\"CI_TOKEN\"]"), "{shown}");
         assert!(!shown.contains("made-up-ci-token"), "{shown}");
     }
 
@@ -2442,5 +2487,33 @@ mod tests {
             stopped.expect("the group should be stopped").signal(),
             Some(Signal::SIGTERM as i32)
         );
+    }
+
+    #[test]
+    fn what_a_command_asked_of_a_server_is_recorded_with_no_part_of_a_granted_value() {
+        let names = ["DOOR_CODE".to_owned(), "ACCOUNT".to_owned()];
+        let current = [
+            ("DOOR_CODE", "made-up?code-0123"),
+            ("ACCOUNT", "made-up-tenant-42"),
+        ];
+        let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let mut seen = NetworkUse {
+            with_keys: vec![KeyRequests {
+                server: "made-up-tenant-42.shop.example".to_owned(),
+                method: "GET".to_owned(),
+                requests: 2,
+                statuses: vec![200],
+                paths: vec![
+                    "/login/made-up?code-0123?next=home".to_owned(),
+                    format!("/{}", "a".repeat(PATH_CHARACTERS)),
+                ],
+            }],
+            ..NetworkUse::default()
+        };
+        make_recordable(&mut seen, &crate::grant::mask_for(&names, &current));
+        let asked = &seen.with_keys[0];
+        assert_eq!(asked.server, "[ACCOUNT].shop.example");
+        assert_eq!(asked.paths[0], "/login/[DOOR_CODE]");
+        assert_eq!(asked.paths[1].len(), PATH_CHARACTERS);
     }
 }

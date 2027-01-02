@@ -619,7 +619,7 @@ fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
     let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
     let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
-    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    let flags = ["--hand-over", "CI_TOKEN", "--when-asked", "allow"];
     let with_token = |mut command: Command| {
         command.env("CI_TOKEN", TOKEN);
         let ended = output(command);
@@ -663,7 +663,7 @@ fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
         let ended = output(command);
         assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
     };
-    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    let flags = ["--hand-over", "CI_TOKEN", "--when-asked", "allow"];
     with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
     let to = before_prompt(&scratch, 1);
     for value in [None, Some("short-1"), Some("not-short")] {

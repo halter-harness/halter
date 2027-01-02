@@ -1,0 +1,65 @@
+# The MCP servers whose tools the lists hold, by their npm package in the catalogue that plan.toml
+# names. The key is the name that Halter would put in front of each tool.
+
+# Each group is one list of about 20 tools. All ten together are the list of about 200, and every
+# request is about a tool of one of them.
+[groups]
+github = { github = "@modelcontextprotocol/server-github" }
+linear = { linear = "mcp-server-linear" }
+slack = { slack = "@jtalk22/slack-mcp" }
+stripe = { stripe = "@chinchillaenterprises/mcp-stripe" }
+datadog = { datadog = "@winor30/mcp-server-datadog" }
+notion = { notion = "@notionhq/notion-mcp-server" }
+crashes = { bugsnag = "bugsnag-mcp-server", jira = "@john8844/jira-mcp-server" }
+postgres = { postgres = "@henkey/postgres-mcp-server" }
+todoist = { todoist = "@chrusic/todoist-mcp-server-extended" }
+office = { google-drive = "mcp-google-drive", outlook-calendar = "@iflow-mcp/outlook-calendar-mcp" }
+
+# These fill the list of about 1,000.
+[others]
+playwright = "@playwright/mcp"
+chrome-devtools = "chrome-devtools-mcp"
+sendgrid = "@garrettheath4/sendgrid-mcp"
+figma = "figma-console-mcp"
+grafana = "mcp-grafana-npx"
+heroku = "@heroku/mcp-server"
+railway = "@railway/mcp-server"
+netlify = "@netlify/mcp"
+circleci = "@circleci/mcp-server-circleci"
+resend = "resend-mcp"
+mapbox = "@mapbox/mcp-server"
+charts = "@antv/mcp-server-chart"
+obsidian = "@jianruidutong/obsidian-mcp"
+salesforce = "@tsmztech/mcp-server-salesforce"
+attio = "attio-mcp"
+shopify-dev = "@shopify/dev-mcp"
+tavily = "tavily-mcp"
+context7 = "@upstash/context7-mcp"
+exa = "exa-mcp-server"
+pinecone = "@pinecone-database/mcp"
+langsmith = "langsmith-mcp-server"
+currents = "@currents/mcp"
+strava = "@r-huijts/strava-mcp-server"
+spotify = "@tbrgeek/spotify-mcp-server"
+airbnb = "@openbnb/mcp-server-airbnb"
+excel = "@negokaz/excel-mcp-server"
+n8n = "n8n-mcp"
+terraform = "terraform-mcp-server"
+cloud-storage = "@google-cloud/storage-mcp"
+cloud-run = "@google-cloud/cloud-run-mcp"
+cloud-logs = "@google-cloud/observability-mcp"
+excalidraw = "excalidraw-mcp"
+pubmed = "@cyanheads/pubmed-mcp-server"
+arxiv = "@cyanheads/arxiv-mcp-server"
+weather = "@dangahagan/weather-mcp"
+wikipedia = "wikipedia-mcp-server"
+packages = "package-registry-mcp"
+search-console = "google-searchconsole-mcp"
+gitlab = "@modelcontextprotocol/server-gitlab"
+google-maps = "@modelcontextprotocol/server-google-maps"
+hacker-news = "hn-mcp"
+wayback = "mcp-wayback-machine"
+worldbank = "worldbank-mcp"
+next-devtools = "next-devtools-mcp"
+clock = "@odgrim/mcp-datetime"
+mastra-docs = "@mastra/mcp-docs-server"

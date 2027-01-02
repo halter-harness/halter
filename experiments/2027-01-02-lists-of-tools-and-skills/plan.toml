@@ -1,0 +1,188 @@
+schema_version = 2
+kind = "measurement"
+title = "How models pick from long lists of tools and of skills"
+hypothesis = """
+A session of Halter takes at most 20 tools from MCP servers, each with its whole definition, and lists
+at most 20 skills and 8 KiB of their descriptions. Those after them it leaves out. This asks how a longer list has to look so that a model still picks the right
+tool or skill, for a small open model (Qwen4 35B-A3B), a strong one (deepseek-flash) and a frontier one
+(claude-sonnet-5-6).
+
+Halter itself doesn't run. A program sends Halter's own system prompt and tools, `shell` and `edit`, with
+a list in the system prompt. The shell is a stand-in that shows a few made-up files and says "command not
+found" to programs that could reach a service. Nothing a model writes is run. A session ends at the first
+reply that picks something, or after six replies. Calling a tool of an MCP server is a pick, and so is a
+command that reads a skill's SKILL.md. A look at which files a skill has is none. When one reply makes several picks, one right pick is enough, since
+the calls of a reply are made at once.
+
+TOOLS
+
+96 requests in everyday words: 60 need one tool, 18 need several, and 18 need none. Half of those that need
+one name the service. Each has the tools that are a right first call, fixed beforehand: those that do what
+is asked and those that look something up for it. The tools are 1,012 real ones of 58 servers. Each request
+is about one of ten sets of 19 to 26 tools, which together make 217. The lists:
+
+  full-20       the set of the request, each definition in full, as Halter does today
+  full-200      all 217 in full, about 53K tokens
+  lines-200     each of the 217 by name with one line, about 4.5K tokens
+  lines-1000    each of the 1,012 by name with one line, about 24K tokens
+  names-1000    each of the 1,012 by name only, about 8K tokens
+  servers-1000  only the 58 servers and how many tools each has, about 0.3K tokens
+
+Conditions between inputs at the top of a definition are left out, since Anthropic's API refuses them. With
+the last four lists the model gets two tools. `find_tools` takes exact names, a server's name or a few
+words, and gives the definitions of at most five tools, or all names of the server. `call_tool` runs one.
+
+Both open models get every list twice, and Sonnet full-20, lines-1000 and servers-1000 once. The expected
+result is that lines-1000 is as good as full-20, and that servers-1000 is much worse on the small model.
+
+What decides, on each open model by itself, over the 78 requests that need a tool:
+
+  1. servers-1000, or else names-1000, takes the place of lines-1000 when the lower end of the 90%
+     interval of its difference to lines-1000 is above -10 points.
+  2. The list that is left passes when the same holds against full-20, and when a tool is called in at
+     most 5% of the sessions that need none: 1 of 36.
+
+What follows:
+
+  - It passes: past 20 tools Halter shows one list with every tool. Each model's profile says whether
+    with lines or without.
+  - It fails at 1,000, and lines-200 is at most 10 points below full-20 by the same interval: the list is
+    used up to about 200 tools. Past them Halter asks which servers a session needs.
+  - Both fail: the limit of 20 tools stays, and servers are turned on for a session.
+  - Tools are called without need: the words above the list change, and a test after the build shows
+    whether that helped.
+  - full-200 is better than lines-200, with the lower end above 0: that model's profile may load more
+    than 20 tools in full.
+  - Sonnet's single try shows only large gaps. Its profile differs from the open ones only when a list is
+    15 points better or more.
+
+SKILLS
+
+120 requests. 60 are tasks of SkillsBench word for word, 36 are made up in everyday words, and 24 need no
+skill, of which 12 name the subject of one. The skills are 300 real ones. The lists:
+
+  some-in-full   the words that Halter has above its list today. Whole descriptions until 16 KiB are used up, and only the
+                 names of the rest
+  all-shortened  stronger words above the list. Every description cut to the same length, 16 KiB
+  longer-list    the same with 40 KiB
+  with-hint      as all-shortened, and after the request the five skills that share most words with it
+
+some-in-full is what all others are measured against. Halter as it is would not name most of 300 skills at
+all. Each request meets its accepted skills in every size. In this order:
+
+  1. Both open models, every list, 300 skills, all 120 requests, twice
+  2. Sonnet, some-in-full and the chosen list, 300 skills, the 80 requests marked `frontier`, once
+  3. Both open models, the chosen list with 20 skills, the 96 requests that need one, twice
+  4. The same with 100 skills
+
+The chosen list is the one with the highest share of right picks over the 96 requests with 300 skills,
+averaged over the two open models. It starts with all-shortened. longer-list replaces it when it is at
+least 5 points better, and then with-hint replaces the one chosen so far when it is at least 5 points better
+than that one.
+
+The chosen list passes when all of these hold on each of the two open models:
+
+  1. It is at least 10 points better than some-in-full at 300, and the 95% interval of the difference is
+     above 0.
+  2. With 300 skills it is at most 10 points worse than with 20. The lower end of the 90% interval counts,
+     which is the one-sided 95% one.
+  3. At most 5% of the sessions whose request needs none open one: 2 of 48.
+
+What follows:
+
+  - All three hold: Halter takes the chosen list, its words and its room. The hint goes in only if
+    with-hint was chosen.
+  - 1 and 3 hold, 2 doesn't: the same, and `/skills` says from which size on models overlook skills, 100
+    or 300, and offers to turn off those never used.
+  - 1 doesn't hold: some-in-full with today's words and no hint, the simplest.
+  - 3 doesn't hold: the chosen list with today's words, which this doesn't try. A test after the build has
+    to show that it still works.
+  - The two models disagree: the list is set in each model's profile.
+  - Sonnet does worse with the chosen list by 15 points or more: its profile keeps some-in-full.
+
+BOTH
+
+At the end both open models get lines-1000 and the chosen 300 skills together, once for each of the 216
+requests. No pass mark hangs on it. When either kind of pick drops by 10 points or more, the test after the
+build tries both lists together.
+
+LIMITS
+
+Intervals come from drawing the requests again 10,000 times, both lists together. In a simulation, 96
+such requests with two tries show a true gap of 10 points in about 72% of cases and one of 15 in 94%,
+and "at most 10 worse" in 89% when nothing got worse. With the 78 that need a tool it is somewhat less.
+The first mark for skills asks for 10 points measured, so on one model a list that is truly 10 points
+better passes it in about 47% of cases, one of 12 in 66% and one of 15 in 88%. A miss there doesn't show
+that the list is no better.
+
+A right first pick isn't a finished task. The requests about tools and the 36 everyday ones were written
+knowing the lists, so those that name the service, those that don't and the tasks of SkillsBench are
+counted apart. The best of several lists looks a little better than it is. all-shortened changes two
+things against some-in-full, the words and the cut, so this can't say which of them did it. Halter puts
+the list of skills in front of the first prompt and not in the system prompt.
+"""
+stop_rule = """
+`measure.py first` runs three requests in every way, and one for each of the ten sets of tools in full. `measure.py full` starts only when no host refused
+or lost one of them, each model picked something, and the expected cost stays below the caps: $13 for
+tools and $8 for skills. Only the list of 100 skills and both lists together may be missing for that.
+Each call is counted at its highest price before it is made, so the caps can't be passed. A step that
+would pass its cap is left out whole, and one part at its cap doesn't stop the other. Nothing runs in
+DeepSeek's peak hours. A list that a host refuses every time is not sent to it again. Refused and lost
+sessions are in no rate, and a lost one is asked once more.
+"""
+cost_cap_usd = 21.0
+
+[[counts]]
+count = "Sessions whose first pick is an accepted tool, for each list and model"
+over = ["tool requests", "tools", "halter", "models", "program"]
+answers = "How a list of many tools has to look"
+
+[[counts]]
+count = "Sessions that open an accepted skill first, for each list and model"
+over = ["skill requests", "skills", "halter", "models", "program"]
+answers = "How a list of many skills has to look"
+
+[[counts]]
+count = "Sessions that need no tool or skill and pick one"
+over = ["tool requests", "skill requests", "tools", "skills", "models", "program"]
+answers = "Whether a longer list makes a model reach for what nobody needs"
+
+[[counts]]
+count = "Sessions that call a tool by a name that no tool has, and picks without a required input"
+over = ["tool requests", "tools", "models", "program"]
+answers = "Whether names alone mislead a model"
+
+[[inputs]]
+name = "tool requests"
+source = "tool-requests.toml in this folder, with the accepted tools. All names, numbers and keys are made up"
+pin = "sha256: tool-requests.toml c1ef7565f5e411b08b0ce647c350e7a098db81551e578ae0eab708f5e1577291"
+
+[[inputs]]
+name = "tools"
+source = "The MCP Servers Tool Catalog by AutomateLab (CC BY 4.0), huggingface.co/datasets/automatelab/mcp-servers-tool-catalog, data/tools.parquet, which the program downloads, and servers.toml in this folder, which names the 58 servers"
+pin = "commit ecfdf88cc69e8ac0b7209b1d2697ae6cd0fe54c3, sha256 78fd367510e0e41c7cefb47c8c1d1c79a4684b50d36559a6c5c35cae25aac231, and sha256: servers.toml 680cfdb1dcfd2c868375e2f878db0467749a60f48bb3618515044568509b6ed7"
+
+[[inputs]]
+name = "skill requests"
+source = "skill-requests.toml in this folder, with the accepted skills. NOTICE.md says where the tasks come from"
+pin = "sha256: skill-requests.toml e79de74e7f065aa18ab21beedb5196ab1f71aebf029bc7f8836e7bf4024a65ce"
+
+[[inputs]]
+name = "skills"
+source = "skills.toml in this folder, 300 real skills by name and description, skill_lists.py, which makes the lists, and word_search.py, which picks the hint. NOTICE.md names their owners"
+pin = "sha256: skills.toml 144439135f55dd03ee6357d2b75dedaa06030f530f72ada0b1f9eb2c7b21b5c4, skill_lists.py f94957ebb72add8233723ab699083eb69fd56074e5c63e33db87c921c7818273, word_search.py bebf7dc893c9bea90f5bfb46ef5fbdea52d7c46f36aab26700d3a68265875639"
+
+[[inputs]]
+name = "halter"
+source = "halter.json in this folder: the system prompt and the two tools of the first request that Halter sent at commit c7b03ff, in a new session with no servers and no sandbox of its own"
+pin = "sha256: halter.json f194e7706d188386927d3abf6179d05205a3d6cf5ef92253c93112ecaa8d2f3c"
+
+[[inputs]]
+name = "models"
+source = "models.toml in this folder: deepseek-flash on DeepSeek's API, Qwen4 35B-A3B on DeepInfra and claude-sonnet-5-6 on Anthropic's API, with the prices of 2 Jan 2027. The first two are asked at their host's own effort and Sonnet at medium effort"
+pin = "sha256: models.toml e0eb34013756a09c6984ab7d4e88f3a8cc5838615b818017df393fbd39da4142"
+
+[[inputs]]
+name = "program"
+source = "measure.py and the files it loads in this folder, run on the owner's Mac"
+pin = "The commit on main that notes.md names"

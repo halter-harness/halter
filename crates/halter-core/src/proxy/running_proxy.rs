@@ -7,7 +7,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -18,7 +18,10 @@ use crate::clock::SystemClock;
 use crate::host_rule::{BadHost, HostRule};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
+use crate::proxy::certificates::{CertificateAuthority, TrustedServers};
+use crate::proxy::keys_in_use::KeysInUse;
 use crate::proxy::listener::ProxyListener;
+use crate::proxy::opened_tunnel::TunnelOpener;
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::{MOST_CONNECTIONS, Proxy, system_lookup};
@@ -33,6 +36,7 @@ const SHUTDOWN_TIME_LIMIT: Duration = Duration::from_millis(100);
 pub struct RunningProxy {
     log: Arc<NetworkLog>,
     rule: Arc<RwLock<HostRule>>,
+    opener: Arc<OnceLock<TunnelOpener>>,
     socket: Option<MadeSocket>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -97,11 +101,12 @@ impl RunningProxy {
         if let Some(password) = password {
             proxy = proxy.asking_for(password);
         }
-        let rule = proxy.rule();
+        let (rule, opener) = (proxy.rule(), proxy.opener());
         let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         let proxy = RunningProxy {
             log,
             rule,
+            opener,
             socket: None,
             stop: Some(stop),
             thread: Some(thread),
@@ -174,11 +179,12 @@ impl RunningProxy {
         if let Some(password) = password {
             proxy = proxy.asking_for(password);
         }
-        let rule = proxy.rule();
+        let (rule, opener) = (proxy.rule(), proxy.opener());
         let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         Ok(RunningProxy {
             log,
             rule,
+            opener,
             socket: Some(MadeSocket {
                 path: socket.to_owned(),
                 device: made.dev(),
@@ -294,6 +300,24 @@ impl RunningProxy {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .allow(host)
+    }
+
+    /// Fills in the keys of commands from now on, as [`Proxy::filling_in`] says, and returns where a
+    /// command's keys go. Called once for a proxy. Proxies that share its rule fill in none.
+    pub(crate) fn fill_in_keys(
+        &self,
+        authority: CertificateAuthority,
+        trusted: TrustedServers,
+    ) -> Arc<KeysInUse> {
+        let keys = Arc::new(KeysInUse::default());
+        let opener = TunnelOpener {
+            keys: Arc::clone(&keys),
+            authority: Arc::new(authority),
+            trusted,
+        };
+        let first = self.opener.set(opener);
+        assert!(first.is_ok(), "a session sets up its keys once");
+        keys
     }
 
     /// The public hosts of the rule, to change while the proxy runs.
