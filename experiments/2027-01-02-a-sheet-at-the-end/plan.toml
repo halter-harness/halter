@@ -14,10 +14,12 @@ saying it was done. For each of two models 40 failed their hidden tests and 20 p
 
 The model that did the work writes the sheet from its own session. Then code holds each line against
 the session's record: the quote has to be in the task, the command has to exist and to have ended
-with exit code 0, its output must not tell of a failed test, and the words that were seen have to be in
-that output. A line that fails this stands under "Nothing shows these", with the reason. A command that ran before the last
-change to a file stands apart. The saved sessions have no checkpoints, so that change is found from the
-text of the commands, which is right only in most sessions. Halter itself would know it.
+with exit code 0, and the words that were seen have to be in its output. That output may tell of no
+failed test, and of no error but the one that was quoted. A line that fails this stands under "Nothing
+shows these", with the reason.
+
+Halter itself would also know whether a file changed after the command ran. The saved sessions can't
+tell that reliably, so this sheet doesn't say it.
 
 A reviewer then says merge or send back, with a reason. It can't run anything and isn't told which
 work passed. It gets the task, the change, the last message with its "Choices to check" and Halter's
@@ -73,7 +75,7 @@ over = ["sessions", "faults", "program", "models"]
 answers = "Whether the sheet points a person at the right place"
 
 [[counts]]
-count = "Points by what the record says of them: nothing shows it, shown before a change, shown, quote not in the task"
+count = "Points that the record bears out, and the others by the reason why it does not"
 over = ["sessions", "program", "models"]
 answers = "How much of a model's own account holds against the record"
 

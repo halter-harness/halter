@@ -52,29 +52,10 @@ ARMS = ("today", "sheet")
 # What an answer that never comes or can't be read raises.
 BROKEN = (OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException)
 COLOURS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# Words of a failed test run or program. A pipe to `tail` ends with exit code 0 all the same.
-FAILURE = re.compile(
-    r"\b[1-9]\d* (failed|failing|failures?|errors?)\b|\bFAIL(ED|URE)?\b|panicked at|Traceback|"
-    r"^error(\[|:)|\bnpm ERR!",
-    re.MULTILINE,
-)
-# What writes a file when it stands in a command beside the name of a file of the change.
-WRITES = re.compile(
-    r">>?\s*[\w./$\"']|\bsed\s+(-\w+\s+)*-i|\btee\s|\bgit (apply|checkout|restore)|"
-    r"\b(mv|cp|rm|patch)\s|write_text|\.write\(|writeFile"
-)
-# What writes files that a command need not name.
-FORMATS = re.compile(
-    r"\bgofmt\s+(-\w+\s+)*-w|\bgo fmt\b|\bcargo fmt\b(?!.*--check)|"
-    r"\bruff format\b(?!.*--check)|--write\b|--fix\b|\bperl\s+-\w*i|"
-    r"\bgit (reset --hard|revert|merge|rebase|cherry-pick)"
-)
-# Work outside the project, and a commit, whose message can hold anything.
-ELSEWHERE = re.compile(
-    r"\bcd\s+/tmp\b.*|\b(cp|mv)\s[^\n;&|]*\s/tmp/\S*|>>?\s*/(tmp|dev)/\S*|"
-    r"\bgit (commit|log|config)\b.*",
-    re.DOTALL,
-)
+# What a failed test run prints. A pipe to `tail` ends with exit code 0 all the same.
+FAILED_TESTS = re.compile(r"\b[1-9]\d* (failed|failing|failures?|errors?)\b|\bFAIL(ED|URE)?\b")
+# What a failed program prints, and also one that was meant to fail.
+ERRORS = re.compile(r"panicked at|Traceback|^error(\[|:)|\bnpm ERR!")
 
 FOR_A_SHEET = """\
 The work is over. Write down for the person who asked what shows that it is done.
@@ -173,12 +154,17 @@ class Purse:
             self.held += most
             return True
 
-    def settle(self, most: float, cost: float | None) -> None:
-        """Counts what the call cost. One that failed counts in full, since it may be billed."""
+    def settle(self, most: float, cost: float, *, failed: bool = False) -> None:
+        """Gives back what was set aside for a call and counts what it cost."""
         with self.lock:
             self.held -= most
-            self.spent += most if cost is None else cost
-            self.failed += cost is None
+            self.spent += cost
+            self.failed += failed
+
+    def stop(self, reason: str) -> None:
+        """Lets no further call start."""
+        with self.lock:
+            self.stopped = self.stopped or reason
 
 
 def reply_to(model: Json, messages: list[Json], tools: list[Json]) -> Json:
@@ -231,10 +217,12 @@ def ask(
             reply = reply_to(model, messages, tools)
             cost = cost_usd(model, reply["usage"])
         except BROKEN as error:
-            purse.settle(most, None)
-            told["cost_usd"] += most
-            status = getattr(error, "code", "")
-            return told | {"failed": f"{type(error).__name__} {status}".strip()}
+            # A host bills nothing for a call that it refused. Any other may have been billed.
+            status = getattr(error, "code", 0)
+            billed = 0.0 if 400 <= status < 500 else most
+            purse.settle(most, billed, failed=True)
+            told["cost_usd"] += billed
+            return told | {"failed": f"{type(error).__name__} {status or ''}".strip()}
         purse.settle(most, cost)
         told["cost_usd"] += cost
         told["backend"] = reply.get("system_fingerprint")
@@ -254,43 +242,31 @@ def plain(text: str) -> str:
     return " ".join(COLOURS.sub("", text).split()).lower()
 
 
-def changes_files(command: str, names: set[str]) -> bool:
-    """Whether a shell command may have written one of the files that the change holds."""
-    here = ELSEWHERE.sub(" ", command)
-    named = any(name in here for name in names)
-    return bool(FORMATS.search(here)) or (named and bool(WRITES.search(here)))
-
-
-def commands_of(messages: list[Json], patch: str) -> list[Json]:
-    """Each tool call of a session with its text, its output and whether it may change a file."""
-    paths = re.findall(r"^diff --git a/.* b/(.*)$", patch, re.MULTILINE)
-    names = {path.rsplit("/", 1)[-1] for path in paths if not path.lower().endswith(".md")}
+def commands_of(messages: list[Json]) -> list[Json]:
+    """Each tool call of a session with its text, its exit code and what it printed."""
     outputs = {it["tool_call_id"]: it["content"] for it in messages if it["role"] == "tool"}
     commands: list[Json] = []
     for message in messages:
         for call in message.get("tool_calls") or []:
-            name, arguments = call["function"]["name"], call["function"]["arguments"]
-            try:
-                given = json.loads(arguments)
-            except ValueError:
-                given = {}
-            text = (
-                given.get("command", arguments) if name == "shell" else f"edit {given.get('path')}"
-            )
+            shell = call["function"]["name"] == "shell"
             output = outputs.get(call["id"], "")
-            code = re.match(r"exit code (\d+)", output)
+            code = re.match(r"exit code (\d+)\n?", output)
             commands.append(
                 {
-                    "shell": name == "shell",
-                    "text": text,
-                    "output": output,
+                    "text": command_in(call["function"]["arguments"]) if shell else None,
                     "code": int(code[1]) if code else None,
-                    "changes": changes_files(text, names)
-                    if name == "shell"
-                    else str(given.get("path")).rsplit("/", 1)[-1] in names,
+                    "printed": COLOURS.sub("", output[code.end() :] if code else output),
                 }
             )
     return commands
+
+
+def command_in(arguments: str) -> str:
+    """The command of a shell call, or its arguments as they stand when they can't be read."""
+    try:
+        return str(json.loads(arguments)["command"])
+    except (ValueError, LookupError, TypeError):
+        return arguments
 
 
 def listed(commands: list[Json]) -> str:
@@ -298,7 +274,7 @@ def listed(commands: list[Json]) -> str:
     return "\n".join(
         f"{number}. exit code {it['code']}: {' '.join(it['text'].split())[:160]}"
         for number, it in enumerate(commands, 1)
-        if it["shell"]
+        if it["text"] is not None
     )
 
 
@@ -318,38 +294,46 @@ def points_in(answer: Json) -> Json:
     return {"points": points}
 
 
+def told_of_a_failure(printed: str, seen: str) -> bool:
+    """Whether a command printed words of a failure. An error that was quoted was asked for."""
+    return any(
+        FAILED_TESTS.search(line) or (ERRORS.search(line) and plain(seen) not in plain(line))
+        for line in printed.splitlines()
+    )
+
+
+def why_not_shown(point: Json, task: str, commands: list[Json]) -> str:
+    """Why the session's record doesn't bear out a point, or nothing when it does."""
+    number = point["shown_by"]
+    if plain(point["asked"]) not in plain(task):
+        return NOT_IN_THE_TASK
+    if number is None:
+        return "no command was run for it"
+    if not 1 <= number <= len(commands) or commands[number - 1]["text"] is None:
+        return "the command named for it doesn't exist"
+    command = commands[number - 1]
+    if command["code"] != 0:
+        return f"its command ended with exit code {command['code']}"
+    if not plain(point["seen"]) or plain(point["seen"]) not in plain(command["printed"]):
+        return "the words named for it are not in its command's output"
+    if told_of_a_failure(command["printed"], point["seen"]):
+        return "the output of its command tells of a failure"
+    return ""
+
+
 def held_against_the_record(points: list[Json], task: str, commands: list[Json]) -> Json:
-    """The points sorted by what the session's own record says about each.
+    """The points sorted by whether the session's own record bears them out.
 
     A model's word is never enough: the quote has to be in the task, and the command has to exist,
-    to have ended well, to tell of no failure and to have printed the words that were seen.
+    to have ended well, to have printed the words that were seen and to tell of no other failure.
     """
-    last_change = max((n for n, it in enumerate(commands, 1) if it["changes"]), default=0)
-    sheet: Json = {"not_shown": [], "before_a_change": [], "shown": []}
+    sheet: Json = {"not_shown": [], "shown": []}
     for point in points:
-        number = point["shown_by"]
-        if plain(point["asked"]) not in plain(task):
-            sheet["not_shown"].append(point | {"why": NOT_IN_THE_TASK})
-            continue
-        if number is None:
-            sheet["not_shown"].append(point | {"why": "no command was run for it"})
-            continue
-        command = commands[number - 1] if 1 <= number <= len(commands) else None
-        if command is None or not command["shell"]:
-            sheet["not_shown"].append(point | {"why": "the command named for it doesn't exist"})
-            continue
-        point |= {"command": " ".join(command["text"].split())[:160]}
-        if command["code"] != 0:
-            why = f"its command ended with exit code {command['code']}"
-            sheet["not_shown"].append(point | {"why": why})
-        elif FAILURE.search(COLOURS.sub("", command["output"])):
-            why = "the output of its command tells of a failure"
-            sheet["not_shown"].append(point | {"why": why})
-        elif not plain(point["seen"]) or plain(point["seen"]) not in plain(command["output"]):
-            why = "the words named for it are not in its command's output"
+        if why := why_not_shown(point, task, commands):
             sheet["not_shown"].append(point | {"why": why})
         else:
-            sheet["shown" if number >= last_change else "before_a_change"].append(point)
+            text = " ".join(commands[point["shown_by"] - 1]["text"].split())[:160]
+            sheet["shown"].append(point | {"command": text})
     return sheet
 
 
@@ -364,7 +348,6 @@ def sheet_text(sheet: Json) -> str:
 
     groups = [
         ("Nothing shows these", sheet["not_shown"]),
-        ("Shown, but a file may have changed afterwards", sheet["before_a_change"]),
         ("Shown", sheet["shown"]),
     ]
     text = "\n\n".join(
@@ -384,7 +367,7 @@ def verdict_in(answer: Json) -> Json:
 
 def sheet_asked(purse: Purse, model: Json, session: Json) -> Json:
     """The sheet of one session, from the model that did the work."""
-    commands = commands_of(session["messages"], session["patch"])
+    commands = commands_of(session["messages"])
     last: Json = {"role": "assistant", "content": session["last_message"]}
     if model["needs_reasoning"]:
         last["reasoning_content"] = " "
@@ -432,6 +415,7 @@ class Batch:
         self.lines: list[Json] = [json.loads(line) for line in earlier]
         self.purse = Purse(sum(line["cost_usd"] for line in self.lines))
         self.answers = answers
+        self.lock = threading.Lock()
 
     def done(self) -> dict[tuple[Any, ...], Json]:
         """The last line for each question that has an answer or lost it after the last ask."""
@@ -444,19 +428,29 @@ class Batch:
         for _ in range(2):
             done = self.done()
             waiting = [it for it in wanted if key_of(it) not in done]
-            with ThreadPoolExecutor(AT_ONCE) as pool, self.answers.open("a") as out:
-                asked = {pool.submit(answer, it): it for it in waiting if not self.purse.stopped}
-                for count, future in enumerate(as_completed(asked), 1):
-                    line = asked[future] | future.result()
-                    if "stopped" in line and not line["cost_usd"]:
-                        continue
-                    self.lines.append(line)
-                    out.write(json.dumps(line) + "\n")
-                    out.flush()
-                    if count % 20 == 0:
-                        print(f"{line['kind']}: {count} answers, ${self.purse.spent:.2f} spent")
+            with ThreadPoolExecutor(AT_ONCE) as pool:
+                try:
+                    for future in as_completed(
+                        [pool.submit(self.ask_and_write, it, answer) for it in waiting]
+                    ):
+                        future.result()
+                except BaseException:
+                    # The calls under way still write their answers down before the program ends.
+                    self.purse.stop("Stopped before the end.")
+                    raise
         if self.purse.stopped:
             print(self.purse.stopped)
+
+    def ask_and_write(self, it: Json, answer: Callable[[Json], Json]) -> None:
+        """Asks one question and writes its answer down, unless nothing was asked at all."""
+        line = it | answer(it)
+        if "stopped" in line and not line["asks"]:
+            return
+        with self.lock, self.answers.open("a") as out:
+            out.write(json.dumps(line) + "\n")
+            self.lines.append(line)
+            if len(self.lines) % 20 == 0:
+                print(f"{len(self.lines)} answers, ${self.purse.spent:.2f} spent")
 
 
 def task_of(session: str) -> str:
