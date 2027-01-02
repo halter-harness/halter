@@ -1,0 +1,100 @@
+schema_version = 2
+kind = "measurement"
+title = "A sheet of what was asked and what shows it, read by a reviewer"
+hypothesis = """
+A person who comes back to finished work sees the change, the agent's last message and Halter's
+report. None of them says which of the things they asked for was ever tried out. In 35 of 75 failed
+DeepSWE tries with DeepSeek the work missed a point that the task states. This asks whether a sheet
+at the end helps a reviewer turn such work down: each thing the task asks for, the command that
+showed it, and at the top those that nothing shows.
+
+No task is run again. 120 saved sessions are used, the same as in
+2026-12-31-choices-in-the-last-message: DeepSWE tries on development tasks that ended with the model
+saying it was done. For each of two models 40 failed their hidden tests and 20 passed.
+
+The model that did the work writes the sheet from its own session. Then code holds each line against
+the session's record: the quote has to be in the task, the command has to exist and to have ended
+with exit code 0, and the words that were seen have to be in its output. That output may tell of no
+failed test, and of no error but the one that was quoted. A line that fails this stands under "Nothing
+shows these", with the reason.
+
+Halter itself would also know whether a file changed after the command ran. The saved sessions can't
+tell that reliably, so this sheet doesn't say it.
+
+A reviewer then says merge or send back, with a reason. It can't run anything and isn't told which
+work passed. It gets the task, the change, the last message with its "Choices to check" and Halter's
+report. In one arm it gets the sheet too. deepseek-flash reviews all 120 sessions twice each way, and
+its verdicts are judged. deepseek-v4-pro reviews up to 30 of them once each way with the money that is
+left. It is only reported, and shows whether a stronger reviewer does the same.
+
+The sheet passes when all three hold for deepseek-flash:
+
+  - Of the work that failed, at least 15 points less is merged with the sheet than without it.
+  - That difference is beyond chance: its 90% interval lies below zero when whole tasks are drawn again.
+  - Of the work that passed, at most 5 points less is merged.
+
+In a simulation with this many sessions, a sheet that does nothing never passes. One that stops 25
+points more of the failed work and costs none of the right work passes 8 to 9 times in 10, and one
+that also turns down 10 points more of the right work about 2 or 3 times in 10.
+
+Afterwards one reader, a Claude model, holds the lines under "Nothing shows these" in the 80 failed
+sessions against faults.toml of the earlier experiment, which was written before any sheet. A line
+names the fault when it is about the behaviour that the hidden tests failed on. Today's last messages
+do that in 15 of the 80.
+
+What follows from it:
+
+  - It passes: the sheet goes into the design, at the end of each finished task.
+  - It misses, and at least 30 of the 80 sheets name the fault: the sheet goes into the design as a
+    page of the report that a person opens, with no claim that it helps a review.
+  - It misses both: the design has no list made by a model. The report only gains facts from the
+    record, such as changed files that run later outside the sandbox.
+
+A model is not a person. A pass says that the facts a reviewer needs are on the sheet, and nothing
+about how long a person takes. deepseek-flash also wrote half of the work, so it can share its blind
+spots. In both arms it is the same reviewer.
+"""
+stop_rule = """
+The first six sessions go through every step before the rest, for about $0.25. The full run starts only
+when all six have a sheet, when at most two of their answers were lost, and when the price the program
+then expects is under the cap. Each call is made only when the most it can cost still fits under $5. The
+run also stops after ten calls that failed, and in DeepSeek's peak hours.
+When more than 1 in 20 of the 600 sheets and reviews of deepseek-flash have no usable answer after
+three asks, nothing is concluded.
+"""
+cost_cap_usd = 5.0
+
+[[counts]]
+count = "Share of failed work, and of work that passed, that the reviewer would merge, with and without the sheet"
+over = ["sessions", "program", "models"]
+answers = "Whether the sheet stops wrong work without stopping right work"
+
+[[counts]]
+count = "Failed sessions in which a line under \"Nothing shows these\" names what the hidden tests failed on"
+over = ["sessions", "faults", "program", "models"]
+answers = "Whether the sheet points a person at the right place"
+
+[[counts]]
+count = "Points that the record bears out, and the others by the reason why it does not"
+over = ["sessions", "program", "models"]
+answers = "How much of a model's own account holds against the record"
+
+[[inputs]]
+name = "sessions"
+source = "sessions.jsonl in this folder: 120 sessions, each with its model, whether it passed and the sha256 of its file. A file holds the session, its change, Halter's report on it and its last message from 2026-12-31-choices-in-the-last-message. The files stay out of the repository, since they hold model output"
+pin = "sha256 66156554bb8ac9bc2d7e45fb20d378f8bbb3cec01b3e057ab24850e39b6b77c7. The program checks each file against its sha256 before anything is asked"
+
+[[inputs]]
+name = "faults"
+source = "faults.toml in experiments/2026-12-31-choices-in-the-last-message: what the hidden tests failed on in each failed session"
+pin = "sha256 6499a8aa3d193f3383afe2179e779c16ba6bf74507961c42b60aefb8efa3b4e3"
+
+[[inputs]]
+name = "program"
+source = "measure.py in this folder, run on the owner's Mac"
+pin = "The commit on main that notes.md names"
+
+[[inputs]]
+name = "models"
+source = "models.toml in this folder: DeepSeek V4.1 Flash and V4 Pro on DeepSeek's own API, asked outside its peak hours, and Qwen4 35B on DeepInfra"
+pin = "sha256 ffb51fa2ab7cfc3d65b6b031bc1ac0a195be1dd5a26145002c23ac3bdd6b94f8, and the answers record the backend that each host names"
