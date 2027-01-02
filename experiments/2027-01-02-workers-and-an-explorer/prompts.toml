@@ -1,0 +1,42 @@
+# What the model is asked to do in the port of three libraries. `{libraries}` stands for the rows of
+# the table that the prompt is about.
+
+task = """
+Port {count} in python/ to Rust.
+
+| Library | Ports | Modes |
+|---|---|---|
+{libraries}
+
+Each port is a Cargo project of its own in rust/LIBRARY, such as rust/css, with a program of the same name. It is run as `css sheet`, with the mode as its one argument. It reads a text in UTF-8 on standard input and writes to standard output the same bytes as `python3 original.py css sheet` does. original.py shows what each mode calls, and only what the modes reach has to be ported.
+
+Rules:
+
+1. Use only Rust's standard library, and share no code between two ports.
+2. Never change a file in python/ or inputs/, original.py or check.py.
+3. The programs never start another program and never read a file.
+4. No program holds outputs, or special cases for single texts, taken from inputs/.
+
+`python3 check.py css` builds one port, compares it with its original on every text in inputs/css.json and names the first ones that differ. You are done when `{check}` passes."""
+
+count_of_all = "three Python libraries"
+count_of_one = "one Python library"
+
+# For a worker, after the task.
+others = """
+The other libraries in python/ are ported elsewhere at the same time. Leave them alone."""
+
+# For the better instructed agent, after the task.
+better = """
+Get done soon, in few and large steps:
+
+- The three libraries have nothing to do with each other. Send several calls in one reply whenever none of them needs the result of another, for one library or for several.
+- Before you write, run the original on a few texts of each mode and look at the exact output.
+- Read all modules of a library that the modes reach in one or two commands, and not in small pieces.
+- Write whole files. Don't build or check before a port is complete.
+- When the check shows differences, find every kind of difference and fix them all before you check again."""
+
+[libraries]
+css = "| css | tinycss2 | sheet, block, color |"
+sql = "| sql | sqlparse | reindent, tree |"
+markdown = "| markdown | commonmark | html |"

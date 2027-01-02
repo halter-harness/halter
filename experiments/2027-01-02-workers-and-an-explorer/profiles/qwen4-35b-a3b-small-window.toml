@@ -1,0 +1,21 @@
+# Qwen4 35B-A3B on DeepInfra, a model that also runs on one computer. The prices are DeepInfra's of
+# 18 Dec 2026. A list of 2 Jan 2027 has them a fifth lower, so a cost here may be too high and not
+# too low.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "Qwen/Qwen4-35B-A3B"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+window_tokens = 1_048_576
+
+[price_usd_per_million_tokens]
+input = 0.06
+output = 0.36
+cache_read = 0.003
+cache_write = 0.0
+
+# Stands in for a model with a small window.
+[compaction]
+limit_tokens = 51_200

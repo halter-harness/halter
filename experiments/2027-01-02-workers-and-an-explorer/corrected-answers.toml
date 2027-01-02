@@ -1,0 +1,11 @@
+# Answers that differ from questions.toml of the experiment "twenty questions with an explorer", as
+# the notes of the two experiments that used it say.
+
+[[questions]]
+id = "restic-11-exclusive-locks"
+items = ["check", "forget", "key passwd", "migrate", "prune", "recover", "repair index"]
+
+# `performance` itself is false there, so both can be defended for performance.hints.
+[[questions]]
+id = "webpack-20-mode-none"
+values = [["10000"], ["Infinity"], ["natural"], ["flag"], ["false", "undefined"], ["false"]]
