@@ -66,7 +66,7 @@ use crate::compaction::{can_shorten, largest_after_compaction, most_conversation
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
-use crate::earlier_no::{REFUSED_BEFORE, was_just_refused, without_refused_hosts};
+use crate::earlier_no::{REFUSED_BEFORE, RefusedHosts, was_just_refused, without_refused_hosts};
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::explorer::EXPLORE;
 use crate::extensions::{Extensions, SetHook};
@@ -95,6 +95,7 @@ use crate::picture_clearing::pictures_to_clear;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Profile};
 use crate::project_instructions;
+use crate::proxy::keys_in_use::Pushes;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
@@ -2392,8 +2393,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let settled = Some(settled_by);
                 let line = started(&call.id, name, input.clone(), None, before, settled);
                 self.write(line).await?;
-                self.shell
-                    .grant_next(self.grants.variables_for(&grants.names));
+                let refused = RefusedHosts::of(&self.log.lines);
+                let pushes = self.pushes_of_commands();
+                let given = self.grants.given_to(&grants, pushes, &refused);
+                self.shell.grant_next(given);
                 self.run_shell(call.id, &call.name, &input, (&command, limit), reaches)
                     .await
             }
@@ -2846,6 +2849,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// the session was opened with.
     fn when_asked(&self) -> WhenAsked {
         recorded_when_asked(&self.log.lines).unwrap_or(self.gate.when_asked)
+    }
+
+    /// Whether a command may push with a credential. Halter's own push looks at the commits first and
+    /// asks, which a command would go around. In the mode bypass nobody is asked anyway.
+    fn pushes_of_commands(&self) -> Pushes {
+        match self.when_asked() {
+            WhenAsked::Bypass => Pushes::PassedOn,
+            WhenAsked::Ask
+            | WhenAsked::Wait
+            | WhenAsked::Refuse
+            | WhenAsked::Review
+            | WhenAsked::Allow => Pushes::Refused,
+        }
     }
 
     /// The gate, with who answers now.

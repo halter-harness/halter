@@ -152,7 +152,7 @@ fn why_it_can_not_advise(
         && advised.granted.contains(name)
     {
         return Some(format!(
-            "--grant gives commands {name}, and the advisor's key has to stay hidden from them"
+            "this session grants {name} to commands, and the advisor's key has to stay hidden from them"
         ));
     }
     if !advised.has_cost_cap {
@@ -303,7 +303,7 @@ mod tests {
         picked.profile.model.api_key_env = Some("DEPLOY_KEY".to_owned());
         let why = save(&picked, &nothing_else, false).unwrap_err();
         assert!(
-            why.starts_with("--grant gives commands DEPLOY_KEY"),
+            why.starts_with("this session grants DEPLOY_KEY to commands"),
             "{why}"
         );
         picked.profile.model.api_key_env = None;

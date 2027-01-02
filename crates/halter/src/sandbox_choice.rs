@@ -53,8 +53,7 @@ pub(crate) fn setting_of(sandbox: Option<&SessionSandbox>) -> SandboxSetting {
 /// them all.
 pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Vec<&'static str> {
     match setting {
-        // A granted credential goes to the command itself, which can send it to any server it reaches.
-        SandboxSetting::Os => Vec::from_iter((!policy.keys.is_empty()).then_some("keys")),
+        SandboxSetting::Os => Vec::new(),
         SandboxSetting::Outside => [
             ("network.allowed_hosts", !policy.allowed_hosts.is_empty()),
             ("project.public_hosts", !policy.public_hosts.is_empty()),
@@ -111,13 +110,9 @@ pub(crate) fn unapplied_settings_warning(
     policy: &Policy,
 ) -> Option<String> {
     let unapplied = unapplied_settings(setting, policy);
-    let why = match setting {
-        SandboxSetting::Os => "a command gets a granted credential itself",
-        SandboxSetting::Outside => "the sandbox is outside",
-    };
     (!unapplied.is_empty()).then(|| {
         format!(
-            "{why}, so Halter does not apply the policy's {}",
+            "the sandbox is outside, so Halter does not apply the policy's {}",
             unapplied.join(", ")
         )
     })
@@ -188,21 +183,15 @@ public_hosts = ["docs.example"]
     }
 
     #[test]
-    fn the_servers_of_a_key_are_named_as_not_applied_in_every_sandbox() {
+    fn the_servers_of_a_key_are_named_as_not_applied_outside_the_sandbox_alone() {
         let policy = policy_of("keys", "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\"]\n");
-        for (setting, why) in [
-            (
-                SandboxSetting::Os,
-                "a command gets a granted credential itself",
-            ),
-            (SandboxSetting::Outside, "the sandbox is outside"),
-        ] {
-            assert_eq!(
-                unapplied_settings_warning(setting, &policy),
-                Some(format!("{why}, so Halter does not apply the policy's keys"))
-            );
-            let without = policy_of("no-keys", "");
-            assert_eq!(unapplied_settings_warning(setting, &without), None);
-        }
+        assert_eq!(
+            unapplied_settings_warning(SandboxSetting::Outside, &policy).as_deref(),
+            Some("the sandbox is outside, so Halter does not apply the policy's keys")
+        );
+        assert_eq!(
+            unapplied_settings_warning(SandboxSetting::Os, &policy),
+            None
+        );
     }
 }

@@ -337,7 +337,7 @@ fn what_the_session_was_granted_stays_hidden_from_the_inspectors_model() {
     ];
     let server = ModelServer::start(replies);
     let scratch = Scratch::with_checkpoints(&server.base_url);
-    let granting = ["--grant", "DEPLOY_TOKEN", "--when-asked", "allow"];
+    let granting = ["--hand-over", "DEPLOY_TOKEN", "--when-asked", "allow"];
     session_with(&scratch, &granting, TASK);
     let sessions = scratch.sessions().display().to_string();
     let mut command = scratch.halter(&["inspect", "--session-dir", &sessions]);

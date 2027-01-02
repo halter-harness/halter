@@ -3,9 +3,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -204,6 +207,72 @@ impl TrustedServers {
     pub(crate) fn config(&self) -> Arc<ClientConfig> {
         Arc::clone(&self.0)
     }
+}
+
+/// The certificates that this machine trusts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsualCertificates {
+    /// One after the other, as PEM.
+    pub pem: String,
+    /// What could not be read, so that a certificate may be missing.
+    pub unread: Vec<String>,
+}
+
+/// The certificates that this machine trusts, with what stood in the way of reading more of them.
+///
+/// # Errors
+///
+/// Fails when none of them can be read.
+pub fn trusted_certificates() -> Result<UsualCertificates, CertificateError> {
+    let found = rustls_native_certs::load_native_certs();
+    if found.certs.is_empty() {
+        let why = found.errors.first().map_or_else(
+            || "this machine has no certificates that Halter can find".to_owned(),
+            ToString::to_string,
+        );
+        return Err(CertificateError(why));
+    }
+    Ok(UsualCertificates {
+        pem: found.certs.iter().map(as_pem).collect(),
+        unread: found.errors.iter().map(ToString::to_string).collect(),
+    })
+}
+
+/// The certificates in `file`, which is PEM, as PEM. Anything else that it holds, such as a private
+/// key, is left out.
+///
+/// Fails when one of them is broken and when there is none.
+pub(crate) fn certificates_in(file: &[u8]) -> Result<String, String> {
+    let found: Vec<CertificateDer<'_>> = CertificateDer::pem_slice_iter(file)
+        .collect::<Result<_, _>>()
+        // The library's own words can quote a line of the file.
+        .map_err(|_| "a certificate in it is broken".to_owned())?;
+    if found.is_empty() {
+        return Err("it holds no certificate as PEM text".to_owned());
+    }
+    Ok(found.iter().map(as_pem).collect())
+}
+
+/// `certificate` in the form that programs read from a file, in lines of 64 characters.
+fn as_pem(certificate: &CertificateDer<'_>) -> String {
+    let encoded = STANDARD.encode(certificate);
+    let mut pem = "-----BEGIN CERTIFICATE-----\n".to_owned();
+    for line in encoded.as_bytes().chunks(64) {
+        pem.extend(line.iter().copied().map(char::from));
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
+}
+
+/// Fills `bytes` from the secure random source of the library that encrypts.
+///
+/// # Errors
+///
+/// Fails when the source has none to give.
+pub fn random_bytes(bytes: &mut [u8]) -> io::Result<()> {
+    let filled = aws_lc_rs::default_provider().secure_random.fill(bytes);
+    filled.map_err(|_| io::Error::other("the system gives no random bytes"))
 }
 
 fn provider() -> Arc<CryptoProvider> {

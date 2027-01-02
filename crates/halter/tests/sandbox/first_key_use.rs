@@ -25,6 +25,7 @@ use crate::failed_snapshot::TOKEN;
 use crate::host_question::{
     SESSION, Scratch, allowing_reviewer, done, end_of, prompt_end, reply, resume_setup, send,
 };
+use crate::key_server::filling;
 use crate::support::while_it_goes_on;
 
 const KEY: &str = "CI_TOKEN";
@@ -196,7 +197,9 @@ fn giving_a_stand_in(sandbox: SessionSandbox) -> SessionSandbox {
         &[],
     );
     let granted = granted.expect("the credential is granted");
-    granted.giving_stand_ins(&BTreeMap::new())
+    granted
+        .giving_stand_ins(&BTreeMap::new(), &[], || Ok(filling("")))
+        .expect("the credential can have a stand-in")
 }
 
 /// Checks that under `when_asked` the person is asked once about each server that only the model named

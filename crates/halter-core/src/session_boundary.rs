@@ -85,6 +85,7 @@ fn environment_names(hidden_env: &[String], environment: &[String]) -> Environme
         passed,
         held_back,
         granted: Vec::new(),
+        handed_over: Vec::new(),
     }
 }
 
@@ -144,6 +145,7 @@ mod tests {
                     .to_vec(),
                 held_back: ["BASH_ENV", "EXAMPLE_API_KEY"].map(str::to_owned).to_vec(),
                 granted: Vec::new(),
+                handed_over: Vec::new(),
             }
         );
     }

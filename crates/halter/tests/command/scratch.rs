@@ -41,6 +41,9 @@ pub(crate) const KEY: &str = "example-key-not-real";
 /// own, so only tests about these titles ask for them.
 pub(crate) const TITLES_BY_HALTER: &str = "step_titles = \"file names\"\n";
 
+/// The file with the one certificate that a started Halter finds as those its machine trusts.
+const CERTIFICATES: &str = "certificates.pem";
+
 pub(crate) struct Scratch(PathBuf);
 
 /// The start of each scratch folder's name.
@@ -99,6 +102,8 @@ impl Scratch {
              input = 0.5\noutput = 2.0\ncache_read = 0.05\ncache_write = 0.6\n"
         );
         fs::write(path.join("profile.toml"), profile).unwrap();
+        let made = rcgen::generate_simple_self_signed(vec!["shop.example".to_owned()]).unwrap();
+        fs::write(path.join(CERTIFICATES), made.cert.pem()).unwrap();
         Scratch(path.canonicalize().unwrap())
     }
 
@@ -149,7 +154,8 @@ impl Scratch {
     }
 
     /// The command for `halter <args>`, with a clean environment that holds only the key, a
-    /// `PATH`, a home folder inside the scratch folder, no port of a model server and no Homebrew.
+    /// `PATH`, a home folder inside the scratch folder, no port of a model server, no Homebrew and
+    /// the scratch folder's own file of trusted certificates.
     pub(crate) fn halter(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_halter"));
         command
@@ -161,6 +167,8 @@ impl Scratch {
             // So that no test asks a program of the user's own.
             .env("HALTER_MODEL_PORTS", "")
             .env("HALTER_BREW", "")
+            // So that no test reads the certificates that the user's machine trusts.
+            .env("SSL_CERT_FILE", self.0.join(CERTIFICATES))
             .env("EXAMPLE_API_KEY", KEY);
         command
     }

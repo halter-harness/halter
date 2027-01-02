@@ -5,6 +5,7 @@ mod github_connect;
 mod page_work;
 
 use crate::adapter::{Adapter, ForSession};
+use crate::granted_keys::GrantedKeys;
 use crate::stored_keys::stored_keys;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -162,7 +163,7 @@ pub(crate) struct Handover {
     /// on the page. The session goes on with its own.
     pub(crate) credentials: RefCell<Credentials>,
     /// The names of the credentials that the command line grants the session's commands.
-    pub(crate) granted: Vec<String>,
+    pub(crate) granted: GrantedKeys,
     /// Whether the session has a cost cap, which needs prices.
     pub(crate) has_cost_cap: bool,
     /// The folder the sessions are in, or why there is none.
@@ -1733,7 +1734,7 @@ fn name_the_advisor(
         let runtime = &handover.runtime;
         let advised = Advised {
             setting: settings.sandbox,
-            granted: &handover.granted,
+            granted: &handover.granted.names(),
             has_cost_cap: handover.has_cost_cap,
         };
         save_advisor(picked, &profile, &shown, &advised, runtime, clock)?;

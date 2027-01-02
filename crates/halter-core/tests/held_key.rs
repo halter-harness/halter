@@ -5,6 +5,7 @@ use std::io;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use halter_core::held_key::{HeldKey, LoginHeader};
+use halter_core::proxy::certificates::random_bytes;
 use halter_core::stand_in::{FEWEST_CHARACTERS, FEWEST_DRAWN, NoStandIn, draw_stand_in};
 
 /// A made-up key with a known start, all three kinds of characters and two that are none of them.
@@ -92,6 +93,12 @@ fn a_stand_in_that_equals_the_key_is_drawn_again() {
     let next_bytes = vec![1_u8; FEWEST_CHARACTERS];
     let stand_in = draw_stand_in(&key, giving([own_bytes, next_bytes].concat())).unwrap();
     assert_eq!(stand_in, "b".repeat(FEWEST_CHARACTERS));
+}
+
+#[test]
+fn the_random_source_of_the_system_gives_another_stand_in_each_time() {
+    let drawn = || draw_stand_in(KEY, random_bytes).unwrap();
+    assert_ne!(drawn(), drawn());
 }
 
 #[test]

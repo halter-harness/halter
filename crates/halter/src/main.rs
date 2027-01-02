@@ -34,6 +34,7 @@ mod github_repositories;
 mod github_setup;
 mod github_sign_in;
 mod grant_warning;
+mod granted_keys;
 mod halter_home;
 mod held_prompts;
 mod hook_page;
@@ -162,6 +163,7 @@ use halter_core::profile::ModelSettings;
 
 use crate::check_words::why_refused;
 use crate::exit::Outcome;
+use crate::granted_keys::GrantedKeys;
 use crate::models_command::ModelsCommand;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
@@ -234,10 +236,8 @@ struct NewSessionArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
-    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
-    /// `os` setting. Give it once per credential
-    #[arg(long = "grant", value_name = "NAME")]
-    grant: Vec<String>,
+    #[command(flatten)]
+    granted: GrantedKeys,
     /// Keep commands and edits from changing anything in the workspace, in the `os` setting.
     /// They can still write the session's temporary folder and the project's folder for pages
     #[arg(long)]
@@ -614,10 +614,8 @@ struct ResumeArgs {
     prompt: Option<String>,
     #[command(flatten)]
     who_answers: WhoAnswersLater,
-    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
-    /// `os` setting. Give it once per credential
-    #[arg(long = "grant", value_name = "NAME")]
-    grant: Vec<String>,
+    #[command(flatten)]
+    granted: GrantedKeys,
     /// Run the command the session waits on, once. CALL is the id its last line names
     #[arg(long, value_name = "CALL", conflicts_with = "refuse")]
     allow: Option<String>,
@@ -653,10 +651,8 @@ struct RunArgs {
     sandbox: Option<SandboxChoice>,
     #[command(flatten)]
     who_answers: WhoAnswersLater,
-    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
-    /// `os` setting. Give it once per credential
-    #[arg(long = "grant", value_name = "NAME")]
-    grant: Vec<String>,
+    #[command(flatten)]
+    granted: GrantedKeys,
     /// Keep commands and edits from changing anything in the workspace, in the `os` setting.
     /// They can still write the session's temporary folder
     #[arg(long)]

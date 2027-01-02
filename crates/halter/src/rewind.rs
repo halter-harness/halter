@@ -24,6 +24,7 @@ use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_unhidden;
+use crate::granted_keys::GrantedKeys;
 use crate::halter_home::sessions_dir;
 use crate::os_sandbox::{make_session_temp, remove_session_temp};
 use crate::own_runtime::wait_here;
@@ -97,7 +98,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
         manifest,
         lines,
         sessions_dir,
-        &[],
+        &GrantedKeys::default(),
         &Credentials::of_this_user(),
     )?;
     let workspace = Path::new(&manifest.workspace);
@@ -120,10 +121,12 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
 /// Does the rewind `to` and returns its receipt.
 fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
     let credentials = Credentials::of_this_user();
-    let prepared =
-        prepare_before_opening(sessions_dir, id, &[], |manifest, lines, dir, granted| {
-            prepare(manifest, lines, dir, granted, &credentials)
-        })?;
+    let prepared = prepare_before_opening(
+        sessions_dir,
+        id,
+        &GrantedKeys::default(),
+        |manifest, lines, dir, granted| prepare(manifest, lines, dir, granted, &credentials),
+    )?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
@@ -131,7 +134,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
             stopped.manifest(),
             stopped.lines(),
             sessions_dir,
-            &[],
+            &GrantedKeys::default(),
             &credentials,
         )?,
     };

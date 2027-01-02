@@ -21,6 +21,7 @@ mod host_question;
 mod job;
 mod job_tool;
 mod kept_work;
+mod key_server;
 #[cfg(target_os = "linux")]
 mod large_workspace;
 #[cfg(target_os = "linux")]
