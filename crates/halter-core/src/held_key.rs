@@ -106,15 +106,24 @@ impl HeldKey {
     /// place keeps the stand-in, so a server can't be made to store the key and give it back.
     pub fn fill_in(&self, headers: &mut [(String, Vec<u8>)]) -> bool {
         for (name, value) in headers {
-            if !self.header.is(name) {
-                continue;
-            }
-            if let Some(filled) = self.filled(value) {
+            if let Some(filled) = self.filled_in(name, value) {
                 *value = filled;
                 return true;
             }
         }
         false
+    }
+
+    /// Whether [`HeldKey::fill_in`] would put the key in one of `headers`.
+    pub(crate) fn would_fill_in(&self, headers: &[(String, Vec<u8>)]) -> bool {
+        headers
+            .iter()
+            .any(|(name, value)| self.filled_in(name, value).is_some())
+    }
+
+    /// The value of the header `name` with the key in it, or none where it may not stand.
+    fn filled_in(&self, name: &str, value: &[u8]) -> Option<Vec<u8>> {
+        self.header.is(name).then(|| self.filled(value)).flatten()
     }
 
     /// `value`, a login header's, with the key in it, or none where its stand-in doesn't stand in

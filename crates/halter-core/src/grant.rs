@@ -6,11 +6,31 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use crate::grant_use::GrantUse;
+use crate::key_reach::KeyRule;
 use crate::network_use::NetworkUse;
 use crate::raw_text;
 
 /// The shortest value the mask replaces. A shorter one would match ordinary text.
 pub const SHORTEST_MASKED: usize = 8;
+
+/// What a command holds that gets a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Given {
+    /// The credential itself.
+    Itself,
+    /// A stand-in, which Halter's proxy replaces on the way to the credential's servers only.
+    StandIn {
+        /// What the user's policy file says about the credential, if it names it.
+        rule: Option<KeyRule>,
+    },
+}
+
+/// On what terms a command gets a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Terms {
+    pub(crate) used: GrantUse,
+    pub(crate) given: Given,
+}
 
 /// One credential granted to a session.
 #[derive(Clone)]
@@ -19,6 +39,8 @@ pub struct Grant {
     pub name: String,
     /// Whether a call that lists it stops for a decision first.
     pub used: GrantUse,
+    /// What a command that gets it holds.
+    pub given: Given,
     value: OsString,
 }
 
@@ -37,6 +59,7 @@ impl fmt::Debug for Grant {
             .debug_struct("Grant")
             .field("name", &self.name)
             .field("used", &self.used)
+            .field("given", &self.given)
             .finish_non_exhaustive()
     }
 }
@@ -105,6 +128,7 @@ impl Grants {
             grants.push(Grant {
                 name: name.clone(),
                 used: uses.get(name).copied().unwrap_or(GrantUse::Ask),
+                given: Given::Itself,
                 value: value.clone(),
             });
         }
@@ -133,20 +157,37 @@ impl Grants {
         self.0.is_empty()
     }
 
-    /// The use setting of each granted name, for the gate.
-    pub(crate) fn uses(&self) -> BTreeMap<String, GrantUse> {
+    /// These grants for a session whose commands get a stand-in for each, with what `rules`, the
+    /// user's policy, says about them.
+    #[must_use]
+    pub(crate) fn with_stand_ins(mut self, rules: &BTreeMap<String, KeyRule>) -> Grants {
+        for grant in &mut self.0 {
+            grant.given = Given::StandIn {
+                rule: rules.get(&grant.name).cloned(),
+            };
+        }
+        self
+    }
+
+    /// The terms of each granted name, for the gate.
+    pub(crate) fn terms(&self) -> BTreeMap<String, Terms> {
+        let terms = |grant: &Grant| Terms {
+            used: grant.used,
+            given: grant.given.clone(),
+        };
         self.0
             .iter()
-            .map(|grant| (grant.name.clone(), grant.used))
+            .map(|grant| (grant.name.clone(), terms(grant)))
             .collect()
     }
 
-    /// The variables a call gets for the grants it lists. A name that was not granted gives
-    /// nothing; the gate refuses such a call before it runs.
+    /// The variables with a credential itself that a call gets for the grants it lists. One that is
+    /// replaced by a stand-in gives nothing here, and neither does a name that was not granted: the
+    /// gate refuses such a call before it runs.
     pub(crate) fn variables_for(&self, listed: &[String]) -> Vec<(OsString, OsString)> {
         self.0
             .iter()
-            .filter(|grant| listed.contains(&grant.name))
+            .filter(|grant| grant.given == Given::Itself && listed.contains(&grant.name))
             .map(|grant| (OsString::from(&grant.name), grant.value.clone()))
             .collect()
     }
@@ -576,7 +617,7 @@ mod tests {
     fn a_granted_name_takes_its_value_and_asks_by_default() {
         let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN", "CI_TOKEN"]).unwrap();
         assert_eq!(grants.names(), ["CI_TOKEN"]);
-        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Ask);
+        assert_eq!(grants.terms()["CI_TOKEN"].used, GrantUse::Ask);
         assert_eq!(
             grants.variables_for(&["CI_TOKEN".to_owned()]),
             [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))]
@@ -595,7 +636,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Free);
+        assert_eq!(grants.terms()["CI_TOKEN"].used, GrantUse::Free);
     }
 
     #[test]

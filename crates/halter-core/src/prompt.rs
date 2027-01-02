@@ -181,9 +181,9 @@ mod tests {
     use crate::call_gate::{
         CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
-        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
-        REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_OTHER_SERVER, REFUSED_SCRIPT_CHANGED,
+        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_SERVER_UNSEEN,
+        REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NO_SERVER, REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -874,6 +874,18 @@ mod tests {
             (
                 "Refusal of a credential not granted",
                 REFUSED_UNKNOWN_GRANT.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a credential with no server",
+                REFUSED_WITH_NO_SERVER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of another server for a credential",
+                REFUSED_OTHER_SERVER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a server that only the model named",
+                REFUSED_SERVER_UNSEEN.as_bytes().to_vec(),
             ),
             (
                 "Refusal after a stop",

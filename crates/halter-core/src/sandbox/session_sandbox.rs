@@ -23,6 +23,7 @@ use crate::grant_use::GrantUse;
 use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
+use crate::key_reach::KeyRule;
 use crate::manifest::{Credit, PromptFacts};
 use crate::page_store::PAGES_VARIABLE;
 use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerPlace, ServerWorkspace};
@@ -465,6 +466,15 @@ impl SessionSandbox {
             .held_back
             .retain(|name| !self.grants.names().contains(name));
         Ok(self)
+    }
+
+    /// This sandbox for a session whose commands get a stand-in for each granted credential. The
+    /// credential itself goes only to its servers, which `rules`, the user's policy, name before
+    /// Halter's own list and the model do.
+    #[must_use]
+    pub fn giving_stand_ins(mut self, rules: &BTreeMap<String, KeyRule>) -> SessionSandbox {
+        self.grants = self.grants.with_stand_ins(rules);
+        self
     }
 
     /// This sandbox for a session whose commands may start Chromium for a test. On macOS that opens
