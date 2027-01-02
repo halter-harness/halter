@@ -110,6 +110,7 @@ pub mod page_store;
 pub mod part_titles;
 pub mod parts;
 mod past_calls;
+pub mod pasted_text;
 pub mod peak_hours;
 pub mod person_at;
 pub mod picked_file;

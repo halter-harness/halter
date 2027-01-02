@@ -1349,6 +1349,7 @@ mod tests {
                 prompt: 1,
                 text: "also check leap years\u{1b}[2J".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             },
         };
         assert_eq!(

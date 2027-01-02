@@ -615,7 +615,11 @@ mod tests {
         let words = "compare @a.png with @notes.txt ".to_owned();
         assert_eq!(
             sent,
-            Some(Action::SendWithFiles(words, vec![picture("a.png")]))
+            Some(Action::SendWithFiles(
+                words,
+                vec![picture("a.png")],
+                Vec::new()
+            ))
         );
         assert_eq!(state.text(), "");
         assert_eq!(state.named_files(), Vec::<&NamedFile>::new());
@@ -641,7 +645,11 @@ mod tests {
         let words = "see @a.png".to_owned();
         assert_eq!(
             state.due(),
-            Some(Action::SendWithFiles(words, vec![picture("a.png")]))
+            Some(Action::SendWithFiles(
+                words,
+                vec![picture("a.png")],
+                Vec::new()
+            ))
         );
         assert_eq!(state.note, None);
         assert_eq!(state.due(), None);

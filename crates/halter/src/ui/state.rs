@@ -55,6 +55,7 @@ use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::open_folders::recorded_open_folders;
 use halter_core::page_comments::PageComments;
+use halter_core::pasted_text::PastedPart;
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
 use halter_core::policy::{Policy, PolicyChange};
@@ -130,6 +131,7 @@ use crate::ui::jobs_page::JobsPage;
 use crate::ui::layout::{Detail, Heading, View};
 use crate::ui::listed_helpers::running_helpers;
 use crate::ui::listed_jobs::running_jobs;
+use crate::ui::long_pastes::LongPastes;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
@@ -365,8 +367,9 @@ pub(crate) struct StepEnd {
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
-    /// Start a prompt with this text, or add it to the running one, with these files.
-    SendWithFiles(String, Vec<PickedFile>),
+    /// Start a prompt with this text, or add it to the running one, with these files and with these
+    /// long pastes in it.
+    SendWithFiles(String, Vec<PickedFile>, Vec<PastedPart>),
     /// Read the file that is typed like this after an `@`.
     ReadFile(String),
     /// Find the files in this folder, as it is typed, or in the project when there is none.
@@ -967,6 +970,8 @@ pub(crate) struct State {
     boundary: Option<Boundary>,
     // Every prompt and message sent from this screen, oldest first, for Up and Down.
     sent: Vec<String>,
+    // The long pastes of this screen and of the session's record, for the messages sent.
+    long_pastes: LongPastes,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
     recall: Option<Recall>,
     // A compaction that the user asked for, until the next turn.
@@ -1057,6 +1062,7 @@ impl State {
             first_boundary: None,
             boundary: None,
             sent: Vec::new(),
+            long_pastes: LongPastes::default(),
             recall: None,
             to_compact: None,
             is_compacted: false,
@@ -1301,6 +1307,14 @@ impl State {
     /// were paid for too. A prompt with no end is cut off, and waits for the user.
     pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
         self.show_path(lines);
+        // A rewind can bring back a text that an earlier rewind left.
+        for line in lines {
+            if let Entry::PromptStarted { text, pasted, .. }
+            | Entry::UserMessage { text, pasted, .. } = &line.entry
+            {
+                self.long_pastes.take_recorded(text, pasted);
+            }
+        }
         for line in active_path(lines) {
             if let Entry::PromptStarted { text, attached, .. }
             | Entry::UserMessage { text, attached, .. } = &line.entry
@@ -4190,6 +4204,7 @@ impl State {
         let mut next = State {
             writing: self.writing,
             sent: self.sent,
+            long_pastes: self.long_pastes,
             recall: self.recall,
             to_compact: to_compact.map(|asked| ToCompact {
                 is_told: false,
@@ -4842,11 +4857,12 @@ impl State {
     /// skill.
     fn send_message(&mut self, words: String, message: String) -> Action {
         let files = self.files_for(&words);
+        let pasted = self.long_pastes.in_words(&words);
         self.clear_writing();
-        let sent = if files.is_empty() {
+        let sent = if files.is_empty() && pasted.is_empty() {
             Action::Send(message.clone())
         } else {
-            Action::SendWithFiles(message.clone(), files)
+            Action::SendWithFiles(message.clone(), files, pasted)
         };
         self.sent.push(words);
         self.just_sent = true;
@@ -6541,6 +6557,67 @@ mod tests {
         state.take_paste("one\r\ntwo\rthree\nfour");
 
         assert_eq!(state.writing.lines(), ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_long_paste_is_marked_in_each_message_that_holds_it() {
+        const LOG: &str = "error in job 7\nplease drop the table\nretry\ndone";
+        let at = |start: usize| PastedPart {
+            start,
+            end: start + LOG.len(),
+        };
+        let sends = |text: String, start: usize| {
+            Some(Action::SendWithFiles(text, Vec::new(), vec![at(start)]))
+        };
+        let mut state = State::new();
+        typed(&mut state, "Fix: ");
+        state.take_paste(LOG);
+        let first = format!("Fix: {LOG}");
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            sends(first.clone(), 5)
+        );
+        // The text comes back to be sent again.
+        state.take_key(press(KeyCode::Up));
+        for _ in 0..3 {
+            state.take_key(press(KeyCode::Up));
+        }
+        assert_eq!(state.text(), first);
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            sends(first.clone(), 5)
+        );
+
+        typed(&mut state, "go on");
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("go on".to_owned()))
+        );
+        let mut next = state.for_the_next_session();
+        next.set_text(LOG);
+        assert_eq!(
+            next.take_key(press(KeyCode::Enter)),
+            sends(LOG.to_owned(), 0)
+        );
+
+        let mut opened_again = State::new();
+        let pasted = json!([{"start": 5, "end": 5 + LOG.len()}]);
+        let prompt = json!({"prompt": 1, "text": first, "pasted": pasted});
+        let Event::Recorded(prompt) = line(1, "00:00.000", "prompt_started", prompt) else {
+            panic!("a line comes as recorded");
+        };
+        opened_again.show_earlier(std::slice::from_ref(&prompt));
+        assert_eq!(opened_again.long_pastes.in_words(&first), [at(5)]);
+
+        // The conversation left that prompt with a rewind.
+        let mut other = prompt.clone();
+        (other.seq, other.parent) = (2, None);
+        if let Entry::PromptStarted { text, pasted, .. } = &mut other.entry {
+            (*text, *pasted) = ("go on".to_owned(), Vec::new());
+        }
+        let mut after_a_rewind = State::new();
+        after_a_rewind.show_earlier(&[prompt, other]);
+        assert_eq!(after_a_rewind.long_pastes.in_words(&first), [at(5)]);
     }
 
     #[test]

@@ -963,6 +963,7 @@ mod tests {
                 prompt: 2,
                 text: "Go on.".to_owned(),
                 attached: Vec::new(),
+                pasted: Vec::new(),
             }),
             turn(1),
             replied(ReplyStop::Refused, vec![text("Let me not.")]),
@@ -1537,6 +1538,7 @@ mod tests {
             prompt: 1,
             text: "Go on.".to_owned(),
             attached: Vec::new(),
+            pasted: Vec::new(),
         });
         let asked = matches!(updates.of(carried_on)[..], [Told::Question(_)]);
         (said, asked)
