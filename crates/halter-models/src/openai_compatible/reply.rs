@@ -50,7 +50,9 @@ struct ReplyBuilder {
     /// The server's `system_fingerprint`, which DeepSeek describes as the backend configuration
     /// the model runs with.
     backend: Option<String>,
-    content: String,
+    /// The text, as parts of a message. Mistral's servers send lists of them, in which the
+    /// reasoning is a part too.
+    content: Vec<Value>,
     /// DeepSeek's and Kimi's reasoning text. `None` when the server sent none at all.
     reasoning_content: Option<String>,
     /// The same, under the name OpenRouter and some local servers use.
@@ -118,11 +120,15 @@ impl ReplyBuilder {
             ));
         }
         let delta = &choice["delta"];
-        if let Some(text) = delta["content"].as_str()
-            && !text.is_empty()
-        {
-            self.content.push_str(text);
-            deltas.push(text);
+        if let Some(text) = delta["content"].as_str() {
+            self.add_text(text, deltas);
+        }
+        for part in delta["content"].as_array().into_iter().flatten() {
+            if part["type"] == "text" {
+                self.add_text(part["text"].as_str().unwrap_or_default(), deltas);
+            } else {
+                add_part(&mut self.content, part);
+            }
         }
         append_reasoning(&mut self.reasoning_content, &delta["reasoning_content"]);
         append_reasoning(&mut self.reasoning, &delta["reasoning"]);
@@ -136,6 +142,14 @@ impl ReplyBuilder {
             self.finish_reason = Some(reason.to_owned());
         }
         Ok(())
+    }
+
+    fn add_text(&mut self, text: &str, deltas: &DeltaSink) {
+        if text.is_empty() {
+            return;
+        }
+        add_part(&mut self.content, &json!({"type": "text", "text": text}));
+        deltas.push(text);
     }
 
     /// Adds one piece of a tool call. The first piece of a call carries its id and name, and
@@ -179,11 +193,13 @@ impl ReplyBuilder {
             .model
             .ok_or_else(|| bad_reply("the stream never named the model".to_owned()))?;
         let stop = stop_reason(self.finish_reason.as_deref(), !self.tool_calls.is_empty())?;
+        let text: String = (self.content.iter())
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect();
         let mut blocks = Vec::new();
-        if !self.content.is_empty() {
-            blocks.push(Block::Text {
-                text: self.content.clone(),
-            });
+        if !text.is_empty() {
+            blocks.push(Block::Text { text: text.clone() });
         }
         let calls: Vec<Block> = self.tool_calls.values().map(tool_call).collect();
         check_tool_calls(&calls)?;
@@ -204,7 +220,12 @@ impl ReplyBuilder {
             .collect();
         blocks.extend(calls);
 
-        let mut message = json!({"role": "assistant", "content": self.content});
+        let content = if self.content.iter().all(|part| part["type"] == "text") {
+            Value::String(text)
+        } else {
+            Value::Array(self.content.into_iter().map(finished_part).collect())
+        };
+        let mut message = json!({"role": "assistant", "content": content});
         if let Some(text) = self.reasoning_content {
             message["reasoning_content"] = Value::String(text);
         }
@@ -313,6 +334,59 @@ fn append_reasoning(text: &mut Option<String>, piece: &Value) {
     if let Some(piece) = piece.as_str() {
         text.get_or_insert_with(String::new).push_str(piece);
     }
+}
+
+/// Adds a piece of content to the parts of a reply. Text joins text, and reasoning joins the
+/// reasoning before it until that is closed. Anything else stays a part of its own.
+fn add_part(parts: &mut Vec<Value>, piece: &Value) {
+    let Some(last) = parts.last_mut().filter(|it| it["type"] == piece["type"]) else {
+        parts.push(piece.clone());
+        return;
+    };
+    match piece["type"].as_str() {
+        Some("text") => join_text(last, piece),
+        Some("thinking") if last["closed"] != true => join_thinking(last, piece),
+        _ => parts.push(piece.clone()),
+    }
+}
+
+/// Adds the text of `piece` to the text of `last`.
+fn join_text(last: &mut Value, piece: &Value) {
+    match (&mut last["text"], &piece["text"]) {
+        (Value::String(text), Value::String(more)) => text.push_str(more),
+        (_, Value::Null) => {}
+        (text, more) => *text = more.clone(),
+    }
+}
+
+/// Adds a piece of reasoning, whose text is a list of parts itself or plain text. A field such as
+/// a signature arrives on a later piece and is kept.
+fn join_thinking(last: &mut Value, piece: &Value) {
+    for (key, value) in piece.as_object().into_iter().flatten() {
+        match (&mut last[key], value) {
+            (Value::Array(thinking), Value::Array(more)) => {
+                for part in more {
+                    add_part(thinking, part);
+                }
+            }
+            (Value::String(thinking), Value::String(more)) if key == "thinking" => {
+                thinking.push_str(more);
+            }
+            (_, Value::Null) => {}
+            (field, value) => *field = value.clone(),
+        }
+    }
+}
+
+/// A part as it goes back to the server. Reasoning that is marked as open asks the server to go on
+/// with it, and a reply that has ended has nothing open.
+fn finished_part(mut part: Value) -> Value {
+    if part["closed"] == false
+        && let Some(fields) = part.as_object_mut()
+    {
+        fields.remove("closed");
+    }
+    part
 }
 
 /// Adds one of OpenRouter's reasoning details. A text or summary detail streams in pieces that
@@ -663,6 +737,133 @@ mod tests {
                 "reasoning_content": "Check the tests.",
                 "reasoning": "Then run them.",
             })
+        );
+    }
+
+    #[test]
+    fn reasoning_that_comes_as_parts_of_the_content_goes_back_as_one_part_before_the_text() {
+        let thinking = |text: &str, more: Value| {
+            let mut part =
+                json!({"type": "thinking", "thinking": [{"type": "text", "text": text}]});
+            for (key, value) in more.as_object().into_iter().flatten() {
+                part[key] = value.clone();
+            }
+            part
+        };
+        let (deltas, mut receiver) = DeltaSink::channel();
+        let mut reply = ReplyBuilder::default();
+        for chunk in [
+            piece(&json!({"role": "assistant", "content": ""})),
+            piece(&json!({"content": [thinking("Check ", json!({"closed": false}))]})),
+            piece(&json!({"content": [thinking("the tests.", json!({"closed": false}))]})),
+            piece(&json!({"content": [
+                thinking("", json!({"closed": true, "signature": "c2ln"})),
+                {"type": "text", "text": "All "},
+            ]})),
+            piece(&json!({"content": "pass."})),
+            end("stop"),
+        ] {
+            reply.apply(&chunk.to_string(), &deltas).unwrap();
+        }
+        let reply = reply.finish().unwrap();
+        assert_eq!(
+            reply.blocks,
+            vec![Block::Text {
+                text: "All pass.".to_owned()
+            }]
+        );
+        assert_eq!(receiver.try_recv().unwrap(), "All ");
+        assert_eq!(receiver.try_recv().unwrap(), "pass.");
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(
+            reply.provider_content.message,
+            json!({"role": "assistant", "content": [
+                thinking("Check the tests.", json!({"closed": true, "signature": "c2ln"})),
+                {"type": "text", "text": "All pass."},
+            ]})
+        );
+    }
+
+    #[test]
+    fn reasoning_left_open_before_a_tool_call_goes_back_without_the_mark() {
+        let thought = json!([{"type": "text", "text": "List the files."}]);
+        let open = json!({"type": "thinking", "thinking": thought, "closed": false});
+        let reply = finished(&[
+            piece(&json!({"content": [open]})),
+            call_piece(0, Some("call_a"), Some("list"), "{}"),
+            end("tool_calls"),
+        ])
+        .unwrap();
+        assert_eq!(reply.blocks.len(), 1, "the reasoning is no text");
+        assert_eq!(
+            reply.provider_content.message["content"],
+            json!([{"type": "thinking", "thinking": thought}])
+        );
+    }
+
+    #[test]
+    fn closed_reasoning_and_parts_of_other_kinds_stay_apart_in_order() {
+        let thinking = |text: &str| {
+            json!({"type": "thinking", "closed": true,
+                "thinking": [{"type": "text", "text": text}]})
+        };
+        let source = |id: u32| json!({"type": "reference", "reference_ids": [id]});
+        let parts = json!([thinking("One."), thinking("Two."), source(1), source(2)]);
+        let reply = finished(&[piece(&json!({"content": parts})), end("stop")]).unwrap();
+        assert_eq!(reply.provider_content.message["content"], parts);
+    }
+
+    #[test]
+    fn a_later_field_sent_as_null_keeps_what_came_before() {
+        let part = |signature: Value| json!({"content": [{"type": "thinking", "thinking": [], "signature": signature}]});
+        let chunks = [
+            piece(&part(json!("c2ln"))),
+            piece(&part(Value::Null)),
+            end("stop"),
+        ];
+        let message = finished(&chunks).unwrap().provider_content.message;
+        assert_eq!(message["content"][0]["signature"], "c2ln");
+    }
+
+    #[test]
+    fn reasoning_that_is_plain_text_in_its_part_joins_too() {
+        let part = |text: &str| json!({"content": [{"type": "thinking", "thinking": text}]});
+        let chunks = [
+            piece(&part("Check ")),
+            piece(&part("the tests.")),
+            end("stop"),
+        ];
+        let message = finished(&chunks).unwrap().provider_content.message;
+        assert_eq!(
+            message["content"],
+            json!([{"type": "thinking", "thinking": "Check the tests."}])
+        );
+    }
+
+    #[test]
+    fn a_part_whose_text_is_null_takes_nothing_from_its_neighbours() {
+        let part = |text: Value| json!({"type": "text", "text": text});
+        let thinking = |text: Value| json!({"type": "thinking", "thinking": [part(text)]});
+        let reply = finished(&[
+            piece(&json!({"content": [thinking(Value::Null), thinking(json!("Check."))]})),
+            piece(&json!({"content": [thinking(Value::Null), part(Value::Null)]})),
+            piece(&json!({"content": "All pass."})),
+            end("stop"),
+        ])
+        .unwrap();
+        assert_eq!(
+            reply.provider_content.message["content"],
+            json!([thinking(json!("Check.")), part(json!("All pass."))])
+        );
+    }
+
+    #[test]
+    fn text_that_comes_as_parts_goes_back_as_plain_text() {
+        let text = |text: &str| piece(&json!({"content": [{"type": "text", "text": text}]}));
+        let reply = finished(&[text("All "), text("pass."), end("stop")]).unwrap();
+        assert_eq!(
+            reply.provider_content.message,
+            json!({"role": "assistant", "content": "All pass."})
         );
     }
 

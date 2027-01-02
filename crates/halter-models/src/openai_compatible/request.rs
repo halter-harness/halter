@@ -25,6 +25,8 @@ pub(super) struct HostHabits {
     pub(super) pictures_in: PicturePlace,
     /// Whether it refuses an earlier reply without the field that holds the model's reasoning.
     pub(super) needs_reasoning: bool,
+    /// Whether it sends the token counts of a streamed reply unasked, and refuses to be asked.
+    pub(super) counts_unasked: bool,
     /// Whether it can say how much of the conversation it has read, as llama.cpp does. Another
     /// server may refuse to be asked.
     pub(super) reports_reading: bool,
@@ -37,9 +39,11 @@ pub(super) fn body(model: &str, request: &ModelRequest, host: HostHabits) -> Val
         "messages": messages(&request.system, &request.messages, host),
         "max_tokens": request.max_output_tokens,
         "stream": true,
-        // Without this a streamed reply carries no token counts at all.
-        "stream_options": {"include_usage": true},
     });
+    if !host.counts_unasked {
+        // Without this a streamed reply carries no token counts at all.
+        body["stream_options"] = json!({"include_usage": true});
+    }
     if !request.tools.is_empty() {
         body["tools"] = request.tools.iter().map(tool).collect();
     }
@@ -229,12 +233,14 @@ mod tests {
     const IN_RESULTS: HostHabits = HostHabits {
         pictures_in: PicturePlace::ToolResult,
         needs_reasoning: false,
+        counts_unasked: false,
         reports_reading: false,
     };
 
     const IN_USER_MESSAGES: HostHabits = HostHabits {
         pictures_in: PicturePlace::UserMessage,
         needs_reasoning: false,
+        counts_unasked: false,
         reports_reading: false,
     };
 
@@ -595,6 +601,16 @@ mod tests {
         let asked = request(Vec::new());
         assert_eq!(body("m", &asked, host)["return_progress"], json!(true));
         assert_eq!(body("m", &asked, IN_RESULTS).get("return_progress"), None);
+    }
+
+    #[test]
+    fn a_host_that_counts_unasked_is_not_asked_for_token_counts() {
+        let host = HostHabits {
+            counts_unasked: true,
+            ..IN_RESULTS
+        };
+        let asked = request(Vec::new());
+        assert_eq!(body("m", &asked, host).get("stream_options"), None);
     }
 
     #[test]
