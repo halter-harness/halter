@@ -15,18 +15,26 @@ from typing import Any
 import pytest
 
 FOLDER = Path(__file__).parents[2] / "experiments" / "2027-01-02-lists-of-tools-and-skills"
-sys.path.insert(0, str(FOLDER))
+OWN = {path.stem for path in FOLDER.glob("*.py")}
 
-import catalogue  # noqa: E402
-import counts  # noqa: E402
-import hosts  # noqa: E402
-import made_up_project  # noqa: E402
-import measure  # noqa: E402
-import sessions  # noqa: E402
-import skill_lists  # noqa: E402
-import skill_sessions  # noqa: E402
-import tool_sessions  # noqa: E402
-import word_search  # noqa: E402
+# Other experiments have a `measure.py` too, so these modules are forgotten again once loaded.
+with pytest.MonkeyPatch.context() as loading:
+    loading.syspath_prepend(FOLDER)
+    for name in OWN:
+        loading.delitem(sys.modules, name, raising=False)
+    import catalogue
+    import counts
+    import hosts
+    import made_up_project
+    import measure
+    import sessions
+    import skill_lists
+    import skill_sessions
+    import tool_sessions
+    import word_search
+
+    for name in OWN:
+        sys.modules.pop(name, None)
 
 KEY = "made-up-key-1"
 SATURDAY = datetime(2027, 1, 2, 12, tzinfo=UTC)
