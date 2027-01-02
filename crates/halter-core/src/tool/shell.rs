@@ -38,7 +38,7 @@ use crate::key_filler::GivenKeys;
 use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
 use crate::network_use::{KeyRequests, NetworkUse};
-use crate::proxy::keys_in_use::{KeysEnded, TurnedDown};
+use crate::proxy::keys_in_use::{KeysEnded, TurnedDown, without_query};
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
@@ -319,6 +319,16 @@ impl fmt::Debug for Shell {
 /// How much of a path that a command asked for is kept.
 const PATH_CHARACTERS: usize = 200;
 
+/// Hides in `seen` what the record must not hold: the values that `mask` knows, and what follows the
+/// `?` of a path.
+fn make_recordable(seen: &mut NetworkUse, mask: &Mask) {
+    // Values are hidden first. The rest of one that is cut would not be found, and one can hold a `?`.
+    mask.network(seen);
+    for path in seen.with_keys.iter_mut().flat_map(|asked| &mut asked.paths) {
+        *path = without_query(path).chars().take(PATH_CHARACTERS).collect();
+    }
+}
+
 /// The line for a server to which no key went because a program did not accept Halter's certificate.
 /// `{server}` and `{keys}` are filled in.
 pub(crate) const TURNED_DOWN_LINE: &str = "[A program in this command did not accept Halter's \
@@ -548,20 +558,15 @@ impl Shell {
     }
 
     /// The hosts this shell's proxy let through and turned away for the command that just
-    /// ran, which made the requests `with_keys` to its keys' servers, all masked like its output. None
-    /// when there is no proxy or it saw no request.
-    fn take_network_use(&self, with_keys: Vec<KeyRequests>) -> Option<NetworkUse> {
+    /// ran, which made the requests `with_keys` to its keys' servers, all masked by `mask` like its
+    /// output. None when there is no proxy or it saw no request.
+    fn take_network_use(&self, with_keys: Vec<KeyRequests>, mask: &Mask) -> Option<NetworkUse> {
         let mut seen = self.proxy.as_ref()?.take_network_use();
         seen.with_keys = with_keys;
         if seen == NetworkUse::default() {
             return None;
         }
-        // A command can put a granted value in a host name or a path. It is hidden first, since the
-        // rest of one that is cut would not be found.
-        self.mask.network(&mut seen);
-        for path in seen.with_keys.iter_mut().flat_map(|asked| &mut asked.paths) {
-            *path = path.chars().take(PATH_CHARACTERS).collect();
-        }
+        make_recordable(&mut seen, mask);
         Some(seen)
     }
 
@@ -714,6 +719,7 @@ impl Shell {
         let ends = KeptEnds::keeping(self.kept_bytes);
         let saver = self.outputs.saver(seq);
         let saver = saver.shown_whole_up_to(2 * self.kept_bytes);
+        let in_network = self.given_next.hidden_by(&self.mask);
         let mut output = CommandOutput {
             cap: OutputCap::new(saver, self.given_next.hidden_by(&self.mask), ends),
             live,
@@ -760,7 +766,7 @@ impl Shell {
         let capped = cap.finish();
         live.finish();
         let output_file = path_in_session(&capped.saved);
-        let network = self.take_network_use(keys_ended.requests);
+        let network = self.take_network_use(keys_ended.requests, &in_network);
         let mut output = model_text(&ending, duration, &capped.text);
         if let Some(network) = &network
             && !network.refused.is_empty()
@@ -952,7 +958,7 @@ impl Shell {
         JobRun {
             ending,
             ran,
-            network: self.take_network_use(Vec::new()),
+            network: self.take_network_use(Vec::new(), &self.mask),
         }
     }
 
@@ -2481,5 +2487,33 @@ mod tests {
             stopped.expect("the group should be stopped").signal(),
             Some(Signal::SIGTERM as i32)
         );
+    }
+
+    #[test]
+    fn what_a_command_asked_of_a_server_is_recorded_with_no_part_of_a_granted_value() {
+        let names = ["DOOR_CODE".to_owned(), "ACCOUNT".to_owned()];
+        let current = [
+            ("DOOR_CODE", "made-up?code-0123"),
+            ("ACCOUNT", "made-up-tenant-42"),
+        ];
+        let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let mut seen = NetworkUse {
+            with_keys: vec![KeyRequests {
+                server: "made-up-tenant-42.shop.example".to_owned(),
+                method: "GET".to_owned(),
+                requests: 2,
+                statuses: vec![200],
+                paths: vec![
+                    "/login/made-up?code-0123?next=home".to_owned(),
+                    format!("/{}", "a".repeat(PATH_CHARACTERS)),
+                ],
+            }],
+            ..NetworkUse::default()
+        };
+        make_recordable(&mut seen, &crate::grant::mask_for(&names, &current));
+        let asked = &seen.with_keys[0];
+        assert_eq!(asked.server, "[ACCOUNT].shop.example");
+        assert_eq!(asked.paths[0], "/login/[DOOR_CODE]");
+        assert_eq!(asked.paths[1].len(), PATH_CHARACTERS);
     }
 }

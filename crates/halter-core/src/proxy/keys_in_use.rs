@@ -55,8 +55,8 @@ pub struct TurnedDown {
 pub struct KeysEnded {
     /// The servers whose certificate a program of the command turned down, each once.
     pub turned_down: Vec<TurnedDown>,
-    /// The requests that went to the keys' servers. Their paths are as the command wrote them, up to
-    /// the `?`, so a secret can stand in them.
+    /// The requests that went to the keys' servers. Their paths are as the command wrote them, with
+    /// what follows a `?`, so a secret can stand in them.
     pub requests: Vec<KeyRequests>,
 }
 
@@ -68,7 +68,8 @@ const LAST_HANDSHAKES: Duration = Duration::from_millis(500);
 struct CommandKeys {
     keys: Vec<KeyInUse>,
     pushes: Pushes,
-    seen: Arc<Mutex<KeysEnded>>,
+    /// What the proxy saw so far. None once it has been told, and then no request goes out any more.
+    seen: Arc<Mutex<Option<KeysEnded>>>,
     running: watch::Sender<()>,
     handshakes: Handshakes,
 }
@@ -90,7 +91,7 @@ pub(crate) struct Handshake(
 /// A command whose keys are filled in no more.
 #[derive(Debug)]
 pub struct EndedCommand {
-    seen: Arc<Mutex<KeysEnded>>,
+    seen: Arc<Mutex<Option<KeysEnded>>>,
     handshakes: mpsc::Receiver<()>,
 }
 
@@ -105,7 +106,8 @@ impl EndedCommand {
             _ = self.handshakes.recv() => {}
             () = clock.sleep(LAST_HANDSHAKES) => {}
         }
-        mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.take().unwrap_or_default()
     }
 }
 
@@ -115,9 +117,14 @@ const USUAL_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE
 /// How many paths are kept for one server and method.
 const PATHS_KEPT: usize = 20;
 
+/// `target` up to its `?`.
+pub(crate) fn without_query(target: &str) -> &str {
+    target.split_once('?').map_or(target, |(path, _)| path)
+}
+
 /// A request that was noted when it went to its server.
 pub(crate) struct NotedRequest {
-    seen: Arc<Mutex<KeysEnded>>,
+    seen: Arc<Mutex<Option<KeysEnded>>>,
     index: usize,
 }
 
@@ -125,8 +132,10 @@ impl NotedRequest {
     /// Notes the status code that the server answered with.
     pub(crate) fn answered(self, status: u16) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        // The list is empty when the command ended in between.
-        if let Some(noted) = seen.requests.get_mut(self.index)
+        // The list is gone when the command ended in between.
+        if let Some(noted) = seen
+            .as_mut()
+            .and_then(|seen| seen.requests.get_mut(self.index))
             && !noted.statuses.contains(&status)
         {
             noted.statuses.push(status);
@@ -142,7 +151,7 @@ pub(crate) struct KeysForServer {
     pub(crate) named_by_user: bool,
     /// Gone once the connection has agreed on its encryption.
     pub(crate) handshake: Option<Handshake>,
-    seen: Arc<Mutex<KeysEnded>>,
+    seen: Arc<Mutex<Option<KeysEnded>>>,
     running: watch::Receiver<()>,
 }
 
@@ -155,7 +164,7 @@ impl KeysInUse {
         self.replace(Some(CommandKeys {
             keys,
             pushes,
-            seen: Arc::default(),
+            seen: Arc::new(Mutex::new(Some(KeysEnded::default()))),
             running,
             handshakes: {
                 let (each_holds, all_let_go) = mpsc::channel(1);
@@ -209,6 +218,9 @@ impl KeysForServer {
     /// Notes that a program of the command did not accept Halter's certificate for `server`.
     pub(crate) fn note_turned_down(&self, server: &str) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(seen) = seen.as_mut() else {
+            return;
+        };
         let noted = &mut seen.turned_down;
         if noted.iter().all(|turned_down| turned_down.server != server) {
             let names = self.keys.iter().map(|key| key.name().to_owned());
@@ -220,14 +232,20 @@ impl KeysForServer {
     }
 
     /// Notes that a request with `method` for `target`, a path with its query, goes to `server` now.
-    /// Its answer is noted with what this returns.
-    pub(crate) fn note_request(&self, server: &str, method: &str, target: &str) -> NotedRequest {
+    /// Its answer is noted with what this returns. None when it is too late to note it, and then the
+    /// request must not go out.
+    pub(crate) fn note_request(
+        &self,
+        server: &str,
+        method: &str,
+        target: &str,
+    ) -> Option<NotedRequest> {
         let method = USUAL_METHODS
             .iter()
             .find(|usual| **usual == method)
             .unwrap_or(&"other");
-        let path = target.split('?').next().unwrap_or(target);
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = seen.as_mut()?;
         let found = seen
             .requests
             .iter()
@@ -244,18 +262,59 @@ impl KeysForServer {
         });
         let noted = &mut seen.requests[index];
         noted.requests = noted.requests.saturating_add(1);
-        if noted.paths.len() < PATHS_KEPT && noted.paths.iter().all(|known| known != path) {
-            noted.paths.push(path.to_owned());
+        let path = without_query(target);
+        if noted.paths.len() < PATHS_KEPT
+            && noted.paths.iter().all(|known| without_query(known) != path)
+        {
+            noted.paths.push(target.to_owned());
         }
-        NotedRequest {
+        Some(NotedRequest {
             seen: Arc::clone(&self.seen),
             index,
-        }
+        })
     }
 
     /// Waits until the command that the keys were given to has ended.
     pub(crate) async fn command_ended(&self) {
         // Nothing is ever sent. The wait ends when the sender is dropped with the command's keys.
         while self.running.clone().changed().await.is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+    use crate::held_key::LoginHeader;
+    use crate::request_target::connect_target;
+
+    #[tokio::test]
+    async fn a_request_that_the_record_would_miss_must_not_go_out() {
+        let sevens = |wanted: &mut [u8]| {
+            wanted.fill(7);
+            Ok(())
+        };
+        let made_up = "sHop-k3Y-aB4cD5eF6gH7iJ8k";
+        let key = HeldKey::new("SHOP_KEY", made_up, LoginHeader::AnyUsual, sevens);
+        let in_use = KeysInUse::default();
+        in_use.start_command(
+            vec![KeyInUse {
+                key: key.expect("the key can have a stand-in"),
+                servers: vec![KeyServer::read("api.shop.example").expect("the server is valid")],
+                named_by: NamedBy::Policy,
+            }],
+            Pushes::Refused,
+        );
+        let target = connect_target("api.shop.example:443").expect("the target is valid");
+        let mut keys = in_use.for_server(&target).expect("it is the key's server");
+        keys.handshake = None;
+        let ended = in_use.end_command().expect("the command was running");
+
+        let in_time = keys.note_request("api.shop.example", "GET", "/orders");
+        assert!(in_time.is_some());
+        let clock = ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
+        assert_eq!(ended.seen(&clock).await.requests.len(), 1);
+        let too_late = keys.note_request("api.shop.example", "DELETE", "/orders/7");
+        assert!(too_late.is_none());
     }
 }

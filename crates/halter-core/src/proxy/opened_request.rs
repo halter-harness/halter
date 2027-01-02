@@ -170,7 +170,8 @@ impl OpenedRequest {
     /// the stand-in in its place. An answer that can't be checked for the keys, such as a compressed
     /// one, is not passed on, and the client gets the reason.
     ///
-    /// `answered` is told the answer's status code as soon as it is known.
+    /// `answered` is told the answer's status code as soon as it is known, also when the answer is not
+    /// passed on.
     ///
     /// The server is asked to close after its answer, so a connection carries one request. The
     /// client may get the answer before it has sent the whole body, and the server still gets the
@@ -208,9 +209,8 @@ impl OpenedRequest {
             Err(io::ErrorKind::ConnectionAborted.into())
         });
         let answering = async {
-            match AnswerHead::read(&mut from_server, &method).await {
+            match AnswerHead::read(&mut from_server, &method, answered).await {
                 Ok(head) => {
-                    answered(head.status());
                     head.pass_on(&mut from_server, &mut to_client, &cleaner)
                         .await?;
                     to_client.shutdown().await

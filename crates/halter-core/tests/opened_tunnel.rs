@@ -904,7 +904,10 @@ async fn the_requests_of_a_command_are_counted_by_method_with_a_few_of_their_pat
             method: method.to_owned(),
             requests,
             statuses: vec![200],
-            paths: paths.to_vec(),
+            paths: paths
+                .iter()
+                .map(|path| format!("{path}?since=made-up"))
+                .collect(),
         };
         let rare = ["/a".to_owned(), "/b".to_owned()];
         let ended = proxy.keys.end_command().expect("the command was running");

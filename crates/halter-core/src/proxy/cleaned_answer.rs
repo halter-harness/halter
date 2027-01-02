@@ -94,19 +94,27 @@ impl AnswerHead {
     /// Reads the first lines of the answer to a request made with `method`. An answer that only
     /// says that another one follows is left out.
     ///
-    /// Waits as long as the server says nothing.
+    /// Waits as long as the server says nothing. `answered` is told the answer's status code, also
+    /// when the answer can't be passed on.
     pub(crate) async fn read(
         server: &mut (impl AsyncRead + Unpin),
         method: &str,
+        answered: impl FnOnce(u16),
     ) -> Result<AnswerHead, AnswerRefusal> {
         let mut read = Vec::new();
         loop {
             if let Some((head, length)) = parse(&read)? {
                 read.drain(..length);
                 match head.status {
-                    101 => return Err(AnswerRefusal::OtherProtocol),
+                    101 => {
+                        answered(101);
+                        return Err(AnswerRefusal::OtherProtocol);
+                    }
                     100..=199 => continue,
-                    _ => return head.checked(method, read),
+                    status => {
+                        answered(status);
+                        return head.checked(method, read);
+                    }
                 }
             }
             if read.len() > MOST_HEAD_BYTES {
@@ -118,11 +126,6 @@ impl AnswerHead {
                 Ok(count) => read.extend_from_slice(&piece[..count]),
             }
         }
-    }
-
-    /// The status code.
-    pub(crate) fn status(&self) -> u16 {
-        self.status
     }
 
     /// Writes the answer to `client`, its body read from `server`, with the stand-ins that `cleaner`

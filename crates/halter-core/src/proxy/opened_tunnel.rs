@@ -151,7 +151,9 @@ impl TunnelOpener {
             }
         };
         let (method, path) = request.method_and_target();
-        let noted = keys.note_request(&logged_host(target), method, path);
+        let Some(noted) = keys.note_request(&logged_host(target), method, path) else {
+            return Ok(());
+        };
         request
             .pass_on(client, server, &keys.keys, |status| noted.answered(status))
             .await

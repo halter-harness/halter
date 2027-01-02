@@ -554,6 +554,7 @@ impl Mask {
             refused.host = self.host(&refused.host);
         }
         for asked in &mut network.with_keys {
+            asked.server = self.host(&asked.server);
             for path in &mut asked.paths {
                 *path = self.text(path);
             }

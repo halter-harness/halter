@@ -242,6 +242,7 @@ async fn the_record_says_what_a_command_asked_of_its_keys_server_and_holds_no_se
             log_in(&server, "/orders"),
             // The key itself stands in an address only when a program had it from somewhere else.
             log_in(&server, &format!("/{TOKEN}/{long}")),
+            log_in(&server, "/bot$SHOP_KEY"),
             format!("{} --data paid", log_in(&server, "/orders")),
         ]
         .join("; ");
@@ -267,7 +268,7 @@ async fn the_record_says_what_a_command_asked_of_its_keys_server_and_holds_no_se
         assert_eq!(
             network.expect("the proxy saw requests").with_keys,
             [
-                asked_with("GET", 3, &["/orders", &cut]),
+                asked_with("GET", 4, &["/orders", &cut, "/bot[SHOP_KEY]"]),
                 asked_with("POST", 1, &["/orders"])
             ]
         );
