@@ -131,7 +131,7 @@ class Relay(BaseHTTPRequestHandler):
 
     def play(self, arm: str, body: dict) -> None:
         """Answers with the next step of the arm's script: a list of [tool name ending, arguments], then DONE."""
-        steps = json.loads(open(self.options.script).read()).get(arm, [])
+        steps = json.loads(open(self.options.script).read()).get(arm.partition(".")[0], [])
         done = sum(1 for m in body.get("messages", []) for c in (m["content"] if isinstance(m["content"], list) else [])
                    if c.get("type") == "tool_result")
         names = [t["name"] for t in body.get("tools") or []]

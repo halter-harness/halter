@@ -11,6 +11,7 @@ import concurrent.futures
 import functools
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ QUIET = {"DO_NOT_TRACK": "1", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false", "CUA_D
 ACTIONS = frozenset({"list_apps", "list_windows", "get_window_state", "launch_app", "bring_to_front", "invoke_menu",
                      "click", "hover", "drag", "type_text", "press_key", "set_value", "scroll", "clipboard_read",
                      "clipboard_write", "get_desktop_state"})
+#: A name a shell would read as more than an app's: this tool starts apps and never runs commands.
+COMMAND = re.compile(r"[;|&$`<>]|^[/.~]")
 CALL_SECONDS = 60
 MOST_TEXT = 16_000
 MOST_PICTURES = 3
@@ -194,6 +197,8 @@ class _Program:
             return "{}"
         if tool not in ACTIONS:
             return json.dumps({"error": "there is no such action"})
+        if tool == "launch_app" and COMMAND.search(args.get("name") or ""):
+            return json.dumps({"error": "open() takes the name of an app, not a command or a path"})
         keep = args.pop("__keep_picture", False)
         asked = asyncio.run_coroutine_threadsafe(self._server.ask("call_tool", tool, args), self._loop)
         try:
