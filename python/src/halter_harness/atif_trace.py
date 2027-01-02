@@ -556,14 +556,14 @@ def _thinking_in(content: Any) -> str:
     """The text of the `thinking` parts of a message's content, empty when it has none."""
     if not isinstance(content, list):
         return ""
-    thinking = [
-        text["text"]
-        for part in content
-        if isinstance(part, dict) and part.get("type") == "thinking"
-        for text in part["thinking"]
-        if isinstance(text, dict) and text.get("type") == "text"
-    ]
-    return "\n\n".join(thinking)
+    texts = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "thinking":
+            continue
+        thinking = part.get("thinking")
+        pieces = thinking if isinstance(thinking, list) else [{"text": thinking}]
+        texts.extend(piece.get("text") for piece in pieces if isinstance(piece, dict))
+    return "\n\n".join(text for text in texts if isinstance(text, str) and text)
 
 
 def _responses_reasoning(items: Any) -> list[str]:

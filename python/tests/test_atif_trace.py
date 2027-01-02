@@ -491,6 +491,17 @@ def test_a_model_error_ending_keeps_its_failure():
             },
             "Look first.\n\nThen check.",
         ),
+        (
+            {
+                "content": [
+                    "Not a part.",
+                    {"type": "thinking", "signature": "c2ln"},
+                    {"type": "thinking", "thinking": ["Not a part.", {"type": "text", "text": ""}]},
+                    {"type": "thinking", "thinking": "Look first."},
+                ]
+            },
+            "Look first.",
+        ),
     ],
 )
 def test_openai_compatible_reasoning_is_read_under_each_name(

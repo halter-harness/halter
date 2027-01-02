@@ -124,9 +124,10 @@ impl ReplyBuilder {
             self.add_text(text, deltas);
         }
         for part in delta["content"].as_array().into_iter().flatten() {
-            match (part["type"].as_str(), part["text"].as_str()) {
-                (Some("text"), Some(text)) => self.add_text(text, deltas),
-                _ => add_part(&mut self.content, part),
+            if part["type"] == "text" {
+                self.add_text(part["text"].as_str().unwrap_or_default(), deltas);
+            } else {
+                add_part(&mut self.content, part);
             }
         }
         append_reasoning(&mut self.reasoning_content, &delta["reasoning_content"]);
@@ -351,13 +352,15 @@ fn add_part(parts: &mut Vec<Value>, piece: &Value) {
 
 /// Adds the text of `piece` to the text of `last`.
 fn join_text(last: &mut Value, piece: &Value) {
-    if let (Value::String(text), Some(more)) = (&mut last["text"], piece["text"].as_str()) {
-        text.push_str(more);
+    match (&mut last["text"], &piece["text"]) {
+        (Value::String(text), Value::String(more)) => text.push_str(more),
+        (_, Value::Null) => {}
+        (text, more) => *text = more.clone(),
     }
 }
 
-/// Adds a piece of reasoning, which holds a list of parts itself. A field such as a signature
-/// arrives on a later piece and is kept.
+/// Adds a piece of reasoning, whose text is a list of parts itself or plain text. A field such as
+/// a signature arrives on a later piece and is kept.
 fn join_thinking(last: &mut Value, piece: &Value) {
     for (key, value) in piece.as_object().into_iter().flatten() {
         match (&mut last[key], value) {
@@ -365,6 +368,9 @@ fn join_thinking(last: &mut Value, piece: &Value) {
                 for part in more {
                     add_part(thinking, part);
                 }
+            }
+            (Value::String(thinking), Value::String(more)) if key == "thinking" => {
+                thinking.push_str(more);
             }
             (_, Value::Null) => {}
             (field, value) => *field = value.clone(),
@@ -817,6 +823,38 @@ mod tests {
         ];
         let message = finished(&chunks).unwrap().provider_content.message;
         assert_eq!(message["content"][0]["signature"], "c2ln");
+    }
+
+    #[test]
+    fn reasoning_that_is_plain_text_in_its_part_joins_too() {
+        let part = |text: &str| json!({"content": [{"type": "thinking", "thinking": text}]});
+        let chunks = [
+            piece(&part("Check ")),
+            piece(&part("the tests.")),
+            end("stop"),
+        ];
+        let message = finished(&chunks).unwrap().provider_content.message;
+        assert_eq!(
+            message["content"],
+            json!([{"type": "thinking", "thinking": "Check the tests."}])
+        );
+    }
+
+    #[test]
+    fn a_part_whose_text_is_null_takes_nothing_from_its_neighbours() {
+        let part = |text: Value| json!({"type": "text", "text": text});
+        let thinking = |text: Value| json!({"type": "thinking", "thinking": [part(text)]});
+        let reply = finished(&[
+            piece(&json!({"content": [thinking(Value::Null), thinking(json!("Check."))]})),
+            piece(&json!({"content": [thinking(Value::Null), part(Value::Null)]})),
+            piece(&json!({"content": "All pass."})),
+            end("stop"),
+        ])
+        .unwrap();
+        assert_eq!(
+            reply.provider_content.message["content"],
+            json!([thinking(json!("Check.")), part(json!("All pass."))])
+        );
     }
 
     #[test]
