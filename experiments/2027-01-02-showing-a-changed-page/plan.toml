@@ -1,0 +1,76 @@
+schema_version = 2
+kind = "measurement"
+title = "A reminder to show a changed page again"
+hypothesis = """
+The user of Halter sees a document or a small app as a page in the browser. Each page is a kept copy, so
+when the model changes its file, the user sees the change only once the model calls the tool `show`
+again. The tool's description asks for that, and in the measurement of pages in everyday work a cheap
+model once changed a page and ended there.
+
+The change that this measures is a message from Halter. When a prompt is about to end and the file of a
+page that the user has seen, or a file that the page shows, changed in it and the page wasn't shown
+again, the model hears of it once. The message says that it may leave a page that changed only as part
+of other work. This asks whether the model then shows the page, and whether it leaves pages alone that
+nobody wants to see again.
+
+Three jobs change a page of the day before: a section more in an HTML report, a number in a plan, and a
+day more in the CSV file of a chart. Three other prompts change a README or a list of changes that the
+user once saw as a page: a typo, a new name for a function, and a line on a new test. Each runs four
+times, each time in a new session, so there are twelve tries of each kind. The pages of the day before
+are put in Halter's folder by the program. All files and numbers are made up.
+
+Each try is compared with itself: up to the message it is a try without the reminder.
+
+It passes when all of these hold:
+
+  - In the twelve tries that change a page, the message came at least three times.
+  - After it the page was shown each time, but for one at most.
+  - At most one of the twelve other tries showed a page.
+
+When the message came less than three times, the model shows a changed page by itself, and the reminder
+isn't added. When a page was changed and neither shown nor named in a message, the reminder has a fault
+and the run doesn't count. When a page was shown in more of the other tries, a new wording is tried in a measurement
+of its own. A try that ended at a cap or with an error counts as one whose page was not shown after the
+message, and among the other tries as one that showed a page.
+"""
+stop_rule = """
+The program starts no session that could bring the cost past $1. It gives a prompt 10 minutes and counts
+one that takes longer as failed. A prompt that failed because DeepSeek could not be reached is asked once
+more, and the notes say so.
+"""
+cost_cap_usd = 1.0
+
+[[counts]]
+count = "Tries that change a page in which the message came, and those of them in which the page was shown after it"
+over = ["jobs", "files", "program", "model"]
+answers = "Whether the reminder brings the change before the user"
+
+[[counts]]
+count = "Other tries in which a page was shown"
+over = ["jobs", "files", "program", "model"]
+answers = "Whether the reminder opens pages that nobody wants"
+
+[[counts]]
+count = "The cost of the replies after the message"
+over = ["jobs", "files", "program", "model"]
+answers = "What the reminder costs a prompt"
+
+[[inputs]]
+name = "jobs"
+source = "jobs.toml in this folder: the six prompts, their files and the pages that the user saw before"
+pin = "sha256 13c1feeb0d1484bb4af387e9e990be344cd1f2652693ebb0ad8e3383c77419b1"
+
+[[inputs]]
+name = "files"
+source = "files/ and pages/ in this folder: a sale with its report, a week of takings with its chart, a spec with its plan and a small Python program"
+pin = "sha256 ad7f182f373be3fd8f4b48500d9533d5d92ed68451b77b39a5877f31c71d149a, over the lines that `find files pages -type f | sort | xargs sha256sum` prints in this folder"
+
+[[inputs]]
+name = "program"
+source = "measure.py in this folder, with the one of 2027-01-01-pages-in-everyday-work that it runs sessions with, and Halter built with the reminder, on the owner's Mac"
+pin = "The commits that notes.md names"
+
+[[inputs]]
+name = "model"
+source = "deepseek-flash.toml in 2027-01-01-pages-in-everyday-work: DeepSeek V4.1 Flash on DeepSeek's own API, asked outside its peak hours"
+pin = "sha256 52187d053d957504e20f67d27131bb1d3d89f844c6de0608d54fad040f844d40, and the records name the backend that answered"
