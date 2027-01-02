@@ -35,6 +35,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             told.text.push_str(FILE_CHANGED_LINE);
         }
         SavedAnswer {
+            exit_code: None,
             status: if told.is_shown {
                 ToolStatus::Completed
             } else {

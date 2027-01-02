@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use halter_core::added_tool::AddedTool;
 use halter_core::brew::{BREW_INSTALL, Brew, Homebrew, USUAL_PLACE};
 use halter_core::clock::SystemClock;
-use halter_core::policy::USER_POLICY_FILE;
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
-use crate::halter_home::{halter_home, home_folder};
+use crate::halter_home::home_folder;
+use crate::thin_wall_setup::BehindTheWall;
 use crate::yes_to_own_step::YesToOwnStep;
 
 /// The tool for a new session whose commands run in `sandbox`, or none when Halter adds no
@@ -64,17 +64,11 @@ fn on_this_machine(
             open.display()
         )));
     }
-    let Ok(halter_home) = halter_home() else {
+    let Some(mut behind) = BehindTheWall::of(sandbox, sessions_dir) else {
         return Ok(None);
     };
-    // It may be a link to a file elsewhere.
-    let policy = halter_home.join(USER_POLICY_FILE);
-    let kept = sandbox.relied_on().iter().cloned().chain([policy]);
-    let kept: Vec<PathBuf> = kept
-        .filter(|file| file.exists() && !homebrew.installed(file))
-        .collect();
-    let closed = [halter_home, sessions_dir.to_owned()];
-    let brew = kept_from(homebrew, &closed, &kept).map_err(|why| left_alone(&why))?;
+    behind.kept.retain(|file| !homebrew.installed(file));
+    let brew = kept_from(homebrew, &behind).map_err(|why| left_alone(&why))?;
     Ok(Some(brew.tool()))
 }
 
@@ -83,35 +77,20 @@ fn left_alone(why: &str) -> String {
     format!("Halter installs nothing with Homebrew in this session: {why}.")
 }
 
-/// `homebrew` behind a wall round the folders `closed`, which also keeps the files `kept`.
+/// `homebrew` behind the wall round `kept`.
 #[cfg(target_os = "linux")]
-fn kept_from(
-    homebrew: Homebrew,
-    closed: &[PathBuf],
-    kept: &[PathBuf],
-) -> Result<Brew<SystemClock>, String> {
-    use crate::os_sandbox::installed_bubblewrap;
-    use halter_core::sandbox::thin_wall::ThinWall;
-
-    let no_wall = |error: &dyn std::fmt::Display| {
+fn kept_from(homebrew: Homebrew, kept: &BehindTheWall) -> Result<Brew<SystemClock>, String> {
+    let wall = kept.wall().map_err(|error| {
         format!("it can't be kept from the files that Halter goes by, since {error}")
-    };
-    let bubblewrap = installed_bubblewrap().map_err(|error| no_wall(&error))?;
-    let wall = ThinWall::of_bubblewrap(&bubblewrap, closed, kept);
-    let wall = wall.map_err(|error| no_wall(&error))?;
+    })?;
     let variables: Vec<_> = std::env::vars_os().collect();
     Ok(Brew::new(homebrew, Some(wall), &variables, SystemClock))
 }
 
-/// `homebrew` as it is, when its own sandbox keeps the folders `closed` and the files `kept` from
-/// being changed.
+/// `homebrew` as it is, when its own sandbox keeps what is `kept` from being changed.
 #[cfg(not(target_os = "linux"))]
-fn kept_from(
-    homebrew: Homebrew,
-    closed: &[PathBuf],
-    kept: &[PathBuf],
-) -> Result<Brew<SystemClock>, String> {
-    let mut places = closed.iter().chain(kept);
+fn kept_from(homebrew: Homebrew, kept: &BehindTheWall) -> Result<Brew<SystemClock>, String> {
+    let mut places = kept.closed.iter().chain(&kept.kept);
     if let Some(place) = places.find(|place| homebrew.may_let_packages_change(place)) {
         return Err(format!(
             "a package could change {}, which Halter goes by",

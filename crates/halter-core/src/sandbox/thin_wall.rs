@@ -15,6 +15,7 @@ use std::process::Command;
 
 use crate::program_outside::Starts;
 use crate::sandbox::changeable_link::{can_be_changed, follow_links_outside};
+use crate::sandbox::missing_places::{ClosedPlaces, MissingPlaces};
 use crate::sandbox::running_services::{of_tmux_on_a_mac, on_linux};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, TERMINAL_RULES};
 
@@ -72,17 +73,20 @@ const SCREEN_ON_A_MAC: &str = "(deny file-write* (regex #\"/[.]screen(/|$)\"))";
 pub struct ThinWall {
     program: PathBuf,
     arguments: Vec<OsString>,
+    missing: MissingPlaces,
 }
 
 impl ThinWall {
     /// The wall that the bubblewrap at `bubblewrap` puts around programs, with the folders `closed`
     /// behind it and the files `kept` as they are. Fails when one of them isn't there, or when the way
     /// to one goes through a link that a program could replace, since Halter would then go by whatever
-    /// stands in its place.
+    /// stands in its place. A program that [`ThinWall::close_missing`] is called for makes nothing at the
+    /// places that are `missing` either.
     pub fn of_bubblewrap(
         bubblewrap: &Path,
         closed: &[PathBuf],
         kept: &[PathBuf],
+        missing: &MissingPlaces,
     ) -> io::Result<ThinWall> {
         let Places { closed, kept } = Places::of(closed, kept)?;
         let mut arguments: Vec<OsString> = [
@@ -106,7 +110,7 @@ impl ThinWall {
         // What something is mounted on can't be moved, so nothing else takes the place of a closed folder
         // or a kept file by a move of a folder around it. One comes before those inside it, whose mounts it
         // would cover otherwise.
-        for folder in folders_around(&closed, &kept) {
+        for folder in folders_around(&closed, &kept, missing) {
             arguments.extend(["--bind".into(), folder.into(), folder.into()]);
         }
         for file in &kept {
@@ -127,12 +131,17 @@ impl ThinWall {
         Ok(ThinWall {
             program: bubblewrap.to_owned(),
             arguments,
+            missing: missing.clone(),
         })
     }
 
     /// The wall that Seatbelt puts around programs on a Mac, with the folders `closed` behind it and the
-    /// files `kept` as they are. Fails when [`ThinWall::of_bubblewrap`] would.
-    pub fn of_seatbelt(closed: &[PathBuf], kept: &[PathBuf]) -> io::Result<ThinWall> {
+    /// files `kept` and what is `missing` as they are. Fails when [`ThinWall::of_bubblewrap`] would.
+    pub fn of_seatbelt(
+        closed: &[PathBuf],
+        kept: &[PathBuf],
+        missing: &MissingPlaces,
+    ) -> io::Result<ThinWall> {
         let Places { closed, kept } = Places::of(closed, kept)?;
         let mut profile = format!("(version 1)\n(allow default)\n{NOT_ON_A_MAC}\n{TERMINAL_RULES}");
         let mut arguments = Vec::new();
@@ -148,13 +157,15 @@ impl ThinWall {
         for folder in &closed {
             add("(deny file-read* file-write* (subpath PLACE))", folder);
         }
-        for file in &kept {
+        for file in kept.iter().chain(&missing.first_missing()) {
             // What lies in a folder is kept with it.
+            // A missing folder stays closed as a whole for the session, also once the user has made it. The
+            // Mac's sandbox does the same.
             add("(deny file-write* (subpath PLACE))", file);
         }
         // Moved with a folder around it, a closed one would lie at a path that no rule names. The second
         // rule stops a folder that swaps places with it.
-        for folder in folders_around(&closed, &kept) {
+        for folder in folders_around(&closed, &kept, missing) {
             add("(deny file-write-unlink (literal PLACE))", folder);
             add(
                 "(deny file-write-create (require-all (literal PLACE) (vnode-type DIRECTORY)))",
@@ -173,6 +184,8 @@ impl ThinWall {
         Ok(ThinWall {
             program: SANDBOX_EXEC.into(),
             arguments,
+            // Its rules hold for a path that leads nowhere too.
+            missing: MissingPlaces::default(),
         })
     }
 
@@ -186,8 +199,19 @@ impl ThinWall {
         }
     }
 
+    /// Closes the missing places for one program, which [`ThinWall::command_with`] starts. Fails when they
+    /// can't be closed here.
+    pub(crate) fn close_missing(&self) -> io::Result<ClosedPlaces> {
+        self.missing.close()
+    }
+
     /// Starts `program` behind the wall, once it has its arguments.
     pub fn command(&self, program: &Path) -> Command {
+        self.command_with(program, &ClosedPlaces::default())
+    }
+
+    /// Starts `program` behind the wall with the places `closed` for it, once it has its arguments.
+    pub(crate) fn command_with(&self, program: &Path, closed: &ClosedPlaces) -> Command {
         let mut command = Command::new(&self.program);
         command.args(&self.arguments);
         if self.program != Path::new(SANDBOX_EXEC) {
@@ -199,6 +223,7 @@ impl ThinWall {
                     command.arg("--ro-bind").arg("/dev/null").arg(service);
                 }
             }
+            command.args(&closed.arguments);
             command.arg("--");
         }
         command.arg(program);
@@ -240,13 +265,17 @@ impl Places {
     }
 }
 
-/// The folders that `closed` and `kept` lie in, apart from the topmost of all, each before those inside
-/// it.
-fn folders_around<'a>(closed: &'a [PathBuf], kept: &'a BTreeSet<PathBuf>) -> BTreeSet<&'a Path> {
-    let around = closed.iter().chain(kept);
+/// The folders that `closed`, `kept` and what is `missing` lie in, apart from the topmost of all, each
+/// before those inside it.
+fn folders_around<'a>(
+    closed: &'a [PathBuf],
+    kept: &'a BTreeSet<PathBuf>,
+    missing: &'a MissingPlaces,
+) -> BTreeSet<&'a Path> {
+    let around = closed.iter().chain(kept).chain(missing.places());
     around
         .flat_map(|place| place.ancestors().skip(1))
-        .filter(|folder| folder.parent().is_some())
+        .filter(|folder| folder.parent().is_some() && folder.is_dir())
         .collect()
 }
 
@@ -274,7 +303,11 @@ mod tests {
         let name = format!("halter-wall-{}\") (allow file-read*", std::process::id());
         let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
         fs::create_dir_all(&folder).unwrap();
-        let wall = ThinWall::of_seatbelt(std::slice::from_ref(&folder), &[]);
+        let wall = ThinWall::of_seatbelt(
+            std::slice::from_ref(&folder),
+            &[],
+            &MissingPlaces::default(),
+        );
         fs::remove_dir(&folder).unwrap();
         let arguments = wall.unwrap().arguments;
         let mut given_beside = OsString::from("-DPLACE_0=");

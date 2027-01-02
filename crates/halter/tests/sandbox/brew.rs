@@ -15,6 +15,7 @@ use halter_core::model::{Block, StopReason};
 use halter_core::policy::Policy;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox::file_rules::WorkspaceAccess;
+use halter_core::sandbox::missing_places::MissingPlaces;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::sandbox::thin_wall::ThinWall;
 use halter_core::scripted_model::ScriptedModel;
@@ -71,9 +72,10 @@ fn with_homebrew() -> Scratch {
 fn tool(scratch: &Scratch) -> AddedTool {
     let closed = scratch.0.join("home/.halter");
     let wall = match program() {
-        SandboxProgram::Bubblewrap { program, .. } => {
-            Some(ThinWall::of_bubblewrap(&program, &[closed], &[]).expect("the folder is there"))
-        }
+        SandboxProgram::Bubblewrap { program, .. } => Some(
+            ThinWall::of_bubblewrap(&program, &[closed], &[], &MissingPlaces::default())
+                .expect("the folder is there"),
+        ),
         SandboxProgram::Seatbelt { .. } => None,
     };
     tool_behind(scratch, wall)

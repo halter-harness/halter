@@ -14,6 +14,7 @@ use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy, past_calls};
 use crate::receipt::RewindKind;
 use crate::report::jobs::runs_as_jobs;
+use crate::run_outside::{RUN_OUTSIDE, command_outside};
 use crate::tool_call::{Checked, check};
 
 /// Something in a session that needs the user's look. Each names the line it comes from.
@@ -182,7 +183,10 @@ fn of_calls(
             let is_unknown = call.status == ToolStatus::Unknown;
             if is_unknown || on_path.contains(seq) {
                 let ran_ms = duration_ms(lines, *seq);
-                runs.push((*seq, named.text.clone(), command_end(call, named, ran_ms)));
+                // One that failed in the sandbox and then worked outside it has worked.
+                let command = outside(call.block).unwrap_or_else(|| named.text.clone());
+                let end = command_end(call, named, &command, ran_ms);
+                runs.push((*seq, command, end));
             }
         } else if call.status == ToolStatus::Unknown {
             found.push(NeedsALook::ResultUnknown { call: named });
@@ -198,9 +202,14 @@ fn of_calls(
     found
 }
 
-/// What to say of a command that ran, or none when nothing says that it failed. One whose result a
+/// What to say of `command`, which ran in `call`, or none when nothing says that it failed. One whose result a
 /// pipe hid is not named: most of them worked, and the list would hide the ones that did not.
-fn command_end(call: &PastCall<'_>, named: CallNamed, after_ms: Option<u64>) -> Option<NeedsALook> {
+fn command_end(
+    call: &PastCall<'_>,
+    named: CallNamed,
+    command: &str,
+    after_ms: Option<u64>,
+) -> Option<NeedsALook> {
     Some(match call.status {
         ToolStatus::TimedOut => NeedsALook::CommandTimedOut {
             call: named,
@@ -215,7 +224,7 @@ fn command_end(call: &PastCall<'_>, named: CallNamed, after_ms: Option<u64>) -> 
         | ToolStatus::RefusedByBoundary => {
             let result = call
                 .exit_code
-                .map(|code| CommandResult::new(&named.text, code, call.output));
+                .map(|code| CommandResult::new(command, code, call.output));
             let has_failed = result.is_none_or(|result| result.verdict == CommandVerdict::Failed);
             if call.status == ToolStatus::Completed && !has_failed {
                 return None;
@@ -250,8 +259,19 @@ pub(super) fn call_words(block: &Block) -> String {
             Checked::Shell { command, .. } => command,
             Checked::Edit { edit, .. } => format!("{name} {}", edit.path),
             Checked::Job { .. } => asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
-            Checked::Other { .. } | Checked::Rejected(_) => format!("{name} {input}"),
+            Checked::Other { .. } | Checked::Rejected(_) => match outside(block) {
+                Some(command) => format!("{RUN_OUTSIDE} {command}"),
+                None => format!("{name} {input}"),
+            },
         },
+    }
+}
+
+/// The command of a call that runs it outside the sandbox.
+fn outside(block: &Block) -> Option<String> {
+    match block {
+        Block::ToolCall { name, input, .. } => command_outside(name, input),
+        Block::Text { .. } | Block::MalformedToolCall { .. } => None,
     }
 }
 

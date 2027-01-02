@@ -13,6 +13,7 @@ use crate::job_ending::JobEnding;
 use crate::job_result::job_output;
 use crate::looked_at::{LookedAt, looked_at};
 use crate::page_store::PAGES_VARIABLE;
+use crate::run_outside::command_outside;
 use crate::tool_call::{Checked, check};
 use crate::work_check::{WorkCheck, WorkChecks, work_checks, work_checks_with_pipefail};
 use crate::wrapper_command::program_name;
@@ -367,13 +368,11 @@ impl Steps {
 
 /// The step that the line `seq` starts with a call of the tool `name`.
 fn called(seq: u64, name: &str, input: &serde_json::Value, workspace: &str) -> Step {
+    if let Some(command) = command_outside(name, input) {
+        return of_command(seq, &command, workspace);
+    }
     match check(name, input) {
-        Checked::Shell { command, .. } => Step {
-            looked_at: looked_at(bare_command(&command, workspace), workspace),
-            names_the_pages: command.contains(PAGES_VARIABLE),
-            command: Some(command.clone()),
-            ..Step::new(seq, kind_of(bare_command(&command, workspace)))
-        },
+        Checked::Shell { command, .. } => of_command(seq, &command, workspace),
         Checked::Edit { edit, .. } => Step {
             names_the_pages: edit.path.contains(PAGES_VARIABLE),
             edited: Some(edit.path),
@@ -381,6 +380,17 @@ fn called(seq: u64, name: &str, input: &serde_json::Value, workspace: &str) -> S
         },
         Checked::Job { .. } => Step::new(seq, StepKind::AboutAJob),
         Checked::Other { .. } | Checked::Rejected(_) => Step::new(seq, StepKind::Works),
+    }
+}
+
+/// The step that the line `seq` starts with a run of `command`.
+fn of_command(seq: u64, command: &str, workspace: &str) -> Step {
+    let bare = bare_command(command, workspace);
+    Step {
+        looked_at: looked_at(bare, workspace),
+        names_the_pages: command.contains(PAGES_VARIABLE),
+        command: Some(command.to_owned()),
+        ..Step::new(seq, kind_of(bare))
     }
 }
 

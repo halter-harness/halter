@@ -35,14 +35,15 @@ use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
 use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_without_repository};
 use crate::sandbox::file_rules::{
-    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
+    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, protects_git, resolved,
 };
 use crate::sandbox::job_ports::{JobPorts, PortFolder};
+use crate::sandbox::missing_places::MissingPlaces;
 use crate::sandbox::outside_folder::UserFolders;
 use crate::sandbox::own_ports::OwnPorts;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
-use crate::sandbox::stand_in::StandInLock;
+use crate::sandbox::stand_in::{StandInLock, is_empty_stand_in_folder};
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::session_checkpoints::CheckpointSetup;
 use crate::sha256::sha256_hex;
@@ -120,6 +121,8 @@ pub struct SessionSandbox {
     /// The folders of programs that Halter starts outside the sandbox. None of them is opened, and
     /// neither is one inside or around it.
     programs: Vec<PathBuf>,
+    /// What the user froze in the workspace.
+    frozen: Vec<PathBuf>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -228,8 +231,10 @@ impl SessionSandbox {
         current: impl IntoIterator<Item = (OsString, OsString)>,
         workspace_access: WorkspaceAccess,
     ) -> Result<SessionSandbox, SessionSandboxError> {
-        let rules =
-            FileRules::for_session(paths, &PolicyPaths::from_policy(policy), workspace_access)?;
+        let named = PolicyPaths::from_policy(policy);
+        let rules = FileRules::for_session(paths, &named, workspace_access)?;
+        let frozen = named.frozen.iter();
+        let frozen = frozen.map(|path| rules.workspace.join(path)).collect();
         let also_pass = names_to_pass(policy, hidden_env);
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
         let search_path = search_path_in(&current);
@@ -320,6 +325,7 @@ impl SessionSandbox {
             opened: Vec::new(),
             relied_on,
             programs: Vec::new(),
+            frozen,
         };
         let of_extensions = sandbox.files_of_extensions(policy, &search_path);
         sandbox.relied_on.extend(of_extensions);
@@ -380,6 +386,28 @@ impl SessionSandbox {
     /// The files that Halter runs or goes by itself in this session, as they were named.
     pub fn relied_on(&self) -> &[PathBuf] {
         &self.relied_on
+    }
+
+    /// The files and folders in the workspace that hold the project's own rules or that the user froze, as
+    /// far as they are there, and the places of the others. No command may change or make them, wherever
+    /// it runs.
+    pub fn kept_in_the_workspace(&self) -> (Vec<PathBuf>, MissingPlaces) {
+        let workspace = &self.rules.workspace;
+        let protected = self.rules.protected.iter();
+        let kept =
+            protected.filter(|path| self.frozen.contains(path) || !protects_git(workspace, path));
+        // An empty folder can be another sandbox's, which takes it away again.
+        let is_there = |path: &PathBuf| path.exists() && !is_empty_stand_in_folder(workspace, path);
+        let (there, mut missing): (Vec<PathBuf>, Vec<PathBuf>) = kept.cloned().partition(is_there);
+        // Nothing can be made in a folder that is kept as a whole.
+        missing.retain(|path| !there.iter().any(|kept| path.starts_with(kept)));
+        let missing = MissingPlaces::new(&self.halter_home, workspace, missing);
+        (there, missing)
+    }
+
+    /// Whether commands may change the workspace.
+    pub fn lets_the_workspace_change(&self) -> bool {
+        self.rules.workspace_access == WorkspaceAccess::Writable
     }
 
     /// Whether commands can write in `folder` or in one inside or around it.

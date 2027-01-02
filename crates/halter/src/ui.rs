@@ -1915,6 +1915,9 @@ fn show_session(
     };
     if let Some(pages) = &handover.pages {
         pages.browser.opens_by_itself(drawn.state.open_pages);
+        if facts.in_force.when_asked == WhenAsked::Bypass {
+            pages.browser.waits_from_now_on();
+        }
     }
     drawn.state.skills = skills;
     let inspector = shown.inspector.as_ref();

@@ -98,6 +98,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox.as_ref(),
         AskingAboutSearch::in_a_session(&nobody, when_asked, None),
         (&nobody, when_asked),
+        &hidden_env,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);

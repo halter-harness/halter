@@ -70,6 +70,8 @@ enum FirstLook {
 /// The answer to a call that was made, once it is saved.
 pub(super) struct SavedAnswer {
     pub(super) status: ToolStatus,
+    /// The exit code of a command that ran to its end.
+    pub(super) exit_code: Option<i32>,
     /// A call that was never sent has no duration.
     pub(super) was_sent: bool,
     pub(super) kept: KeptAnswer,
@@ -92,7 +94,7 @@ impl SavedAnswer {
             call_id,
             status: self.status,
             output: self.kept.text,
-            exit_code: None,
+            exit_code: self.exit_code,
             duration_ms: self.was_sent.then(|| millis(lasted)),
             bytes_left_out: self.kept.bytes_left_out,
             output_file: self.kept.output_file,
@@ -154,7 +156,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ControlFlow::Continue(looked) => looked,
             ControlFlow::Break(ends) => return Ok(ends),
         };
-        if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
+        let hooks_of = tool.name_for_hooks();
+        if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, hooks_of, &input).await? {
             return Ok(ends);
         }
         let can_write = self.can_write(&tool);
@@ -200,10 +203,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let began = self.clock.now();
         let (answer, asked_to_stop) = self.answer_of(&tool, &call_id, &input, looked).await?;
         let lasted = self.since(began);
-        let answered = matches!(
-            answer.ending,
-            CallEnding::Answered { .. } | CallEnding::Viewed(_) | CallEnding::Shown { .. }
-        );
+        let answered = answer.ending.is_an_answer();
         if asked_to_stop && answered {
             // It ended before the cancel reached it, so the cancel is for the next step.
             self.inbox.cancel_waiting = true;
@@ -215,7 +215,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if ends.is_none() && answer.was_sent && can_write {
             let result = &mut answer.kept.text;
             ends = self
-                .run_hooks_after(&call_id, &name, &input, answer.status, result)
+                .run_hooks_after(&call_id, hooks_of, &input, answer.status, result)
                 .await?;
         }
         let mut after = None;
@@ -236,7 +236,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let has_a_shell =
             matches!(&tool.runner, ToolRunner::Helper(helper) if helper.role.runs_commands());
         let by_helper = has_a_shell && (self.sandbox.is_none() || self.has_hook_after("shell"));
-        tool.writes_workspace || by_helper || self.has_hook_after(&tool.spec.name)
+        tool.writes_workspace || by_helper || self.has_hook_after(tool.name_for_hooks())
     }
 
     /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
@@ -262,7 +262,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             // What a hook looks at may have changed while the question was open.
             if let HookVerdict::Over(ends) = self
-                .run_hooks_before(call_id, &tool.spec.name, input)
+                .run_hooks_before(call_id, tool.name_for_hooks(), input)
                 .await?
             {
                 return Ok(ControlFlow::Break(ends));
@@ -346,6 +346,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
             Some(OwnTool::CopyOut) => vec![Finding::CopiesOut { opens: None }],
             Some(OwnTool::BrewInstall) => vec![Finding::Installs { plan: Vec::new() }],
+            Some(OwnTool::RunOutside) => self.findings_outside(input),
             Some(OwnTool::Push) => Vec::new(),
             Some(
                 OwnTool::ProposeNote
@@ -476,8 +477,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let mut page = None;
+        let exit_code = match &answer.ending {
+            CallEnding::CommandEnded { exit_code, .. } => Some(*exit_code),
+            CallEnding::Answered { .. }
+            | CallEnding::Viewed(_)
+            | CallEnding::Shown { .. }
+            | CallEnding::NotSent { .. }
+            | CallEnding::NoAnswer { .. } => None,
+        };
         let (status, mut text) = match answer.ending {
             CallEnding::Viewed(viewed) => return self.keep_viewed(*viewed, seq),
+            CallEnding::CommandEnded { text, .. } => (ToolStatus::Completed, text),
             CallEnding::Shown { text, page: shown } => {
                 let title = self.mask.text(&shown.title);
                 page = Some(Box::new(ShownPage { title, ..*shown }));
@@ -517,6 +527,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .show_for_room(most_conversation_tokens(&self.log.lines));
         SavedAnswer {
             status,
+            exit_code,
             was_sent,
             kept: self.shell.keep_answer(&text, seq),
             network,
@@ -585,6 +596,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let text = format!("the input does not fit the {BREW_INSTALL} tool: {problem}");
                 (ToolStatus::Rejected, text)
             }),
+            Some(OwnTool::RunOutside) => self.refused_outside(input),
             Some(OwnTool::View | OwnTool::Show | OwnTool::Helper | OwnTool::ReportFinding)
             | None => None,
         };
@@ -902,7 +914,9 @@ const CHANGED_PLAN: &str = "Nothing was installed: since the question was asked,
 /// Adds `line` to what the model reads of a call that ended so.
 fn add_line(ending: &mut CallEnding, line: &str) {
     let text = match ending {
-        CallEnding::Answered { text, .. } | CallEnding::Shown { text, .. } => text,
+        CallEnding::Answered { text, .. }
+        | CallEnding::CommandEnded { text, .. }
+        | CallEnding::Shown { text, .. } => text,
         CallEnding::NotSent { why } | CallEnding::NoAnswer { why } => why,
         // Only Halter's own tool opens a file for the model.
         CallEnding::Viewed(_) => return,
