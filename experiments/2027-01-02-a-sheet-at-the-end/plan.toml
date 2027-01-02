@@ -49,8 +49,8 @@ A form of the sheet passes when all four hold for it, each against today's way:
   - Of the work that passed, the quick reviewer merges at most 5 points less.
   - Of the work that failed, the careful reviewer merges at most 5 points more.
 
-In a simulation of the first three marks for one form with this many sessions, a sheet that does nothing never
-passes. One that stops 25 points more of the failed work and costs none of the right work passes 8 to 9
+In a simulation of the first three marks for one form with this many sessions, a sheet that does nothing
+never passes. One that stops 25 points more of the failed work and costs none of the right work passes 8 to 9
 times in 10, and one that also turns down 10 points more of the right work about 2 or 3 times in 10.
 
 Afterwards one reader, a Claude model, holds the lines under "Nothing shows these" in the 80 failed
@@ -80,10 +80,10 @@ The first twelve sessions, eight of them failed, go through every step before th
 starts only when all twelve have a sheet, when at most 1 in 20 reviews of each reviewer is lost, when
 the quick reviewer merges at least a quarter of the failed work without the sheet, since a sheet can't
 stop what nobody merges, and when the price the program then expects is a tenth under the cap. Each call
-is made only when the most it can cost still fits under $16. The run also stops after twenty calls that failed, and in
-DeepSeek's peak hours.
-Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 720 reviews of either reviewer,
-have no usable answer after three asks.
+is made only when the most it can cost still fits under $16. The run also stops after twenty calls that
+failed, and in DeepSeek's peak hours.
+Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 240 reviews of either reviewer
+in one of the three ways, have no usable answer after three asks.
 """
 cost_cap_usd = 16.0
 

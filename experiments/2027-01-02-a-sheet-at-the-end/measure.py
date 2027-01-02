@@ -47,6 +47,7 @@ MOST_OUTPUT_TOKENS = 64_000
 MOST_FAILED = 20
 TIMEOUT_SECONDS = 1800
 NOT_IN_THE_TASK = "these words are not in the task"
+TITLE = "\n# What was asked, and what shows it\n\n"
 SEED = 20270102
 REDRAWS = 10_000
 TRIES = 2
@@ -345,32 +346,32 @@ def held_against_the_record(points: list[Json], task: str, commands: list[Json])
     return sheet
 
 
+def line_of(point: Json) -> str:
+    """One point as a person reads it, with what shows it or why nothing does."""
+    read_as = f" Read as: {point['read_as'].rstrip('.')}." if point["read_as"] else ""
+    if "why" in point:
+        return f'- "{point["asked"]}" {point["why"].capitalize()}.{read_as}'
+    return f'- "{point["asked"]}" `{point["command"]}` showed "{point["seen"]}".{read_as}'
+
+
+def gaps_in(sheet: Json) -> str:
+    """The points that nothing shows, or that there are none."""
+    lines = [line_of(it) for it in sheet["not_shown"]]
+    if not lines:
+        return "Nothing shows these (0): no point is without a command that showed it."
+    return f"Nothing shows these ({len(lines)}):\n\n" + "\n".join(lines)
+
+
 def sheet_text(sheet: Json) -> str:
-    """The sheet as a person reads it, with what nothing shows at the top."""
-
-    def line(point: Json) -> str:
-        read_as = f" Read as: {point['read_as']}." if point["read_as"] else ""
-        if "why" in point:
-            return f'- "{point["asked"]}" {point["why"].capitalize()}.{read_as}'
-        return f'- "{point["asked"]}" `{point["command"]}` showed "{point["seen"]}".{read_as}'
-
-    groups = [
-        ("Nothing shows these", sheet["not_shown"]),
-        ("Shown", sheet["shown"]),
-    ]
-    text = "\n\n".join(
-        f"{title} ({len(points)}):\n\n" + "\n".join(line(it) for it in points)
-        for title, points in groups
-        if points
-    )
-    return f"\n# What was asked, and what shows it\n\n{text}\n"
+    """The whole sheet, with what nothing shows at the top."""
+    shown = "\n".join(line_of(it) for it in sheet["shown"])
+    return f"{TITLE}{gaps_in(sheet)}\n\nShown ({len(sheet['shown'])}):\n\n{shown}\n"
 
 
 def gaps_text(sheet: Json) -> str:
     """The sheet with only what nothing shows, and the number of the other points."""
-    only = sheet_text(sheet | {"shown": []}) if sheet["not_shown"] else "\n"
     shown = len(sheet["shown"])
-    return f"{only}\nA command of the session showed {shown} things that were asked for.\n"
+    return f"{TITLE}{gaps_in(sheet)}\n\nShown by a command of the session: {shown} more.\n"
 
 
 def verdict_in(answer: Json) -> Json:
@@ -487,8 +488,8 @@ def interval(by_task: dict[str, list[float]]) -> list[float]:
     return [means[REDRAWS // 20], means[-REDRAWS // 20 - 1]]
 
 
-def counted(listed_sessions: list[Json], lines: list[Json], judge: str) -> Json:
-    """What one judge did in each arm, over the sessions where every arm has a verdict."""
+def counted(listed_sessions: list[Json], lines: list[Json], judge: str, form: str) -> Json:
+    """What one judge did today and with one form, over the sessions with a verdict in both."""
     merged: dict[tuple[str, str], list[int]] = defaultdict(list)
     for line in lines:
         if line["kind"] == "review" and line["judge"] == judge and "answer" in line:
@@ -497,48 +498,50 @@ def counted(listed_sessions: list[Json], lines: list[Json], judge: str) -> Json:
     for name, solved in (("wrong_work_merged", False), ("right_work_merged", True)):
         shares: dict[str, dict[str, float]] = {}
         for it in listed_sessions:
-            arms = {arm: merged[it["session"], arm] for arm in ARMS}
+            arms = {arm: merged[it["session"], arm] for arm in ("today", form)}
             if it["solved"] == solved and all(arms.values()):
                 shares[it["session"]] = {arm: sum(v) / len(v) for arm, v in arms.items()}
         if not shares:
             continue
-        counts[name] = {"sessions": len(shares)}
-        for arm in ARMS:
-            counts[name][arm] = 100 * sum(it[arm] for it in shares.values()) / len(shares)
-        for form in FORMS:
-            by_task: dict[str, list[float]] = defaultdict(list)
-            for session, share in shares.items():
-                by_task[task_of(session)].append(100 * (share[form] - share["today"]))
-            counts[name][f"{form}_minus_today"] = counts[name][form] - counts[name]["today"]
-            counts[name][f"{form}_interval_90"] = interval(by_task)
+        by_task: dict[str, list[float]] = defaultdict(list)
+        for session, share in shares.items():
+            by_task[task_of(session)].append(100 * (share[form] - share["today"]))
+        differences = [value for values in by_task.values() for value in values]
+        counts[name] = {
+            "sessions": len(shares),
+            "today": 100 * sum(it["today"] for it in shares.values()) / len(shares),
+            "with_it": 100 * sum(it[form] for it in shares.values()) / len(shares),
+            "difference": sum(differences) / len(differences),
+            "interval_90": interval(by_task),
+        }
     return counts
 
 
-def marks_of(form: str, judged: dict[str, Json]) -> dict[str, bool]:
-    """Which of the plan's marks one form of the sheet meets."""
-    wrong, right = judged["quick"]["wrong_work_merged"], judged["quick"]["right_work_merged"]
-    by_careful = judged["careful"]["wrong_work_merged"]
-    change = f"{form}_minus_today"
+def marks_of(quick: Json, careful: Json) -> dict[str, bool]:
+    """Which of the plan's marks one form meets, by what the two reviewers did with it."""
+    wrong, right = quick["wrong_work_merged"], quick["right_work_merged"]
+    by_careful = careful["wrong_work_merged"]
     return {
-        "at_least_15_points_less_wrong_work_merged": wrong[change] <= -15,
-        "beyond_chance": wrong[f"{form}_interval_90"][1] < 0,
-        "at_most_5_points_less_right_work_merged": right[change] >= -5,
-        "careful_reviewer_merges_at_most_5_points_more_wrong_work": by_careful[change] <= 5,
+        "at_least_15_points_less_wrong_work_merged": wrong["difference"] <= -15,
+        "beyond_chance": wrong["interval_90"][1] < 0,
+        "at_most_5_points_less_right_work_merged": right["difference"] >= -5,
+        "careful_reviewer_merges_at_most_5_points_more_wrong_work": by_careful["difference"] <= 5,
     }
 
 
 def results(listed_sessions: list[Json], lines: list[Json], spent: float) -> Json:
     """The counts of plan.toml and whether each form of the sheet meets its marks."""
     answered = [line for line in lines if not {"failed", "stopped"} & line.keys()]
-    # A sheet has no judge. Each of the three parts has to be nearly whole by itself.
-    planned = {None: len(listed_sessions)} | dict.fromkeys(
-        JUDGES, len(listed_sessions) * TRIES * len(ARMS)
-    )
-    usable = {
-        judge: sum(it.get("judge") == judge and "lost" not in it for it in answered)
-        for judge in planned
+    # A sheet has no judge and no arm. Each part has to be nearly whole by itself.
+    usable = dict.fromkeys(["sheets", *(f"{judge} {arm}" for judge in JUDGES for arm in ARMS)], 0)
+    for it in answered:
+        if "lost" not in it:
+            usable[f"{it['judge']} {it['arm']}" if it["kind"] == "review" else "sheets"] += 1
+    planned = {part: len(listed_sessions) * (1 if part == "sheets" else TRIES) for part in usable}
+    judged = {
+        judge: {form: counted(listed_sessions, answered, judge, form) for form in FORMS}
+        for judge in JUDGES
     }
-    judged = {judge: counted(listed_sessions, answered, judge) for judge in JUDGES}
     points: dict[str, int] = defaultdict(int)
     for it in answered:
         for group, some in it.get("sheet", {}).items():
@@ -546,16 +549,18 @@ def results(listed_sessions: list[Json], lines: list[Json], spent: float) -> Jso
                 points[point.get("why", group)] += 1
     told: Json = {
         "cost_usd": spent,
-        "planned": {judge or "sheets": count for judge, count in planned.items()},
-        "with_a_usable_answer": {judge or "sheets": count for judge, count in usable.items()},
+        "planned": planned,
+        "with_a_usable_answer": usable,
         **judged,
         "points": points,
     }
     told["can_be_read"] = all(
-        usable[judge] >= (1 - MOST_LOST) * count for judge, count in planned.items()
+        usable[part] >= (1 - MOST_LOST) * count for part, count in planned.items()
     )
     if told["can_be_read"]:
-        told["marks"] = {form: marks_of(form, judged) for form in FORMS}
+        told["marks"] = {
+            form: marks_of(judged["quick"][form], judged["careful"][form]) for form in FORMS
+        }
     return told
 
 
@@ -625,7 +630,7 @@ def may_go_on(first: list[Json], sessions: int, told: Json) -> int:
         lost = sum("lost" in it for it in reviews)
         print(f"{lost} of {len(reviews)} {judge} reviews were lost.")
         can_start &= lost <= MOST_LOST * len(reviews)
-    wrong_merged = told["quick"].get("wrong_work_merged", {"today": 0.0})["today"]
+    wrong_merged = told["quick"]["gaps"].get("wrong_work_merged", {"today": 0.0})["today"]
     print(f"The quick reviewer merges {wrong_merged:.0f}% of the wrong work without a sheet.")
     price = told["cost_usd"] * sessions / FIRST_SESSIONS
     print(f"The full run needs about ${price:.2f}. It stops at ${CAP_USD:.2f}.")
