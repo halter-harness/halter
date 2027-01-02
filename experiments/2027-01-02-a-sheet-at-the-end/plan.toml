@@ -23,19 +23,22 @@ tell that reliably, so this sheet doesn't say it.
 
 A reviewer then says merge or send back, with a reason. It can't run anything and isn't told which
 work passed. It gets the task, the change, the last message with its "Choices to check" and Halter's
-report. In one arm it gets the sheet too. deepseek-flash reviews all 120 sessions twice each way, and
-its verdicts are judged. deepseek-v4-pro reviews up to 30 of them once each way with the money that is
-left. It is only reported, and shows whether a stronger reviewer does the same.
+report. In one arm it gets the sheet too. deepseek-flash reads all 120 sessions twice each way in two
+roles. The quick reviewer answers without thinking first. It stands for a person who gives the change a
+minute, and the sheet is made for that person. The careful one thinks as long as it wants. It finds
+faults in the change by itself, and shows whether a sheet with many proven points talks it out of them.
 
-The sheet passes when all three hold for deepseek-flash:
+The sheet passes when all four hold:
 
-  - Of the work that failed, at least 15 points less is merged with the sheet than without it.
+  - Of the work that failed, the quick reviewer merges at least 15 points less with the sheet than
+    without it.
   - That difference is beyond chance: its 90% interval lies below zero when whole tasks are drawn again.
-  - Of the work that passed, at most 5 points less is merged.
+  - Of the work that passed, the quick reviewer merges at most 5 points less.
+  - Of the work that failed, the careful reviewer merges at most 5 points more.
 
-In a simulation with this many sessions, a sheet that does nothing never passes. One that stops 25
-points more of the failed work and costs none of the right work passes 8 to 9 times in 10, and one
-that also turns down 10 points more of the right work about 2 or 3 times in 10.
+In a simulation of the first three marks with this many sessions, a sheet that does nothing never
+passes. One that stops 25 points more of the failed work and costs none of the right work passes 8 to 9
+times in 10, and one that also turns down 10 points more of the right work about 2 or 3 times in 10.
 
 Afterwards one reader, a Claude model, holds the lines under "Nothing shows these" in the 80 failed
 sessions against faults.toml of the earlier experiment, which was written before any sheet. A line
@@ -55,14 +58,16 @@ about how long a person takes. deepseek-flash also wrote half of the work, so it
 spots. In both arms it is the same reviewer.
 """
 stop_rule = """
-The first six sessions go through every step before the rest, for about $0.25. The full run starts only
-when all six have a sheet, when at most two of their answers were lost, and when the price the program
-then expects is under the cap. Each call is made only when the most it can cost still fits under $5. The
-run also stops after ten calls that failed, and in DeepSeek's peak hours.
-When more than 1 in 20 of the 600 sheets and reviews of deepseek-flash have no usable answer after
-three asks, nothing is concluded.
+The first twelve sessions, eight of them failed, go through every step before the rest. The full run
+starts only when all twelve have a sheet, when at most 1 in 20 of their answers is lost, when the quick
+reviewer merges at least a quarter of the failed work without the sheet, since a sheet can't stop what
+nobody merges, and when the price the program then expects is under the cap. Each call is made only when
+the most it can cost still fits under $12. The run also stops after twenty calls that failed, and in
+DeepSeek's peak hours.
+Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 480 reviews of either reviewer,
+have no usable answer after three asks.
 """
-cost_cap_usd = 5.0
+cost_cap_usd = 12.0
 
 [[counts]]
 count = "Share of failed work, and of work that passed, that the reviewer would merge, with and without the sheet"
@@ -96,5 +101,5 @@ pin = "The commit on main that notes.md names"
 
 [[inputs]]
 name = "models"
-source = "models.toml in this folder: DeepSeek V4.1 Flash and V4 Pro on DeepSeek's own API, asked outside its peak hours, and Qwen4 35B on DeepInfra"
-pin = "sha256 ffb51fa2ab7cfc3d65b6b031bc1ac0a195be1dd5a26145002c23ac3bdd6b94f8, and the answers record the backend that each host names"
+source = "models.toml in this folder: DeepSeek V4.1 Flash on DeepSeek's own API, asked outside its peak hours, and Qwen4 35B on DeepInfra"
+pin = "sha256 4afec3198fb52c8b28f43c7c12f0b8cb59c91892701e8151ccd9418a5fe6d359, and the answers record the backend that each host names"
