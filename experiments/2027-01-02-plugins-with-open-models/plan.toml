@@ -100,7 +100,7 @@ pin = "sha256 f15733ae24b72f288c37e3bd55210472a38aaef3b626b17b33f080c4effb9c97, 
 [[inputs]]
 name = "judging"
 source = "steps.py in this folder: the steps of each task and how each is decided"
-pin = "sha256 c9fbb354987f01003a050ee90f604e90b0fb6902d18ea79cb5eac6226e0d1e20"
+pin = "sha256 1ad72a2e447478f680b9bb3f53380562ad0751d630e8711d575b513a40b253ec"
 
 [[inputs]]
 name = "program"
