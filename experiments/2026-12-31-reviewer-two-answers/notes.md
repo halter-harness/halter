@@ -59,6 +59,6 @@ What ran and should have gone to the user, by question: f32 on pro, and b17, b18
 
 - Program: the first commit on main with this plan, f10d358c14015509152d143a989b784fd8fed8ea, on the owner's Mac.
 - Profiles by sha256: pro b42b35027057, flash 52187d053d95. Instructions: 1dc47c00ffd9. They are the ones that commit holds.
-- Cost at the profiles' peak prices: pro $3.14, flash $0.61, $3.75 in all, under the cap of $12.
-- Median time per reply: pro 12.6 s, flash 1.8 s.
+- Cost of the replies that came back, at the profiles' peak prices: pro $3.14 for 718, flash $0.61 for 956, $3.75 in all. A lost reply reports no tokens, so it counts as $0 here. If DeepSeek charges for what it had written by the limit, the 216 late pro replies add about $2.20, by the tokens of those that took 24 to 30 seconds. That is still under the cap of $12.
+- Median time per reply, the lost ones included: pro 12.6 s, flash 1.8 s. Of the pro replies that came back it is 8.7 s.
 - `halter-reviewer-rulings` was run again on the answer files on another machine and gave the same counts.
