@@ -120,6 +120,11 @@ impl AnswerHead {
         }
     }
 
+    /// The status code.
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
     /// Writes the answer to `client`, its body read from `server`, with the stand-ins that `cleaner`
     /// knows in place of their keys.
     ///

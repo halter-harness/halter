@@ -3984,6 +3984,50 @@
         "what"
       ]
     },
+    "KeyRequests": {
+      "description": "The requests of one command to one server with one method, in which Halter may have put a key in\nplace of its stand-in.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The requests' method, or `other` for one that is rarely used.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The first 20 paths, each named once and cut after 200 characters. What came behind a `?` is\nleft out, since it can hold a secret.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requests": {
+          "description": "How many requests went to the server.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "server": {
+          "description": "The server's host name, with its port unless that is 443.",
+          "type": "string"
+        },
+        "statuses": {
+          "description": "The status codes that the server answered with, each named once. A request that got no answer\nadds none.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "server",
+        "method",
+        "requests",
+        "statuses",
+        "paths"
+      ]
+    },
     "LargestPart": {
       "description": "The part of a request that takes the most room in it.",
       "type": "object",
@@ -4807,6 +4851,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/RefusedHost"
+          }
+        },
+        "with_keys": {
+          "description": "What the command asked of the servers that one of its keys belongs to, by server and method.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyRequests"
           }
         }
       },

@@ -8,6 +8,8 @@ halter --grant GITHUB_TOKEN
 
 A command gets a stand-in only when its call lists the name. A stand-in is a random text of the same length and shape, new for each command. Halter's proxy puts the key in its place on the way to the key's own servers, in one login header and nowhere else, and takes the key out of the answer. The stand-in is worth nothing once the command ends. So a script that prints its variables or saves them to a file has no key to give away.
 
+The session's record lists what each command asked of a key's servers: how many requests with each method, the status codes, and up to 20 of the paths, without what follows a `?`.
+
 This works for a key that a program sends in the login header of an `https` request on port 443, or on another port that you name. Halter says at the start when a key can't have a stand-in.
 
 ## Which servers a key may go to

@@ -18,7 +18,7 @@ use crate::proxy::certificates::{
     CertificateAuthority, CertificateError, TrustedServers, UsualCertificates, certificates_in,
     random_bytes, trusted_certificates,
 };
-use crate::proxy::keys_in_use::{KeyInUse, KeysInUse, Pushes, TurnedDown};
+use crate::proxy::keys_in_use::{KeyInUse, KeysEnded, KeysInUse, Pushes};
 use crate::sha256::sha256_hex;
 use crate::stand_in::NoStandIn;
 
@@ -301,14 +301,14 @@ impl GivenKeys {
 pub(crate) struct Filling(Option<Arc<KeysInUse>>);
 
 impl Filling {
-    /// Ends the use, and returns the servers where a program of the command turned down Halter's
-    /// certificate, as [`EndedCommand::turned_down`] tells them.
+    /// Ends the use, and returns what the proxy saw of the command's credentials, as
+    /// [`EndedCommand::seen`] tells it.
     ///
-    /// [`EndedCommand::turned_down`]: crate::proxy::keys_in_use::EndedCommand::turned_down
-    pub(crate) async fn end(mut self, clock: &impl Clock) -> Vec<TurnedDown> {
+    /// [`EndedCommand::seen`]: crate::proxy::keys_in_use::EndedCommand::seen
+    pub(crate) async fn end(mut self, clock: &impl Clock) -> KeysEnded {
         match self.0.take().and_then(|keys| keys.end_command()) {
-            Some(ended) => ended.turned_down(clock).await,
-            None => Vec::new(),
+            Some(ended) => ended.seen(clock).await,
+            None => KeysEnded::default(),
         }
     }
 }

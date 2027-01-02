@@ -82,6 +82,7 @@ impl NetworkLog {
             reached: seen.reached.clone(),
             refused: seen.refused.clone(),
             left_out: seen.left_out,
+            with_keys: Vec::new(),
         }
     }
 
@@ -106,6 +107,7 @@ impl NetworkLog {
             reached,
             refused,
             left_out,
+            with_keys: Vec::new(),
         }
     }
 }
@@ -137,6 +139,7 @@ mod tests {
                 reached: vec!["pypi.org".to_owned(), "files.pythonhosted.org".to_owned()],
                 refused: vec![refused("evil.example", HostRefusal::NotAllowed)],
                 left_out: 0,
+                with_keys: Vec::new(),
             }
         );
         assert_eq!(log.take(), NetworkUse::default());

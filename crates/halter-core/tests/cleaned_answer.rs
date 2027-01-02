@@ -43,7 +43,7 @@ async fn answer_in_pieces(method: &str, answer: &str, size: usize) -> (String, i
         let (mut server, to_server) = duplex(size);
         let passing = tokio::spawn(async move {
             request
-                .pass_on(&mut proxy_side, to_server, &[held_key()])
+                .pass_on(&mut proxy_side, to_server, &[held_key()], |_| {})
                 .await
         });
         for piece in answer.as_bytes().chunks(size) {

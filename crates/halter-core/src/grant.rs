@@ -545,13 +545,18 @@ impl Mask {
         self.text(&host.to_ascii_lowercase())
     }
 
-    /// `network` with every value replaced in the names of its hosts.
+    /// `network` with every value replaced in the names of its hosts and in the paths asked for.
     pub(crate) fn network(&self, network: &mut NetworkUse) {
         for host in &mut network.reached {
             *host = self.host(host);
         }
         for refused in &mut network.refused {
             refused.host = self.host(&refused.host);
+        }
+        for asked in &mut network.with_keys {
+            for path in &mut asked.paths {
+                *path = self.text(path);
+            }
         }
     }
 

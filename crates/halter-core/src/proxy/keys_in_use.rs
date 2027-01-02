@@ -10,6 +10,7 @@ use crate::clock::Clock;
 use crate::held_key::HeldKey;
 use crate::key_reach::NamedBy;
 use crate::key_server::KeyServer;
+use crate::network_use::KeyRequests;
 use crate::request_target::Target;
 
 /// The keys that the proxy fills in now. The session changes them as commands start and end, and
@@ -49,6 +50,16 @@ pub struct TurnedDown {
     pub keys: Vec<String>,
 }
 
+/// What the proxy saw of one command's keys.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeysEnded {
+    /// The servers whose certificate a program of the command turned down, each once.
+    pub turned_down: Vec<TurnedDown>,
+    /// The requests that went to the keys' servers. Their paths are as the command wrote them, up to
+    /// the `?`, so a secret can stand in them.
+    pub requests: Vec<KeyRequests>,
+}
+
 /// How long a program that ended may have left the proxy with its answer to a certificate unread.
 const LAST_HANDSHAKES: Duration = Duration::from_millis(500);
 
@@ -57,7 +68,7 @@ const LAST_HANDSHAKES: Duration = Duration::from_millis(500);
 struct CommandKeys {
     keys: Vec<KeyInUse>,
     pushes: Pushes,
-    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
+    seen: Arc<Mutex<KeysEnded>>,
     running: watch::Sender<()>,
     handshakes: Handshakes,
 }
@@ -79,27 +90,47 @@ pub(crate) struct Handshake(
 /// A command whose keys are filled in no more.
 #[derive(Debug)]
 pub struct EndedCommand {
-    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
+    seen: Arc<Mutex<KeysEnded>>,
     handshakes: mpsc::Receiver<()>,
 }
 
 impl EndedCommand {
-    /// The servers whose certificate a program of the command turned down, each once.
+    /// What the proxy saw of the command's keys.
     ///
-    /// A program can end before the proxy has read its last answer, so this waits by `clock` until
-    /// the connections under way have shown theirs, for half a second at most.
-    pub async fn turned_down(mut self, clock: &impl Clock) -> Vec<TurnedDown> {
+    /// A program can end before the proxy has read its last answer to a certificate, so this waits by
+    /// `clock` until the connections under way have shown theirs, for half a second at most.
+    pub async fn seen(mut self, clock: &impl Clock) -> KeysEnded {
         tokio::select! {
             biased;
             _ = self.handshakes.recv() => {}
             () = clock.sleep(LAST_HANDSHAKES) => {}
         }
-        mem::take(
-            &mut *self
-                .turned_down
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// The methods that the record names. A command can write any word as one.
+const USUAL_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// How many paths are kept for one server and method.
+const PATHS_KEPT: usize = 20;
+
+/// A request that was noted when it went to its server.
+pub(crate) struct NotedRequest {
+    seen: Arc<Mutex<KeysEnded>>,
+    index: usize,
+}
+
+impl NotedRequest {
+    /// Notes the status code that the server answered with.
+    pub(crate) fn answered(self, status: u16) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        // The list is empty when the command ended in between.
+        if let Some(noted) = seen.requests.get_mut(self.index)
+            && !noted.statuses.contains(&status)
+        {
+            noted.statuses.push(status);
+        }
     }
 }
 
@@ -111,7 +142,7 @@ pub(crate) struct KeysForServer {
     pub(crate) named_by_user: bool,
     /// Gone once the connection has agreed on its encryption.
     pub(crate) handshake: Option<Handshake>,
-    turned_down: Arc<Mutex<Vec<TurnedDown>>>,
+    seen: Arc<Mutex<KeysEnded>>,
     running: watch::Receiver<()>,
 }
 
@@ -124,7 +155,7 @@ impl KeysInUse {
         self.replace(Some(CommandKeys {
             keys,
             pushes,
-            turned_down: Arc::default(),
+            seen: Arc::default(),
             running,
             handshakes: {
                 let (each_holds, all_let_go) = mpsc::channel(1);
@@ -143,7 +174,7 @@ impl KeysInUse {
     /// Returns the command, unless none was running.
     pub fn end_command(&self) -> Option<EndedCommand> {
         self.replace(None).map(|ended| EndedCommand {
-            turned_down: ended.turned_down,
+            seen: ended.seen,
             handshakes: ended.handshakes.all_let_go,
         })
     }
@@ -168,7 +199,7 @@ impl KeysInUse {
             pushes: command.pushes,
             named_by_user: used.iter().any(|used| used.named_by == NamedBy::Policy),
             handshake: Some(Handshake(command.handshakes.each_holds.clone())),
-            turned_down: Arc::clone(&command.turned_down),
+            seen: Arc::clone(&command.seen),
             running: command.running.subscribe(),
         })
     }
@@ -177,16 +208,48 @@ impl KeysInUse {
 impl KeysForServer {
     /// Notes that a program of the command did not accept Halter's certificate for `server`.
     pub(crate) fn note_turned_down(&self, server: &str) {
-        let mut noted = self
-            .turned_down
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let noted = &mut seen.turned_down;
         if noted.iter().all(|turned_down| turned_down.server != server) {
             let names = self.keys.iter().map(|key| key.name().to_owned());
             noted.push(TurnedDown {
                 server: server.to_owned(),
                 keys: names.collect(),
             });
+        }
+    }
+
+    /// Notes that a request with `method` for `target`, a path with its query, goes to `server` now.
+    /// Its answer is noted with what this returns.
+    pub(crate) fn note_request(&self, server: &str, method: &str, target: &str) -> NotedRequest {
+        let method = USUAL_METHODS
+            .iter()
+            .find(|usual| **usual == method)
+            .unwrap_or(&"other");
+        let path = target.split('?').next().unwrap_or(target);
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = seen
+            .requests
+            .iter()
+            .position(|noted| noted.server == server && noted.method == *method);
+        let index = found.unwrap_or_else(|| {
+            seen.requests.push(KeyRequests {
+                server: server.to_owned(),
+                method: (*method).to_owned(),
+                requests: 0,
+                statuses: Vec::new(),
+                paths: Vec::new(),
+            });
+            seen.requests.len() - 1
+        });
+        let noted = &mut seen.requests[index];
+        noted.requests = noted.requests.saturating_add(1);
+        if noted.paths.len() < PATHS_KEPT && noted.paths.iter().all(|known| known != path) {
+            noted.paths.push(path.to_owned());
+        }
+        NotedRequest {
+            seen: Arc::clone(&self.seen),
+            index,
         }
     }
 

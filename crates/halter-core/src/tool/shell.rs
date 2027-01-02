@@ -37,8 +37,8 @@ use crate::host_rule::BadHost;
 use crate::key_filler::GivenKeys;
 use crate::nested_git::{GitFindings, WatchedPlaces};
 use crate::network_log::NetworkLog;
-use crate::network_use::NetworkUse;
-use crate::proxy::keys_in_use::TurnedDown;
+use crate::network_use::{KeyRequests, NetworkUse};
+use crate::proxy::keys_in_use::{KeysEnded, TurnedDown};
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
 use crate::restore_files::RESTORE_MODE;
@@ -316,6 +316,9 @@ impl fmt::Debug for Shell {
     }
 }
 
+/// How much of a path that a command asked for is kept.
+const PATH_CHARACTERS: usize = 200;
+
 /// The line for a server to which no key went because a program did not accept Halter's certificate.
 /// `{server}` and `{keys}` are filled in.
 pub(crate) const TURNED_DOWN_LINE: &str = "[A program in this command did not accept Halter's \
@@ -545,14 +548,20 @@ impl Shell {
     }
 
     /// The hosts this shell's proxy let through and turned away for the command that just
-    /// ran, masked like its output, or none when there is no proxy or it saw no request.
-    fn take_network_use(&self) -> Option<NetworkUse> {
+    /// ran, which made the requests `with_keys` to its keys' servers, all masked like its output. None
+    /// when there is no proxy or it saw no request.
+    fn take_network_use(&self, with_keys: Vec<KeyRequests>) -> Option<NetworkUse> {
         let mut seen = self.proxy.as_ref()?.take_network_use();
+        seen.with_keys = with_keys;
         if seen == NetworkUse::default() {
             return None;
         }
-        // A command can put a granted value in a host name.
+        // A command can put a granted value in a host name or a path. It is hidden first, since the
+        // rest of one that is cut would not be found.
         self.mask.network(&mut seen);
+        for path in seen.with_keys.iter_mut().flat_map(|asked| &mut asked.paths) {
+            *path = path.chars().take(PATH_CHARACTERS).collect();
+        }
         Some(seen)
     }
 
@@ -715,11 +724,16 @@ impl Shell {
             Some(problem) => Err(Ending::CouldNotStart(problem.to_owned())),
             None => Box::pin(self.look_at_git(stop.as_mut(), clock)).await,
         };
-        let (ending, duration, git, turned_down) = match looked {
+        let (ending, duration, git, keys_ended) = match looked {
             Err(ending) => {
                 // They were for this command and no other.
                 self.given_next = GivenKeys::default();
-                (ending, Duration::ZERO, GitFindings::default(), Vec::new())
+                (
+                    ending,
+                    Duration::ZERO,
+                    GitFindings::default(),
+                    KeysEnded::default(),
+                )
             }
             Ok(before) => {
                 let stop = async {
@@ -733,12 +747,12 @@ impl Shell {
                 let filling = self.given_next.start_filling();
                 let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
                 let (ending, duration) = launched.await;
-                let turned_down = Box::pin(filling.end(clock)).await;
+                let keys_ended = Box::pin(filling.end(clock)).await;
                 let git = match before {
                     Some(before) => Box::pin(self.undo_in_git(before, clock)).await,
                     None => GitFindings::default(),
                 };
-                (ending, duration, git, turned_down)
+                (ending, duration, git, keys_ended)
             }
         };
         let CommandOutput { mut cap, mut live } = output;
@@ -746,14 +760,14 @@ impl Shell {
         let capped = cap.finish();
         live.finish();
         let output_file = path_in_session(&capped.saved);
-        let network = self.take_network_use();
+        let network = self.take_network_use(keys_ended.requests);
         let mut output = model_text(&ending, duration, &capped.text);
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
             push_line(&mut output, &refused_hosts_line(&network.refused));
         }
-        for server in &turned_down {
+        for server in &keys_ended.turned_down {
             push_line(&mut output, &certificate_line(server));
         }
         let failed = ending != Ending::Exited(0);
@@ -938,7 +952,7 @@ impl Shell {
         JobRun {
             ending,
             ran,
-            network: self.take_network_use(),
+            network: self.take_network_use(Vec::new()),
         }
     }
 

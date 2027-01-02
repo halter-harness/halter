@@ -154,6 +154,11 @@ impl OpenedRequest {
         })
     }
 
+    /// The request's method and its path with the query, as the client wrote them.
+    pub(crate) fn method_and_target(&self) -> (&str, &str) {
+        (&self.method, &self.path)
+    }
+
     /// Whether this is a request of `git push` that one of `keys` would be filled in to.
     pub(crate) fn pushes_with(&self, keys: &[HeldKey]) -> bool {
         is_of_a_push(&self.path) && keys.iter().any(|key| key.would_fill_in(&self.headers))
@@ -164,6 +169,8 @@ impl OpenedRequest {
     /// header, as [`HeldKey::fill_in`] does. If the server sends one of them back, the client gets
     /// the stand-in in its place. An answer that can't be checked for the keys, such as a compressed
     /// one, is not passed on, and the client gets the reason.
+    ///
+    /// `answered` is told the answer's status code as soon as it is known.
     ///
     /// The server is asked to close after its answer, so a connection carries one request. The
     /// client may get the answer before it has sent the whole body, and the server still gets the
@@ -180,6 +187,7 @@ impl OpenedRequest {
         client: &mut (impl AsyncRead + AsyncWrite + Unpin),
         server: impl AsyncRead + AsyncWrite + Unpin,
         keys: &[HeldKey],
+        answered: impl FnOnce(u16),
     ) -> io::Result<()> {
         for key in keys {
             key.fill_in(&mut self.headers);
@@ -202,6 +210,7 @@ impl OpenedRequest {
         let answering = async {
             match AnswerHead::read(&mut from_server, &method).await {
                 Ok(head) => {
+                    answered(head.status());
                     head.pass_on(&mut from_server, &mut to_client, &cleaner)
                         .await?;
                     to_client.shutdown().await

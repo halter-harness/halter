@@ -15,6 +15,7 @@ use halter_core::key_filler::KeyFilling;
 use halter_core::key_reach::KeyRule;
 use halter_core::key_server::KeyServer;
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
+use halter_core::network_use::KeyRequests;
 use halter_core::policy::Policy;
 use halter_core::proxy::certificates::{
     CertificateAuthority, TrustedServers, UsualCertificates, random_bytes,
@@ -225,6 +226,51 @@ async fn a_command_logs_in_with_its_key_and_never_holds_it() {
             .expect("the command wrote its environment");
         assert!(environment.contains("\nSHOP_KEY="), "{environment}");
         assert!(!environment.contains(TOKEN), "{environment}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_record_says_what_a_command_asked_of_its_keys_server_and_holds_no_secret_of_the_address()
+ {
+    while_it_goes_on(async {
+        let server = Server::start().await;
+        let scratch = Scratch::new();
+        let long = "a".repeat(300);
+        let command = [
+            log_in(&server, "/orders?card=made-up-card-4930"),
+            log_in(&server, "/orders"),
+            // The key itself stands in an address only when a program had it from somewhere else.
+            log_in(&server, &format!("/{TOKEN}/{long}")),
+            format!("{} --data paid", log_in(&server, "/orders")),
+        ]
+        .join("; ");
+        let named = server.name.clone();
+        let asked = (command.as_str(), KEY);
+        told_of(&scratch, &server, asked, WhenAsked::Ask, &[&named]).await;
+
+        let network = scratch
+            .lines()
+            .into_iter()
+            .find_map(|line| match line.entry {
+                Entry::ToolCallFinished { network, .. } => network,
+                _ => None,
+            });
+        let asked_with = |method: &str, requests, paths: &[&str]| KeyRequests {
+            server: named.clone(),
+            method: method.to_owned(),
+            requests,
+            statuses: vec![200],
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        };
+        let cut: String = format!("/[{KEY}]/{long}").chars().take(200).collect();
+        assert_eq!(
+            network.expect("the proxy saw requests").with_keys,
+            [
+                asked_with("GET", 3, &["/orders", &cut]),
+                asked_with("POST", 1, &["/orders"])
+            ]
+        );
     })
     .await;
 }

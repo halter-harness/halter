@@ -619,6 +619,7 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
                 reason: HostRefusal::NotAllowed,
             }],
             left_out: 0,
+            with_keys: Vec::new(),
         }),
         ..text(&long)
     }]);
