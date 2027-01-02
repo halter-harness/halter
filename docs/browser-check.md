@@ -15,11 +15,13 @@ halter skills add browser-check
 Then install Playwright and its browser once, in your own terminal. Halter was tested with this version. Commands can read this folder and can't change it.
 
 ```sh
-npm install --prefix ~/.halter-browser playwright@1.64.1
+npm install --prefix ~/.halter-browser playwright@1.66.1
 PLAYWRIGHT_BROWSERS_PATH=0 npm exec --prefix ~/.halter-browser -- playwright install --only-shell chromium
 ```
 
 On Linux the browser can need libraries of the system: `sudo npm exec --prefix ~/.halter-browser -- playwright install-deps chromium`.
+
+A browser installed with an older Playwright has known security holes, and the check says so. Run the two commands again to replace it.
 
 New sessions have the skill. Ask for a check in your own words, such as "open the shop page and add two items", or start with `/browser-check`. A model that can't read pictures still gets the page's structure and its errors.
 

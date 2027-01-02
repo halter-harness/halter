@@ -530,3 +530,22 @@ fn halters_own_skill_is_found_last_and_read_from_the_binary() {
     fs::write(copy.join("browser-check/SKILL.md"), "Swapped.").unwrap();
     assert!(Skill::read_from_copy(&skill.offered(), &copy).is_err());
 }
+
+#[test]
+fn the_browser_skill_asks_everywhere_for_the_same_playwright() {
+    let found = Scratch::new().found().with_built_in();
+    let skill = Skill::read(found.skills.last().unwrap()).unwrap();
+    let text = String::from_utf8(skill.files["SKILL.md"].bytes.clone()).unwrap();
+    let guide = include_str!("../../../docs/browser-check.md");
+    let after = |text: &str, before: &str| {
+        let (_, rest) = text.split_once(before).unwrap();
+        let end = rest.find(|next: char| !next.is_ascii_digit() && next != '.');
+        rest[..end.unwrap()].to_owned()
+    };
+
+    let installed = after(&text, "playwright@");
+
+    assert_eq!(after(guide, "playwright@"), installed);
+    // The script calls any version before this one old.
+    assert_eq!(after(&text, "localeCompare(\""), installed);
+}
