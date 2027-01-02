@@ -345,7 +345,7 @@ class _TraceBuilder:
             message="\n\n".join(
                 block["text"] for block in line["blocks"] if block["type"] == "text"
             ),
-            reasoning_content=_reasoning(line["provider_content"]),
+            reasoning_content=reasoning_text(line["provider_content"]),
             tool_calls=calls or None,
             metrics=_metrics(usage, line.get("cost_usd")),
             extra=self._take_waiting(extra),
@@ -492,7 +492,7 @@ def _prompt_tokens(usage: dict[str, Any]) -> int:
     return usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
 
 
-def _reasoning(provider_content: dict[str, Any]) -> str | None:
+def reasoning_text(provider_content: dict[str, Any]) -> str | None:
     """The reasoning a reply carried, every source of it joined, or None."""
     return "\n\n".join(_reasoning_sources(provider_content)) or None
 
