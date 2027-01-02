@@ -475,6 +475,22 @@ def test_a_model_error_ending_keeps_its_failure():
             "Plan.\n\nLook first.",
         ),
         ({"reasoning_content": "One.", "reasoning": "Two."}, "One.\n\nTwo."),
+        (
+            {
+                "content": [
+                    {
+                        "type": "thinking",
+                        "thinking": [
+                            {"type": "text", "text": "Look first."},
+                            {"type": "reference", "reference_ids": [1]},
+                            {"type": "text", "text": "Then check."},
+                        ],
+                    },
+                    {"type": "text", "text": "Done."},
+                ]
+            },
+            "Look first.\n\nThen check.",
+        ),
     ],
 )
 def test_openai_compatible_reasoning_is_read_under_each_name(

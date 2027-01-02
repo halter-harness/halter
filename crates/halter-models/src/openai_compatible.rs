@@ -31,6 +31,10 @@ const HOSTS_WITH_PICTURES_IN_RESULTS: &[&str] = &["api.deepseek.com"];
 const HOSTS_THAT_NEED_REASONING: &[&str] =
     &["api.deepseek.com", "api.moonshot.ai", "api.moonshot.cn"];
 
+/// The hosts that refuse a request with a field they don't know, and the option that asks for the
+/// token counts is one. They send the counts without being asked.
+const HOSTS_THAT_COUNT_UNASKED: &[&str] = &["api.mistral.ai"];
+
 /// A model behind any server that speaks OpenAI's chat completions format, such as DeepSeek,
 /// OpenRouter, Gemini's OpenAI-style endpoint or a local server.
 ///
@@ -65,6 +69,7 @@ impl OpenaiCompatibleModel {
                 PicturePlace::UserMessage
             },
             needs_reasoning: is_one_of(HOSTS_THAT_NEED_REASONING),
+            counts_unasked: is_one_of(HOSTS_THAT_COUNT_UNASKED),
             reports_reading: false,
         };
         Ok(Self {
@@ -185,6 +190,22 @@ mod tests {
         }
         for base_url in ["http://localhost:8080/v1", "https://api.mistral.ai/v1"] {
             assert!(!needs_one(base_url).unwrap());
+        }
+    }
+
+    #[test]
+    fn only_mistrals_own_api_is_not_asked_for_token_counts() {
+        let counts_unasked = |base_url| {
+            OpenaiCompatibleModel::new("example-model", base_url, None)
+                .map(|it| it.habits.counts_unasked)
+        };
+        assert!(counts_unasked("https://api.mistral.ai/v1").unwrap());
+        for base_url in [
+            "https://api.deepseek.com",
+            "http://localhost:8080/v1",
+            "https://example.org/api.mistral.ai",
+        ] {
+            assert!(!counts_unasked(base_url).unwrap());
         }
     }
 

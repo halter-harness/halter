@@ -533,7 +533,8 @@ def _openai_compatible_sources(message: dict[str, Any]) -> list[str]:
     """Reasoning as OpenAI-compatible servers send it, under whichever name a server uses.
 
     Servers name it `reasoning_content` or `reasoning`, or send `reasoning_details`, a list
-    whose text and summary entries are readable and whose encrypted entries are not.
+    whose text and summary entries are readable and whose encrypted entries are not. Mistral's
+    makes it a part of `content`, which holds a list of texts itself.
     """
     details = message.get("reasoning_details")
     pieces = []
@@ -542,8 +543,27 @@ def _openai_compatible_sources(message: dict[str, Any]) -> list[str]:
             if isinstance(detail, dict):
                 pieces.extend([detail.get("text"), detail.get("summary")])
     readable = [piece for piece in pieces if isinstance(piece, str) and piece]
-    sources = [message.get("reasoning_content"), message.get("reasoning"), "\n\n".join(readable)]
+    sources = [
+        message.get("reasoning_content"),
+        message.get("reasoning"),
+        "\n\n".join(readable),
+        _thinking_in(message.get("content")),
+    ]
     return [source for source in sources if isinstance(source, str) and source]
+
+
+def _thinking_in(content: Any) -> str:
+    """The text of the `thinking` parts of a message's content, empty when it has none."""
+    if not isinstance(content, list):
+        return ""
+    thinking = [
+        text["text"]
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "thinking"
+        for text in part["thinking"]
+        if isinstance(text, dict) and text.get("type") == "text"
+    ]
+    return "\n\n".join(thinking)
 
 
 def _responses_reasoning(items: Any) -> list[str]:
