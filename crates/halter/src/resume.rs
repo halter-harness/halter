@@ -66,8 +66,9 @@ use crate::ui::page_browser::PageBrowser;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{
-    WhoAnswers, about_who_answers, refuses_unreadable, warn_of_allow, when_asked_setting,
+    WhoAnswers, about_who_answers, refuses_unreadable, warn_of_unasked, when_asked_setting,
 };
+use crate::yes_to_own_step::YesToOwnStep;
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
@@ -107,7 +108,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     )?;
     setup.check = args.common.check;
     let sandbox = recorded_sandbox(stopped.manifest());
-    warn_of_allow(setup.when_asked, sandbox);
+    warn_of_unasked(setup.when_asked, sandbox);
     let about_the_answers = about_who_answers(flag, &setup.policy, &setup.person);
     warn_before_the_start(about_the_answers.as_slice());
     warn_of_unapplied_settings(sandbox, &setup.policy);
@@ -278,7 +279,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         &stopped,
         &model,
         sessions_dir,
-        &asked,
+        (&asked, when_asked),
     )?;
     let added = given(
         asked.additions,
@@ -413,7 +414,7 @@ fn own_tools(
     stopped: &StoppedSession,
     model: &Adapter,
     sessions_dir: &Path,
-    asked: &AskedOfAResume,
+    (asked, when_asked): (&AskedOfAResume, WhenAsked),
 ) -> Result<OwnTools, Outcome> {
     let (manifest, person) = (stopped.manifest(), &asked.person);
     let session_id = &manifest.session_id;
@@ -437,8 +438,9 @@ fn own_tools(
     );
     let (show, pages) = show.unzip();
     let decision = asked.decision.as_ref();
-    let copy = copy_for_a_resume(sandbox, stopped, &folder, person, decision);
-    let brew = brew_for_a_resume(sandbox, stopped, sessions_dir, person, decision);
+    let yes = YesToOwnStep::in_a_session(person, when_asked);
+    let copy = copy_for_a_resume(sandbox, stopped, &folder, yes, decision);
+    let brew = brew_for_a_resume(sandbox, stopped, sessions_dir, yes, decision);
     let (brew, no_brew) = match brew {
         Ok(brew) => (brew, None),
         Err(why) => (None, Some(why)),
@@ -448,7 +450,7 @@ fn own_tools(
         sandbox,
         credentials,
         stopped,
-        person,
+        yes,
         decision,
     );
     let tools = view

@@ -6,7 +6,6 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Session, SessionError, sha256_of_input, unless_cancelled};
-use crate::active_path::active_path;
 use crate::approval::{Decision, Question};
 use crate::clock::Clock;
 use crate::earlier_no::was_kept_closed;
@@ -14,9 +13,10 @@ use crate::event::EndReason;
 use crate::model::ModelClient;
 use crate::open_folders::{
     ASKED_WITHOUT_JOBS_LINE, COULD_NOT_OPEN_LINE, KEPT_CLOSED_FOLDER_LINE, OPENED_FOLDER_LINE,
-    OpenedFolder, opened_in, recorded_open_folders,
+    OPENED_WITHOUT_JOBS_LINE, OpenedFolder, opened_now, recorded_open_folders,
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::when_asked::WhenAsked;
 
 /// How long the disk may take to say which folders lie around the files.
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
@@ -51,27 +51,35 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if self.is_open(&folder) {
                 continue;
             }
-            let line = if recorded_open_folders(&self.log.lines).contains(&folder) {
-                Some(COULD_NOT_OPEN_LINE)
-            } else if was_kept_closed(&self.log.lines, &folder) {
-                Some(KEPT_CLOSED_FOLDER_LINE)
-            } else if !self.can_open_folders() {
-                // While a job runs, what the user has in the folder can't be told from what it adds.
-                Some(ASKED_WITHOUT_JOBS_LINE)
-            } else {
-                let question = Question::Folder {
-                    folder: folder.clone(),
+            let line =
+                if recorded_open_folders(&self.log.lines, self.when_asked()).contains(&folder) {
+                    Some(COULD_NOT_OPEN_LINE)
+                } else if was_kept_closed(&self.log.lines, &folder) {
+                    Some(KEPT_CLOSED_FOLDER_LINE)
+                } else if !self.can_open_folders() {
+                    // While a job runs, what the user has in the folder can't be told from what it adds.
+                    Some(match self.when_asked() {
+                        WhenAsked::Bypass => OPENED_WITHOUT_JOBS_LINE,
+                        WhenAsked::Ask
+                        | WhenAsked::Wait
+                        | WhenAsked::Refuse
+                        | WhenAsked::Review
+                        | WhenAsked::Allow => ASKED_WITHOUT_JOBS_LINE,
+                    })
+                } else {
+                    let question = Question::Folder {
+                        folder: folder.clone(),
+                    };
+                    let input_sha256 = sha256_of_input(input);
+                    match self
+                        .ask_after_the_call(call_id, input_sha256, question)
+                        .await?
+                    {
+                        (_, true) => return Ok(Some(EndReason::Cancelled)),
+                        (Decision::Refused, false) => None,
+                        (Decision::Allowed, false) => Some(self.opened_line(&folder).await?),
+                    }
                 };
-                let input_sha256 = sha256_of_input(input);
-                match self
-                    .ask_after_the_call(call_id, input_sha256, question)
-                    .await?
-                {
-                    (_, true) => return Ok(Some(EndReason::Cancelled)),
-                    (Decision::Refused, false) => None,
-                    (Decision::Allowed, false) => Some(self.opened_line(&folder).await?),
-                }
-            };
             if let Some(line) = line {
                 output.push('\n');
                 output.push_str(&line.replace("{folder}", &folder));
@@ -154,7 +162,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Has `folders` stay closed until the person says yes to them again.
     fn leave_closed(&mut self, folders: &[PathBuf]) {
-        for opened in opened_in(active_path(&self.log.lines)) {
+        for opened in opened_now(&self.log.lines, self.when_asked()) {
             let folder = PathBuf::from(opened.folder);
             if folders.contains(&folder) {
                 self.too_slow_folders.insert(folder, opened.last_yes);
@@ -178,7 +186,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let yes = self.too_slow_folders.get(Path::new(&opened.folder));
             yes == Some(&opened.last_yes)
         };
-        let recorded = opened_in(active_path(&self.log.lines)).into_iter();
+        let recorded = opened_now(&self.log.lines, self.when_asked()).into_iter();
         let recorded: Vec<PathBuf> = recorded
             .filter(|opened| !is_too_slow(opened))
             .map(|opened| opened.folder.into())

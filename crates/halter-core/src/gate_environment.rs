@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::gate::ENVIRONMENT_READ;
+use crate::gate::variables_read;
 use crate::sandbox::session_sandbox::SessionSandbox;
 
 /// The value of each variable the gate reads that is set where commands run, by name.
@@ -12,7 +12,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 pub struct GateEnvironment(BTreeMap<String, String>);
 
 impl GateEnvironment {
-    /// Holds `values`, which should name only variables in `gate::ENVIRONMENT_READ`.
+    /// Holds `values`, which should name only variables of `gate::variables_read`.
     pub fn new(values: BTreeMap<String, String>) -> GateEnvironment {
         GateEnvironment(values)
     }
@@ -25,9 +25,8 @@ impl GateEnvironment {
     /// The values commands in `sandbox` get, which hold only the variables it passes on.
     pub(crate) fn in_sandbox(sandbox: &SessionSandbox) -> GateEnvironment {
         GateEnvironment(
-            ENVIRONMENT_READ
-                .iter()
-                .filter_map(|&name| Some((name.to_owned(), sandbox.passed_value(name)?)))
+            variables_read()
+                .filter_map(|name| Some((name.to_owned(), sandbox.passed_value(name)?)))
                 .collect(),
         )
     }

@@ -417,7 +417,7 @@ fn refused(call: &PastCall<'_>) -> &'static str {
         DecidedBy::Reviewer => "refused by the reviewer model",
         DecidedBy::Cancel => "not run, since the user stopped the prompt",
         DecidedBy::Unanswered => "not run, since the user closed the question or never saw it",
-        DecidedBy::RefuseSetting | DecidedBy::AllowSetting => {
+        DecidedBy::RefuseSetting | DecidedBy::AllowSetting | DecidedBy::BypassSetting => {
             "refused, since nobody was there to ask"
         }
     }

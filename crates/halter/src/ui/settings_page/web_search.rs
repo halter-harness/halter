@@ -43,7 +43,7 @@ fn here(in_force: &InForce) -> Search {
 fn in_new_sessions(policy: &Policy, problem: Option<&SearchProblem>) -> Search {
     let a_person_answers = match new_sessions_ask(policy) {
         WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
-        WhenAsked::Refuse | WhenAsked::Allow => false,
+        WhenAsked::Refuse | WhenAsked::Allow | WhenAsked::Bypass => false,
     };
     match &policy.extensions.search {
         Some(settings) if settings.enabled => Search::On,

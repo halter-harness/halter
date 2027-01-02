@@ -41,6 +41,7 @@ mod destructive_list;
 pub mod device_poll;
 pub mod digest;
 pub mod disk_room;
+mod disk_wipe;
 pub mod duration_words;
 mod earlier_no;
 pub mod event;

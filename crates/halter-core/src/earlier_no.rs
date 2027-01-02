@@ -61,6 +61,7 @@ fn is_a_person(decided_by: DecidedBy) -> bool {
         | DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
+        | DecidedBy::BypassSetting
         | DecidedBy::Cancel => false,
     }
 }

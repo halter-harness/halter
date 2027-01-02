@@ -539,7 +539,7 @@ fn add_opened(reach: &mut OutsideReach, lines: &[Line], target: u64) {
     let Some(last) = last.map(|line| line.seq).filter(|last| *last > target) else {
         return;
     };
-    for opened in opened_in(lines) {
+    for opened in opened_in(lines, |_| true) {
         if opened.first_yes < last && !reach.folders.contains(&opened.folder) {
             reach.folders.push(opened.folder);
         }

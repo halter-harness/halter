@@ -70,7 +70,11 @@ pub(crate) fn reviewer(
 ) -> Result<Option<Reviewer<Adapter>>, Outcome> {
     match when_asked {
         WhenAsked::Review => {}
-        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return Ok(None),
+        WhenAsked::Ask
+        | WhenAsked::Wait
+        | WhenAsked::Refuse
+        | WhenAsked::Allow
+        | WhenAsked::Bypass => return Ok(None),
     }
     let Some(review) = &policy.review else {
         return Err(Outcome::CannotRun(

@@ -289,7 +289,10 @@ where
 {
     let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
         if let Some(step) = &mut step {
-            if needs_a_person(step) && !setup.person.is_certain() {
+            if needs_a_person(step)
+                && !setup.person.is_certain()
+                && setup.when_asked != WhenAsked::Bypass
+            {
                 // An editor that may say yes by itself gets no question it could not have been asked.
                 answer_open_question(step, None, WhenAsked::Refuse)?;
             } else if setup.when_asked == WhenAsked::Wait {
@@ -485,6 +488,7 @@ fn take_over<C: Clock, M, T>(
     let mut gate = session_gate(
         (setting, setup.when_asked),
         &setup.policy,
+        &workspace,
         std::mem::take(&mut setup.gate_environment),
         sandbox.as_ref(),
     );
@@ -506,7 +510,7 @@ fn take_over<C: Clock, M, T>(
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
-    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines));
+    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines, setup.when_asked));
     let parts = Parts {
         started,
         checkpoints,
@@ -579,8 +583,8 @@ fn needs_a_person(step: &Step) -> bool {
     })
 }
 
-/// Answers the question the record waits on with `given`, or else with the `refuse` or
-/// `allow` setting. Under `review` the question stays open for the reviewer. Fails with
+/// Answers the question the record waits on with `given`, or else with the `refuse`, `allow` or
+/// `bypass` setting. Under `review` the question stays open for the reviewer. Fails with
 /// `WaitingForDecision` when a question is open and nothing answers it, and with
 /// `DecisionDoesNotFit` when `given` names another call or no question is open.
 pub(crate) fn answer_open_question(
@@ -624,6 +628,7 @@ pub(crate) fn answer_open_question(
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+                WhenAsked::Bypass => (Decision::Allowed, DecidedBy::BypassSetting),
                 // The call is put to the reviewer when it runs, unless it already answered.
                 WhenAsked::Review => return Ok(()),
                 WhenAsked::Ask | WhenAsked::Wait => {

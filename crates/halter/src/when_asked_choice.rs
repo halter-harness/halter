@@ -34,6 +34,9 @@ pub(crate) enum Mode {
     Ask,
     /// The reviewer model your policy file names answers, and you answer what it doesn't.
     Allow,
+    /// Nothing is asked, and a folder or host opens when a command needs it. Your refuse rules and
+    /// hooks still count. Best in a container or a virtual machine.
+    Bypass,
 }
 
 /// What happens to a question for the person while nobody is there.
@@ -48,9 +51,9 @@ pub(crate) enum NobodyThere {
 /// The flags that say who answers in a session with a person at the terminal.
 #[derive(Debug, Args)]
 pub(crate) struct WhoAnswersHere {
-    /// Who answers when Halter stops a command: ask is you, and allow is the reviewer model that
-    /// your policy file names, with you for what it doesn't answer [default: the policy file's
-    /// `when_asked`, or ask]
+    /// Who answers when Halter stops a command: ask is you, allow is the reviewer model that your
+    /// policy file names, with you for what it doesn't answer, and bypass is nobody: Halter asks
+    /// nothing and opens what a command needs [default: the policy file's `when_asked`, or ask]
     #[arg(long, value_enum, value_name = "MODE", conflicts_with = "when_asked")]
     mode: Option<Mode>,
     /// The old name of `--mode`, which works as before: ask, refuse, allow, review or
@@ -68,9 +71,9 @@ impl WhoAnswersHere {
 /// The flags that say who answers in a session that an editor opens.
 #[derive(Debug, Args)]
 pub(crate) struct WhoAnswersInEditor {
-    /// Who answers when Halter stops a command: ask is the editor, and allow is the reviewer model
-    /// that your policy file names, with a no for what it doesn't answer [default: the policy file's
-    /// `when_asked`, or ask]
+    /// Who answers when Halter stops a command: ask is the editor, allow is the reviewer model that
+    /// your policy file names, with a no for what it doesn't answer, and bypass is nobody: Halter
+    /// asks nothing and opens what a command needs [default: the policy file's `when_asked`, or ask]
     #[arg(long, value_enum, value_name = "MODE", conflicts_with = "when_asked")]
     mode: Option<Mode>,
     /// The old name of `--mode`, which works as before: ask, refuse, allow, review or
@@ -88,9 +91,9 @@ impl WhoAnswersInEditor {
 /// The flags that say who answers in a session that nobody watches.
 #[derive(Debug, Args)]
 pub(crate) struct WhoAnswersLater {
-    /// Who answers when Halter stops a command: ask is you, and allow is the reviewer model that
-    /// your policy file names, with you for what it doesn't answer [default: the policy file's
-    /// `when_asked`, or ask]
+    /// Who answers when Halter stops a command: ask is you, allow is the reviewer model that your
+    /// policy file names, with you for what it doesn't answer, and bypass is nobody: Halter asks
+    /// nothing and opens what a command needs [default: the policy file's `when_asked`, or ask]
     #[arg(long, value_enum, value_name = "MODE", conflicts_with = "when_asked")]
     mode: Option<Mode>,
     /// What to do with a question for you: wait stops until `halter resume` gives your answer, and
@@ -148,6 +151,13 @@ pub(crate) fn when_asked_setting(
     person: &PersonAt,
 ) -> Result<WhenAsked, Outcome> {
     let setting = match flag {
+        Some(WhoAnswers::Mode(Mode::Bypass, NobodyThere::Wait)) => WhenAsked::Bypass,
+        Some(WhoAnswers::Mode(Mode::Bypass, NobodyThere::Refuse)) => {
+            return Err(Outcome::CannotRun(
+                "--mode bypass asks nothing, so --nobody-there has no question to refuse"
+                    .to_owned(),
+            ));
+        }
         Some(WhoAnswers::Mode(Mode::Allow, _)) if policy.review.is_some() => WhenAsked::Review,
         Some(WhoAnswers::Mode(Mode::Ask | Mode::Allow, NobodyThere::Refuse)) => WhenAsked::Refuse,
         Some(WhoAnswers::Mode(Mode::Ask | Mode::Allow, NobodyThere::Wait)) => WhenAsked::Ask,
@@ -160,7 +170,9 @@ pub(crate) fn when_asked_setting(
             WhenAsked::Ask | WhenAsked::Wait,
             PersonAt::Terminal | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_),
         ) => WhenAsked::Ask,
-        (WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow, _) => setting,
+        (WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow | WhenAsked::Bypass, _) => {
+            setting
+        }
     })
 }
 
@@ -207,7 +219,7 @@ pub(crate) fn about_who_answers(
                  under [review] in the policy file"
             ))
         }
-        WhoAnswers::Mode(Mode::Ask | Mode::Allow, _) => None,
+        WhoAnswers::Mode(Mode::Ask | Mode::Allow | Mode::Bypass, _) => None,
         WhoAnswers::WhenAsked(choice) => new_name(choice, person),
     }
 }
@@ -241,9 +253,9 @@ fn new_name(choice: WhenAskedChoice, person: &PersonAt) -> Option<String> {
     ))
 }
 
-/// What the `allow` setting gives up, said before the session starts, or none for any other
-/// setting.
-pub(crate) fn allow_warning(
+/// What the `allow` setting or the mode bypass gives up, said before the session starts, or none for
+/// any other setting.
+pub(crate) fn unasked_warning(
     when_asked: WhenAsked,
     sandbox: SandboxSetting,
 ) -> Option<&'static str> {
@@ -256,17 +268,25 @@ pub(crate) fn allow_warning(
             "--when-asked allow: no command the gate stops will ask first, and the \
              sandbox is outside, so only the refuse rules are left",
         ),
+        (WhenAsked::Bypass, SandboxSetting::Os) => Some(
+            "--mode bypass: Halter asks nothing, and opens a folder or a host when a command needs \
+             it. Your refuse rules and hooks still apply",
+        ),
+        (WhenAsked::Bypass, SandboxSetting::Outside) => Some(
+            "--mode bypass: Halter asks nothing, and the sandbox is outside, so only your refuse \
+             rules are left",
+        ),
         (WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Review, _) => None,
     }
 }
 
-/// Says `allow_warning`'s text on standard error, when there is one.
+/// Says `unasked_warning`'s text on standard error, when there is one.
 #[expect(
     clippy::print_stderr,
     reason = "the warning goes to the terminal before the session starts"
 )]
-pub(crate) fn warn_of_allow(when_asked: WhenAsked, sandbox: SandboxSetting) {
-    if let Some(warning) = allow_warning(when_asked, sandbox) {
+pub(crate) fn warn_of_unasked(when_asked: WhenAsked, sandbox: SandboxSetting) {
+    if let Some(warning) = unasked_warning(when_asked, sandbox) {
         eprintln!("halter: {warning}");
     }
 }
@@ -558,15 +578,22 @@ mod tests {
     }
 
     #[test]
-    fn only_allow_warns_and_outside_says_what_is_left() {
-        assert!(allow_warning(WhenAsked::Refuse, SandboxSetting::Outside).is_none());
+    fn allow_and_bypass_warn_and_outside_says_what_is_left() {
+        assert!(unasked_warning(WhenAsked::Refuse, SandboxSetting::Outside).is_none());
         assert!(
-            allow_warning(WhenAsked::Allow, SandboxSetting::Outside)
+            unasked_warning(WhenAsked::Allow, SandboxSetting::Outside)
                 .is_some_and(|text| text.contains("only the refuse rules are left"))
         );
         assert!(
-            allow_warning(WhenAsked::Allow, SandboxSetting::Os)
+            unasked_warning(WhenAsked::Allow, SandboxSetting::Os)
                 .is_some_and(|text| text.contains("the sandbox"))
         );
+        for (sandbox, words) in [
+            (SandboxSetting::Os, "opens a folder or a host"),
+            (SandboxSetting::Outside, "only your refuse rules are left"),
+        ] {
+            let said = unasked_warning(WhenAsked::Bypass, sandbox).unwrap();
+            assert!(said.contains(words), "{said}");
+        }
     }
 }

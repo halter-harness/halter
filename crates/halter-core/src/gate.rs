@@ -34,9 +34,15 @@ pub enum Verdict {
     },
 }
 
-/// The variables whose values `read_command` asks its `environment` for: the ones that point a
-/// database client at a server.
-pub const ENVIRONMENT_READ: &[&str] = crate::database_wipe::SERVER_VARIABLES;
+/// The variables whose values the gate asks for: the ones that point a database client at a server,
+/// which `read_command` asks its `environment` for, and the one that names the user's home folder.
+pub fn variables_read() -> impl Iterator<Item = &'static str> {
+    let servers = crate::database_wipe::SERVER_VARIABLES.iter().copied();
+    servers.chain([HOME_VARIABLE])
+}
+
+/// The variable that names the user's home folder.
+pub(crate) const HOME_VARIABLE: &str = "HOME";
 
 /// The programs a command starts, as the gate reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
