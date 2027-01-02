@@ -32,18 +32,18 @@ impl KeyUse {
 }
 
 /// What a yes, or several, let commands do with one credential.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Allowed {
     itself: bool,
     servers: BTreeSet<String>,
 }
 
 /// What the answers so far let commands do with each credential, by its name.
-#[derive(Default)]
-struct AllowedKeys(BTreeMap<String, Allowed>);
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AllowedKeys(BTreeMap<String, Allowed>);
 
 impl AllowedKeys {
-    fn add(&mut self, used: KeyUse) {
+    pub(crate) fn add(&mut self, used: KeyUse) {
         let allowed = self.0.entry(used.name).or_default();
         allowed.itself |= used.servers.is_empty();
         allowed.servers.extend(used.servers);
@@ -51,7 +51,7 @@ impl AllowedKeys {
 
     /// Whether a yes named this credential with each of these servers, or gave it out itself if that
     /// is what the command gets now.
-    fn cover(&self, used: &KeyUse) -> bool {
+    pub(crate) fn cover(&self, used: &KeyUse) -> bool {
         self.0.get(&used.name).is_some_and(|allowed| {
             if used.servers.is_empty() {
                 allowed.itself
@@ -63,10 +63,9 @@ impl AllowedKeys {
     }
 }
 
-/// The credentials among `findings` whose first use in the session of `lines` this would be: no person
-/// has said yes to one of them for all the servers that may receive it now, nor to a command that was
-/// given it that way. A yes on a branch that they rewound away from does not count.
-pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<KeyUse> {
+/// What the user lets this session's commands do with each credential, as `lines` tell. A yes on a
+/// branch that they rewound away from does not count.
+pub(crate) fn allowed_keys(lines: &[Line]) -> AllowedKeys {
     let mut allowed = AllowedKeys::default();
     for answered in answered_by_a_person(active_path(lines)) {
         if answered.decision == Decision::Allowed {
@@ -75,6 +74,14 @@ pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<KeyUse> {
             }
         }
     }
+    allowed
+}
+
+/// The credentials among `findings` whose first use in the session of `lines` this would be: no person
+/// has said yes to one of them for all the servers that may receive it now, nor to a command that was
+/// given it that way.
+pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<KeyUse> {
+    let allowed = allowed_keys(lines);
     let mut first = Vec::new();
     for used in used_in(findings) {
         if !allowed.cover(&used) && !first.contains(&used) {
@@ -88,10 +95,13 @@ pub(crate) fn first_used(lines: &[Line], findings: &[Finding]) -> Vec<KeyUse> {
 /// `findings` name, with the servers that may receive it now.
 pub(crate) fn shown_keys_cover(shown: &[Finding], findings: &[Finding]) -> bool {
     let mut allowed = AllowedKeys::default();
-    for used in used_in(shown) {
+    for used in shown.iter().filter_map(named_in) {
         allowed.add(used);
     }
-    used_in(findings).iter().all(|used| allowed.cover(used))
+    findings
+        .iter()
+        .filter_map(named_in)
+        .all(|used| allowed.cover(&used))
 }
 
 /// Those of `keys` that the user said no to since they last wrote, by name. Another server makes no
@@ -144,17 +154,26 @@ fn used_by(question: &Question) -> Vec<KeyUse> {
     }
 }
 
-/// The credentials that `findings` name.
+/// The credential that `finding` names with its servers, also one whose use the user's policy allows
+/// until the session has read text from outside.
+fn named_in(finding: &Finding) -> Option<KeyUse> {
+    let (Finding::Grant { name, servers } | Finding::GrantAfterOutsideText { name, servers }) =
+        finding
+    else {
+        return None;
+    };
+    Some(KeyUse {
+        name: name.clone(),
+        servers: servers.clone(),
+    })
+}
+
+/// The credentials whose use `findings` ask about for its own sake.
 fn used_in(findings: &[Finding]) -> Vec<KeyUse> {
     findings
         .iter()
-        .filter_map(|finding| match finding {
-            Finding::Grant { name, servers } => Some(KeyUse {
-                name: name.clone(),
-                servers: servers.clone(),
-            }),
-            _ => None,
-        })
+        .filter(|finding| matches!(finding, Finding::Grant { .. }))
+        .filter_map(named_in)
         .collect()
 }
 

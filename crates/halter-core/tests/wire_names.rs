@@ -362,17 +362,26 @@ fn answer_settings_have_their_written_names() {
 
 #[test]
 fn a_granted_key_is_written_with_the_servers_it_may_go_to() {
-    let finding = Finding::Grant {
-        name: "SHOP_KEY".to_owned(),
-        servers: vec!["api.shop.example".to_owned()],
-    };
-    let expected = json!({"finding": "grant", "name": "SHOP_KEY",
-                          "servers": ["api.shop.example"]});
-    assert_eq!(written(&finding), expected);
-    assert_eq!(
-        serde_json::from_value::<Finding>(expected).unwrap(),
-        finding
-    );
+    for (finding, expected) in [
+        (
+            Finding::Grant {
+                name: "SHOP_KEY".to_owned(),
+                servers: vec!["api.shop.example".to_owned()],
+            },
+            json!({"finding": "grant", "name": "SHOP_KEY", "servers": ["api.shop.example"]}),
+        ),
+        (
+            Finding::GrantAfterOutsideText {
+                name: "READ_TOKEN".to_owned(),
+                servers: Vec::new(),
+            },
+            json!({"finding": "grant_after_outside_text", "name": "READ_TOKEN"}),
+        ),
+    ] {
+        assert_eq!(written(&finding), expected);
+        let read: Finding = serde_json::from_value(expected).unwrap();
+        assert_eq!(read, finding);
+    }
 }
 
 #[test]
@@ -428,12 +437,6 @@ fn findings_are_written_under_finding_with_their_details() {
         (
             Finding::ToolAsksAfterOutsideText,
             json!({"finding": "tool_asks_after_outside_text"}),
-        ),
-        (
-            Finding::GrantAfterOutsideText {
-                name: "READ_TOKEN".to_owned(),
-            },
-            json!({"finding": "grant_after_outside_text", "name": "READ_TOKEN"}),
         ),
         (
             Finding::SearchNotChosen,

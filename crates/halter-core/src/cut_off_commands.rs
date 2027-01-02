@@ -44,7 +44,7 @@ pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
             } = check(name, input)
             {
                 let mut grants: Vec<String> = Vec::new();
-                for name in listed {
+                for name in listed.names {
                     if !grants.contains(&name) {
                         grants.push(name);
                     }

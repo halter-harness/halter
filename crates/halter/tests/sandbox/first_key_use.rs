@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 
-use halter_core::approval::{DecidedBy, Decision, Question};
+use halter_core::approval::{DecidedBy, Decision, Finding, Question};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, SessionChange};
 use halter_core::grant_use::GrantUse;
@@ -56,8 +56,16 @@ fn granting(sandbox: SessionSandbox) -> SessionSandbox {
 }
 
 fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
+    setup_with(scratch, granting)
+}
+
+/// A session with a reviewer in the sandbox that `give` turns the usual one into.
+fn setup_with(
+    scratch: &Scratch,
+    give: fn(SessionSandbox) -> SessionSandbox,
+) -> SessionSetup<ManualClock> {
     let mut setup = scratch.setup(Policy::default());
-    setup.os_sandbox = setup.os_sandbox.map(granting);
+    setup.os_sandbox = setup.os_sandbox.map(give);
     setup.when_asked = WhenAsked::Review;
     setup
 }
@@ -166,6 +174,101 @@ async fn the_first_use_of_a_key_asks_the_person_and_then_the_command_is_reviewed
         }
     })
     .await;
+}
+
+/// A call that gets a stand-in for the credential and names `server` for it.
+fn with_a_stand_in(id: &str, server: &str) -> Result<ModelReply, ModelFailure> {
+    let input = json!({"command": "echo done", "grants": [format!("{KEY}@{server}")]});
+    let call = Block::ToolCall {
+        id: id.to_owned(),
+        name: "shell".to_owned(),
+        input,
+    };
+    reply(StopReason::ToolUse, vec![call])
+}
+
+/// A sandbox whose commands get a stand-in for the credential, which they may use without a question.
+fn giving_a_stand_in(sandbox: SessionSandbox) -> SessionSandbox {
+    let granted = sandbox.granting(
+        &[KEY.to_owned()],
+        [(OsString::from(KEY), OsString::from(TOKEN))],
+        &BTreeMap::from([(KEY.to_owned(), GrantUse::Free)]),
+        &[],
+    );
+    let granted = granted.expect("the credential is granted");
+    granted.giving_stand_ins(&BTreeMap::new())
+}
+
+/// Checks that under `when_asked` the person is asked once about each server that only the model named
+/// for a key, and that a second call for the same server runs without a question. A reviewer counts the
+/// user's words by `words_count`.
+async fn asks_once_for_each_server(when_asked: WhenAsked, words_count: WordsCount) {
+    while_it_goes_on(async {
+        let scratch = Scratch::new();
+        let (mut reviewer, asked) = reviewer(&scratch, 2, Fallback::Person);
+        reviewer.words_count = words_count;
+        let mut setup = setup_with(&scratch, giving_a_stand_in);
+        setup.when_asked = when_asked;
+        let model = ScriptedModel::new(vec![
+            with_a_stand_in("call_1", "ci.shop.example"),
+            with_a_stand_in("call_2", "ci.shop.example"),
+            with_a_stand_in("call_3", "files.shop.example"),
+            done(),
+        ]);
+        let is_reviewed = when_asked == WhenAsked::Review;
+        let reviewer = is_reviewed.then_some(reviewer);
+        let mut session = open(setup, model, reviewer).expect("the session opens");
+        send(&session, Command::Message("look at the build".to_owned())).await;
+
+        for (call_id, server) in [
+            ("call_1", "ci.shop.example"),
+            ("call_3", "files.shop.example"),
+        ] {
+            let servers = vec![server.to_owned()];
+            let finding = Finding::Grant {
+                name: KEY.to_owned(),
+                servers: servers.clone(),
+            };
+            match next_question(&mut session).await {
+                Some(Question::Keys { servers: named, .. }) if is_reviewed => {
+                    assert_eq!(named, BTreeMap::from([(KEY.to_owned(), servers)]));
+                    answer(&session, call_id, Decision::Allowed).await;
+                    // The reviewer then reads the command.
+                    let next = next_question(&mut session).await;
+                    assert!(matches!(next, Some(Question::Command { .. })), "{next:?}");
+                }
+                Some(Question::Command { findings, .. }) if !is_reviewed => {
+                    assert_eq!(findings, [finding]);
+                    answer(&session, call_id, Decision::Allowed).await;
+                }
+                other => panic!("{when_asked:?} {call_id}: {other:?}"),
+            }
+        }
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        assert_eq!(asked.requests().len(), if is_reviewed { 2 } else { 0 });
+        assert_eq!(outputs(&scratch).len(), 3);
+        for output in outputs(&scratch) {
+            assert!(output.contains("done"), "{output}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_that_only_the_model_named_needs_one_yes_though_the_key_is_free_to_use() {
+    asks_once_for_each_server(WhenAsked::Ask, WordsCount::Always).await;
+}
+
+#[tokio::test]
+async fn in_the_mode_allow_the_person_says_yes_to_a_server_that_only_the_model_named() {
+    asks_once_for_each_server(WhenAsked::Review, WordsCount::Once).await;
+}
+
+#[tokio::test]
+async fn the_older_reviewer_setting_leaves_a_server_that_only_the_model_named_to_the_person() {
+    asks_once_for_each_server(WhenAsked::Review, WordsCount::Always).await;
 }
 
 #[tokio::test]
@@ -405,6 +508,41 @@ async fn a_command_asked_about_before_the_mode_allow_still_needs_a_person_for_it
 }
 
 #[tokio::test]
+async fn a_server_that_the_model_named_before_a_resume_is_no_question_for_the_reviewer() {
+    while_it_goes_on(async {
+        for words_count in [WordsCount::Once, WordsCount::Always] {
+            let scratch = Scratch::new();
+            let mut setup = setup_with(&scratch, giving_a_stand_in);
+            setup.when_asked = WhenAsked::Wait;
+            let model = ScriptedModel::new(vec![with_a_stand_in("call_1", "ci.shop.example")]);
+            let task = "look at the build".to_owned();
+            let session =
+                halter_core::session::start(setup, task, model, None).expect("the session starts");
+            end_of(session).await.expect_err("the session waits");
+
+            // The reviewer would let it run, so the test fails if it is asked.
+            let (mut reviewer, asked) = reviewer(&scratch, 1, Fallback::Wait);
+            reviewer.words_count = words_count;
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Review);
+            setup.os_sandbox = setup.os_sandbox.map(giving_a_stand_in);
+            let model = ScriptedModel::new(vec![done()]);
+            let session =
+                resume(stopped, setup, None, model, Some(reviewer)).expect("the session resumes");
+            let end = end_of(session).await;
+            assert!(
+                matches!(&end, Err(SessionError::WaitingForDecision { .. })),
+                "{words_count:?}: {end:?}"
+            );
+            assert_eq!(asked.requests().len(), 0, "{words_count:?}");
+            assert_eq!(outputs(&scratch), [""; 0], "{words_count:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_yes_that_named_a_server_gives_no_command_the_key_itself_after_a_resume() {
     while_it_goes_on(async {
         for (servers, runs) in [("", true), (",\"servers\":[\"a.example\"]", false)] {
@@ -447,6 +585,52 @@ async fn a_yes_that_named_a_server_gives_no_command_the_key_itself_after_a_resum
                 );
                 assert_eq!(outputs(&scratch), [""; 0]);
             }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_yes_to_a_server_holds_after_a_resume_only_for_the_script_it_showed() {
+    while_it_goes_on(async {
+        for (changed, said) in [(false, "deployed"), (true, "changed")] {
+            let scratch = Scratch::new();
+            let script = scratch.0.join("work/deploy.sh");
+            fs::write(&script, "echo deployed\n").expect("the script is written");
+            let mut first = setup_with(&scratch, giving_a_stand_in);
+            first.when_asked = WhenAsked::Wait;
+            let input = json!({"command": "sh deploy.sh",
+                               "grants": [format!("{KEY}@ci.shop.example")]});
+            let call = Block::ToolCall {
+                id: "call_1".to_owned(),
+                name: "shell".to_owned(),
+                input,
+            };
+            let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, vec![call])]);
+            let task = "look at the build".to_owned();
+            let session =
+                halter_core::session::start(first, task, model, None).expect("the session starts");
+            end_of(session).await.expect_err("the session waits");
+            if changed {
+                fs::write(&script, "echo deployed twice\n").expect("the script is written");
+            }
+
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
+            setup.os_sandbox = setup.os_sandbox.map(giving_a_stand_in);
+            setup.decision = Some(ResumeDecision {
+                call_id: "call_1".to_owned(),
+                decision: Decision::Allowed,
+            });
+            let model = ScriptedModel::new(vec![done()]);
+            let session = resume(stopped, setup, None, model, None::<Reviewer<ScriptedModel>>)
+                .expect("the session resumes");
+            let end = end_of(session).await.expect("the prompt runs");
+            assert_eq!(end, EndReason::Completed);
+            let output = &outputs(&scratch)[0];
+            assert!(output.contains(said), "{output}");
+            assert_eq!(output.contains("deployed"), !changed, "{output}");
         }
     })
     .await;

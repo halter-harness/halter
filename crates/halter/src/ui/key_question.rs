@@ -1,5 +1,7 @@
 //! The question about the first use of a credential in a session.
 
+use std::collections::BTreeMap;
+
 use halter_core::unseen_characters::with_unseen_written_out;
 
 use crate::ui::gate_question::{Asking, GateQuestion};
@@ -8,14 +10,39 @@ use crate::ui::gate_question::{Asking, GateQuestion};
 const WHAT_A_YES_DOES: &str = "A yes holds for this session. What each command does with it is still \
     checked, this one too.";
 
+/// What a command holds whose key goes to its servers only, and what else a yes opens.
+const WHAT_A_COMMAND_HOLDS: &str = "The command gets a stand-in, and Halter puts the key in on the way \
+    to its server. That server opens for commands that get the key. ";
+
 /// The answer that gives commands the credential.
 pub(crate) const LET_COMMANDS_HAVE_IT: &str = "let commands use it for this session";
 
 /// The answer that does not.
 pub(crate) const KEEP_IT_FROM_THEM: &str = "keep it from them";
 
-/// The question about the credentials `names`, which `command` of `call_id` is the first to need.
-pub(crate) fn key_question(call_id: &str, names: &[String], command: &str) -> GateQuestion {
+/// The question about the credentials `names`, which `command` of `call_id` is the first to need. Each
+/// goes to its `servers` only, or to the command itself when it has none.
+pub(crate) fn key_question(
+    call_id: &str,
+    names: &[String],
+    servers: &BTreeMap<String, Vec<String>>,
+    command: &str,
+) -> GateQuestion {
+    let (held_back, given): (Vec<_>, Vec<_>) =
+        names.iter().partition(|name| servers.contains_key(*name));
+    let mut asks: Vec<String> = held_back
+        .iter()
+        .map(|name| format!("May {} receive {name}?", servers[*name].join(" and ")))
+        .collect();
+    if !given.is_empty() {
+        let given: Vec<_> = given.into_iter().map(String::as_str).collect();
+        asks.push(format!("May commands use {}?", given.join(" and ")));
+    }
+    let holds = if held_back.is_empty() {
+        ""
+    } else {
+        WHAT_A_COMMAND_HOLDS
+    };
     let command = with_unseen_written_out(command);
     GateQuestion {
         call_id: call_id.to_owned(),
@@ -24,8 +51,8 @@ pub(crate) fn key_question(call_id: &str, names: &[String], command: &str) -> Ga
         short: names.join(", "),
         command,
         hanging: 0,
-        finding: format!("May commands use {}?", names.join(" and ")),
-        reach: WHAT_A_YES_DOES.to_owned(),
+        finding: asks.join(" "),
+        reach: format!("{holds}{WHAT_A_YES_DOES}"),
         script_files: Vec::new(),
         files: Vec::new(),
         opens: None,
@@ -38,8 +65,6 @@ pub(crate) fn key_question(call_id: &str, names: &[String], command: &str) -> Ga
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use halter_core::approval::Question;
 
     use super::*;
@@ -65,5 +90,23 @@ mod tests {
             "{}",
             question.reach
         );
+        assert!(!question.reach.contains("stand-in"), "{}", question.reach);
+    }
+
+    #[test]
+    fn it_names_the_servers_that_would_receive_a_key() {
+        let servers = vec!["api.shop.example".to_owned(), "b.example:8443".to_owned()];
+        let asked = Question::Keys {
+            names: vec!["CI_TOKEN".to_owned(), "SHOP_TOKEN".to_owned()],
+            servers: BTreeMap::from([("SHOP_TOKEN".to_owned(), servers)]),
+        };
+        let question = GateQuestion::new("call_1", &asked, "make", None, None);
+        assert_eq!(
+            question.finding,
+            "May api.shop.example and b.example:8443 receive SHOP_TOKEN? May commands use CI_TOKEN?"
+        );
+        for said in ["gets a stand-in", "A yes holds for this session"] {
+            assert!(question.reach.contains(said), "{}", question.reach);
+        }
     }
 }

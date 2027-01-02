@@ -15,25 +15,41 @@ pub struct KeysInUse {
     now: Mutex<Option<CommandKeys>>,
 }
 
+/// Whether a command may push with its keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pushes {
+    /// A request of `git push` that carries a stand-in goes to its server as any other does.
+    PassedOn,
+    /// Such a request is refused, since Halter pushes itself and looks at the commits first.
+    Refused,
+}
+
 /// One command's keys. Dropping them tells every connection opened for them.
 #[derive(Debug)]
 struct CommandKeys {
     keys: Vec<(HeldKey, Vec<KeyServer>)>,
+    pushes: Pushes,
     running: watch::Sender<()>,
 }
 
 /// The keys of one command that one server may receive.
 pub(crate) struct KeysForServer {
     pub(crate) keys: Vec<HeldKey>,
+    pub(crate) pushes: Pushes,
     running: watch::Receiver<()>,
 }
 
 impl KeysInUse {
-    /// Starts to fill in `keys`, each for its servers only, for a command that starts now. The keys
-    /// of the last command end as with [`KeysInUse::end_command`].
-    pub fn start_command(&self, keys: Vec<(HeldKey, Vec<KeyServer>)>) {
+    /// Starts to fill in `keys`, each for its servers only, for a command that starts now and may use
+    /// them for `pushes` or not. The keys of the last command end as with
+    /// [`KeysInUse::end_command`].
+    pub fn start_command(&self, keys: Vec<(HeldKey, Vec<KeyServer>)>, pushes: Pushes) {
         let (running, _) = watch::channel(());
-        self.replace(Some(CommandKeys { keys, running }));
+        self.replace(Some(CommandKeys {
+            keys,
+            pushes,
+            running,
+        }));
     }
 
     /// Stops filling in the command's keys, and closes every connection that was opened for them,
@@ -60,6 +76,7 @@ impl KeysInUse {
             .collect();
         (!keys.is_empty()).then(|| KeysForServer {
             keys,
+            pushes: command.pushes,
             running: command.running.subscribe(),
         })
     }

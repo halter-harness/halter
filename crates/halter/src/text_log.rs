@@ -1,9 +1,11 @@
 //! The plain log a person reads along with: one or a few lines of text for each recorded line.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
+use halter_core::call_gate::key_text;
 use halter_core::check_command::as_run;
 use halter_core::command_result::CommandResult;
 use halter_core::event::{
@@ -592,9 +594,9 @@ fn approval_requested(question: &Question) -> String {
                 found.join("; ")
             )
         }
-        Question::Keys { names, .. } => format!(
+        Question::Keys { names, servers } => format!(
             "  needs a decision on the first use of: {}\n",
-            shown(&names.join(", "))
+            shown(&keys_text(names, servers))
         ),
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
@@ -610,10 +612,19 @@ fn approval_requested(question: &Question) -> String {
     }
 }
 
+/// The credentials `names`, each with those of `servers` that may receive it.
+pub(crate) fn keys_text(names: &[String], servers: &BTreeMap<String, Vec<String>>) -> String {
+    let keys: Vec<String> = names
+        .iter()
+        .map(|name| key_text(name, servers.get(name).map_or(&[], Vec::as_slice)))
+        .collect();
+    keys.join(", ")
+}
+
 /// A finding in a few words, such as `infrastructure_teardown (terraform destroy)`.
 pub(crate) fn finding_words(finding: &Finding) -> String {
     match finding {
-        Finding::Grant { name, .. } => format!("asks for {}", shown(name)),
+        Finding::Grant { name, servers } => format!("asks for {}", shown(&key_text(name, servers))),
         Finding::AskRule { words, .. } => format!("ask rule ({})", shown(&words.join(" "))),
         Finding::Listed { effect, words } => {
             format!("{} ({})", wire_name(effect), shown(&words.join(" ")))
@@ -632,9 +643,9 @@ pub(crate) fn finding_words(finding: &Finding) -> String {
             "the policy marks it free, and the session has read text from outside".to_owned()
         }
         Finding::RepeatsUnanswered { .. } => "repeats a call that got no answer".to_owned(),
-        Finding::GrantAfterOutsideText { name } => format!(
+        Finding::GrantAfterOutsideText { name, servers } => format!(
             "asks for {}, and the session has read text from outside",
-            shown(name)
+            shown(&key_text(name, servers))
         ),
         Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
         Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
