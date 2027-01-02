@@ -8,15 +8,19 @@ at this program.
 
 import http.client
 import json
+import ssl
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
+
+import certifi
 
 # How long the model may stay silent before the relay gives up on a reply.
 _SILENCE_SECONDS = 300
@@ -120,17 +124,25 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 class ModelRelay:
     """The relay, running from `with` to its end, with one line for each request in `log`.
 
-    A line holds the path and the body as the harness sent it. No header is kept, so no key is. A
-    reply is passed on as it comes, and read to its end when the harness has gone, so its cost is
-    counted. The end of the relay waits for such a reply. A model that can't be reached is
+    The model gets what `change` makes of the body of a request, which may run in several threads
+    at once. A line holds the path and the body as the harness sent it. No header is kept, so no key
+    is. A reply is passed on as it comes, and read to its end when the harness has gone, so its cost
+    is counted. The end of the relay waits for such a reply. A model that can't be reached is
     answered with the status 502. The key goes to the model's own address and nowhere else: a
     path that doesn't start with a slash is refused with the status 400, and a redirect is passed
     on as it came.
     """
 
-    def __init__(self, upstream: Upstream, log: Path) -> None:
+    def __init__(
+        self, upstream: Upstream, log: Path, change: Callable[[bytes], bytes] = bytes
+    ) -> None:
         self._upstream = upstream
-        self._opener = urllib.request.build_opener(_NoRedirects)
+        # A Python that uv installed on a Mac may find no root certificates of its own.
+        trusted = ssl.create_default_context()
+        trusted.load_verify_locations(certifi.where())
+        https = urllib.request.HTTPSHandler(context=trusted)
+        self._opener = urllib.request.build_opener(_NoRedirects, https)
+        self._change = change
         self._log = log
         self._spent = 0.0
         self._asked: list[dict[str, Any]] = []
@@ -218,7 +230,7 @@ class ModelRelay:
                     return
                 relay._keep(self.path, body)
                 try:
-                    answer = relay._ask(self.command, self.path, body, self.headers)
+                    answer = relay._ask(self.command, self.path, relay._change(body), self.headers)
                 except OSError:
                     self.send_error(502)
                     return
