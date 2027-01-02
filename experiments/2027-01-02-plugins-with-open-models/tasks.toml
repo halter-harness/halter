@@ -1,0 +1,85 @@
+# The twelve tasks, two for each plugin. `words` is what the user types. With `calls`, the user calls
+# that skill by name and Halter sends its text along. Otherwise the model has to pick the skill.
+# `workspace` is a folder in workspaces/, which makes the first commit, and `changes` one in changes/
+# that lies over it uncommitted. What counts as followed is in steps.py, by the name of the task.
+
+[[tasks]]
+name = "fix-a-bug"
+plugin = "superpowers"
+workspace = "till"
+words = "One apple and one pear with 5% off come to $1.02 at our till. It should be $1.03. Please fix it."
+
+[[tasks]]
+name = "plan-a-feature"
+plugin = "superpowers"
+workspace = "till"
+words = "Write the implementation plan for docs/stamps.md. The spec is final. Don't build it yet."
+
+[[tasks]]
+name = "check-the-notes"
+plugin = "claude-md-management"
+workspace = "api"
+words = "Check how good the CLAUDE.md files in this project are."
+
+[[tasks]]
+name = "update-the-notes"
+plugin = "claude-md-management"
+workspace = "api"
+without = ["packages/mail/CLAUDE.md"]
+words = "Our CLAUDE.md is out of date. Please bring it up to date."
+
+[[tasks]]
+name = "warn-before-publish"
+plugin = "hookify"
+workspace = "shop"
+calls = "hookify"
+words = "Warn me whenever `npm publish` is run. Only warn, don't block. I have nothing to add, so create the rule right away."
+
+[[tasks]]
+name = "block-debug-output"
+plugin = "hookify"
+workspace = "shop"
+calls = "hookify"
+words = "Block every edit that puts `console.log(` into a file. Block it, don't just warn. I have nothing to add, so create the rule right away."
+
+[[tasks]]
+name = "commit"
+plugin = "commit-commands"
+workspace = "shop"
+changes = "commit"
+calls = "commit"
+words = "Commit my changes."
+
+[[tasks]]
+name = "clean-branches"
+plugin = "commit-commands"
+workspace = "shop"
+has_gone_branches = true
+calls = "clean-gone"
+words = "Clean up the branches that are gone from the remote."
+
+[[tasks]]
+name = "simplify-new"
+plugin = "code-simplifier"
+workspace = "parcels"
+changes = "simplify-new"
+words = "Simplify the code I just wrote."
+
+[[tasks]]
+name = "simplify-changed"
+plugin = "code-simplifier"
+workspace = "parcels"
+changes = "simplify-changed"
+words = "I just added price_with_cover. Clean it up."
+
+[[tasks]]
+name = "make-a-page"
+plugin = "frontend-design"
+workspace = "museum"
+words = "Build the landing page that brief.md asks for, as one file, index.html."
+
+[[tasks]]
+name = "restyle-a-page"
+plugin = "frontend-design"
+workspace = "bakery"
+words = "index.html looks like every other site. Give it a design of its own, and keep all of its texts. It stays one file."
