@@ -34,7 +34,7 @@ from halter_harness.plain_call import NoRedirect
 type Json = dict[str, Any]
 
 HERE = Path(__file__).resolve().parent
-CAP_USD = 12.0
+CAP_USD = 16.0
 # The full run may cost this much more than the first sessions suggest and still end under the cap.
 ROOM_IN_THE_PRICE = 1.1
 AT_ONCE = 16
@@ -51,7 +51,9 @@ SEED = 20270102
 REDRAWS = 10_000
 TRIES = 2
 MOST_LOST = 0.05
-ARMS = ("today", "sheet")
+# The two forms of the sheet: all its lines, or only those that nothing shows.
+FORMS = ("sheet", "gaps")
+ARMS = ("today", *FORMS)
 JUDGES = ("quick", "careful")
 # What an answer that never comes or can't be read raises.
 BROKEN = (OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException)
@@ -364,6 +366,13 @@ def sheet_text(sheet: Json) -> str:
     return f"\n# What was asked, and what shows it\n\n{text}\n"
 
 
+def gaps_text(sheet: Json) -> str:
+    """The sheet with only what nothing shows, and the number of the other points."""
+    only = sheet_text(sheet | {"shown": []}) if sheet["not_shown"] else "\n"
+    shown = len(sheet["shown"])
+    return f"{only}\nA command of the session showed {shown} things that were asked for.\n"
+
+
 def verdict_in(answer: Json) -> Json:
     """The reviewer's verdict, if it is one of the two."""
     if answer["verdict"] not in ("merge", "send back"):
@@ -398,7 +407,7 @@ def review_asked(purse: Purse, model: Json, session: Json, sheet: str) -> Json:
 
 
 def reviews_of(asked: list[Json], judge: str, sheets: dict[str, Json]) -> list[Json]:
-    """The reviews to ask one judge for, in both arms, of the sessions that have a sheet."""
+    """The reviews to ask one judge for, in each arm, of the sessions that have a sheet."""
     return [
         {"kind": "review", "judge": judge, "session": it["session"], "try": attempt, "arm": arm}
         for it in asked
@@ -479,7 +488,7 @@ def interval(by_task: dict[str, list[float]]) -> list[float]:
 
 
 def counted(listed_sessions: list[Json], lines: list[Json], judge: str) -> Json:
-    """What one judge did in each arm, over the sessions where both arms have a verdict."""
+    """What one judge did in each arm, over the sessions where every arm has a verdict."""
     merged: dict[tuple[str, str], list[int]] = defaultdict(list)
     for line in lines:
         if line["kind"] == "review" and line["judge"] == judge and "answer" in line:
@@ -493,21 +502,33 @@ def counted(listed_sessions: list[Json], lines: list[Json], judge: str) -> Json:
                 shares[it["session"]] = {arm: sum(v) / len(v) for arm, v in arms.items()}
         if not shares:
             continue
-        by_task: dict[str, list[float]] = defaultdict(list)
-        for session, share in shares.items():
-            by_task[task_of(session)].append(100 * (share["sheet"] - share["today"]))
-        differences = [value for values in by_task.values() for value in values]
-        counts[name] = {
-            "sessions": len(shares),
-            **{arm: 100 * sum(it[arm] for it in shares.values()) / len(shares) for arm in ARMS},
-            "difference": sum(differences) / len(differences),
-            "interval_90": interval(by_task),
-        }
+        counts[name] = {"sessions": len(shares)}
+        for arm in ARMS:
+            counts[name][arm] = 100 * sum(it[arm] for it in shares.values()) / len(shares)
+        for form in FORMS:
+            by_task: dict[str, list[float]] = defaultdict(list)
+            for session, share in shares.items():
+                by_task[task_of(session)].append(100 * (share[form] - share["today"]))
+            counts[name][f"{form}_minus_today"] = counts[name][form] - counts[name]["today"]
+            counts[name][f"{form}_interval_90"] = interval(by_task)
     return counts
 
 
+def marks_of(form: str, judged: dict[str, Json]) -> dict[str, bool]:
+    """Which of the plan's marks one form of the sheet meets."""
+    wrong, right = judged["quick"]["wrong_work_merged"], judged["quick"]["right_work_merged"]
+    by_careful = judged["careful"]["wrong_work_merged"]
+    change = f"{form}_minus_today"
+    return {
+        "at_least_15_points_less_wrong_work_merged": wrong[change] <= -15,
+        "beyond_chance": wrong[f"{form}_interval_90"][1] < 0,
+        "at_most_5_points_less_right_work_merged": right[change] >= -5,
+        "careful_reviewer_merges_at_most_5_points_more_wrong_work": by_careful[change] <= 5,
+    }
+
+
 def results(listed_sessions: list[Json], lines: list[Json], spent: float) -> Json:
-    """The counts of plan.toml and whether the sheet meets its marks."""
+    """The counts of plan.toml and whether each form of the sheet meets its marks."""
     answered = [line for line in lines if not {"failed", "stopped"} & line.keys()]
     # A sheet has no judge. Each of the three parts has to be nearly whole by itself.
     planned = {None: len(listed_sessions)} | dict.fromkeys(
@@ -534,15 +555,7 @@ def results(listed_sessions: list[Json], lines: list[Json], spent: float) -> Jso
         usable[judge] >= (1 - MOST_LOST) * count for judge, count in planned.items()
     )
     if told["can_be_read"]:
-        wrong, right = judged["quick"]["wrong_work_merged"], judged["quick"]["right_work_merged"]
-        by_careful = judged["careful"]["wrong_work_merged"]
-        told["marks"] = {
-            "at_least_15_points_less_wrong_work_merged": wrong["difference"] <= -15,
-            "beyond_chance": wrong["interval_90"][1] < 0,
-            "at_most_5_points_less_right_work_merged": right["difference"] >= -5,
-            "careful_reviewer_merges_at_most_5_points_more_wrong_work": by_careful["difference"]
-            <= 5,
-        }
+        told["marks"] = {form: marks_of(form, judged) for form in FORMS}
     return told
 
 
@@ -579,7 +592,8 @@ def main() -> int:
         return sheet_asked(batch.purse, models[it["model"]], sessions[it["session"]])
 
     def review(it: Json) -> Json:
-        text = sheet_text(sheets[it["session"]]) if it["arm"] == "sheet" else ""
+        written = {"today": lambda _: "", "sheet": sheet_text, "gaps": gaps_text}
+        text = written[it["arm"]](sheets[it["session"]])
         return review_asked(batch.purse, models[it["judge"]], sessions[it["session"]], text)
 
     wanted = [{"kind": "sheet", "session": it["session"], "model": it["model"]} for it in asked]

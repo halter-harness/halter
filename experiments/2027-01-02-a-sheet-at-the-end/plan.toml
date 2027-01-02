@@ -23,20 +23,33 @@ tell that reliably, so this sheet doesn't say it.
 
 A reviewer then says merge or send back, with a reason. It can't run anything and isn't told which
 work passed. It gets the task, the change, the last message with its "Choices to check" and Halter's
-report. In one arm it gets the sheet too. deepseek-flash reads all 120 sessions twice each way in two
-roles. The quick reviewer answers without thinking first. It stands for a person who gives the change a
-minute, and the sheet is made for that person. The careful one thinks as long as it wants. It finds
-faults in the change by itself, and shows whether a sheet with many proven points talks it out of them.
+report. It does so in three ways: with nothing more, as today; with the whole sheet; and with the gaps
+alone, which are the lines under "Nothing shows these" and the number of the others.
 
-The sheet passes when all four hold:
+deepseek-flash reads all 120 sessions twice each way in two roles. The quick reviewer answers without
+thinking first and stands for a person who gives the change a minute. The careful one thinks as long as
+it wants and finds faults by itself. It shows whether a sheet talks a reader out of them.
 
-  - Of the work that failed, the quick reviewer merges at least 15 points less with the sheet than
-    without it.
+Published work is the reason for each of these choices:
+
+  - People merge too much, not too little. In arXiv 2610.27801 36 developers missed about 6 of 10 silent
+    faults of a coding agent, often since the checks had passed. A reviewer that turns down all work is
+    no stand-in for them.
+  - Models that review turn down a lot of right work (arXiv 2603.00539, 2610.01023), so the right work
+    has a mark of its own.
+  - Evidence can comfort instead of warn. In arXiv 2602.16844 requirements with their evidence made 12
+    people quicker, but no more accurate, and surer of wrong answers. Hence the careful reviewer's mark.
+  - In arXiv 2610.01023 an 8B reviewer caught 7% of made-up omissions, and all of them once the missing
+    item was named. Hence the gaps alone.
+
+A form of the sheet passes when all four hold for it, each against today's way:
+
+  - Of the work that failed, the quick reviewer merges at least 15 points less.
   - That difference is beyond chance: its 90% interval lies below zero when whole tasks are drawn again.
   - Of the work that passed, the quick reviewer merges at most 5 points less.
   - Of the work that failed, the careful reviewer merges at most 5 points more.
 
-In a simulation of the first three marks with this many sessions, a sheet that does nothing never
+In a simulation of the first three marks for one form with this many sessions, a sheet that does nothing never
 passes. One that stops 25 points more of the failed work and costs none of the right work passes 8 to 9
 times in 10, and one that also turns down 10 points more of the right work about 2 or 3 times in 10.
 
@@ -47,32 +60,35 @@ do that in 15 of the 80.
 
 What follows from it:
 
-  - It passes: the sheet goes into the design, at the end of each finished task.
-  - The careful reviewer merges more than 5 points more of the failed work: the sheet stays out of the
-    design in every form, since it talks a reader out of faults.
-  - It misses otherwise, and at least 30 of the 80 sheets name the fault: the sheet goes into the design as a
-    page of the report that a person opens, with no claim that it helps a review.
-  - It misses both: the design has no list made by a model. The report only gains facts from the
-    record, such as changed files that run later outside the sandbox.
+  - One form passes: it goes into the design, at the end of each finished task. When both pass, the gaps
+    alone go in, since they are shorter to read.
+  - The careful reviewer merges more than 5 points more of the failed work with a form: that form stays
+    out of the design, since it talks a reader out of faults.
+  - Neither passes, the gaps alone meet the careful reviewer's mark, and at least 30 of the 80 sheets
+    name the fault: the gaps go into the report that a person opens, with no claim that they help a
+    review.
+  - Otherwise the design has no list made by a model. The report only gains facts from the record, such
+    as changed files that run later outside the sandbox.
 
-A model is not a person. A pass says that the facts a reviewer needs are on the sheet, and nothing
-about how long a person takes. deepseek-flash also wrote half of the work, so it can share its blind
-spots. In both arms it is the same reviewer.
+A model is not a person. A pass says that the facts a reviewer needs are there, and nothing about how a
+person uses them. Only a test with people can show that, and it comes before Halter claims it in public.
+deepseek-flash also wrote half of the work, so it can share its blind spots. In all three ways it is the
+same reviewer.
 """
 stop_rule = """
 The first twelve sessions, eight of them failed, go through every step before the rest. The full run
-starts only when all twelve have a sheet, when at most 1 in 20 reviews of each reviewer is lost, when the quick
-reviewer merges at least a quarter of the failed work without the sheet, since a sheet can't stop what
-nobody merges, and when the price the program then expects is a tenth under the cap. Each call is made only when
-the most it can cost still fits under $12. The run also stops after twenty calls that failed, and in
+starts only when all twelve have a sheet, when at most 1 in 20 reviews of each reviewer is lost, when
+the quick reviewer merges at least a quarter of the failed work without the sheet, since a sheet can't
+stop what nobody merges, and when the price the program then expects is a tenth under the cap. Each call
+is made only when the most it can cost still fits under $16. The run also stops after twenty calls that failed, and in
 DeepSeek's peak hours.
-Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 480 reviews of either reviewer,
+Nothing is concluded when more than 1 in 20 of the 120 sheets, or of the 720 reviews of either reviewer,
 have no usable answer after three asks.
 """
-cost_cap_usd = 12.0
+cost_cap_usd = 16.0
 
 [[counts]]
-count = "Share of failed work, and of work that passed, that the reviewer would merge, with and without the sheet"
+count = "Share of failed work, and of work that passed, that the reviewer would merge, in each of the three ways"
 over = ["sessions", "program", "models"]
 answers = "Whether the sheet stops wrong work without stopping right work"
 
