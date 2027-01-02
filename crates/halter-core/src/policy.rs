@@ -739,6 +739,17 @@ fn apply_user_file(
         policy.hidden.push(hidden);
     }
     policy.keys = key_rules(file.keys).map_err(|(key, problem)| bad(&key, problem))?;
+    if let Some(index) = policy
+        .pass
+        .iter()
+        .position(|name| policy.keys.contains_key(name))
+    {
+        return Err(bad(
+            &format!("environment.pass[{index}]"),
+            "a `keys` table says where it may go, and what is passed goes to every command"
+                .to_owned(),
+        ));
+    }
     apply_extension_tables(file.mcp, file.hooks, file.search, &file.notes, home, policy)
         .map_err(|(key, problem)| bad(&key, problem))?;
     let mut switches = ServerSwitches::default();

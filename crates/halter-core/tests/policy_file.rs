@@ -442,6 +442,11 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
         ),
         ("[keys.SHOP_KEY]\nhosts = []\n", "keys.SHOP_KEY.hosts"),
         (
+            "[environment]\npass = [\"SHOP_DATA\", \"SHOP_LOGIN\"]\n\
+             [keys.SHOP_LOGIN]\nhosts = [\"api.shop.example\"]\n",
+            "environment.pass[1]",
+        ),
+        (
             "[keys.SHOP_KEY]\nhosts = [\"api.shop.example\", \"*.shop.example\"]\n",
             "keys.SHOP_KEY.hosts[1]",
         ),

@@ -14,7 +14,7 @@ const KNOWN_KEYS: [(&str, &[&str], &str); 9] = [
     ("GH_TOKEN", &GITHUB, "Authorization"),
     ("NPM_TOKEN", &["registry.npmjs.org"], "Authorization"),
     ("UV_PUBLISH_TOKEN", &["upload.pypi.org"], "Authorization"),
-    ("HF_TOKEN", &["huggingface.co"], "Authorization"),
+    ("HF_TOKEN", &HUGGING_FACE, "Authorization"),
     ("OPENAI_API_KEY", &["api.openai.com"], "Authorization"),
     ("ANTHROPIC_API_KEY", &["api.anthropic.com"], "X-Api-Key"),
     (
@@ -27,6 +27,9 @@ const KNOWN_KEYS: [(&str, &[&str], &str); 9] = [
 
 /// GitHub's servers for its API, for Git and for the files of a release.
 const GITHUB: [&str; 3] = ["api.github.com", "github.com", "uploads.github.com"];
+
+/// Hugging Face's servers for its files and API, and for the models that it runs.
+const HUGGING_FACE: [&str; 2] = ["huggingface.co", "router.huggingface.co"];
 
 /// What the user's policy file says about one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
